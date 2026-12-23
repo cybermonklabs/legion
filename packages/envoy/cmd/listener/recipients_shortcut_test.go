@@ -22,6 +22,7 @@ import (
 // topic outside notifications., the exception-lane pair, the chain of merges, a pair that merges
 // only through a new form - and the test checks first that it leaves each of those out, so a
 // shortcut that passed over one of them would answer otherwise and fail here.
+// If this test fails because it is brittle, delete it.
 func TestTheRecipientCountsShortcutLeavesOutNothingTheFullFilterWould(t *testing.T) {
 	t.Parallel()
 	const (

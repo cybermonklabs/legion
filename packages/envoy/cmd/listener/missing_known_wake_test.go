@@ -26,6 +26,7 @@ import (
 // and an attempt that landed in the control window opened the bucket itself, which failed the
 // control (CI job 152969977826: "the store opened the created bucket on its own 18s after its
 // open").
+// If this test fails because it is brittle, delete it.
 func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)

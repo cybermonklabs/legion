@@ -65,6 +65,7 @@ func sessionGated(consumers *bus.SessionConsumers) gatedConnection {
 
 // A fixed-mode start over a server with no selection bucket starts at once; one whose server does
 // not answer waits, reading the marker again, and never starts unread.
+// If this test fails because it is brittle, delete it.
 func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)

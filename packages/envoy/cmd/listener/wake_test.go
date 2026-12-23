@@ -308,6 +308,7 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 // and the listener's client, hold their own timers to the give-up (bus.WithClock), the admin's
 // start's hang guard (startGuardAtGiveUp) among them, so the stream's creation and each client's
 // start end when the server answers them.
+// If this test fails because it is brittle, delete it.
 func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Parallel()
 	client := deniedGrantClientOwnedWith(t, []bus.ConnectOption{startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t))},
@@ -750,6 +751,7 @@ func TestEachWakeIsStoredOnItsProjectsSubjectAndTheSharedOne(t *testing.T) {
 // The stream the listener declares captures each project's wake subject beside the shared one,
 // under notifications.legion.>, so a project copy is retained with no stream change, and none of
 // them travels over core NATS.
+// If this test fails because it is brittle, delete it.
 func TestEveryProjectsWakeSubjectIsRetainedByTheStream(t *testing.T) {
 	t.Parallel()
 	for _, subject := range []string{bus.LegionWakeTopic, wakeRowProjectSubject, wakeRowOtherSubject} {

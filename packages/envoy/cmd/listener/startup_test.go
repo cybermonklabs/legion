@@ -604,6 +604,7 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 // A listener that mounts the GitHub webhook route opens the CI store and runs the summary loop, so
 // the record seedDueCIRecord leaves settles: the settlement reaches the stream and the record is
 // marked settled. It is the positive control for the test above.
+// If this test fails because it is brittle, delete it.
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -815,6 +816,7 @@ const v1OpenWithoutTheBucket = 9000
 // production applies them in - with no restart. The bucket is there before the listener starts, as
 // `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
 // carries everything, and the grant is then narrowed to the listener's before it starts.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

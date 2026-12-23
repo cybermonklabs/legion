@@ -13,6 +13,7 @@ import (
 // consumerAckWait, durable.go) are declared in three files, and changing one of them alone breaks a
 // property no delivery test would report: the durable's pending budget stops being bounded, or a
 // slot is reclaimed while its message still waits, with no failure and no record anywhere.
+// If this test fails because it is brittle, delete it.
 func TestUnplaceableRetryWindowFitsTheBoundsItDependsOn(t *testing.T) {
 	t.Parallel()
 	// A message that waits is NAKed rather than ACKed, so it holds one of the durable's pending

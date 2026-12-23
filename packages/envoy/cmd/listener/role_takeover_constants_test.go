@@ -20,6 +20,7 @@ import (
 // each message sent to the replaced session within that time after the claim; what keeps such a
 // record on the stream is its refresh write, which comes well inside the age limit at every sweep
 // that runs it. A change to one that leaves the others fails here.
+// If this test fails because it is brittle, delete it.
 func TestTheTakeoverCopysBoundsHoldTogether(t *testing.T) {
 	t.Parallel()
 	if want := roleKeepWindow - roleWakeInterval; roles.ForwardFenceAge != want {
@@ -65,6 +66,7 @@ func TestTheTakeoverCopysBoundsHoldTogether(t *testing.T) {
 // of 72 hours for a Dispatch outage, set equal to contracts.DeliveryDuplicateWindow. The copy's
 // hour is the listener's keep window (roleKeepWindow, role_keep.go), so a change to the keep window
 // that leaves the retention fails here.
+// If this test fails because it is brittle, delete it.
 func TestTheKeptDeliveryRetentionsHourIsTheKeepWindow(t *testing.T) {
 	t.Parallel()
 	if hour := dispatchstore.KeptDeliveryExpiryRetention - contracts.DeliveryDuplicateWindow; hour != roleKeepWindow {

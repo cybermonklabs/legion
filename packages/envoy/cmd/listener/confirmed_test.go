@@ -464,6 +464,7 @@ func TestPublishRouteStoresOneCopyOfARoleForwardSentTwice(t *testing.T) {
 // naming the read - rather than holding the sender past its window.
 //
 //nolint:paralleltest // it requires the 503 at sendRequestBudget (3.5 s) and inside 4.5 s, a bound one second past what it waits for.
+// If this test fails because it is brittle, delete it.
 func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 	srv, uri := testnats.Start(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
@@ -505,6 +506,7 @@ func TestPublishRouteAnswersBusUnavailableWhenTheClaimReadStalls(t *testing.T) {
 
 // A holder that does not advertise the payload's delivery mode is refused as /v1/messages/send
 // refuses it, naming the holder, and is sent nothing.
+// If this test fails because it is brittle, delete it.
 func TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))

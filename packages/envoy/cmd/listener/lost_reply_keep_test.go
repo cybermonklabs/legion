@@ -29,6 +29,7 @@ import (
 // The control is this row at 36d203dcf5, whose keep answered the loss as a keep that failed while
 // the stream held the copy, so the publish route answered 404 and the sender's fallback ran for a
 // message the role's next holder is handed.
+// If this test fails because it is brittle, delete it.
 func TestAKeepWhoseAckTheDropLostAnswersTheStoredCopyAsKept(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

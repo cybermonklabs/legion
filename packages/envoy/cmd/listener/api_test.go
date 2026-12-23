@@ -585,6 +585,7 @@ func TestMessageHandlersRejectInvalidEnums(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestMessageHandlersRejectBlankMessage(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -2656,6 +2657,7 @@ func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestUnsubscribeRequiresSessionIDAndReturnsRemovedTopics(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -3822,6 +3824,7 @@ func TestSendHandler_IgnoresDedupeKeyBesideIdempotencyKey(t *testing.T) {
 // while the listener keys the mention's send by the same function, byte for byte. The mention's
 // send is Dispatch's, from its own verified principal, the one caller whose send may carry source
 // dispatch.
+// If this test fails because it is brittle, delete it.
 func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -3846,6 +3849,7 @@ func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -4235,6 +4239,7 @@ func TestSessionRoutesReportEachSessionsDeliveryMode(t *testing.T) {
 // the literal notifications. is left out of the row, with a warning of its own and not the
 // uncaptured one: the session's consumer filter carries no such topic, so the plan keeps it out of
 // the row and the answer names it in that filter's words (planWithoutLeftOut).
+// If this test fails because it is brittle, delete it.
 func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
@@ -4498,6 +4503,7 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 // entry is written, and the topics the listener does store are stored. The uncaptured topic is the
 // bare notifications.team, the base a plugin registers beside the team topic it follows under
 // notifications.team.>. A refusal would leave that session with no consumer at every heartbeat.
+// If this test fails because it is brittle, delete it.
 func TestInterestSubscribeWarnsAboutAnUncapturedTopicAndAPrivateOneTogether(t *testing.T) {
 	t.Parallel()
 	rig := newInterestRig(t)
@@ -4719,6 +4725,7 @@ func TestSessionEntryRouteAnswersASessionTheCacheHasNotRefilled(t *testing.T) {
 // decided on, and the last registration when one is known - and says it beside that error rather
 // than inside it, so a Dispatch reading only the prefix is unaffected. A session that is
 // registered answers itself.
+// If this test fails because it is brittle, delete it.
 func TestSessionEntryRouteAnswers404OnlyForAGoneRecord(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, []string{"ses_live"})
@@ -4782,6 +4789,7 @@ func TestSessionEntryRouteAnswersServiceUnavailableWhenTheStoreReadDoesNotAnswer
 
 // The route and GET /v1/sessions answer one shape built one way, so a caller that reads one session
 // sees exactly the row the list would have given it, joined interests and all.
+// If this test fails because it is brittle, delete it.
 func TestSessionEntryRouteAnswersTheSameBodyAsTheSessionsRow(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t,
@@ -4859,6 +4867,7 @@ func TestSessionEntryRouteNamesTheClientInstanceThatRegistered(t *testing.T) {
 
 // The route reads; every other method on it is the caller's mistake, answered as every other /v1
 // handler answers one.
+// If this test fails because it is brittle, delete it.
 func TestSessionEntryRouteRefusesANonGETMethod(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()

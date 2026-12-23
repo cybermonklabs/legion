@@ -58,6 +58,7 @@ func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what strin
 // (keptRegistration.resumesAnotherStream): that heartbeat takes the full path and is answered gap
 // true, and the one after it, whose point is left out again, takes the unchanged path once more
 // and is answered gap false.
+// If this test fails because it is brittle, delete it.
 func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	t.Parallel()
 	c := newCauseCase(t, causeRigConfig{})

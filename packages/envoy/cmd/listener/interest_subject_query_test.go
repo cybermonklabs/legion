@@ -20,6 +20,7 @@ import (
 
 // TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests compares the indexed list and
 // single-session reads with a scan of the same stored topics, and checks their refusals.
+// If this test fails because it is brittle, delete it.
 func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T) {
 	t.Parallel()
 	const (

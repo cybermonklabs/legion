@@ -238,6 +238,7 @@ func seedOtherSessionsRoleClaims(t *testing.T, kv natsgo.KeyValue, count int) {
 // counts 5,004 across all holders, each case's session holding its two) before it drives a route:
 // a sweep reading a view that had not seen them would prove nothing about a bucket that holds
 // them.
+// If this test fails because it is brittle, delete it.
 func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFiveThousandOtherSessionsClaims(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.team.sweep-route"

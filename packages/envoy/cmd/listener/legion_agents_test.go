@@ -198,6 +198,7 @@ func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
 // An absence is answered as one: an unknown session is a 404 naming it, and a listing with nothing
 // in it is an empty list, a role's beside its project's answering flag, false here, since infra has
 // stated none.
+// If this test fails because it is brittle, delete it.
 func TestLegionAgentRoutesAnswerAnAbsence(t *testing.T) {
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
@@ -220,6 +221,7 @@ func TestLegionAgentRoutesAnswerAnAbsence(t *testing.T) {
 
 // Each request the registry refuses is a 400 (a 413 past a bound, a 405 for a method no route
 // takes) and writes nothing.
+// If this test fails because it is brittle, delete it.
 func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))
@@ -267,6 +269,7 @@ func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
 
 // A session belongs to one issue and role for good: a write moving it, alone or in a batch, is a
 // 409 naming what it is recorded for, and nothing changes.
+// If this test fails because it is brittle, delete it.
 func TestLegionAgentRoutesRefuseMovingASession(t *testing.T) {
 	t.Parallel()
 	l := newLegionListener(t, setupPublishTestClient(t))

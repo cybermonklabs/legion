@@ -599,6 +599,7 @@ func TestTheInterestGaugesCountLiveAndStoppedRowsApart(t *testing.T) {
 
 // A complete read of an empty bucket is a complete empty list: 200 [] from both routes, and gauges
 // that read 0, the one case a 0 means no sessions.
+// If this test fails because it is brittle, delete it.
 func TestACompleteEmptyCopyListsNothingAndCountsZero(t *testing.T) {
 	t.Parallel()
 	rig := newListRig(t, listRigOptions{})

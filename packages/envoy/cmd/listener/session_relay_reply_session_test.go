@@ -274,6 +274,7 @@ func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 // The session registers the three delivery modes, as a plugin whose conversation takes messages
 // does: a probed session that advertises none answers a plain send no_receiver (sendHandler), and
 // this row reads connected.
+// If this test fails because it is brittle, delete it.
 func TestASessionOnItsOwnGrantAnswersItsFramesAndTheConnectionProbe(t *testing.T) {
 	t.Parallel()
 	s1 := newSessionUser(t, "ses_own_grant_")

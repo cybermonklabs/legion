@@ -426,6 +426,7 @@ func awaitNoRelaySubscriber(t *testing.T, uri, sessionID string) {
 // cut closes it as a network that ends it does.
 //
 //nolint:paralleltest // it requires the send to answer within 1.5 s of a session whose connection closed, half a second past the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
+// If this test fails because it is brittle, delete it.
 func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
@@ -473,6 +474,7 @@ func TestASendReadsASessionWhoseConnectionClosedAsStopped(t *testing.T) {
 // answer and not a reply's.
 //
 //nolint:paralleltest // it requires the send whose probe the server denies to answer within 1.5 s, half a second past the probe's 1 s connectionProbeTimeout.
+// If this test fails because it is brittle, delete it.
 func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
 	uri = asListenerUser(t, uri)
@@ -517,6 +519,7 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 // delivery, with still nothing on its relay subject: that one is probed, and reads stopped.
 //
 //nolint:paralleltest // it requires the send to an entry it must not probe to answer within 900 ms, just under the probe's 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
+// If this test fails because it is brittle, delete it.
 func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
@@ -552,6 +555,7 @@ func TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed(t *testing.T) {
 // it decode as a frame and move the session's resume point - and no body.
 //
 //nolint:paralleltest // it requires the send to answer within the 3.5 s sendRequestBudget after a probe that waits out its 1 s connectionProbeTimeout. The routes are put back on the real clock, which the rig holds: the row measures the probe's 1 s on it, and the route's budget, the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends at a bound of the bus's on the machine's clock.
+// If this test fails because it is brittle, delete it.
 func TestASilentRelaySubscriberReadsConnected(t *testing.T) {
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
@@ -712,6 +716,7 @@ func TestASendToAStoppedSessionIsJudgedByItsRecordsCapabilities(t *testing.T) {
 // it is stopped - its entry stands and nothing holds its relay subject, or it stopped cleanly and
 // only its record is left. A connected target is the ordinary 200, and a send with the flag absent
 // stores for a stopped target.
+// If this test fails because it is brittle, delete it.
 func TestConnectedOnlyRefusesAStoppedTargetAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	// The listener client's own timers, its bound on an acknowledgement and the routes are held to

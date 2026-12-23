@@ -23,6 +23,7 @@ import (
 // the server delivers again only a message it holds pending, so an acknowledged one never comes
 // back. A later marker on the session's agent subject must be the next frame, with no duplicate
 // of the resumed message before it.
+// If this test fails because it is brittle, delete it.
 func TestASessionThatStopsAndResumesTakesItsMessageExactlyOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t)

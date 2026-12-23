@@ -57,6 +57,7 @@ func TestTheStartTimeGaugeIsTheProcessStart(t *testing.T) {
 // namespace, and a NetworkPolicy admitting its port from Dispatch's pods alone). The line's start
 // sample is the one /metrics serves, and its counter is declared with its TYPE line, which the
 // gate requires of a build that counts old-form names at all.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerLogsItsOldFormCounterAndStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

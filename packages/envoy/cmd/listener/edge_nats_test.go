@@ -127,6 +127,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 // server with no stream. Its read of the stream is answered on its inbox, so the start ends naming
 // the missing stream: a reply under any other prefix would be a subscription the server refuses.
 // An id with a space is refused naming edge mode, since its spelling, a hyphen, is another id's.
+// If this test fails because it is brittle, delete it.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	const (

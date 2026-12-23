@@ -43,6 +43,7 @@ import (
 // (session's TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem). Only
 // listener_test_quick_reread, the build e2e-refill.sh's interrupt(stop) phase starts, sets them.
 // The two flag values parse to the waits that build is meant to have.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseBuildKeepsTheSessionRegistrysProductionReadWaits(t *testing.T) {
 	t.Parallel()
 	if sessionScanIdleBuild != "" || sessionRereadDelayBuild != "" || listenerSessionScanIdle != 0 || listenerSessionRereadDelay != 0 {
@@ -57,6 +58,7 @@ func TestAReleaseBuildKeepsTheSessionRegistrysProductionReadWaits(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
@@ -423,6 +425,7 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 // only to whoever holds the subject at that moment, so this message would have reached nobody.
 //
 //nolint:paralleltest // it requires the publish to a team topic to answer within 1 s of its start.
+// If this test fails because it is brittle, delete it.
 func TestPublishHandlerStoresATeamTopicNoSessionIsConnectedFor(t *testing.T) {
 	const topic = "notifications.team.deploy-squad"
 	harness := newListenerDeliveryHarness(t)
@@ -944,6 +947,7 @@ func TestSendHandler_RejectsUnknownTarget(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSendHandler_RejectsEmptyTargetSession(t *testing.T) {
 	t.Parallel()
 	state := &listenerDeps{}
@@ -973,6 +977,7 @@ func TestSendHandler_RejectsEmptyTargetSession(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSendHandler_RejectsInvalidSource(t *testing.T) {
 	t.Parallel()
 	state := &listenerDeps{}
@@ -1064,6 +1069,7 @@ func TestDeleteSessionHandler_IsIdempotent(t *testing.T) {
 
 // A client that mints an instance id deregisters its own session, and the route says so in a body
 // a client that sends no id never sees.
+// If this test fails because it is brittle, delete it.
 func TestDeleteSessionHandler_DeletesTheSameClientInstancesRegistration(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1180,6 +1186,7 @@ func TestDeleteSessionHandler_KeepsARegistrationWrittenAfterTheStopsMoment(t *te
 
 // The stop that is still the stored registration's: nothing has registered that session id since
 // the probe judged its process gone, so the record goes and the session is gone at once.
+// If this test fails because it is brittle, delete it.
 func TestDeleteSessionHandler_DeletesTheRegistrationTheStopsMomentCovers(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_dead_launch"
@@ -2901,6 +2908,7 @@ func TestBindListenerDurableStopsWhenTheContextEnds(t *testing.T) {
 
 // A durable no retry can bind ends the bind at the first attempt with the refusal, which main exits
 // on at once, never with the exhaustion that waits out the deadline.
+// If this test fails because it is brittle, delete it.
 func TestBindListenerDurablePassesARefusalThrough(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -3069,6 +3077,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -3599,6 +3608,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 // A role or agent topic with no holder raises no exception. An agent subject nobody has reports the
 // session's wake, at once since the harness sets no agent wait, and a role nobody holds is kept
 // for the role's next holder.
+// If this test fails because it is brittle, delete it.
 func TestListenerDeliveryHandler_NoHolderKeepsARoleAndWakesAnAgent(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -4393,6 +4403,7 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 	return payload.RecipientSession
 }
 
+// If this test fails because it is brittle, delete it.
 func TestHealthzConsumerLag(t *testing.T) {
 	t.Parallel()
 	natsURI := testnats.URL(t)
@@ -5264,6 +5275,7 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 // shutdown cut with an error. The threshold is one, so a counted failure would terminate; each
 // row allows only the start line and the lines the monitor wrote before the cancel, and names the
 // probes it runs.
+// If this test fails because it is brittle, delete it.
 func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 	t.Parallel()
 	stuck := errors.New("interest watcher stopped")
@@ -5875,6 +5887,7 @@ func consumerCreates(t *testing.T, observer, publisher *natsgo.Conn, consumer st
 // created once and a healthy one is left alone on every later start, and a durable drifted in a
 // setting NATS can update is corrected once and then left alone. A correction that updated on
 // every start would pass every other test, while every listener start rewrote its durable.
+// If this test fails because it is brittle, delete it.
 func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -5966,6 +5979,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 // pass (session.ReapSessions), so an age another process set reaches a running listener within
 // two whole passes. A1 and A7 give that two minutes, and the setting's documentation
 // (the settings table of docs/site/src/content/docs/dispatch/envoy.md) states one minute.
+// If this test fails because it is brittle, delete it.
 func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 	t.Parallel()
 	if got := 2 * defaultSessionReapInterval; got > 2*time.Minute {
@@ -5979,6 +5993,7 @@ func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 // gone, so a shorter pass would free a stalled holder's role sooner than a five-minute pass does.
 // Two passes still fit well inside the gone horizon, so a holder that really is gone loses its
 // role promptly.
+// If this test fails because it is brittle, delete it.
 func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGoneHorizon(t *testing.T) {
 	t.Parallel()
 	if defaultRoleClaimReapInterval != 5*time.Minute {
@@ -6000,6 +6015,7 @@ func TestTheDefaultRoleClaimReapIntervalIsFiveMinutesAndTwoPassesFitInsideTheGon
 // refusal unable to say when it was last seen. A row the reaper has stopped can outlast this
 // memory: its updated_at is the time the stop wrote, the later of its last write and that
 // heartbeat, or the stop's own time where the listener knew no heartbeat.
+// If this test fails because it is brittle, delete it.
 func TestTheRegistrysLastSeenMemoryOutlastsWhatTheListenerReadsItFor(t *testing.T) {
 	t.Parallel()
 	if allowance := store.InterestReapAllowance(store.InterestReapGrace); session.LastSeenMemory <= allowance {

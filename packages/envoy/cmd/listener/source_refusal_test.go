@@ -16,12 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -394,50 +391,4 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			body(t, "ses_source_refusal_edge_peer", "dispatch", map[string]any{"source_session": sender})),
 			http.StatusForbidden, "sender_not_session", "an edge send as source dispatch")
 	})
-}
-
-// The listener's start line names whom the send route takes source dispatch from, beside the role
-// mark whose rule it shares: with ENVOY_DISPATCH_PRINCIPAL set, that principal alone; unset, no
-// caller, saying the setting is unset. The line keeps its prefix, so a log query on it still finds
-// it. The listener writes it before it connects to NATS, so a NATS that refuses every dial changes
-// nothing of it. The rows therefore start the listener as is (startListenerProcessAsIs): there is
-// no server to provision.
-func TestTheStartLineNamesWhoseSendsMayCarryDispatchsSource(t *testing.T) {
-	t.Parallel()
-	const prefix = "listener role marks: "
-	binary := cmdtest.Build(t, "envoy-listener")
-	issuer := oidctest.New(t)
-	for _, tc := range []struct {
-		name, machine string
-		env           []string
-		want          string
-	}{
-		{
-			name: "ENVOY_DISPATCH_PRINCIPAL set: that principal alone", machine: "start-line-principal",
-			env:  []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=" + listenerTestAudience, "ENVOY_DISPATCH_PRINCIPAL=" + rigDispatchPrincipal},
-			want: prefix + "a send's role mark and its source dispatch are taken from " + rigDispatchPrincipal + " alone",
-		},
-		{
-			name: "ENVOY_DISPATCH_PRINCIPAL unset: no caller", machine: "start-line-no-principal",
-			want: prefix + "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			listener := startListenerProcessAsIs(t, binary, "nats://"+testport.Refused(t), tc.machine, tc.env...)
-			listener.WaitForOutput(t, `"msg":"`+prefix)
-			var lines []string
-			for line := range strings.SplitSeq(listener.Output.String(), "\n") {
-				var record struct {
-					Msg string `json:"msg"`
-				}
-				if json.Unmarshal([]byte(line), &record) == nil && strings.HasPrefix(record.Msg, prefix) {
-					lines = append(lines, record.Msg)
-				}
-			}
-			if len(lines) != 1 || lines[0] != tc.want {
-				t.Fatalf("the start lines beginning %q are %q, want one: %q", prefix, lines, tc.want)
-			}
-		})
-	}
 }

@@ -104,6 +104,7 @@ func answerStalledClaim(t *testing.T, clk *clocktest.Fake, started <-chan struct
 // up. That is the one bound on time here, and it is the caller's, 1.5 s past the route's budget, not
 // a margin of the test's. A lookup's same case is
 // TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering's.
+// If this test fails because it is brittle, delete it.
 func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *testing.T) {
 	t.Parallel()
 	const (
@@ -182,6 +183,7 @@ func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *tes
 // releases nothing, so the claim read is the only role-bucket call it makes. The read never
 // answers, so the answer is the budget ending the lookup, and it must come while the caller's
 // attempt, the request's context, is still live, as in the test above.
+// If this test fails because it is brittle, delete it.
 func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *testing.T) {
 	t.Parallel()
 	const (
@@ -247,6 +249,7 @@ func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *test
 // internal/bus/confirm.go's own ground, covered where an nkey-granted server can be started; here
 // the error is built exactly as confirmPublished builds it and classified by the code the handlers
 // call, so what is pinned is the answer, not the detection.
+// If this test fails because it is brittle, delete it.
 func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *testing.T) {
 	t.Parallel()
 	subject := contracts.RoleTopicPrefix + "reviewer"

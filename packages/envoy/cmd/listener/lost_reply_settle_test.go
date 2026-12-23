@@ -28,6 +28,7 @@ import (
 // held until its budget, sessionConsumerCallTimeout (5 s), ended, then its pull failed on the
 // connection the cut still refused, and it returned relayReconnected for the pull, not for the
 // settle.
+// If this test fails because it is brittle, delete it.
 func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *testing.T) {
 	t.Parallel()
 	rig, hold, _, client := heldReplyListener(t)

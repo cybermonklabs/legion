@@ -468,6 +468,7 @@ func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration
 // prefix (natsgrant.EdgeInboxPrefix); the edge
 // grant rendered without its subscribe of the receipts, and the row fails naming the frame sent
 // again.
+// If this test fails because it is brittle, delete it.
 func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -613,6 +614,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 // reaches S only once it opens again with a fresh token, and the message it held unanswered at the
 // close is sent again, so no frame is lost. Control: the check loop removed; the socket stays open
 // past the expiry, and the row fails naming how long it waited.
+// If this test fails because it is brittle, delete it.
 func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -712,6 +714,7 @@ func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 // trade is refused naming the project once the broker's answer about the person ages out
 // (projectaccess.CacheTTL from the removal, the bound the broker gives a removal). Control, in the
 // same row: the other person, kept on the list, is traded a fresh token and opens the socket again.
+// If this test fails because it is brittle, delete it.
 func TestAnOpenSocketClosesWhenItsPersonLosesTheProject(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})

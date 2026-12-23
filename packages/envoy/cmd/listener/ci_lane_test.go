@@ -497,6 +497,7 @@ func TestTheWebhookListenerStoresEachWorkflowRunOnceOnTheCILane(t *testing.T) {
 // replica difference and makes the durable at one copy, its stream's; and a durable the hub holds
 // at another ack wait it leaves as it is, sends no consumer create or update, and logs the
 // difference.
+// If this test fails because it is brittle, delete it.
 func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("an absent stream", func(t *testing.T) {
@@ -730,6 +731,7 @@ func TestAWebhookListenerUnderTheListenerGrantEndsItsStartNamingTheRefusal(t *te
 
 // A webhook listener whose hub already holds ENVOY_CI_EVENTS at another byte limit than the row's
 // starts, logs the difference, and leaves the stream as it was: it sends no update.
+// If this test fails because it is brittle, delete it.
 func TestAListenerUsesADifferingCIStreamAsItIsAndLogsTheDifference(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)

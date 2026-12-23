@@ -28,6 +28,7 @@ import (
 // stored the message, so it keeps the maybe_stored answer under busUnansweredPrefix and the
 // bus_unavailable outcome, and says nothing of a message not sent. It fails a classification that
 // looks at bus.ErrSubjectNotDeployed alone.
+// If this test fails because it is brittle, delete it.
 func TestARefusalBeforeAnythingWasSentSaysTheMessageWasNotSent(t *testing.T) {
 	t.Parallel()
 	topic := contracts.LegacyAgentSubject("ses_not_sent_target")

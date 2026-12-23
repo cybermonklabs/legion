@@ -481,6 +481,7 @@ func TestARelaySocketRefusesASessionThatIsNotOneSubjectToken(t *testing.T) {
 // connection does not close within the bound.
 //
 //nolint:paralleltest // the stop and revoke rows each require the connection to close within their grace.
+// If this test fails because it is brittle, delete it.
 func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -586,6 +587,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 // stays as long as the client sends, and the row fails naming how long it waited.
 //
 //nolint:paralleltest // it requires the socket to drop within 12 s (relaySocketWriteWait + relaySocketCloseGrace + 1 s) of its write blocking, a write whose own deadline is 10 s.
+// If this test fails because it is brittle, delete it.
 func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	held := &heldWrites{deadlines: true}
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour), withHeldWrites(held))
@@ -985,6 +987,7 @@ func TestARelaySocketClosesWhenItsSubscriptionIsLost(t *testing.T) {
 // stays open past the exp, and the row fails naming it.
 //
 //nolint:paralleltest // it requires the socket to close within 4 s (closeCode(4 * time.Second)) of opening with a token that expires in 2 s.
+// If this test fails because it is brittle, delete it.
 func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 	rig := newRelaySocketRig(t, withCheckEvery(time.Hour))
 	const session = "ses_edge_expiring"
@@ -1006,6 +1009,7 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 // connection ends a whole grace after the close, and the row fails naming how long.
 //
 //nolint:paralleltest // it requires the connection to end within 250 ms (relaySocketCloseGrace/4) of the client's answer to the close.
+// If this test fails because it is brittle, delete it.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
 	for _, row := range []struct {
 		name  string

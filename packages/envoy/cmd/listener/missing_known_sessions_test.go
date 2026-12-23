@@ -51,6 +51,7 @@ const knownBucketNotOpenLine = "the known-session bucket is not open; this liste
 // bucket, refuses the registration and logs missingBucketLine at ERROR, which the count here
 // reads. A start that waits the same way with the known-session bucket missing, 503 "waiting"
 // naming it and every route answering 503, fails this test.
+// If this test fails because it is brittle, delete it.
 func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")

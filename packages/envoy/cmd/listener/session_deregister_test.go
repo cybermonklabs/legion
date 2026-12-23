@@ -85,6 +85,7 @@ func (rig *sessionConsumerRig) requireConsumer(t *testing.T, sessionID string) {
 
 // The deregistration a client sends for its own instance deletes the consumer too: the answer
 // says the registration is gone, and nothing stands behind it.
+// If this test fails because it is brittle, delete it.
 func TestDeregistrationOfTheSessionsOwnInstanceDeletesItsConsumer(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -264,6 +265,7 @@ func TestADeregistrationAnswersWhileItsConsumerDeleteWaits(t *testing.T) {
 // delete reads the session bucket under that same lock and finds the record there. Without both
 // the session would be live with no consumer, and its relay paused on
 // bus.ErrSessionConsumerNotFound until it registered again.
+// If this test fails because it is brittle, delete it.
 func TestACleanStopKeepsTheConsumerOfARegistrationThatLandedUnderIt(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

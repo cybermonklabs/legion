@@ -266,6 +266,7 @@ const largestShapeHolder = "ses_largest_holder"
 // and not their work that allocates nothing. No count sees the listener's topic work outside its
 // consumer filter (the plan's merge, the answer's warnings, the record's encoding), the server's
 // own algorithm, or the size of the KV records the registration writes.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testing.T) {
 	t.Parallel()
 	const role = "legion-controller"

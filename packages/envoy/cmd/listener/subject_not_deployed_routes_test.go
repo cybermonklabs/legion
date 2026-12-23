@@ -697,6 +697,7 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 // It pins what the listener already does, which the hub move accepts: a change that refused the
 // forward before it was sent, and answered the not-sent 503 that costs nothing, fails it at the
 // status.
+// If this test fails because it is brittle, delete it.
 func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504AndCostsOne(t *testing.T) {
 	t.Parallel()
 	const (

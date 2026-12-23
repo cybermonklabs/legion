@@ -39,6 +39,7 @@ const registrationBehindALostStreamRead = time.Second
 // files the server writes or under the handler's line to stderr.
 //
 //nolint:paralleltest // the registration must answer in 1 s, 750 ms past its overlap bound.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T) {
 	const (
 		restarting  = "ses_restart_whose_stream_read_is_lost"

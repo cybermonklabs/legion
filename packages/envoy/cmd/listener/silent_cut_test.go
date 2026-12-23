@@ -44,6 +44,7 @@ func disconnectLine(output, name string) string {
 // production builds. A test that connected with bus.WithSilentCutDetection itself would report
 // the cut within seconds whether or not that call site carries the option, and would prove
 // nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	t.Parallel()
 	const instance = "silent-cut-pod"

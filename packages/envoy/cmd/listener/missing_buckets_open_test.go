@@ -26,6 +26,7 @@ import (
 // The order is forced: the wait runs and finds the bucket, the test deletes it, and only then does
 // the store open. On the start before openExisting, the store's open error went to log.Fatal and
 // the listener exited, so this test's open returns that error at once and fails its first check.
+// If this test fails because it is brittle, delete it.
 func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

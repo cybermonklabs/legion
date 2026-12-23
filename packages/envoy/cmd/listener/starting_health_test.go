@@ -167,6 +167,7 @@ func TestAStartWaitingForARequiredBucketSaysWaitingBeforeNotReady(t *testing.T) 
 // naming the reason, across every attempt over an absent sentinel, and one more once the operator
 // writes the sentinel and the durable binds. The control is the bind's own retry line, which names
 // no key.
+// If this test fails because it is brittle, delete it.
 func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	t.Parallel()
 	client, conn := startingSentinelRig(t, func(*testing.T, *natsgo.Conn) {})

@@ -118,6 +118,7 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 //
 // Control: the refusal formatting the empty person into the person's words; the test fails naming
 // the text it got.
+// If this test fails because it is brittle, delete it.
 func TestAPIAuthRefusesAHeldBoxTokenNamingNoName(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

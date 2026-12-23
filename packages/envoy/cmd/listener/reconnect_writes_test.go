@@ -404,6 +404,7 @@ func reconnectHandOverFailure(failure, sessionID string) bool {
 	return strings.Contains(failure, reconnectingReason) || strings.Contains(failure, drainReconnect)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReconnectHandOverFailureNamesItsCause(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_control"

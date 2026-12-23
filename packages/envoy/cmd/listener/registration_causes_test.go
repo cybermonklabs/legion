@@ -25,6 +25,7 @@ import "testing"
 // reason only the full path's consumer call answers. Before each heartbeat that must take the
 // unchanged path, a row waits for any relay restart the step before it started, so no restart's
 // consumer read is counted as the heartbeat's.
+// If this test fails because it is brittle, delete it.
 func TestEveryCauseOfAFullRegistrationTakesTheFullPath(t *testing.T) {
 	t.Parallel()
 	listed := make(map[registrationCause]bool, len(registrationCauses))

@@ -91,6 +91,7 @@ func TestAnEdgeRefusesAnotherRepositorysEvents(t *testing.T) {
 // refresh that reads the new answer, its event acknowledged undelivered and counted, and the
 // session's interest in it is gone at the refresh after. The production refresh runs every 30 s
 // and an answer lives 60 s, so both happen within 60 s of the change.
+// If this test fails because it is brittle, delete it.
 func TestARepositoryThatLeavesTheProjectStopsReachingTheEdge(t *testing.T) {
 	t.Parallel()
 	if edgeRepositoryRefresh != 30*time.Second || edgeRepositoryAnswerLife != 60*time.Second {
@@ -360,6 +361,7 @@ func TestAClearAfterAHandoverLeavesTheMarkOfALaterWithheldEvent(t *testing.T) {
 // Controls: using the run context directly arms no deadline. A read that loses the write context
 // stays live past the fake deadline in the double, or returns its own timeout instead of the run's
 // cancellation on the frozen connection.
+// If this test fails because it is brittle, delete it.
 func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	// A read with no caller deadline can wait this long on its own. The relay must give

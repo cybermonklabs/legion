@@ -148,6 +148,7 @@ func waitForSlackReadTimeout(t *testing.T, addr, secret string, now time.Time) {
 // production; slowBodyReadTimeout here) is read whole and published, not cut off with no answer.
 // No sleep paces it: the rest of the body goes out only once a later Slack request on the same
 // server has been cut off by that read timeout, so the GitHub request's own has passed too.
+// If this test fails because it is brittle, delete it.
 func TestAGitHubDeliveryWhoseBodyArrivesOverMoreThanTenSecondsIsPublished(t *testing.T) {
 	t.Parallel()
 	const secret = "s"
@@ -227,6 +228,7 @@ func TestAGitHubBodyReadFailureIsLogged(t *testing.T) {
 // Every other route keeps the server's read timeout on its body (10 s in production;
 // slowBodyReadTimeout here): a Slack body that takes longer to arrive is cut off. The body is a
 // signed url_verification, which the route would answer 200 had it arrived whole.
+// If this test fails because it is brittle, delete it.
 func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 	t.Parallel()
 	const secret = "s"
@@ -248,6 +250,7 @@ func TestASlackBodyStillHasTheServersReadTimeout(t *testing.T) {
 // IdleTimeout, or ReadTimeout where IdleTimeout is zero. A server that closed first would close a
 // connection the balancer had just sent a request on, and that request would fail with a 502. It
 // reads the server's own settings and dials nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.T) {
 	t.Parallel()
 	const balancerKeepalive = 600 * time.Second

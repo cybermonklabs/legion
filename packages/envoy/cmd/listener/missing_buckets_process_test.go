@@ -113,6 +113,7 @@ func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when
 // stream was terminal) and the restart's store open creates the bucket again, so the write the
 // deleted bucket acknowledged is lost while the listener runs on (Prove4238's case b); the
 // control is run on the real main binary in the PR's evidence.
+// If this test fails because it is brittle, delete it.
 func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	t.Parallel()
 	binary := fastHealthHeldWindowsListenerBinary(t)

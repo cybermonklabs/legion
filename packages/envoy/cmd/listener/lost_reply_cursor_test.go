@@ -24,6 +24,7 @@ import (
 // The control is the same row at 7a49d38c1c, whose publish sent the write again on the new
 // connection: the stream refused the second send because the first had landed, the write came back
 // wrapping bus.ErrCursorMoved, and confirm reported it not landed without reading the cursor.
+// If this test fails because it is brittle, delete it.
 func TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

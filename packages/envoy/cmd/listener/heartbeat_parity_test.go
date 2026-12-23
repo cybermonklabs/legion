@@ -44,6 +44,7 @@ import (
 // that may read the stream: the unchanged answer keeps the kept warning and sends no read, while a
 // full registration on a listener whose read goes unanswered the same way warns of no topic, and
 // the two differ in nothing else.
+// If this test fails because it is brittle, delete it.
 func TestAnUnchangedHeartbeatAnswersWhatTheFullRegistrationAnswered(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

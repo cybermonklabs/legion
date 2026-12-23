@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+var update = flag.Bool("update", false, "write packages/contracts/fixtures/relay-too-large-notice.json from this tree instead of comparing with it")
 
 // tooLargeNoticeFixture is where the notices the relay builds are recorded for the session's
 // side (packages/envoy-client/src/__tests__/relay-too-large-notice.test.ts), which renders each as

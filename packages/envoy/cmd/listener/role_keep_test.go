@@ -355,6 +355,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 // A sender that holds a queue of its own asks for keep: false on its request and gets today's
 // answer: the 404 naming the state, with nothing stored for a later holder. The flag is this
 // route's own request field, read by its give-up alone (roleSend.noHolder).
+// If this test fails because it is brittle, delete it.
 func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -1335,6 +1336,7 @@ func TestAKeptRoleMessageCarriesTheSenderThePublishStamped(t *testing.T) {
 // A role token POST /v1/roles/set refuses (roles.PatternString) is a role no session can ever
 // claim, so a copy kept under it would expire unread. Keeping is off for it, and its sender gets
 // the 404 it can act on, with nothing stored.
+// If this test fails because it is brittle, delete it.
 func TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

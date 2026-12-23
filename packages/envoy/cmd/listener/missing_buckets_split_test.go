@@ -27,6 +27,7 @@ import (
 // written to its bucket. A registry that reads both buckets as one cache skips that cache while
 // the role bucket is missing: /healthz answers 200 degraded despite the dead watcher, no rewatch
 // reaches it, and after a reconnect the interest copy stops following.
+// If this test fails because it is brittle, delete it.
 func TestAMissingRoleBucketLeavesTheInterestWatcherInEveryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)

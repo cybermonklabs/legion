@@ -25,6 +25,7 @@ import (
 // deleted: 200. A listener that creates the bucket again for the write
 // answers it 200 and leaves the bucket there, which this row's bucket checks refuse; one that
 // swallowed the failed write answers 200 too.
+// If this test fails because it is brittle, delete it.
 func TestAWriteThatNeedsTheCIStateBucketAnswers503WhileItIsMissing(t *testing.T) {
 	t.Parallel()
 	const secret = "ci-state-missing-secret"

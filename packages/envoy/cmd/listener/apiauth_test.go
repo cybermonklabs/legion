@@ -22,6 +22,7 @@ const (
 	listenerTestSubject  = "system:serviceaccount:legion:legion-worker"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAPIAuth(t *testing.T) {
 	t.Parallel()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -478,6 +479,7 @@ func TestResolveListenerOIDCConfig(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDescribeListenerAPIAuth(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

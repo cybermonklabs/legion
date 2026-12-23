@@ -22,6 +22,7 @@ import (
 //
 // The control is relockAfterReconnect without that read: it answers a retry with the lock taken
 // under a budget that has ended.
+// If this test fails because it is brittle, delete it.
 func TestARelockWhoseBudgetEndedBeforeItTookTheFreeLockAnswersNoRetry(t *testing.T) {
 	t.Parallel()
 	proxy := testnats.StartProxy(t, testnats.URL(t))

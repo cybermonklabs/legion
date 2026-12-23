@@ -1536,6 +1536,7 @@ func awaitSkipped(t *testing.T, harness listenerDeliveryHarness, want int) {
 // (internal/bus), and that a connection hands its threshold to every consumer is
 // bus.ConnectSessionConsumers's own row; what this row is about is the listener handing it its
 // own windows.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerDerivesItsInactiveThresholdFromItsOwnWindows(t *testing.T) {
 	t.Parallel()
 	// A bucket that keeps a record for well past the horizon, as a deployment that raised

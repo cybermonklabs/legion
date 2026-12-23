@@ -204,6 +204,7 @@ func roleClaimExchanges(t *testing.T, owns bool, start time.Time) []roleExchange
 // path. Both runs read fake clocks that start at the same moment and move the same steps. Each call
 // is answered the same on both: the same status and Retry-After, the same fields, and the same value
 // in each, the moments included.
+// If this test fails because it is brittle, delete it.
 func TestARoleClaimAnswersTheSameAfterUnchangedHeartbeats(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Add(10 * time.Minute).Truncate(time.Millisecond)

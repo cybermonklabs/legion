@@ -560,6 +560,7 @@ func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 // learns the mode of a listener whose every connect is refused, as a writer hold refuses it: here
 // nothing listens at NATS_URLS. Each mode is logged as it was set, and the same line carries
 // ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's mode check reads.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerLogsItsNamingModeBeforeItsFirstNATSConnect(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")

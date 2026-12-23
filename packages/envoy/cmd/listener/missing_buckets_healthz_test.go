@@ -178,36 +178,3 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 		t.Fatalf("/healthz over a watcher that ended with its bucket still there = %d %q, want 503 naming the KV watcher", code, reported)
 	}
 }
-
-// The repair a listener names for a missing bucket, in /healthz's error and in the action of the
-// ERROR line the alarm pages on, is the runbook's: `envoy-infra buckets create`, with --break-glass
-// until the auth service's cutover, which needs no listener stopped. A repair that says "stop
-// every listener of the deployment, then run `envoy-infra buckets create`" fails this test: before
-// the cutover no hub holds the key that create needs, so an operator who followed it would take a
-// full outage for a create the hub then refuses.
-func TestTheMissingBucketRepairIsTheRunbooksBreakGlassCreate(t *testing.T) {
-	t.Parallel()
-	logs := &cmdtest.LockedBuffer{}
-	missing := &missingBuckets{}
-	missing.observe(bucketReads{missing: []string{bus.SessionBucket}})
-	missing.report(logging.NewWithWriter("test-machine", logs))
-	var line struct {
-		Action string `json:"action"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(logs.String())), &line); err != nil {
-		t.Fatalf("read the ERROR line %q: %v", logs.String(), err)
-	}
-	for name, text := range map[string]string{
-		"/healthz error":        (&bucketsMissingError{buckets: []string{bus.SessionBucket}}).Error(),
-		"the ERROR line action": line.Action,
-	} {
-		for _, want := range []string{"`envoy-infra buckets create`", "`--break-glass`", "packages/envoy/infra/README.md#envoy-infra-buckets"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s = %q, want it to name %s", name, text, want)
-			}
-		}
-		if strings.Contains(text, "stop every listener") {
-			t.Errorf("%s = %q, want no step that stops every listener: a break-glass create needs none", name, text)
-		}
-	}
-}

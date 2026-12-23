@@ -341,6 +341,7 @@ func nextRelayFrame(t *testing.T, sub *natsgo.Subscription, within time.Duration
 // one violation the server logs, which shows the log is read. Without the edge's own inbox prefix
 // in its grant the start ends, naming the prefix, since every reply the listener asks for comes
 // under it.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 	t.Parallel()
 	t.Run("under its grant", func(t *testing.T) {

@@ -79,6 +79,7 @@ func TestTheCILaneStartReadsAgainAfterAReadThatFailed(t *testing.T) {
 // A read of ENVOY_CI_EVENTS that the hub refuses ends the start at once, naming the refusal, with
 // no second read: a call the grant denies, and an error answer other than "temporarily
 // unavailable" and "no suitable peers".
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -106,6 +107,7 @@ func TestTheCILaneStartEndsAtOnceOnARefusedRead(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartEndsAtItsHangGuard(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -281,6 +283,7 @@ func requireMadeLines(t *testing.T, output string, stream, durable madeLine) {
 // it. A kept create the hub did not carry out is made again and logged once, as made; one lost
 // twice is logged once; an attempt that ends with an error logs no kept create. A create that
 // reached no responder is not kept: the store another writer made in the meantime gets no line.
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -353,6 +356,7 @@ func TestTheCILaneStartLogsAKeptCreateAsMadeOnceTheHubHoldsItAsDeclared(t *testi
 // A kept create whose store the next attempt finds held at other settings is logged as that
 // difference, not as made; a kept stream is still logged as made when the hub holds its durable,
 // which the start did not create, at other settings.
+// If this test fails because it is brittle, delete it.
 func TestTheCILaneStartLogsAKeptCreateTheHubHoldsAtOtherSettingsAsADifference(t *testing.T) {
 	t.Parallel()
 	otherAckWait := 2 * clickHouseAckWait

@@ -28,6 +28,7 @@ import (
 // The known-session row fails if the listener treats its bucket the same way, or if the store
 // returns bus.ErrBucketMissing instead of ErrKnownSessionsUnavailable, which would make the
 // registration route return 503.
+// If this test fails because it is brittle, delete it.
 func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

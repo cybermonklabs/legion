@@ -19,6 +19,7 @@ import (
 // controls, each run with a fault and seen failing: a creator whose prefix is not the table's fails
 // the naming row, and so does a creator whose key rule is the session's (CheckKey), on its own key,
 // or any durable's (CheckDurableKey), on another family's durable.
+// If this test fails because it is brittle, delete it.
 func TestTheDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)

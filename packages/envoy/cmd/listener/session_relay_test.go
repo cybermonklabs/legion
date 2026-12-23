@@ -974,6 +974,7 @@ func (rig *relayRig) restartRun(t *testing.T, run *relayRun) {
 // the registration, so the retry wait of a failure after it runs in full (relayRun.dropWake).
 // Kept, the wake ended that wait at once, the restart after it met the same failure, and the
 // session waited the doubled backoff.
+// If this test fails because it is brittle, delete it.
 func TestRelayRunWakeFromBeforeARestartCostsNoRetryStep(t *testing.T) {
 	t.Parallel()
 	rig, run := newRestartableRun(t, "ses_wake_before_restart_")
@@ -1024,6 +1025,7 @@ func TestRelayRunWakeAfterARestartEndsTheRetryWaitAtOnce(t *testing.T) {
 // listener's pull, ended by the next owner's restart (409 Consumer Deleted), restarted at once
 // beside the next owner, and CI saw the next owner sent the frames out of stream order, or the
 // first listener send them itself, or no hand-over at all.
+// If this test fails because it is brittle, delete it.
 func TestRelayRunWakeHeardLateForARegistrationItsRestartReadCostsNoRetryStep(t *testing.T) {
 	t.Parallel()
 	rig, run := newRestartableRun(t, "ses_wake_heard_late_")
@@ -1135,6 +1137,7 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 // such a wake sent before it; an hour-long pause, with such a wake sent before it too, must still
 // be running 300 ms in and end within 5 s of the wakes sent during it, each heard after the frame.
 // Kept, the wake sent before ended each pause at once.
+// If this test fails because it is brittle, delete it.
 func TestRelayRunPauseOutlastsAWakeHeardBeforeItsFrame(t *testing.T) {
 	t.Parallel()
 	// from is the mark of the frame the run paused on: a wake at or below it was heard before
@@ -2325,6 +2328,7 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // took longer fails as one that did not hold the order, rather than passing a control.
 //
 //nolint:paralleltest // the restart holds its calls to sessionConsumerCallTimeout (5 s) and the server holds the old pull request for the 30 s a pull request lasts, both across the row's waits, and the row must store its second message within 15 s of the registration.
+// If this test fails because it is brittle, delete it.
 func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait(t *testing.T) {
 	url := testnats.URL(t)
 	// The main connection and the session-consumer connection each go through a proxy of their

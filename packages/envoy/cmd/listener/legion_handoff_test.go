@@ -158,6 +158,7 @@ func decodeHandoff(t *testing.T, data []byte) wireHandoff {
 // The project route stores the answering record and answers it; a path that is not a Legion
 // project token, a body without answering or with an updated_at that is not RFC 3339 UTC, a body
 // that is not JSON and a method other than PUT are refused and write nothing.
+// If this test fails because it is brittle, delete it.
 func TestLegionProjectRouteStoresTheAnsweringRecord(t *testing.T) {
 	t.Parallel()
 	rig := newHandoffRig(t, 0)

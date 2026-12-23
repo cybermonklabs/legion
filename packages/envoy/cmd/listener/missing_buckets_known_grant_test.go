@@ -26,6 +26,7 @@ import (
 // The monitor leaves the known-session bucket to the store while a grant prevents it from
 // reading the bucket. Once the grant arrives, the store finds the bucket missing and the
 // monitor includes it again.
+// If this test fails because it is brittle, delete it.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)

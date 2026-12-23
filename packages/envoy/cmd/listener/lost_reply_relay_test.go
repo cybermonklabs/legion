@@ -63,6 +63,7 @@ func heldReplyListenerOn(t *testing.T, url string) (*sessionConsumerRig, *testna
 // The control is the same row at main a97cd59397 (and 44a1f1fb97): the restart holds the lock
 // until its read's deadline, sessionConsumerCallTimeout (5 s), fires, and logs that read as one
 // it could not make.
+// If this test fails because it is brittle, delete it.
 func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts(t *testing.T) {
 	t.Parallel()
 	rig, hold, url, client := heldReplyListener(t)
@@ -146,6 +147,7 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 // The control is the same row at main a97cd59397 (and 44a1f1fb97): the confirm's read waits for
 // its budget, sessionConsumerCallTimeout (5 s), fails, and repairs nothing, so the registration
 // answers with the session holding no consumer.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnection(t *testing.T) {
 	t.Parallel()
 	rig, hold, url, _ := heldReplyListener(t)
@@ -221,6 +223,7 @@ const refusalWindow = 4 * time.Second
 // times over the slowest. Every other wait of the row is bounded by the test's deadline alone.
 //
 //nolint:paralleltest // the first registration must answer 200 within 2.5 s of the admit.
+// If this test fails because it is brittle, delete it.
 func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t *testing.T) {
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)

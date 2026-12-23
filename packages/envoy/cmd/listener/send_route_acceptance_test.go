@@ -775,6 +775,7 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 // unregistered target, with the bucket answering. It is the 404, and the second send differs from
 // it in one thing only — the bucket no longer answers — so a rig that refused every send could
 // not produce the pair.
+// If this test fails because it is brittle, delete it.
 func TestSendRefusesTheBusRatherThanTheSessionWhenTheStoreReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	const target = "ses_unanswered_store_read"

@@ -22,6 +22,7 @@ import (
 // stream's subjects for that warning alone, and the consumer filter asks them not at all, so the
 // filter carries both topics the route stored, and the consumer delivers what the stream stores on
 // a topic once a subject captures it.
+// If this test fails because it is brittle, delete it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
 	t.Parallel()
 	const (

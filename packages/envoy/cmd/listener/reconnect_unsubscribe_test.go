@@ -68,6 +68,7 @@ func TestAnUnsubscribeThroughANATSReconnectFailsByName(t *testing.T) {
 // TestReconnectRouteBudgetsFitTheClientAttempt checks production constants, not elapsed time.
 // Registration gives its final known-session record write a separate window. The session delete's
 // consumer cleanup happens after its response, so the client does not wait for it.
+// If this test fails because it is brittle, delete it.
 func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 	t.Parallel()
 	for _, bound := range []struct {

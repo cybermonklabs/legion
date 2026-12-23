@@ -117,6 +117,7 @@ func heldSessionStores(t *testing.T) (*store.Registry, *session.SessionRegistry)
 	return registry, sessions
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSenderLimitSettings(t *testing.T) {
 	t.Parallel()
 	rate, burst := bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar

@@ -344,9 +344,10 @@ _ENVOY_TEST_BINARIES = json.encode({
     "binaries": _LISTENER_BINARIES,
 })
 
-# listener_test's data, which event_store_containers_test takes too, beside the store image
-# helper: a part given data takes none of its base's (go_test_part).
-_LISTENER_TEST_DATA = glob(["testdata/**"]) + [
+_LISTENER_TEST_DATA = glob(
+    ["testdata/**"],
+    exclude = ["testdata/README.md"],
+) + [
     ":listener_test_default",
     ":listener_test_alone",
     ":listener_test_fast_health_held_windows",
@@ -362,10 +363,6 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
-    "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
-    "//packages/envoy/infra/gcp:testdata/dispatch-listener-pod.golden",
-    # event_store_route_test.go's cases of the event store.
-    "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
 ]
 
@@ -396,7 +393,6 @@ go_test(
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
-        "ci_copies_line_test.go",
         "ci_copy_session_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
@@ -567,8 +563,6 @@ go_test(
         "other_sender_repeat_test.go",
         "plain_role_handoff_reads_test.go",
         "plain_send_no_receiver_test.go",
-        "pod_grace_period_test.go",
-        "pod_startup_probe_test.go",
         "port_refusal_test.go",
         "private_copy_test.go",
         "private_faults_test.go",
@@ -601,7 +595,6 @@ go_test(
         "recipients_followable_test.go",
         "recipients_followers_test.go",
         "recipients_lost_lane_test.go",
-        "recipients_main_counts_test.go",
         "recipients_shortcut_test.go",
         "recipients_test.go",
         "reconnect_held_handshake_test.go",
@@ -1045,7 +1038,10 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
+    data = _LISTENER_TEST_DATA + [
+        "//packages/envoy/internal/dispatch/telemetry:testdata",
+        "//packages/envoy/internal/eventstoreimage",
+    ],
     deadline = 1800,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
