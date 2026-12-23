@@ -35,6 +35,7 @@ import {
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
+import { useHttpServers } from "./http-servers";
 import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
@@ -81,7 +82,8 @@ interface RecordsFixture extends ControllerFixture {
   readonly server: () => Promise<string>;
 }
 
-function createRecordsFixture(fixture: RecordsFixture) {
+function createRecordsFixture(options: Omit<RecordsFixture, "listen">) {
+  const fixture: RecordsFixture = { ...options, listen: useHttpServers({ autoRelease: false }) };
   return {
     dispatchListener: (nats: string) => dispatchListener(fixture, nats),
     startCaseDispatch: (directories: DispatchCliDirectories, base: string) =>

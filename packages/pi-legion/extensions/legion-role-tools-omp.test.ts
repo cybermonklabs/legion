@@ -13,6 +13,7 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { useHttpServers } from "../test/http-servers";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -23,6 +24,7 @@ type Role = "architect" | "reviewer" | "merger";
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
+const listen = useHttpServers({ autoRelease: false });
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
@@ -39,6 +41,7 @@ async function toolsPane(
     replies,
     {
       name: "tools",
+      listen,
       nats: run.nats,
       role,
       tree: TREE,

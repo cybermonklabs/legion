@@ -19,6 +19,7 @@ import {
   ompRoot,
   type Request,
   type Rpc,
+  type StandinListener,
   sendRelayFrame,
   serveStandin,
   spawnInteractive,
@@ -31,6 +32,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { connect, headers as natsHeaders, StringCodec } from "nats";
 import { z } from "zod";
 import pkg from "../package.json";
+import { useHttpServers } from "./http-servers";
 
 const { setup } = ompNatsGuard();
 
@@ -83,12 +85,16 @@ const COLD_PANE_GUARD_MS = 300_000;
 
 interface ControllerFixture {
   readonly cleanup: Cleanup;
+  readonly listen: StandinListener;
 }
 
 type FixtureArgs<T extends unknown[]> = T extends [ControllerFixture, ...infer Args] ? Args : never;
 
 function createControllerFixture() {
-  const fixture: ControllerFixture = { cleanup: [] };
+  const fixture: ControllerFixture = {
+    cleanup: [],
+    listen: useHttpServers({ autoRelease: false }),
+  };
   return {
     cleanup: fixture.cleanup,
     startController: (...args: FixtureArgs<Parameters<typeof startController>>) =>
@@ -236,7 +242,7 @@ async function serveController(
   let roleHolder = "";
   let grants = 0;
   let noticeInterestDue = false;
-  const { base } = serveStandin(cleanup, async (url, body) => {
+  const answer: Parameters<typeof serveStandin>[1] = async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
@@ -342,7 +348,8 @@ async function serveController(
       topics: [],
       ...deliveryFor(url.pathname, body, roleHolder),
     });
-  });
+  };
+  const { base } = serveStandin(cleanup, answer, { listen: fixture.listen });
   cleanup.push(async () => {
     hooks.startupHold?.release();
     hooks.ready?.release();

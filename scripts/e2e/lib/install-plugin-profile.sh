@@ -4,7 +4,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir>" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--tarball <file>]" >&2
   exit 2
 }
 
@@ -12,6 +12,7 @@ package=
 profile=
 home=
 dest=
+tarball=
 have_package=
 have_profile=
 have_home=
@@ -38,6 +39,11 @@ while [ $# -gt 0 ]; do
   --dest)
     [ $# -ge 2 ] || refuse "--dest needs a value: the directory the plugin is unpacked into"
     dest=$2 have_dest=1
+    shift 2
+    ;;
+  --tarball)
+    [ $# -ge 2 ] && [ -n "$2" ] || refuse "--tarball needs a value: the already packed plugin"
+    tarball=$(realpath -e -- "$2") && [ -f "$tarball" ] || refuse "--tarball $2 is not a file"
     shift 2
     ;;
   --omp)
@@ -106,15 +112,17 @@ else
   run_omp() { (cd "$dest" && HOME=$home MISE_DATA_DIR=$mise_data OMP_PROFILE=$profile mise x "$pin" -- "$omp" "$@"); }
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+if [ -z "$tarball" ]; then
+  work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+fi
 packed=$(tar xzOf "$tarball" package/package.json)
 name=$(jq -r .name <<<"$packed")
+[ "$name" = "@sjawhar/$package" ] || refuse "$tarball contains $name, not @sjawhar/$package"
 version=$(jq -r .version <<<"$packed")
 
 mkdir -p "$dest"

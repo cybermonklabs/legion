@@ -2439,15 +2439,13 @@ export default function routeProbe(pi) {
     "every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host",
     async () => {
       if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
-      const gateways: { stop: () => void }[] = [];
+      const gateway = gatewayStandIn();
       const profiled = (
         family: "claude" | "gpt",
         model: string,
         shape: "file" | "provider-level api"
       ) => {
         const dir = freshDir(`route-${family}-${shape === "file" ? "file" : "control"}`);
-        const gateway = gatewayStandIn();
-        gateways.push(gateway);
         const { profile, agent, provider, runs } = providerProfile(dir, family, model, gateway.url);
         const root = family === "claude" ? gateway.url : `${gateway.url}/v1`;
         const file = path.join(agent, "models.yml");
@@ -2488,7 +2486,7 @@ export default function routeProbe(pi) {
           await Promise.allSettled(readings);
           return await Promise.all(readings);
         } finally {
-          for (const gateway of gateways) gateway.stop();
+          await gateway.stop();
         }
       })();
       for (const [reading, floor] of [

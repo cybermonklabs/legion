@@ -12,6 +12,7 @@ import {
   ompNatsGuard,
   ompRoot,
   type Request,
+  type StandinListener,
   serveStandin,
   spawnRpc,
   writeStandinProfile,
@@ -28,6 +29,7 @@ import {
   type StallWatchRecord,
 } from "../src/stall-evidence";
 import { stallExitsFile } from "../src/stall-exits";
+import { useHttpServers } from "./http-servers";
 import { awaitSettled, transcriptEntries } from "./transcript-entries";
 
 const ompNats = ompNatsGuard();
@@ -71,7 +73,8 @@ export function useWatchdogPane() {
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step();
   }, COLD_PANE_GUARD_MS);
-  const launch = startPane.bind(undefined, cleanup);
+  const listen = useHttpServers({ autoRelease: false });
+  const launch = startPane.bind(undefined, cleanup, listen);
   const child = childOf.bind(undefined, cleanup);
   return {
     scratchDir: temporaryDirectories("legion-watch"),
@@ -252,7 +255,11 @@ export interface StallPane {
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
 
-async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallPane> {
+async function startPane(
+  cleanup: Cleanup,
+  listen: StandinListener,
+  options: PaneOptions
+): Promise<StallPane> {
   const { binary, nats } = ompNats.setup();
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
@@ -269,7 +276,7 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
   const turns: Request[] = [];
   let sides = 0;
   let grants = 0;
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  const answer: Parameters<typeof serveStandin>[1] = (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const request: Request = { path: url.pathname, body };
       const own = conversation(request).includes("WATCH-ROLE-ASSIGNMENT") && !isSelfCheck(request);
@@ -336,7 +343,8 @@ async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallP
       topics: [],
       ...deliveryFor(url.pathname, body, `ses_${PROJECT}`),
     });
-  });
+  };
+  const { requests, base } = serveStandin(cleanup, answer, { listen });
   await writeStandinProfile(home, base);
 
   const warmClock = path.join(root, "hold-warm-clock.ts");

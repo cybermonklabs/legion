@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,13 +14,12 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-tools";
-import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import type { Server } from "bun";
+import { useHttpServers } from "../../test/http-servers";
 import { prebuiltProgram } from "../../test/prebuilt";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { type Checkout, gitEnvironment, MainAtRefusal } from "./case-patch";
@@ -48,15 +47,10 @@ const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
 setDefaultTimeout(fileRowLimit(agentStandIn));
 
 const fresh = temporaryDirectories("rebuild");
-const servers: Server<undefined>[] = [];
-afterEach(() => {
-  for (const server of servers.splice(0)) server.stop(true);
-});
+const serve = useHttpServers();
 
 function listen(fetch: (request: Request) => Response | Promise<Response>): string {
-  const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });
-  servers.push(server);
-  return server.url.origin;
+  return serve({ fetch }).url.origin;
 }
 
 function withPull(input: RebuildCase) {

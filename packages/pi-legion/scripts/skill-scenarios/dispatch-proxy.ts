@@ -7,17 +7,7 @@ import type { DispatchProxyLine, DispatchWriteLine } from "./scored-runs-contrac
 const USAGE =
   "usage: bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]";
 
-function refuse(message: string): never {
-  console.error(`dispatch-proxy: ${message}`);
-  process.exit(2);
-}
-
-const [portArg, upstreamArg, logFile, ...rest] = Bun.argv.slice(2);
-if (portArg === undefined || upstreamArg === undefined || logFile === undefined) refuse(USAGE);
-if (rest.length !== 0 && (rest.length !== 3 || !["--plans", "--writes"].includes(rest[0] ?? "")))
-  refuse(USAGE);
-const upstream = upstreamArg.replace(/\/+$/, "");
-if (!URL.canParse(upstream)) refuse(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
+class ProxyRefusal extends Error {}
 
 const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
 
@@ -30,17 +20,15 @@ function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string 
   });
 }
 
-const plans = rest[0] === "--plans" ? recordedPlans(rest[1] ?? "", rest[2] ?? "") : undefined;
-
-async function writeLog(tokenFile: string, file: string) {
-  if (file === logFile || file === tokenFile) refuse("the writes log must be a separate file");
+async function writeLog(tokenFile: string, file: string, logFile: string) {
+  if (file === logFile || file === tokenFile) {
+    throw new ProxyRefusal("the writes log must be a separate file");
+  }
   const token = (await readFile(tokenFile, "utf8")).trim();
-  if (token === "") refuse("the writes log needs a nonempty token file");
+  if (token === "") throw new ProxyRefusal("the writes log needs a nonempty token file");
   await writeFile(file, "");
   return { token, file };
 }
-
-const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
 function recordedPlans(
   answerFile: string,
@@ -50,7 +38,9 @@ function recordedPlans(
   try {
     recording = readRecordedPlans(answerFile, project);
   } catch (error) {
-    refuse(`the recording ${error instanceof Error ? error.message : String(error)}`);
+    throw new ProxyRefusal(
+      `the recording ${error instanceof Error ? error.message : String(error)}`
+    );
   }
   return {
     path: `/api/v1/projects/${encodeURIComponent(project)}/plans`,
@@ -69,7 +59,12 @@ const HOP_HEADERS = [
   "host",
 ];
 
-async function forward(request: Request, url: URL, body?: ArrayBuffer): Promise<Response> {
+async function forward(
+  upstream: string,
+  request: Request,
+  url: URL,
+  body?: ArrayBuffer
+): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of HOP_HEADERS) headers.delete(name);
   let answered: Response;
@@ -285,11 +280,26 @@ async function recordWrite(
   await appendFile(file, `${JSON.stringify(evidence)}\n`);
 }
 
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: Number(portArg),
-  idleTimeout: 0,
-  async fetch(request) {
+export async function proxyHandler(args: readonly string[]) {
+  const [port, upstreamArg, logFile, ...rest] = args;
+  if (port === undefined || upstreamArg === undefined || logFile === undefined) {
+    throw new ProxyRefusal(USAGE);
+  }
+  if (
+    rest.length !== 0 &&
+    (rest.length !== 3 || !["--plans", "--writes"].includes(rest[0] ?? ""))
+  ) {
+    throw new ProxyRefusal(USAGE);
+  }
+  const upstream = upstreamArg.replace(/\/+$/, "");
+  if (!URL.canParse(upstream)) {
+    throw new ProxyRefusal(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
+  }
+  const plans = rest[0] === "--plans" ? recordedPlans(rest[1] ?? "", rest[2] ?? "") : undefined;
+  const writes =
+    rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "", logFile) : undefined;
+
+  return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const body =
       request.method === "GET" || request.method === "HEAD"
@@ -298,7 +308,7 @@ const server = Bun.serve({
     const response =
       plans !== undefined && request.method === "GET" && url.pathname === plans.path
         ? new Response(plans.body, { headers: { "Content-Type": "application/json" } })
-        : await forward(request, url, body);
+        : await forward(upstream, request, url, body);
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,
@@ -325,7 +335,23 @@ const server = Bun.serve({
       await appendFile(logFile, `${JSON.stringify(line)}\n`);
     }
     return response;
-  },
-});
+  };
+}
 
-console.log(`listening on http://127.0.0.1:${server.port}`);
+if (import.meta.main) {
+  const args = Bun.argv.slice(2);
+  try {
+    const fetch = await proxyHandler(args);
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: Number(args[0]),
+      idleTimeout: 0,
+      fetch,
+    });
+    console.log(`listening on http://127.0.0.1:${server.port}`);
+  } catch (error) {
+    if (!(error instanceof ProxyRefusal)) throw error;
+    console.error(`dispatch-proxy: ${error.message}`);
+    process.exit(2);
+  }
+}

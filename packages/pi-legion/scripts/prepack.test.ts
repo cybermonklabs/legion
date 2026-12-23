@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -11,18 +11,15 @@ const PACK_SCRIPT = "scripts/e2e/lib/pack-plugin.sh";
 
 describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
   const work = temporaryDirectory("pi-legion-pack", { real: true });
-  test("packs from a copy and the installed artifact supplies role skills, the API contract and preload", () => {
-    const file = path.join(PACKAGE_ROOT, "package.json");
-    const before = { bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs };
-    const out = path.join(work, "out");
-    const pack = Bun.spawnSync(["bash", path.join(REPO_ROOT, PACK_SCRIPT), "pi-legion", out], {
-      stderr: "pipe",
-    });
-    expect({
-      exit: pack.exitCode,
-      stderr: pack.exitCode === 0 ? "" : pack.stderr.toString(),
-    }).toEqual({ exit: 0, stderr: "" });
-    const tarball = pack.stdout.toString().trim();
+  test("the packed artifact supplies role skills, the API contract and preload", () => {
+    const manifest = readFileSync(path.join(PACKAGE_ROOT, "package.json"), "utf8");
+    const given = process.env.TEST_SRCDIR ? undefined : process.env.LEGION_TEST_PACK_ARTIFACT;
+    const tarball = given ?? path.join(PACKAGE_ROOT, "pi-legion.tgz");
+    if (!existsSync(tarball)) {
+      throw new Error(
+        `No Pi Legion tarball at ${tarball}; set LEGION_TEST_PACK_ARTIFACT to the output of ${PACK_SCRIPT}`
+      );
+    }
     const unpacked = path.join(work, "unpacked");
     mkdirSync(unpacked);
     const unpack = Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked], { stderr: "pipe" });
@@ -32,7 +29,7 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       readFileSync(path.join(plugin, "package.json"), "utf8")
     );
     expect(packed.legion?.daemonApiVersion).toBe(
-      daemonContract(JSON.parse(before.bytes) as PluginManifest, import.meta.dir)
+      daemonContract(JSON.parse(manifest) as PluginManifest, import.meta.dir)
     );
     expect(packed.omp?.skills ?? []).toEqual([]);
     for (const member of [
@@ -60,7 +57,6 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     } finally {
       collections.dispose();
     }
-    expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
   }, 120_000);
 
   test.each([

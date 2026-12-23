@@ -2,10 +2,10 @@ import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdir, readFile } from "node:fs/promises";
 import { DISPATCH_AS_OF_HEADER, DISPATCH_ASKS_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { z } from "zod";
+import { useHttpServers } from "../../test/http-servers";
 import type { DispatchBlocks } from "./dispatch-blocks";
 import { captureDispatch } from "./dispatch-capture";
 import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
@@ -25,9 +25,10 @@ beforeAll(
 );
 
 const fresh = temporaryDirectories("skill-stage-reads");
-const servers: Server<undefined>[] = [];
-afterEach(() => {
-  for (const server of servers.splice(0)) server.stop(true);
+const serve = useHttpServers();
+const replayServers: Server<undefined>[] = [];
+afterEach(async () => {
+  for (const server of replayServers.splice(0)) await server.stop(true);
 });
 const at = "2026-01-01T00:00:00Z";
 const input = RebuildCase.parse({
@@ -102,9 +103,7 @@ async function stage(dispatchReads: string[] = []) {
   const directory = fresh();
   const answers = world();
   const requested: { route: string; at: string | null; asks: string | null }[] = [];
-  const server = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
+  const server = serve({
     fetch(request) {
       const url = new URL(request.url);
       const cut = url.searchParams.get("as_of");
@@ -119,7 +118,6 @@ async function stage(dispatchReads: string[] = []) {
       });
     },
   });
-  servers.push(server);
   let bundle: StagedCase | undefined;
   await rebuild(
     { ...input, dispatchReads },
@@ -269,7 +267,7 @@ test("a staged blocks read names Dispatch's blocks and an edit anchored on those
       throw new Error(fault.fault);
     },
   });
-  servers.push(server);
+  replayServers.push(server);
   const route = "/api/v1/artifacts/art-21";
   const read = await fetch(
     new URL(`${route}/text?blocks=true&as_of=${encodeURIComponent(at)}`, server.url)

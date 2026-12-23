@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,6 +26,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { LegionSessionKind } from "./classify";
 import {
@@ -48,31 +49,31 @@ const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
 const START = 1_793_000_000_000;
 
-const spawned: Bun.Subprocess[] = [];
+const claimSecret = fixtureSecret("claim");
+const startedFile = path.join(temporaryDirectory("stall-started"), "started");
+let child: Bun.Subprocess | undefined;
+let childReady: Promise<number> | undefined;
 
-afterEach(() => {
-  for (const child of spawned.splice(0)) child.kill("SIGKILL");
+afterAll(async () => {
+  if (child === undefined) return;
+  child.kill("SIGKILL");
+  await child.exited;
 });
 
-async function child(environment: Record<string, string>, startedFile?: string): Promise<number> {
+async function startChild(): Promise<number> {
   const running = Bun.spawn(
-    [
-      "sh",
-      "-c",
-      startedFile === undefined
-        ? "exec sleep 300"
-        : 'date +%s%3N > "$STALL_TEST_STARTED_FILE"; exec sleep 300',
-    ],
+    ["sh", "-c", 'date +%s%3N > "$STALL_TEST_STARTED_FILE"; exec sleep 300'],
     {
       env: {
         ...process.env,
-        ...environment,
-        ...(startedFile === undefined ? {} : { STALL_TEST_STARTED_FILE: startedFile }),
+        PI_TOOL_CALL_ID: "toolu_stuck",
+        LEGION_CLAIM_SECRET: claimSecret,
+        STALL_TEST_STARTED_FILE: startedFile,
       },
       stdio: ["ignore", "ignore", "ignore"],
     }
   );
-  spawned.push(running);
+  child = running;
   await until(
     "the child in this process's tree as `sleep 300`, with the case's environment",
     async () => {
@@ -81,7 +82,7 @@ async function child(environment: Record<string, string>, startedFile?: string):
       const found = scan.processes.find((candidate) => candidate.pid === running.pid);
       return (
         found !== undefined &&
-        found.environment.PI_TOOL_CALL_ID === environment.PI_TOOL_CALL_ID &&
+        found.environment.PI_TOOL_CALL_ID === "toolu_stuck" &&
         found.command === "sleep 300"
       );
     }
@@ -90,60 +91,48 @@ async function child(environment: Record<string, string>, startedFile?: string):
 }
 
 test("the tree names every process of the agent, read from this pod's own /proc", async () => {
-  const claimSecret = fixtureSecret("claim");
-  const scratch = mkdtempSync(path.join(tmpdir(), "stall-started-"));
-  const startedFile = path.join(scratch, "started");
-  try {
-    const pid = await child(
-      {
-        PI_TOOL_CALL_ID: "toolu_stuck",
-        LEGION_CLAIM_SECRET: claimSecret,
-      },
-      startedFile
-    );
-    const ownRecord = await until("the child's own record of a moment after it started", () => {
-      try {
-        return Number(readFileSync(startedFile, "utf8"));
-      } catch {
-        return 0;
-      }
-    });
+  childReady ??= startChild();
+  const pid = await childReady;
+  const ownRecord = await until("the child's own record of a moment after it started", () => {
+    try {
+      return Number(readFileSync(startedFile, "utf8"));
+    } catch {
+      return 0;
+    }
+  });
 
-    const scan = await readStallProcesses();
-    if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
-    const agent = scan.processes[0];
-    expect(agent?.pid).toBe(process.pid);
-    expect(agent?.environment).toEqual({});
+  const scan = await readStallProcesses();
+  if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
+  const agent = scan.processes[0];
+  expect(agent?.pid).toBe(process.pid);
+  expect(agent?.environment).toEqual({});
 
-    const found = scan.processes.find((candidate) => candidate.pid === pid);
-    expect(found).toBeDefined();
-    expect(found?.ppid).toBe(process.pid);
-    expect(found?.command).toContain("sleep 300");
-    expect(found?.startedAt).toBeGreaterThanOrEqual(performance.timeOrigin - SECOND);
-    expect(found?.startedAt).toBeLessThanOrEqual(ownRecord);
-    expect(found?.state).toMatch(/^[A-Za-z]$/);
-    expect(found?.cpuMs).toBeGreaterThanOrEqual(0);
-    expect(found?.toolCallId).toBe("toolu_stuck");
-    expect(
-      Object.keys(found?.environment ?? {}).filter(
-        (name) => !STALL_READ_ENVIRONMENT.some((wanted) => wanted === name)
-      )
-    ).toEqual([]);
+  const found = scan.processes.find((candidate) => candidate.pid === pid);
+  expect(found).toBeDefined();
+  expect(found?.ppid).toBe(process.pid);
+  expect(found?.command).toContain("sleep 300");
+  expect(found?.startedAt).toBeGreaterThanOrEqual(performance.timeOrigin - SECOND);
+  expect(found?.startedAt).toBeLessThanOrEqual(ownRecord);
+  expect(found?.state).toMatch(/^[A-Za-z]$/);
+  expect(found?.cpuMs).toBeGreaterThanOrEqual(0);
+  expect(found?.toolCallId).toBe("toolu_stuck");
+  expect(
+    Object.keys(found?.environment ?? {}).filter(
+      (name) => !STALL_READ_ENVIRONMENT.some((wanted) => wanted === name)
+    )
+  ).toEqual([]);
 
-    const tree = stallProcessTree(scan);
-    if (!tree.read) throw new Error("the tree was read and then reported unread");
-    expect(JSON.stringify(tree)).not.toContain(claimSecret);
-    expect(tree.processes.find((candidate) => candidate.pid === pid)).toEqual({
-      pid,
-      command: found?.command as string,
-      startedAt: found?.startedAt as number,
-      state: found?.state as string,
-      cpuMs: found?.cpuMs as number,
-      toolCallId: "toolu_stuck",
-    });
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  const tree = stallProcessTree(scan);
+  if (!tree.read) throw new Error("the tree was read and then reported unread");
+  expect(JSON.stringify(tree)).not.toContain(claimSecret);
+  expect(tree.processes.find((candidate) => candidate.pid === pid)).toEqual({
+    pid,
+    command: found?.command as string,
+    startedAt: found?.startedAt as number,
+    state: found?.state as string,
+    cpuMs: found?.cpuMs as number,
+    toolCallId: "toolu_stuck",
+  });
 });
 
 test("a machine whose /proc cannot be read records that, never an empty tree", async () => {
@@ -207,7 +196,8 @@ function claimOf(over: Partial<ClaimCapability> = {}): ClaimCapability {
 }
 
 test("the record names the tool, the digest, the start, the age and the real tree", async () => {
-  const pid = await child({ PI_TOOL_CALL_ID: "toolu_stuck" });
+  childReady ??= startChild();
+  const pid = await childReady;
   const tree = stallProcessTree(await readStallProcesses());
   const at = START + 65 * MINUTE;
   const record = stallEvidenceRecord(evidenceOf({ tree }), at, {

@@ -535,16 +535,18 @@ describe("reachOf", () => {
       proxy: readFirst,
       forScore: { database: "run_reach_2", model: "anthropic/claude-opus-5-5" },
     });
+    const scored = Bun.spawnSync([
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "runs",
+      runs,
+      "--run",
+      reaching.name,
+      "--run",
+      quiet.name,
+    ]);
+    expect(scored.exitCode, scored.stderr.toString()).toBe(0);
     const rowOf = (name: string) => {
-      const scored = Bun.spawnSync([
-        "bun",
-        path.join(import.meta.dir, "score.ts"),
-        "runs",
-        runs,
-        "--run",
-        name,
-      ]);
-      expect(scored.exitCode).toBe(0);
       return RunRow.parse(JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8")));
     };
     const withReach = rowOf(reaching.name);

@@ -20,6 +20,7 @@ import {
   type Request,
   roleLaneEnvelope,
   runLegionPane,
+  type StandinListener,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -27,6 +28,7 @@ import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-cont
 import { span } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "./activity-wakes";
+import { useHttpServers } from "./http-servers";
 
 export const QUICK_LIMITS = {
   LEGION_STALL_REMINDER_MS: "500",
@@ -248,10 +250,11 @@ export const COLD_PANE_GUARD_MS = 300_000;
 export function usePhaseStallPane() {
   const { skip, setup } = ompNatsGuard();
   const cleanup: Cleanup = [];
+  const listen = useHttpServers({ autoRelease: false });
   afterEach(async () => {
     for (const step of cleanup.splice(0).reverse()) await step();
   }, COLD_PANE_GUARD_MS);
-  return { skip, setup, stallPane: stallPane.bind(undefined, cleanup) };
+  return { skip, setup, stallPane: stallPane.bind(undefined, cleanup, listen) };
 }
 
 export function userText(request: Request): string {
@@ -302,6 +305,7 @@ interface PaneOptions
 
 async function stallPane(
   cleanup: Cleanup,
+  listen: StandinListener,
   run: { readonly binary: string; readonly nats: string },
   replies: readonly Reply[],
   options: PaneOptions = {}
@@ -378,6 +382,7 @@ async function stallPane(
     replies.map(counted),
     {
       name: "stall",
+      listen,
       nats: run.nats,
       role,
       tree: "STALL-1",

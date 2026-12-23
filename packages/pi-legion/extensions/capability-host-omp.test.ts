@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -9,20 +9,32 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { until } from "@legion/test-fixtures/wait";
-import { CAPABILITY_PROBE_OUT } from "../test/capability-host-probe";
+import { CAPABILITY_PROBE_OUT, type CapabilityProbeReport } from "../test/capability-host-probe";
 
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
+const skip = omp === undefined && !onActions;
 
 const cleanup: Cleanup = [];
-afterEach(async () => {
+afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-async function probeReport(prepare: (workspace: string) => Promise<void>): Promise<unknown> {
+let report: CapabilityProbeReport;
+let extension: string;
+beforeAll(async () => {
+  if (skip) return;
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   const { root, home, workspace, sessions } = await ompRoot(omp, "capability-host-omp-", cleanup);
-  await prepare(workspace);
+  extension = path.join(workspace, ".omp", "extensions", "repository-probe.ts");
+  await mkdir(path.dirname(extension), { recursive: true });
+  await writeFile(extension, "export default function repositoryProbe(): void {}\n");
+  const skill = path.join(workspace, ".omp", "skills", "repository-probe", "SKILL.md");
+  await mkdir(path.dirname(skill), { recursive: true });
+  await writeFile(
+    skill,
+    "---\nname: repository-probe\ndescription: A skill the repository carries.\n---\n\nNothing to do.\n"
+  );
   const { base } = serveStandin(cleanup, () => new Response("not served", { status: 404 }));
   await writeStandinProfile(home, base);
 
@@ -44,26 +56,13 @@ async function probeReport(prepare: (workspace: string) => Promise<void>): Promi
     rpc.closed,
   ]);
   await rpc.end();
-  return JSON.parse(written);
-}
+  report = JSON.parse(written);
+});
 
 // If this test fails because it is brittle, delete it.
-test.skipIf(omp === undefined && !onActions)(
+test.skipIf(skip)(
   "the production host hands the repository-extensions row each extension's path, and the row finds the repository's own extension and skill",
-  async () => {
-    let extension = "";
-    const report = await probeReport(async (workspace) => {
-      extension = path.join(workspace, ".omp", "extensions", "repository-probe.ts");
-      await mkdir(path.dirname(extension), { recursive: true });
-      await writeFile(extension, "export default function repositoryProbe(): void {}\n");
-      const skill = path.join(workspace, ".omp", "skills", "repository-probe", "SKILL.md");
-      await mkdir(path.dirname(skill), { recursive: true });
-      await writeFile(
-        skill,
-        "---\nname: repository-probe\ndescription: A skill the repository carries.\n---\n\nNothing to do.\n"
-      );
-    });
-
+  () => {
     expect(report).toMatchObject({
       capabilities: {
         extensionPaths: expect.arrayContaining([extension]),
@@ -78,11 +77,9 @@ test.skipIf(omp === undefined && !onActions)(
   }
 );
 
-test.skipIf(omp === undefined && !onActions)(
+test.skipIf(skip)(
   "the host's own classifier, read as the turn-outcome reporter reads it, classes a cyber-policy refusal as one and another refusal of the same status as none",
-  async () => {
-    const report = await probeReport(async () => undefined);
-
+  () => {
     expect(report).toMatchObject({ cyberPolicyRefusal: { refusal: true, other: false } });
   }
 );

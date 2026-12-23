@@ -86,6 +86,11 @@ the daemon API contract the plugin was built against into the manifest's `legion
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
 
+The Bazel targets `:pack` and `:bun_test_e2e_pack` inspect one tarball from `:e2e_pack_artifact`.
+For a direct Bun run of `scripts/prepack.test.ts`, set `LEGION_TEST_PACK_ARTIFACT` to the path
+printed by `scripts/e2e/lib/pack-plugin.sh`. The two missing-install tests run that script on
+incomplete checkouts and do not build a plugin.
+
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside

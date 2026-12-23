@@ -25,6 +25,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { jjBinary } from "@legion/test-fixtures/version-control-tools";
 import { until } from "@legion/test-fixtures/wait";
+import { useHttpServers } from "../test/http-servers";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -48,6 +49,7 @@ const PRINTED = ["DISPATCH_HOST", "DISPATCH_SESSION_ID", "LEGION_ROLE"] as const
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
+const listen = useHttpServers({ autoRelease: false });
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
@@ -108,7 +110,7 @@ async function startRolePane(role: Role): Promise<RolePane> {
   let sides = 0;
   let roleTurns = 0;
   let grants = 0;
-  const { requests, base } = serveStandin(cleanup, async (url, body) => {
+  const answer: Parameters<typeof serveStandin>[1] = async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const request: Request = { path: url.pathname, body };
       if (isSubagentRequest(request) && !isSelfCheck(request)) {
@@ -166,7 +168,8 @@ async function startRolePane(role: Role): Promise<RolePane> {
       topics: [],
       ...deliveryFor(url.pathname, body, "ses_trailers"),
     });
-  });
+  };
+  const { requests, base } = serveStandin(cleanup, answer, { listen });
   cleanup.push(async () => {
     for (const request of held) request.reply([{ type: "text", text: "Case over." }]);
   });

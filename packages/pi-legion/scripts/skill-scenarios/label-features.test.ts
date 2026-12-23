@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -20,6 +20,7 @@ import { RunRow } from "./scored-runs-contracts";
 import { hostToolsBin, realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
+let gitTemplate: string | undefined;
 const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };
 const hostBin = hostToolsBin("label-features-tools", HOST_TOOLS);
 const YET = " This release of Legion does not carry it out yet.";
@@ -180,7 +181,12 @@ function planted({
       subOwners,
     })
   );
-  git("init", "-q", "-b", "main");
+  if (gitTemplate === undefined) {
+    const template = fresh("git-template");
+    git("init", "-q", "-b", "main", template);
+    gitTemplate = path.join(template, ".git");
+  }
+  cpSync(gitTemplate, path.join(label, ".git"), { recursive: true });
   git("add", "-A");
   git(
     "-c",

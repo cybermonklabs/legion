@@ -260,6 +260,12 @@ type CheckResult = {
   retracted?: unknown;
 };
 
+interface ManualCheck {
+  when: string;
+  ci_check?: string | null;
+  results?: readonly CheckResult[] | null;
+}
+
 function standingPassAt(results: readonly CheckResult[], head: string): boolean {
   let pass = false;
   for (const result of results) {
@@ -277,15 +283,34 @@ function standingPassAt(results: readonly CheckResult[], head: string): boolean 
   return pass;
 }
 
-export function manualPassAt(
-  check: { when: string; ci_check?: string | null; results?: readonly CheckResult[] | null },
-  head: string
-): boolean {
+export function manualPassAt(check: ManualCheck, head: string): boolean {
   return (
     check.when === "before_merge" &&
     !check.ci_check?.trim() &&
     standingPassAt(check.results ?? [], head)
   );
+}
+
+export async function resultsHold(
+  file: string,
+  head: string,
+  readResults: (
+    issue: string
+  ) => Promise<{ checks?: readonly (ManualCheck & { block_id: string })[] | null }>,
+  print: (line: string) => void
+): Promise<boolean> {
+  const { issue, passes } = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
+  if (passes.length === 0) return true;
+  const read = await readResults(issue);
+  const byId = new Map((read.checks ?? []).map((check) => [check.block_id, check]));
+  let held = false;
+  for (const id of passes) {
+    const check = byId.get(id);
+    if (check !== undefined && manualPassAt(check, head)) continue;
+    held = true;
+    print(`the before_merge check ${id} of ${issue} has no pass at ${head}`);
+  }
+  return !held;
 }
 
 export const ForwardCaptured = z.strictObject({

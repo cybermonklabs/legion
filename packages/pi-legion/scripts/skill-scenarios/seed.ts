@@ -14,6 +14,7 @@ import {
   getArtifactVersion,
   getIssue,
   getIssueEvents,
+  getIssueResults,
   getMessage,
   listComments,
   listIssueAsks,
@@ -23,7 +24,8 @@ import {
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
-import { captureForward, forwardIssues, resultsHold } from "./forward-seed";
+import { captureForward, forwardIssues } from "./forward-seed";
+import { resultsHold } from "./forward-world";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
 import { WORLD_PROJECT } from "./rig-world";
@@ -766,7 +768,13 @@ async function main(argv: string[]): Promise<boolean> {
   )
     await forwardIssues(file, second, third);
   else if (command === "results-hold" && file !== undefined && second !== undefined && n === 3) {
-    if (!(await resultsHold(file, second))) process.exitCode = 1;
+    const ok = await resultsHold(
+      file,
+      second,
+      (issue) => getIssueResults(issue, { as: "agent" }),
+      console.log
+    );
+    if (!ok) process.exitCode = 1;
   } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
     await captureForward(file, second);
   else return false;

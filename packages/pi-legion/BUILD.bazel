@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -42,6 +42,7 @@ _SCENARIO_DATA = glob(
 
 _PACK_DATA = _PLUGIN_SOURCES + [
     "//packages/contracts:daemon_api_fixtures",
+    "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
     "//scripts:bundled-dependencies.ts",
@@ -82,19 +83,80 @@ _REPLAY_TESTS = [
     "scripts/skill-scenarios/replay-writes.test.ts",
 ]
 
-_GO_TESTS = glob(
+_SCENARIO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
     exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
-) + [
+)
+
+_DISPATCH_STACK_TESTS = [
     "extensions/controller-start-omp-handover-live.test.ts",
-    "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-records.test.ts",
     "extensions/controller-start-omp-reread-refusal.test.ts",
 ]
 
+_SCENARIO_GROUPS = {
+    "owner_rig": ["scripts/skill-scenarios/owner-cases-rig.test.ts"],
+    "rebuild": ["scripts/skill-scenarios/rebuild.test.ts"],
+    "rig": [
+        "scripts/skill-scenarios/rig-controller-profile.test.ts",
+        "scripts/skill-scenarios/rig-rpc.test.ts",
+        "scripts/skill-scenarios/rig.test.ts",
+    ],
+}
+
+_OMP_GROUPS = {
+    "boot": [
+        "extensions/capability-host-omp.test.ts",
+        "extensions/claim-boot-order-omp.test.ts",
+        "test/not-dumpable-preload.test.ts",
+    ],
+    "controller": [
+        "extensions/controller-start-omp-handover.test.ts",
+        "extensions/controller-start-omp-terminal.test.ts",
+        "extensions/controller-start-omp.test.ts",
+    ],
+    "phase_stall": glob(["extensions/legion-phase-stall*-omp.test.ts"]),
+    "role_resources": [
+        "extensions/legion-role-skills-omp.test.ts",
+        "extensions/legion-role-tools-omp.test.ts",
+    ],
+    "session_activity": [
+        "extensions/legion-background-subagent-omp.test.ts",
+        "extensions/legion-commit-trailers-omp.test.ts",
+        "extensions/legion-session-activity-omp.test.ts",
+    ],
+    "watchdog_exit": [
+        "extensions/legion-stall-watchdog-cap-omp.test.ts",
+        "extensions/legion-stall-watchdog-exit-omp.test.ts",
+        "extensions/legion-stall-watchdog-omp.test.ts",
+    ],
+    "watchdog_live": [
+        "extensions/legion-stall-watchdog-quiet-omp.test.ts",
+        "extensions/legion-stall-watchdog-steering-omp.test.ts",
+    ],
+}
+
+_MODEL_FALLBACK = "extensions/legion-model-fallback-omp.test.ts"
+
+_MODEL_FALLBACK_PARTS = {
+    "host_refusal": "a refusal (before any output|of the fallback route)",
+    "operator_switch": "a person.s /model ",
+    "return": "a fallback run hands the task back",
+    "upstream": "a refusal after streamed text on an @upstream route",
+}
+
+_E2E_PACK_TESTS = ["scripts/prepack.test.ts"]
+
 _PLUGIN_TESTS = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
+    exclude = [
+        "scripts/skill-scenarios/**",
+        _MODEL_FALLBACK,
+    ] + _DISPATCH_STACK_TESTS + _E2E_PACK_TESTS + [
+        file
+        for files in _OMP_GROUPS.values()
+        for file in files
+    ],
 )
 
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
@@ -146,6 +208,11 @@ _RIG_ENV = dict(
         "$(rlocationpath %s)" % label,
     ) for key, label in _RIG_BINARIES.items()],
 )
+
+_CONTROLLER_P0_PACKS = {
+    "BUN_RUNNER_RUNFILE_ONLY_PI_ENVOY_PACK": "//packages/pi-envoy:prepack_fixture",
+    "BUN_RUNNER_RUNFILE_ONLY_PI_LEGION_PACK": ":e2e_pack_artifact",
+}
 
 _ROW_PROGRAMS = {
     "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
@@ -235,24 +302,67 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
-bun_test(
-    name = "bun_test_plugin",
-    size = "medium",
-    srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
-    bun_args = ["--update-timings"],
-    data = _PLUGIN_DATA + [
-        "scripts/skill-scenarios/production-dispatch.ts",
-        "//packages/daemon/internal/prompts:markdown",
-    ],
-    deadline = 300,
+_PLUGIN_TEST_DATA = _PLUGIN_DATA + [
+    "scripts/skill-scenarios/production-dispatch.ts",
+    "//packages/daemon/internal/prompts:markdown",
+]
+
+[bun_test(
+    name = "bun_test_plugin_" + group,
+    size = "small",
+    srcs = files,
+    before = _LANES_BEFORE,
+    bun_args = ["--update-timings"] + row_filter + files,
+    data = _PLUGIN_TEST_DATA,
+    deadline = 60,
     git_index = "objects",
     output_files = ["test-timings.json"],
     script = "test:main",
     services = [
         "nats",
         "nats_jetstream",
+    ] if group == "controller" else ["nats"],
+    tags = [
+        "cpu:4",
+        "x86_64",
     ],
+    tools = _PLUGIN_TOOLS,
+) for group, files, row_filter in [
+    (group, files, [])
+    for group, files in _OMP_GROUPS.items()
+] + [
+    (
+        "model_" + group,
+        [_MODEL_FALLBACK],
+        [
+            "-t",
+            "'^%s'" % pattern,
+        ],
+    )
+    for group, pattern in _MODEL_FALLBACK_PARTS.items()
+] + [
+    (
+        "model_streamed_refusal",
+        [_MODEL_FALLBACK],
+        [
+            "-t",
+            "'^(?!%s)'" % "|".join(_MODEL_FALLBACK_PARTS.values()),
+        ],
+    ),
+]]
+
+bun_test(
+    name = "bun_test_plugin",
+    size = "medium",
+    srcs = _PLUGIN_TESTS,
+    before = _LANES_BEFORE,
+    bun_args = ["--update-timings"] + _PLUGIN_TESTS,
+    data = _PLUGIN_TEST_DATA,
+    deadline = 300,
+    git_index = "objects",
+    output_files = ["test-timings.json"],
+    script = "test:main",
+    services = ["nats"],
     tags = [
         "cpu:4",
         "x86_64",
@@ -261,14 +371,14 @@ bun_test(
 )
 
 bun_test(
-    name = "bun_test",
-    size = "medium",
-    srcs = _GO_TESTS,
-    before = _LANES_BEFORE + "\n",
-    bun_args = ["--update-timings"],
+    name = "bun_test_dispatch_stack",
+    size = "small",
+    srcs = _DISPATCH_STACK_TESTS,
+    before = _LANES_BEFORE,
+    bun_args = ["--update-timings"] + _DISPATCH_STACK_TESTS,
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
-    deadline = 300,
+    deadline = 60,
     env = dict(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
@@ -288,15 +398,51 @@ bun_test(
     tools = _GO_TOOLS,
 )
 
-bun_test(
-    name = "bun_test_controller_p0",
+_OTHER_SCENARIO_TESTS = [
+    file
+    for file in _SCENARIO_TESTS
+    if file not in [selected for files in _SCENARIO_GROUPS.values() for selected in files]
+]
+
+[bun_test(
+    name = "bun_test" if group == "" else "bun_test_" + group,
+    size = "medium" if group == "" else "small",
+    srcs = files,
+    before = _LANES_BEFORE,
+    bun_args = ["--update-timings"] + files,
+    data = _GO_DATA + _ROW_PROGRAMS.values(),
+    deadline = 300 if group == "" else 60,
+    env = _ROW_PROGRAMS_ENV,
+    git_index = "objects",
+    output_files = ["test-timings.json"],
+    overlay = API_GENERATED,
+    script = "test:main",
+    services = [
+        "nats",
+        "postgres_bun",
+    ],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
+    tools = _GO_TOOLS,
+) for group, files in _SCENARIO_GROUPS.items() + [("", _OTHER_SCENARIO_TESTS)]]
+
+[bun_test(
+    name = name,
     size = "small",
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values(),
+    bun_args = [
+        "-t",
+        "'^controller-p0 %s:'" % row,
+    ] + _CONTROLLER_P0_TESTS,
+    data = _GO_DATA + _RIG_BINARIES.values() + packs.values(),
     deadline = 60,
-    env = _RIG_ENV,
+    env = dict(
+        _RIG_ENV,
+        **{key: "$(rlocationpath %s)" % label for key, label in packs.items()}
+    ),
     git_index = "objects",
     overlay = API_GENERATED,
     script = None,
@@ -306,7 +452,10 @@ bun_test(
     ],
     tags = ["x86_64"],
     tools = _GO_TOOLS + ["postgresql"],
-)
+) for name, row, packs in [
+    ("bun_test_controller_p0", "T36", _CONTROLLER_P0_PACKS),
+    ("bun_test_controller_p0_capture", "T37", {}),
+]]
 
 bun_test(
     name = "bun_test_replay",
@@ -380,15 +529,68 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_output(
+    name = "e2e_pack_artifact",
+    testonly = True,
+    srcs = _PACK_DATA + ["//scripts/e2e/lib:all_files"],
+    command = [
+        "bash",
+        "-ec",
+        """
+manifest=packages/pi-legion/package.json
+cp "$manifest" "$TMPDIR/pi-legion-manifest.json"
+changed=$(stat -c %z "$manifest")
+tarball=$(bash scripts/e2e/lib/pack-plugin.sh pi-legion "$1")
+cmp "$manifest" "$TMPDIR/pi-legion-manifest.json"
+if [ "$(stat -c %z "$manifest")" != "$changed" ]; then
+    echo "pack-plugin changed the source manifest" >&2
+    exit 1
+fi
+mkdir -p "$1/packages/pi-legion"
+mv -- "$tarball" "$1/packages/pi-legion/pi-legion.tgz"
+""",
+        "pack-pi-legion",
+    ],
+    tools = [
+        "//bazel/tools:jq",
+        "@tar",
+    ],
+)
+
+bun_test(
+    name = "bun_test_e2e_pack",
+    size = "small",
+    srcs = _E2E_PACK_TESTS,
+    bun_args = _E2E_PACK_TESTS,
+    data = _PACK_DATA + _PLUGIN_FIXTURES + [
+        "//packages/contracts:reads_pi_legion",
+        "//packages/test-fixtures:srcs",
+        "//scripts/e2e/lib:all_files",
+    ],
+    overlay = ":e2e_pack_artifact",
+    script = None,
+    tools = ["tar"],
+)
+
 bun_script_test(
     name = "pack",
     size = "small",
     command = [
         "bash",
         "scripts/pack-check.sh",
+        "pi-legion.tgz",
     ],
-    data = _PACK_DATA + _PACKS + ["scripts/pack-check.sh"],
-    tools = ["tar"],
+    data = [
+        "scripts/pack-check.sh",
+        "//packages/contracts:daemon_api_fixtures",
+        "//scripts:daemon-contract.sh",
+    ],
+    install = False,
+    overlay = ":e2e_pack_artifact",
+    tools = [
+        "jq",
+        "tar",
+    ],
 )
 
 filegroup(

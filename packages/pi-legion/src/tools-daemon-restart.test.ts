@@ -8,6 +8,7 @@ import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { z } from "zod";
+import { useHttpServers } from "../test/http-servers";
 import { createLegionTool } from "./tools";
 
 const CONTRACT = 60;
@@ -50,6 +51,7 @@ const REPORT = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head: COM
 const CLAIM_SECRET = fixtureSecret("claim");
 const RETRY_CHANGED =
   "this completion of LEGION-208 was sent before with another report, and Dispatch holds the implement handoff record of the first report under this completion's key: send this completion with the report it first carried; nothing was recorded";
+const serve = useHttpServers({ hostname: "127.0.0.1" });
 const stops: Array<() => void> = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
@@ -57,9 +59,7 @@ afterEach(() => {
 
 function liveDaemon(refuse?: { path: string; status: number; body: object }) {
   const answered: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const server = serve({
     fetch: (request) => {
       const route = new URL(request.url).pathname;
       answered.push(route);
@@ -82,8 +82,7 @@ function liveDaemon(refuse?: { path: string; status: number; body: object }) {
       });
     },
   });
-  stops.push(() => server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, answered };
+  return { url: server.url.origin, answered, release: server.release };
 }
 
 async function closingOrigin(): Promise<string> {
@@ -362,6 +361,7 @@ test("sign_off waits out a restarting daemon with a fresh grant on each attempt,
   expect(clock.waits).toEqual([500, 1000]);
   expect(updates).toHaveLength(1);
   expect(updates[0]).toContain("sign_off is being retried");
+  live.release();
 
   const refusing = liveDaemon({
     path: "/legion/v1/signoff",
@@ -387,9 +387,7 @@ test("sign_off waits out a restarting daemon with a fresh grant on each attempt,
 test("a 503 from a proxy in front of the daemon is retried like a refused connection", async () => {
   let unavailable = 2;
   const answered: string[] = [];
-  const server = Bun.serve({
-    port: 0,
-    hostname: "127.0.0.1",
+  const server = serve({
     fetch: (request) => {
       const route = new URL(request.url).pathname;
       answered.push(route);
@@ -402,11 +400,10 @@ test("a 503 from a proxy in front of the daemon is retried like a refused connec
       );
     },
   });
-  stops.push(() => server.stop(true));
   const clock = virtualClock();
   const tool = toolFor(
     "architect",
-    createLegionDaemonClient(`http://127.0.0.1:${server.port}`, { pluginContract: CONTRACT }),
+    createLegionDaemonClient(server.url.origin, { pluginContract: CONTRACT }),
     clock
   );
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
-import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
+import { CaseDispatch, forwardWorldProblems, readForwardWorld, resultsHold } from "./forward-world";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 setDefaultTimeout(
@@ -607,7 +607,14 @@ test("a rebuilt run holds only for a captured pass missing from its own Dispatch
     }
   };
   try {
-    expect(await hold()).toEqual({ code: 0, stdout: "", stderr: "" });
+    const printed: string[] = [];
+    const bringResults = async (key: string) => {
+      const response = await fetch(`${server.url.origin}/api/v1/issues/${key}/results`);
+      expect(response.status).toBe(200);
+      return (await response.json()) as { checks: typeof checks };
+    };
+    expect(await resultsHold(file, head, bringResults, (line) => printed.push(line))).toBe(true);
+    expect(printed).toEqual([]);
     liveChecks = checks.slice(1);
     expect(await hold()).toEqual({
       code: 1,

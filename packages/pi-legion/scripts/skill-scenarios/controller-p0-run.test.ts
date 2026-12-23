@@ -295,6 +295,17 @@ interface TranscriptEntry {
 
 const T36_STARTUP_TURN_CAP_MS = "3000";
 
+const PROFILE_PACKS = {
+  "--pi-envoy-tarball": [
+    "BUN_RUNNER_RUNFILE_ONLY_PI_ENVOY_PACK",
+    "packages/pi-envoy/prepack-fixture/pi-envoy.tgz",
+  ],
+  "--pi-legion-tarball": [
+    "BUN_RUNNER_RUNFILE_ONLY_PI_LEGION_PACK",
+    "packages/pi-legion/pi-legion.tgz",
+  ],
+} as const;
+
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
@@ -310,7 +321,18 @@ test.skipIf(skip)(
     }
     const work = path.join(workRoot, "kept-tick");
     try {
-      runShell(work, [rig, "profile", "tick", root]);
+      const args = [rig, "profile", "tick", root];
+      if (process.env.TEST_SRCDIR) {
+        for (const [flag, [variable, member]] of Object.entries(PROFILE_PACKS)) {
+          const directory = process.env[variable];
+          if (!directory)
+            throw new Error(`Bazel did not declare the profile artifact: ${variable}`);
+          const tarball = path.join(process.env.TEST_SRCDIR, directory, member);
+          if (!existsSync(tarball)) throw new Error(`Bazel profile artifact is absent: ${tarball}`);
+          args.push(flag, tarball);
+        }
+      }
+      runShell(work, args);
       const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
         env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
       });

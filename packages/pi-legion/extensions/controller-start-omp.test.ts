@@ -76,7 +76,7 @@ test.skipIf(natsUrl === undefined && !onActions)(
         storedAt: new Date().toISOString(),
         delivered: 1,
       });
-    const sentAlone = async (sid: string): Promise<string[]> => {
+    const sentAlone = async (sessions: readonly string[]): Promise<string[][]> => {
       const driver = Bun.spawn(
         [
           process.execPath,
@@ -85,11 +85,12 @@ test.skipIf(natsUrl === undefined && !onActions)(
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 const connection = await connect({ servers: ${JSON.stringify(natsUrl)} });
-const send = (bound) =>
+const sessions = ${JSON.stringify(sessions)};
+const send = (sid, bound) =>
   sendRelayFrame({
     connection,
     newHeaders: headers,
-    sessionID: ${JSON.stringify(sid)},
+    sessionID: sid,
     subject: ${JSON.stringify(subject)},
     payload: StringCodec().encode(JSON.stringify({ event_id: "evt-alone" })),
     seq: 1,
@@ -97,11 +98,16 @@ const send = (bound) =>
     delivered: 1,
     ...bound,
   }).then(String, String).then((outcome) => outcome.replaceAll("\\n", " "));
-process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
-console.log(await send({}));
-process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
-console.log(await send({ withinMs: Math.floor(timeLeft()) }));
-await connection.close();`,
+try {
+  process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
+  const unbounded = await Promise.all(sessions.map((sid) => send(sid, {})));
+  process.env.LEGION_PROOF_DEADLINE_MS = String(Date.now() + ${ALONE_SEND_MS});
+  const withinMs = Math.floor(timeLeft());
+  const bounded = await Promise.all(sessions.map((sid) => send(sid, { withinMs })));
+  console.log(JSON.stringify(unbounded.map((outcome, i) => [outcome, bounded[i]])));
+} finally {
+  await connection.close();
+}`,
         ],
         {
           cwd: import.meta.dir,
@@ -109,11 +115,17 @@ await connection.close();`,
           stdout: "pipe",
         }
       );
-      const [printed] = await settled(
-        `the sends to ${sid} from a process of its own`,
-        Promise.all([new Response(driver.stdout).text(), driver.exited])
-      );
-      return printed.trim().split("\n");
+      try {
+        const [printed, exit] = await settled(
+          "the two relay outcomes from a process with its own deadline",
+          Promise.all([new Response(driver.stdout).text(), driver.exited])
+        );
+        expect(exit).toBe(0);
+        return JSON.parse(printed);
+      } finally {
+        if (driver.exitCode === null) driver.kill("SIGKILL");
+        await driver.exited;
+      }
     };
 
     const listens = async (sid: string, answer: (frame: Msg) => void): Promise<void> => {
@@ -155,9 +167,9 @@ await connection.close();`,
     const unheard = `nobody-${randomUUID()}`;
     const sid = `silent-503-${randomUUID()}`;
     await listens(sid, () => undefined);
-    const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
-      sentAlone(unheard),
-      sentAlone(sid),
+    const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await sentAlone([
+      unheard,
+      sid,
     ]);
 
     expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));

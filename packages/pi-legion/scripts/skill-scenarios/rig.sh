@@ -879,9 +879,10 @@ worker_omp_digest() {
 }
 
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--pi-envoy-tarball <file>] [--pi-legion-tarball <file>]"
   [ $# -ge 2 ] || fail "$usage"
   local label=$1 checkout=$2 P co profile=skills envoy_json=''
+  local -a envoy_pack=() legion_pack=()
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
@@ -893,6 +894,16 @@ cmd_profile() {
       [ $# -ge 2 ] || fail "$usage"
       envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
       jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $2 is not a JSON object"
+      shift 2
+      ;;
+    --pi-envoy-tarball)
+      [ $# -ge 2 ] || fail "$usage"
+      envoy_pack=(--tarball "$2")
+      shift 2
+      ;;
+    --pi-legion-tarball)
+      [ $# -ge 2 ] || fail "$usage"
+      legion_pack=(--tarball "$2")
       shift 2
       ;;
     *) fail "$usage" ;;
@@ -925,9 +936,9 @@ cmd_profile() {
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" "${envoy_pack[@]}" >"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
+  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" "${legion_pack[@]}" >>"$P/install.log" 2>&1 ||
     fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent

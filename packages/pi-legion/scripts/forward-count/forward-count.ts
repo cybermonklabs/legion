@@ -1828,7 +1828,10 @@ function missingPlants(
   return faults;
 }
 
-function resolve(out: string, readingsFile: string): void {
+export function resolve(
+  out: string,
+  readingsFile: string
+): [exitCode: number, stdout: string, stderr: string] {
   const returns = parseJsonLines<ReturnLine>(readFileSync(path.join(out, "returns.jsonl"), "utf8"));
   const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8")) as Batch;
   const readings =
@@ -1841,8 +1844,7 @@ function resolve(out: string, readingsFile: string): void {
     ...readerTwoFaults(returns, readings),
   ];
   if (faults.length > 0) {
-    for (const fault of faults) process.stderr.write(`readings refused: ${fault}\n`);
-    process.exit(1);
+    return [1, "", faults.map((fault) => `readings refused: ${fault}\n`).join("")];
   }
 
   const resolved: ResolvedLine[] = returns.map((ret) => {
@@ -1873,7 +1875,7 @@ function resolve(out: string, readingsFile: string): void {
     clock: batch.clock,
   });
   writeFileSync(path.join(out, "summary.txt"), whole, { mode: 0o644 });
-  process.stdout.write(whole);
+  return [0, whole, ""];
 }
 
 const USAGE = `usage:
@@ -1916,7 +1918,12 @@ async function main(argv: string[]): Promise<void> {
       process.stderr.write(`${USAGE}\n`);
       process.exit(2);
     }
-    resolve(out, given.get("readings") ?? "");
+    const [code, stdout, stderr] = resolve(out, given.get("readings") ?? "");
+    if (code !== 0) {
+      process.stderr.write(stderr);
+      process.exit(code);
+    }
+    process.stdout.write(stdout);
     return;
   }
   if (command !== "collect") {

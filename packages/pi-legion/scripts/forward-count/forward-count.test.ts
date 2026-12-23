@@ -10,6 +10,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { useHttpServers } from "../../test/http-servers";
 import {
   type Answer,
   addStoreOnly,
@@ -32,6 +33,7 @@ import {
   reasonOf,
   requestRead,
   requestReference,
+  resolve,
   resolveReturn,
   statedCauses,
   summaryOf,
@@ -55,19 +57,27 @@ function writeRows(file: string, rows: unknown[]): void {
   writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 }
 
-async function runResolve(out: string, readings?: Reading[]) {
+function resolveReadingsFile(out: string, readings?: Reading[]) {
+  if (readings === undefined) return "";
+  const file = path.join(out, "readings.jsonl");
+  writeRows(file, readings);
+  return file;
+}
+
+function runResolve(out: string, readings?: Reading[]) {
+  return resolve(out, resolveReadingsFile(out, readings));
+}
+
+async function runResolveCli(out: string, readings: Reading[]) {
   const args = [
     process.execPath,
     path.join(import.meta.dir, "forward-count.ts"),
     "resolve",
     "--out",
     out,
+    "--readings",
+    resolveReadingsFile(out, readings),
   ];
-  if (readings !== undefined) {
-    const file = path.join(out, "readings.jsonl");
-    writeRows(file, readings);
-    args.push("--readings", file);
-  }
   const child = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
   try {
     return await settled(
@@ -79,7 +89,8 @@ async function runResolve(out: string, readings?: Reading[]) {
       ])
     );
   } finally {
-    child.kill("SIGKILL");
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
   }
 }
 
@@ -1488,7 +1499,7 @@ describe("a return that rests on a person's request", () => {
           unknown: [],
         })
       );
-      const [exitCode, , stderr] = await runResolve(dir, [
+      const [exitCode, , stderr] = runResolve(dir, [
         ...calibration,
         ...otherReadings,
         ...added.map(confirmsRequest),
@@ -1812,6 +1823,7 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
 
 describe("collect and resolve with local readers", () => {
   const scratch = temporaryDirectories("forward-count");
+  const serve = useHttpServers({ hostname: "127.0.0.1" });
   const merge = step({
     kind: "merge",
     role: "merger",
@@ -1892,9 +1904,7 @@ describe("collect and resolve with local readers", () => {
         ]);
       }
       const unexpected: string[] = [];
-      const server = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
+      const server = serve({
         fetch(request) {
           const url = new URL(request.url);
           switch (url.pathname) {
@@ -1964,7 +1974,7 @@ describe("collect and resolve with local readers", () => {
           out,
         });
         expect(unexpected).toEqual([]);
-        const [code, , error] = await runResolve(out, readings);
+        const [code, , error] = runResolve(out, readings);
         expect(code, error).toBe(0);
         const resolved = readFileSync(path.join(out, "resolved.jsonl"), "utf8")
           .trim()
@@ -2014,7 +2024,7 @@ describe("collect and resolve with local readers", () => {
         );
         console.log(`${control}: ${failed.join("; ") || "all assertions passed"}`);
       } finally {
-        server.stop(true);
+        server.release();
       }
     }
   });
@@ -2040,9 +2050,7 @@ describe("collect and resolve with local readers", () => {
     const unexpected: string[] = [];
     const stalled = new Set<string>();
     const release = Promise.withResolvers<void>();
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
+    const server = serve({
       async fetch(request) {
         const { pathname } = new URL(request.url);
         if (options.stall?.includes(pathname)) {
@@ -2141,7 +2149,7 @@ describe("collect and resolve with local readers", () => {
       release.resolve();
       setSystemTime();
       restore();
-      await server.stop(true);
+      server.release();
     }
     expect(unexpected).toEqual([]);
     expect([...stalled]).toEqual([...(options.stall ?? [])]);
@@ -2242,7 +2250,7 @@ printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
   test("a failed transcript search makes collect then resolve unknown despite a passing step", async () => {
     const out = scratch();
     await collectFromStandIns(out, { tq: "printf 'store unavailable\\n' >&2; exit 1" });
-    const [exitCode, stdout, stderr] = await runResolve(out);
+    const [exitCode, stdout, stderr] = runResolve(out);
     expect(exitCode, stderr).toBe(0);
     expect(stdout.split("\n")).toContain("verdict: unknown");
     const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8"));
@@ -2253,7 +2261,7 @@ printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
   test("a 14-day window ending tomorrow stays unknown despite a passing step", async () => {
     const out = scratch();
     await collectFromStandIns(out, { runAt: "2026-11-21T00:00:00Z" });
-    const [exitCode, stdout, stderr] = await runResolve(out);
+    const [exitCode, stdout, stderr] = runResolve(out);
     expect(exitCode, stderr).toBe(0);
     expect(stdout.split("\n")).toContain("verdict: unknown");
     const batch = JSON.parse(readFileSync(path.join(out, "batch.json"), "utf8"));
@@ -2267,7 +2275,7 @@ printf '%s\\n' '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[
   test("a window read against --now after its end is decided, and the summary names that clock", async () => {
     const out = scratch();
     await collectFromStandIns(out, { runAt: "2026-11-21T00:00:00Z", now: "2026-11-23T00:00:00Z" });
-    const [exitCode, stdout, stderr] = await runResolve(out);
+    const [exitCode, stdout, stderr] = runResolve(out);
     expect(exitCode, stderr).toBe(0);
     const lines = stdout.split("\n");
     expect(lines).toContain("unknown: none");
@@ -2493,7 +2501,7 @@ esac`;
     const ret = collectedReturn(out);
     const live = [confirming(ret.id, "1"), confirming(ret.id, "2")];
     const missing = planted.at(-1)?.id;
-    const [exitCode, , stderr] = await runResolve(out, [
+    const [exitCode, , stderr] = await runResolveCli(out, [
       ...live,
       ...plantReadings("2").slice(0, -1),
     ]);
@@ -2505,7 +2513,7 @@ esac`;
       `readings refused: reader 2 (made/reader) did not read planted returns: ${missing}\n`
     );
 
-    const [accepted, , refusal] = await runResolve(out, [
+    const [accepted, , refusal] = runResolve(out, [
       ...live,
       ...plantReadings("1"),
       ...plantReadings("2"),

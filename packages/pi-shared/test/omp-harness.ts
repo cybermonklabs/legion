@@ -57,6 +57,11 @@ export async function ompRoot(
   return { root, home, workspace, sessions };
 }
 
+export type StandinListener = (options: {
+  fetch: (request: globalThis.Request) => Response | Promise<Response>;
+  idleTimeout?: number;
+}) => { readonly url: URL; release(): void };
+
 export function serveStandin(
   cleanup: Cleanup,
   answer: (
@@ -64,20 +69,27 @@ export function serveStandin(
     body: Record<string, unknown>,
     request: globalThis.Request
   ) => Response | Promise<Response>,
-  options?: { idleTimeout?: number }
+  options?: { idleTimeout?: number; listen?: StandinListener }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
+  const idleTimeout = options?.idleTimeout;
+  const fetch = keyedLayer(async (request: globalThis.Request) => {
+    const url = new URL(request.url);
+    const { body, refusal } = await readStandinBody(request);
+    if (refusal !== undefined) return refusal;
+    requests.push({ path: url.pathname, body });
+    return answer(url, body, request);
+  });
+  const lease = options?.listen?.({ idleTimeout, fetch });
+  if (lease !== undefined) {
+    cleanup.push(async () => lease.release());
+    return { requests, base: lease.url.origin };
+  }
   const server = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
-    ...options,
-    fetch: keyedLayer(async (request: globalThis.Request) => {
-      const url = new URL(request.url);
-      const { body, refusal } = await readStandinBody(request);
-      if (refusal !== undefined) return refusal;
-      requests.push({ path: url.pathname, body });
-      return answer(url, body, request);
-    }),
+    ...(idleTimeout === undefined ? {} : { idleTimeout }),
+    fetch,
   });
   cleanup.push(async () => {
     await server.stop(true);
@@ -978,6 +990,7 @@ export interface LegionPaneOptions {
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
   readonly standinIdleTimeout?: number;
+  readonly listen?: StandinListener;
   readonly prepare?: (paths: {
     readonly workspace: string;
     readonly bin: string;
@@ -1135,13 +1148,10 @@ export async function runLegionPane(
       ...deliveryFor(url.pathname, body, sessionID),
     });
   };
-  const { requests, base } = serveStandin(
-    cleanup,
-    answerStandin,
-    options.standinIdleTimeout === undefined
-      ? undefined
-      : { idleTimeout: options.standinIdleTimeout }
-  );
+  const { requests, base } = serveStandin(cleanup, answerStandin, {
+    idleTimeout: options.standinIdleTimeout,
+    listen: options.listen,
+  });
   const turnRequests = (): Request[] =>
     requests.filter(
       (request) => request.path === "/anthropic/v1/messages" && !isSelfCheck(request)

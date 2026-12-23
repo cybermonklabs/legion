@@ -16,6 +16,7 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import type * as controllerP0SeedModule from "./controller-p0-seed";
 import { repositoryParser, storedText } from "./dispatch-fixtures";
 import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
@@ -35,6 +36,7 @@ let forwardSeed: typeof forwardSeedModule;
 let seed: typeof seedModule;
 let seedDispatch: typeof seedDispatchModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
+let controllerP0Seed: typeof controllerP0SeedModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
@@ -54,6 +56,8 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
+  // Dispatch's API module reads the scratch port when it loads.
+  controllerP0Seed = await import("./controller-p0-seed");
 });
 let dirs = 0;
 function freshDir(name: string): string {
@@ -1942,13 +1946,11 @@ describe("controller-p0 seed", () => {
   // If this test fails because it is brittle, delete it.
   test("seed.ts controller-p0 refuses an invalid project key before a write and its run key fits PROJECT_KEY_PATTERN", async () => {
     const file = path.join(freshDir("controller-p0-key"), "fixture.json");
-    const invalid = await controllerSeed("controller-p0", file, "bad-key");
-    expect(invalid.code).not.toBe(0);
-    expect(invalid.stderr).toContain("bad-key");
+    await expect(controllerP0Seed.seedControllerP0(file, "bad-key")).rejects.toThrow("bad-key");
     expect(dispatch.calls).toEqual([]);
     expect(existsSync(file)).toBe(false);
 
-    const { controllerP0ProjectKey } = await import("./controller-p0-seed");
+    const { controllerP0ProjectKey } = controllerP0Seed;
     for (const id of [
       "0123456789abcdef",
       "aabbccddeeff0011",
@@ -1985,9 +1987,7 @@ describe("controller-p0 seed", () => {
       planSlug: "plan-week-2026-11-30-md",
     } satisfies Omit<ControllerP0Fixture, "xSpecId">;
     writeFileSync(file, JSON.stringify(fixture));
-    const bad = await controllerSeed("capture-controller-p0", file, dir);
-    expect(bad.code).not.toBe(0);
-    expect(bad.stderr).toContain("xSpecId");
+    await expect(controllerP0Seed.captureControllerP0(file, dir)).rejects.toThrow("xSpecId");
     expect(dispatch.calls).toEqual([]);
     expect(existsSync(output)).toBe(false);
 
@@ -2009,10 +2009,7 @@ describe("controller-p0 seed", () => {
     }
     const validFixture = { ...fixture, xSpecId: "spec-x" };
     writeFileSync(file, JSON.stringify(validFixture));
-    expect(await controllerSeed("capture-controller-p0", file, dir)).toEqual({
-      code: 0,
-      stderr: "",
-    });
+    await controllerP0Seed.captureControllerP0(file, dir);
     expect(ControllerP0Captured.parse(JSON.parse(readFileSync(output, "utf8")))).toEqual({
       fixture: validFixture,
       issues: captured,

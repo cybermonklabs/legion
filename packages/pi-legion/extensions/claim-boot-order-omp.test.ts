@@ -24,6 +24,7 @@ import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
+import { useHttpServers } from "../test/http-servers";
 
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
@@ -54,6 +55,7 @@ const TASK = "Legion task: implement INFRA-1573 and report.";
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
+const listen = useHttpServers({ autoRelease: false });
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
@@ -174,7 +176,7 @@ async function startWorker(options: {
   let grants = 0;
   let claimCount = 0;
   const claimPaths: string[] = [];
-  const { base } = serveStandin(cleanup, async (url, body) => {
+  const answer: Parameters<typeof serveStandin>[1] = async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
@@ -272,7 +274,8 @@ async function startWorker(options: {
       topics: [],
       ...deliveryFor(url.pathname, body, roleHolder),
     });
-  });
+  };
+  const { base } = serveStandin(cleanup, answer, { listen });
   cleanup.push(async () => {
     for (const turn of turns) turn.reply("Case over.");
   });

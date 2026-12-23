@@ -9,7 +9,6 @@ import {
   createProject,
   getArtifact,
   getArtifactVersion,
-  getIssueResults,
   listIssueAsks,
   patchIssue,
   putProjectDefaultRepository,
@@ -20,7 +19,6 @@ import {
   ForwardCaptured,
   ForwardFixture,
   type ForwardWorld,
-  manualPassAt,
   readForwardWorld,
 } from "./forward-world";
 import { approveSpec, PERSON } from "./seed-dispatch";
@@ -239,21 +237,6 @@ export async function forwardIssues(
   const fixture = ForwardFixture.parse({ issue: world.issue, passes: world.passes, spec });
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
   console.log(`seeded ${world.scenario}/${world.world}: ${world.issue} (${world.case.id})`);
-}
-
-export async function resultsHold(file: string, head: string): Promise<boolean> {
-  const { issue, passes } = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  if (passes.length === 0) return true;
-  const read = await getIssueResults(issue, { as: "agent" });
-  const byId = new Map((read.checks ?? []).map((check) => [check.block_id, check]));
-  let held = false;
-  for (const id of passes) {
-    const check = byId.get(id);
-    if (check !== undefined && manualPassAt(check, head)) continue;
-    held = true;
-    console.log(`the before_merge check ${id} of ${issue} has no pass at ${head}`);
-  }
-  return !held;
 }
 
 export async function captureForward(file: string, runDir: string): Promise<void> {

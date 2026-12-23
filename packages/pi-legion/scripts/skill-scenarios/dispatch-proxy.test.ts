@@ -3,9 +3,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Subprocess } from "bun";
+import { useHttpServers } from "../../test/http-servers";
+import { proxyHandler } from "./dispatch-proxy";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
   DispatchProxyLine,
@@ -17,6 +18,8 @@ setDefaultTimeout(60_000);
 
 const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
+const serveUpstream = useHttpServers();
+const serveProxy = useHttpServers({ hostname: "127.0.0.1" });
 
 const RUN_PROJECT = WORLD_PROJECT.key;
 const CAPTURED = "SRPLANT7";
@@ -108,7 +111,7 @@ async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<s
   }
 }
 
-async function withProxy(
+async function withProxyProcess(
   dir: string,
   upstream: string,
   args: string[],
@@ -125,6 +128,22 @@ async function withProxy(
   } finally {
     child.kill();
     await child.exited;
+  }
+}
+
+async function withProxy(
+  dir: string,
+  upstream: string,
+  args: string[],
+  body: (url: string, log: string) => Promise<void>
+): Promise<void> {
+  const log = path.join(dir, "dispatch-proxy.jsonl");
+  const fetch = await proxyHandler(["0", upstream, log, ...args]);
+  const server = serveProxy({ fetch, idleTimeout: 0 });
+  try {
+    await body(server.url.origin, log);
+  } finally {
+    server.release();
   }
 }
 
@@ -205,9 +224,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
   const patchQuery = `own=${own}`;
   const query = `own=${own}&other=${encodeURIComponent(other)}`;
   const seen: { authorization: string | null; contentType: string | null; bytes: Buffer }[] = [];
-  const upstream = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
+  const upstream = serveUpstream({
     async fetch(request) {
       seen.push({
         authorization: request.headers.get("authorization"),
@@ -225,7 +242,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
     },
   });
   try {
-    await withProxy(dir, upstream.url.origin, [], async (url) => {
+    await withProxyProcess(dir, upstream.url.origin, [], async (url) => {
       const response = await fetch(`${url}/api/v1/issues/comments`, { method: "POST" });
       expect(response.status).toBe(201);
       await response.text();
@@ -323,7 +340,7 @@ test("with --writes, logs write evidence without either bearer and forwards mult
       }
     );
   } finally {
-    upstream.stop(true);
+    upstream.release();
   }
 });
 
@@ -347,9 +364,7 @@ test("with --writes, only successful document edits log the redacted reply evide
     },
   };
   const gzip = Bun.gzipSync(JSON.stringify(answer));
-  const upstream = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
+  const upstream = serveUpstream({
     fetch(request) {
       if (request.url.endsWith("/edits?noop"))
         return Response.json({ written: "", advice: { decision_blocks_added: 0 } });
@@ -420,7 +435,7 @@ test("with --writes, only successful document edits log the redacted reply evide
       );
     });
   } finally {
-    upstream.stop(true);
+    upstream.release();
   }
 });
 
@@ -435,9 +450,7 @@ test.each([false, true])(
     const second = `${fixtureSecret("cookie")}/+`;
     const cookie = `first=${first}; second="${second}"`;
     writeFileSync(tokenFile, `${own}\n`);
-    const upstream = Bun.serve({
-      hostname: loopbackHost(),
-      port: 0,
+    const upstream = serveUpstream({
       async fetch(request) {
         return Response.json(
           {
@@ -484,7 +497,7 @@ test.each([false, true])(
         }
       );
     } finally {
-      upstream.stop(true);
+      upstream.release();
     }
   }
 );
@@ -496,9 +509,7 @@ test("with --writes, multipart evidence keeps ordered UTF-8 parts without replay
   const bearer = fixtureSecret("dsp");
   writeFileSync(tokenFile, `${bearer}\n`);
   const seen: (string | null)[] = [];
-  const upstream = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
+  const upstream = serveUpstream({
     fetch(request) {
       seen.push(new URL(request.url).searchParams.get("row"));
       return Response.json({ artifact: { id: "doc-1" } }, { status: 201 });
@@ -576,6 +587,6 @@ test("with --writes, multipart evidence keeps ordered UTF-8 parts without replay
       expect(seen).toEqual(expected.map(({ row }) => row));
     });
   } finally {
-    upstream.stop(true);
+    upstream.release();
   }
 });

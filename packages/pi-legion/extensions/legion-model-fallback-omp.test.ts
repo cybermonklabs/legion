@@ -23,6 +23,7 @@ import {
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
+import { useHttpServers } from "../test/http-servers";
 import { TYPED_ANSWER_ROUTE, TYPED_LINE_ROUTE, type TypedLine } from "../test/typed-input";
 
 const { skip, setup } = ompNatsGuard();
@@ -105,6 +106,7 @@ function cooldownEndsIn(entries: readonly unknown[], route: string): number[] {
 const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
+const listen = useHttpServers({ autoRelease: false });
 afterEach(async () => {
   const failures: unknown[] = [];
   for (const step of cleanup.splice(0).reverse()) {
@@ -268,6 +270,7 @@ async function fallbackPane(options: {
     [],
     {
       name: "fallback",
+      listen,
       role,
       tree: "FALL-1",
       issue: role === "architect" ? "FALL-1" : "FALL-2",

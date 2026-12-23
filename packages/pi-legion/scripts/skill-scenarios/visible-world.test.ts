@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -87,7 +88,7 @@ const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
 const parentBinds = temporaryDirectory("visible-world-parent-binds", { real: true });
 
 const bwrapMissing = skipWithout("bwrap");
-const git = hostTool("git");
+const git = hostTool("git") ?? "git";
 const gitMissing = skipWithout("git", "python3");
 const withoutBwrap =
   bwrapMissing || Bun.spawnSync(["bwrap", "--ro-bind", "/", "/", "true"]).exitCode !== 0;
@@ -1731,10 +1732,10 @@ test.skipIf(withoutBwrap || gitMissing)(
     const gitEnv = gitFixtureEnv(work);
     const sibling = path.join(work, "sibling");
     mkdirSync(sibling);
-    execFileSync(git!, ["init", "-b", "main"], { cwd: sibling, env: gitEnv });
+    execFileSync(git, ["init", "-b", "main"], { cwd: sibling, env: gitEnv });
     writeFileSync(path.join(sibling, "note.txt"), "ordinary\n");
-    execFileSync(git!, ["add", "note.txt"], { cwd: sibling, env: gitEnv });
-    execFileSync(git!, ["commit", "-m", "sibling mentions retro-thread"], {
+    execFileSync(git, ["add", "note.txt"], { cwd: sibling, env: gitEnv });
+    execFileSync(git, ["commit", "-m", "sibling mentions retro-thread"], {
       cwd: sibling,
       env: gitEnv,
     });
@@ -1781,14 +1782,14 @@ test.skipIf(withoutBwrap || gitMissing)(
     const gitEnv = gitFixtureEnv(work);
     const repo = path.join(run, "cwd", "signed-repo");
     mkdirSync(repo);
-    execFileSync(git!, ["init", "-b", "main"], { cwd: repo, env: gitEnv });
-    const tree = execFileSync(git!, ["hash-object", "-t", "tree", "-w", "--stdin"], {
+    execFileSync(git, ["init", "-b", "main"], { cwd: repo, env: gitEnv });
+    const tree = execFileSync(git, ["hash-object", "-t", "tree", "-w", "--stdin"], {
       cwd: repo,
       input: "",
       encoding: "utf8",
       env: gitEnv,
     }).trim();
-    const commit = execFileSync(git!, ["hash-object", "-t", "commit", "-w", "--stdin"], {
+    const commit = execFileSync(git, ["hash-object", "-t", "commit", "-w", "--stdin"], {
       cwd: repo,
       input: [
         `tree ${tree}`,
@@ -1805,7 +1806,7 @@ test.skipIf(withoutBwrap || gitMissing)(
       encoding: "utf8",
       env: gitEnv,
     }).trim();
-    execFileSync(git!, ["update-ref", "refs/heads/main", commit], { cwd: repo, env: gitEnv });
+    execFileSync(git, ["update-ref", "refs/heads/main", commit], { cwd: repo, env: gitEnv });
     const marker = path.join(work, "gpg-ran");
     const script = path.join(work, "fake-gpg.sh");
     writeFileSync(script, `#!/bin/sh\necho ran > ${JSON.stringify(marker)}\nexit 0\n`, {
@@ -1835,33 +1836,33 @@ test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
     const common = path.join(form === "common" ? path.join(run, "cwd") : work, "repository");
     const linked = path.join(form === "linked" ? path.join(run, "cwd") : work, "detached");
     mkdirSync(common);
-    execFileSync(git!, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
-    execFileSync(git!, ["commit", "--allow-empty", "-m", "ordinary"], {
+    execFileSync(git, ["init", "--template=", "-b", "main"], { cwd: common, env: gitEnv });
+    execFileSync(git, ["commit", "--allow-empty", "-m", "ordinary"], {
       cwd: common,
       env: gitEnv,
     });
-    execFileSync(git!, ["worktree", "add", "--detach", linked, "HEAD"], {
+    execFileSync(git, ["worktree", "add", "--detach", linked, "HEAD"], {
       cwd: common,
       env: gitEnv,
     });
     const commit = execFileSync(
-      git!,
+      git,
       ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "linked mentions retro-thread"],
       { cwd: linked, env: gitEnv, encoding: "utf8" }
     ).trim();
-    execFileSync(git!, ["update-ref", "--no-deref", "HEAD", commit], {
+    execFileSync(git, ["update-ref", "--no-deref", "HEAD", commit], {
       cwd: linked,
       env: gitEnv,
     });
     expect(
-      execFileSync(git!, ["rev-parse", "HEAD"], {
+      execFileSync(git, ["rev-parse", "HEAD"], {
         cwd: linked,
         env: gitEnv,
         encoding: "utf8",
       }).trim()
     ).toBe(commit);
     expect(
-      execFileSync(git!, ["for-each-ref", "--format=%(objectname)"], {
+      execFileSync(git, ["for-each-ref", "--format=%(objectname)"], {
         cwd: common,
         env: gitEnv,
         encoding: "utf8",
@@ -1891,18 +1892,19 @@ const GIT_TERMS = [
   },
 ];
 
-function gitCopyFixture(work: string) {
-  mkdirSync(work, { recursive: true });
-  const gitEnv = gitFixtureEnv(work);
-  const repo = path.join(work, "repository");
-  const scratch = path.join(work, "copy-tmp");
+const gitBase = temporaryDirectory("visible-world-git-base", { real: true });
+let gitBaseValue: string | undefined;
+
+function prepareGitCopyBase() {
+  const repo = path.join(gitBase, "repository");
+  if (gitBaseValue !== undefined) return { repo, value: gitBaseValue };
+  const gitEnv = gitFixtureEnv(gitBase);
   mkdirSync(repo);
-  mkdirSync(scratch);
-  execFileSync(git!, ["init", "--bare", "--template=", "-b", "main"], {
+  execFileSync(git, ["init", "--bare", "--template=", "-b", "main"], {
     cwd: repo,
     env: gitEnv,
   });
-  const tree = execFileSync(git!, ["hash-object", "-t", "tree", "-w", "--stdin"], {
+  const tree = execFileSync(git, ["hash-object", "-t", "tree", "-w", "--stdin"], {
     cwd: repo,
     env: gitEnv,
     input: "",
@@ -1910,15 +1912,26 @@ function gitCopyFixture(work: string) {
   }).trim();
   const value = fixtureSecret("git");
   const commit = execFileSync(
-    git!,
+    git,
     ["commit-tree", tree, "-m", `commit mentions retro-thread ${value}`],
     { cwd: repo, env: gitEnv, encoding: "utf8" }
   ).trim();
-  execFileSync(git!, ["update-ref", "refs/heads/main", commit], { cwd: repo, env: gitEnv });
+  execFileSync(git, ["update-ref", "refs/heads/main", commit], { cwd: repo, env: gitEnv });
   writeFileSync(
     path.join(repo, "packed-refs"),
     `# pack-refs with: peeled fully-peeled sorted\n${commit} refs/tags/packed\n`
   );
+  gitBaseValue = value;
+  return { repo, value };
+}
+
+function gitCopyFixture(work: string) {
+  mkdirSync(work, { recursive: true });
+  const repo = path.join(work, "repository");
+  const scratch = path.join(work, "copy-tmp");
+  mkdirSync(scratch);
+  const base = prepareGitCopyBase();
+  cpSync(base.repo, repo, { recursive: true });
   const objects = path.join(repo, "objects");
   const shards = readdirSync(objects).filter((name) => name !== "info" && name !== "pack");
   const copiedFiles = [
@@ -1941,8 +1954,8 @@ function gitCopyFixture(work: string) {
   return {
     repository: { repo, head: fileBelow(repo, ["HEAD"]) },
     scratch,
-    gitEnv,
-    value,
+    gitEnv: gitFixtureEnv(work),
+    value: base.value,
     bytes: copiedFiles.reduce((total, name) => total + statSync(path.join(repo, name)).size, 0),
     entries: copiedFiles.length + directories.length,
   };
@@ -1953,8 +1966,8 @@ test.skipIf(gitMissing)(
   () => {
     const fixture = gitCopyFixture(works.gitPacked);
     const { repo } = fixture.repository;
-    execFileSync(git!, ["repack", "-ad"], { cwd: repo, env: fixture.gitEnv });
-    execFileSync(git!, ["prune-packed"], { cwd: repo, env: fixture.gitEnv });
+    execFileSync(git, ["repack", "-ad"], { cwd: repo, env: fixture.gitEnv });
+    execFileSync(git, ["prune-packed"], { cwd: repo, env: fixture.gitEnv });
     const pack = path.join(repo, "objects", "pack");
     expect(readdirSync(pack).some((name) => name.endsWith(".pack"))).toBe(true);
     expect(readdirSync(pack).some((name) => name.endsWith(".idx"))).toBe(true);
@@ -1983,7 +1996,7 @@ test.skipIf(gitMissing)(
 test.skipIf(gitMissing)("git directory transport preserves Unicode reference names", () => {
   const fixture = gitCopyFixture(path.join(works.gitBudgets, "unicode"));
   const { repo } = fixture.repository;
-  execFileSync(git!, ["update-ref", "refs/tags/café-retro-thread", "HEAD"], {
+  execFileSync(git, ["update-ref", "refs/tags/café-retro-thread", "HEAD"], {
     cwd: repo,
     env: fixture.gitEnv,
   });
