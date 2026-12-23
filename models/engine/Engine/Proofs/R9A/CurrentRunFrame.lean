@@ -4,7 +4,7 @@ namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
-private def CurrentRows (before after : Table IssueId Issue) : Prop :=
+def CurrentRows (before after : Table IssueId Issue) : Prop :=
   ∀ i old, before i = some old →
     ∃ row, after i = some row ∧ old.row.basis.epoch ≤ row.row.basis.epoch ∧
       old.modeEpoch ≤ row.modeEpoch ∧
@@ -242,7 +242,7 @@ private theorem nativeCurrent {s t : RuleRunner.State} {p e} (move : RuleRunner.
     · exact sameRows _
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
 
-private theorem currentRowsAt (r : Runner Original) (n : Nat) :
+theorem currentRowsAt (r : Runner Original) (n : Nat) :
     CurrentRows (world (r.state n)).dispatch.issues (world (r.state (n + 1))).dispatch.issues := by
   cases tag : r.senderEvent n with
   | some action => rw [((r.senderMoveAt n action).mp tag).2.1]; exact sameRows _
@@ -314,6 +314,8 @@ theorem currentWhileRunEpochAgrees (r : Runner Original) (n : Nat) (key : Escala
     refine ⟨row, found, ?_, remains active (afterEpoch.trans beforeEpoch.symm)⟩
     exact congrArg (EscalationKey.mk key.issue) afterEpoch.symm
 
+#print axioms CurrentRows
+#print axioms currentRowsAt
 #print axioms currentWhileRunEpochAgrees
 #print axioms issueEpochsNeverDecrease
 #print axioms issueRunEpochNeverDecreases
