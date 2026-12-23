@@ -514,31 +514,30 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
     cases found
   case drain =>
     cases ‹NativeDrain.Event› <;> simp at selected
+    case boot =>
+      cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
+      expose_names
+      rw [idleDrainProcess] at down
+      cases down
+    case finishSwitch =>
+      cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
+      expose_names
+      obtain ⟨_, active⟩ := idleDrainPhase n i
+      rw [active] at draining
+      cases draining
+    case abortSwitch =>
+      cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
+      expose_names
+      obtain ⟨_, active⟩ := idleDrainPhase n i
+      rw [active] at draining
+      cases draining
     all_goals
       cases ‹NativeDrain.Step _ _ .dispatch _ _ _›
-      first
-      | (have evidence : ∃ i, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).process = .crashed := by
-           refine ⟨_, ?_⟩
-           assumption
-         obtain ⟨i, down⟩ := evidence
-         rw [idleDrainProcess] at down
-         cases down)
-      | (have evidence :
-          ∃ i old target, ((trainIdle n).native.drain.ledger (trainIdle n).fleet i).phase = .draining old target := by
-           refine ⟨_, _, _, ?_⟩
-           assumption
-         obtain ⟨i, _, _, drain⟩ := evidence
-         obtain ⟨_, active⟩ := idleDrainPhase n i
-         rw [active] at drain
-         cases drain)
-      | (have evidence : ∃ i, NativeDrain.InDrain (trainIdle n).native.drain (trainIdle n).fleet i := by
-           refine ⟨_, ?_⟩
-           assumption
-         obtain ⟨i, drain⟩ := evidence
-         obtain ⟨_, _, phase⟩ := drain.2
-         obtain ⟨_, active⟩ := idleDrainPhase n i
-         rw [active] at phase
-         cases phase)
+      expose_names
+      obtain ⟨_, _, phase⟩ := draining.2
+      obtain ⟨_, active⟩ := idleDrainPhase n i
+      rw [active] at phase
+      cases phase
   case openChoice =>
     expose_names
     obtain ⟨_, id, _, found⟩ := ready
