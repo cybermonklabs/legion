@@ -218,44 +218,48 @@ type Leg struct {
 	Samples       uint64
 }
 
-func (l Leg) ChecksProperty(p Property) bool {
-	return (l.Properties == nil || slices.Contains(l.Properties, p.Name)) &&
-		slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
-}
-
 // Select returns the properties and patches this leg executes or needs to attribute its faults.
 // Its input has already been filtered to the requested depth and properties.
 func (l Leg) Select(m Model) Model {
-	if l.Stages == nil {
+	var keepProperty func(Property) bool
+	var keepFault func(Fault) bool
+	switch l.Part {
+	case "":
+		if l.Stages != nil {
+			m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool {
+				return (l.Properties != nil && !slices.Contains(l.Properties, p.Name)) ||
+					!slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
+			})
+		}
 		return m
-	}
-	if l.Part == "" {
-		m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool { return !l.ChecksProperty(p) })
+	case PartInductive:
+		keepProperty = func(p Property) bool { return p.ChecksStage("inductive") }
+	case PartHold:
+		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
+	case PartWitness:
+		keepProperty = func(p Property) bool { return p.Kind == "witness" || p.ChecksStage("inductive") }
+	case PartScripted:
+		keepFault = Fault.InTest
+	case PartFaults:
+		keepFault = func(f Fault) bool { return slices.Contains(l.Members, f.Name) }
+	default:
+		m.Properties, m.Faults = nil, nil
 		return m
 	}
 	var faults []Fault
-	if l.Part == PartScripted || l.Part == PartFaults {
+	if keepFault != nil {
 		for _, f := range m.Faults {
-			if (l.Part == PartScripted && f.InTest() || l.Part == PartFaults && slices.Contains(l.Members, f.Name)) &&
-				slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates }) {
+			if keepFault(f) && slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates }) {
 				faults = append(faults, f)
 			}
+		}
+		keepProperty = func(p Property) bool {
+			return slices.ContainsFunc(faults, func(f Fault) bool { return f.Violates == p.Name })
 		}
 	}
 	var props []Property
 	for _, p := range m.Properties {
-		include := false
-		switch l.Part {
-		case PartInductive:
-			include = p.ChecksStage("inductive")
-		case PartHold:
-			include = p.Kind == "hold" && p.ChecksStage("simulate")
-		case PartWitness:
-			include = p.Kind == "witness" || p.ChecksStage("inductive")
-		case PartScripted, PartFaults:
-			include = slices.ContainsFunc(faults, func(f Fault) bool { return f.Violates == p.Name })
-		}
-		if include {
+		if keepProperty(p) {
 			props = append(props, p)
 		}
 	}

@@ -82,6 +82,39 @@ func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	return values, err
 }
 
+// lockInstall holds a directory's installer lock until the returned file and any inherited
+// descriptors close. The wait is cancellable, like the installation it protects.
+func lockInstall(ctx context.Context, dir string) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, ".install.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	fd := int(lock.Fd())
+	var wait *time.Ticker
+	for {
+		if err := ctx.Err(); err != nil {
+			lock.Close()
+			return nil, err
+		}
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return lock, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			lock.Close()
+			return nil, fmt.Errorf("lock model tools directory %q: %w", dir, err)
+		}
+		if wait == nil {
+			wait = time.NewTicker(50 * time.Millisecond)
+			defer wait.Stop()
+		}
+		select {
+		case <-ctx.Done():
+		case <-wait.C:
+		}
+	}
+}
+
 func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, []string, error) {
 	dir, err := ToolsDir(root)
 	if err != nil {
@@ -96,7 +129,15 @@ func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[s
 	args = append(args, dir)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	lock, err := lockInstall(ctx, dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer lock.Close()
 	cmd := exec.CommandContext(ctx, "bash", args...)
+	// If cancellation stops Bash during a publish, its child must finish before another installer
+	// sees the destination. flock is released when the last copy of this descriptor closes.
+	cmd.ExtraFiles = []*os.File{lock}
 	cmd.Dir = root
 	cmd.Stderr = stderr
 	cmd.WaitDelay = time.Second

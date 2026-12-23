@@ -327,3 +327,21 @@ func TestCIPartsRejectUnsupportedOrIncompletePlans(t *testing.T) {
 		})
 	}
 }
+
+func TestCIPartsSelectFaultOwnershipWithoutStageList(t *testing.T) {
+	f, _ := ciPartFixture(t)
+	m := f.load().Models()[0]
+	leg, ok := m.Depths["ci"].Leg("controls")
+	if !ok {
+		t.Fatal("fixture lost its fault part")
+	}
+	stages, props, err := selected(m, "ci", leg.Name)
+	if err != nil || !slices.Equal(stages, []string{"simulate"}) || len(props) != 1 || props[0].Name != "proved" {
+		t.Fatalf("fit selection got stages %v and properties %v: %v", stages, props, err)
+	}
+	leg.Stages = nil
+	got := leg.Select(m)
+	if len(got.Properties) != 1 || got.Properties[0].Name != "proved" || len(got.Faults) != 1 || got.Faults[0].Name != "proved-fault" {
+		t.Fatalf("fault part chose properties %v and faults %v without stage metadata", got.Properties, got.Faults)
+	}
+}

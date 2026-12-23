@@ -352,6 +352,8 @@ Passing Go checks print only their result line; their full logs remain in the re
 A property ends with `pass` only if its deciding stage passed and all its non-deferred rows passed.
 Any `FAIL` row ends the property with `fail`. An undecided property has no terminal event.
 A fault row counts toward the end event, but the summary does not count it as a deciding row.
+A CI part starts a test only for a property it decides: a `hold` or `inductive` part's holds and a `witness` part's members.
+Its other rows, including its fault rows, are model events. Its summary lists only the properties the part decides as not decided when they lack a verdict.
 A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
 The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
 
@@ -460,6 +462,7 @@ Set `MODELS_TOOLS_DIR` to choose an install directory.
 A relative `MODELS_TOOLS_DIR` is relative to the repository root.
 If it is unset or empty, `tools` uses `legion-models-tools` in the system temporary directory (`$TMPDIR` when set).
 `tools` creates the directory with mode `0700` and refuses a symlink, a directory you do not own, or a directory group or others can write to.
+The model command locks that directory while the installer installs or verifies its pins, so concurrent parts sharing a directory do not replace one another's tools.
 The command prints four `NAME=value` lines: `QUINT`, `QUINT_VERSION`, `QUINT_HOME` and `QUINT_EVALUATOR_VERSION`.
 Export those settings and add the directory that contains `QUINT` to `PATH`:
 

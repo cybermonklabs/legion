@@ -58,25 +58,25 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-_AGENTSESSION_PARTS = [
-    "scripted",
-    "inductive",
-    "hold-one",
-    "hold-two",
-    "hold-three",
-    "hold-four",
-    "hold-five",
-    "hold-six",
-    "witness-one",
-    "witness-two",
-    "witness-three",
-    "witness-four",
-    "witness-five",
-    "fault-fence",
-    "fault-log",
-    "fault-cancel",
-    "fault-starting",
-]
+_AGENTSESSION_PARTS = {
+    "scripted": ["cpu:16", "exclusive-if-local"],
+    "inductive": ["cpu:16", "exclusive-if-local"],
+    "hold-one": [],
+    "hold-two": [],
+    "hold-three": [],
+    "hold-four": [],
+    "hold-five": [],
+    "hold-six": [],
+    "witness-one": [],
+    "witness-two": [],
+    "witness-three": [],
+    "witness-four": [],
+    "witness-five": [],
+    "fault-fence": ["cpu:3"],
+    "fault-log": ["cpu:3"],
+    "fault-cancel": ["cpu:3"],
+    "fault-starting": [],
+}
 
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
 # run), whose ids this list names. This target fails, naming each, unless `models select --depth
@@ -140,8 +140,8 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Sample parts run one Quint worker. A fault part runs up to three checkers. The scripted
-# checks and Apalache proof run alone so other tests do not contend with their checker processes.
+# A sample or fault part reserves one CPU per checker it runs at once (one CPU by default).
+# The scripted checks and Apalache proof run alone to avoid contention.
 [
     step_test(
         name = "formal_model_agentsession_" + part.replace("-", "_"),
@@ -159,7 +159,7 @@ step_test(
         tags = [
             "no-sandbox",
             "requires-network",
-        ] + (["cpu:16", "exclusive-if-local"] if part in ["scripted", "inductive"] else ["cpu:3"] if part.startswith("fault-") else []),
+        ] + _AGENTSESSION_PARTS[part],
     )
     for part in _AGENTSESSION_PARTS
 ]

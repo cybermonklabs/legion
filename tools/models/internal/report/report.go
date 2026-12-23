@@ -234,6 +234,10 @@ func (r Run) events(yield func(event) bool) {
 			}
 		}
 		var endings []event
+		var started map[string]bool
+		if len(faults) != 0 {
+			started = make(map[string]bool)
+		}
 		for _, prop := range model.Properties {
 			test := event{Package: pkg.Package, Test: prop.Name, Action: "run"}
 			testRows := grouped[subject{model.ID, prop.Name}]
@@ -248,6 +252,9 @@ func (r Run) events(yield func(event) bool) {
 			}
 			if !yield(test) || !yield(test.output("=== RUN   "+prop.Name+"\n", true)) {
 				return
+			}
+			if started != nil {
+				started[prop.Name] = true
 			}
 			allPass, failed := true, false
 			hasPass := false
@@ -289,7 +296,7 @@ func (r Run) events(yield func(event) bool) {
 		}
 		for _, row := range faults {
 			base := event{Package: pkg.Package}
-			if model.Leg.Part == "" {
+			if started[row.Property] {
 				base.Test = row.Property
 			}
 			if !rowEvents(base, row, yield) {

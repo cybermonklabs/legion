@@ -2,12 +2,15 @@ package modeltools
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestEmptyToolsDirUsesDefault(t *testing.T) {
@@ -118,5 +121,67 @@ func TestToolsPrintsInstallerLinesUnchanged(t *testing.T) {
 	}
 	if want := fmt.Sprintf(output, dir, dir); out.String() != want {
 		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+}
+
+func TestSharedColdToolsDirectorySerializesInstallers(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cold tools")
+	t.Setenv("MODELS_TOOLS_DIR", dir)
+	script := filepath.Join(root, installer)
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const fake = `set -eu
+dir=$1
+mkdir "$dir/installing"
+trap 'rmdir "$dir/installing"' EXIT
+if [[ ! -f "$dir/installed" ]]; then
+  touch "$dir/entered"
+  while [[ ! -f "$dir/release" ]]; do sleep 0.02; done
+  touch "$dir/installed"
+fi
+printf 'QUINT=%s/quint\nQUINT_VERSION=1\nQUINT_HOME=%s/home\nQUINT_EVALUATOR_VERSION=2\n' "$dir" "$dir"
+`
+	if err := os.WriteFile(script, []byte(fake), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Tools(ctx, root, false, io.Discard)
+		done <- err
+	}()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "entered")); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("first installer returned before the release: %v", err)
+		case <-ctx.Done():
+			t.Fatal("first installer never entered")
+		case <-ticker.C:
+		}
+	}
+	blocked, stop := context.WithTimeout(ctx, time.Second)
+	_, err := Tools(blocked, root, false, io.Discard)
+	stop()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("second installer tried to enter the first's cold install: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Tools(ctx, root, false, io.Discard); err != nil {
+		t.Fatalf("runner could not verify the published install: %v", err)
 	}
 }

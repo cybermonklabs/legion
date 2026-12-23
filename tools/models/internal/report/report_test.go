@@ -52,6 +52,16 @@ func TestCIPartReportStartsOnlyItsOwnedProperties(t *testing.T) {
 	if events[len(events)-1].Action != "fail" || len(propertyEvents(events, "mutex")) != 0 {
 		t.Fatalf("supporting check failed without a package failure: %v", events)
 	}
+	r.Models[0].Leg = manifest.Leg{Part: manifest.PartFaults, Members: []string{"broken"}}
+	patch := result("mutex", "simulate", verdict.Pass, nil)
+	patch.Fault = "broken"
+	r.Rows = []Row{patch}
+	events = eventsFor(r)
+	if !slices.ContainsFunc(events, func(e event) bool {
+		return e.Test == "" && strings.Contains(e.Output, "fault broken")
+	}) || len(propertyEvents(events, "mutex")) != 0 {
+		t.Fatalf("fault part should report its patch on the model, not an unstarted test: %v", events)
+	}
 }
 
 func TestReportFramesAndEnds(t *testing.T) {

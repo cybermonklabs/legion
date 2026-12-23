@@ -480,11 +480,11 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			ci := m.Depths["ci"]
 			ci.Exhaustive, ci.Inductive.Faults = nil, false
 			ci.Legs = []manifest.Leg{
-				{Name: "scripted", Part: "scripted", Stages: []string{"typecheck", "test"}},
-				{Name: "inductive", Part: "inductive", Stages: []string{"inductive"}},
+				{Name: "scripted", Part: manifest.PartScripted, Stages: []string{"typecheck", "test"}},
+				{Name: "inductive", Part: manifest.PartInductive, Stages: []string{"inductive"}},
 				{Name: "hold", Part: manifest.PartHold, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100},
 				{Name: "witness", Part: manifest.PartWitness, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100, Members: []string{"reached"}},
-				{Name: "faults", Part: "faults", Stages: []string{"simulate"}, Members: []string{"planted"}},
+				{Name: "faults", Part: manifest.PartFaults, Stages: []string{"simulate"}, Members: []string{"planted"}},
 			}
 			m.Depths["ci"] = ci
 			capture := (answers{base: indOK, simCatches: tc.name == "caught fault"}).capture(t)

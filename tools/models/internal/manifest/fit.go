@@ -182,11 +182,12 @@ func selected(m Model, depth, leg string) ([]string, []Property, error) {
 	}
 	var props []Property
 	for _, p := range m.Properties {
-		if p.ChecksAt(depth) && (leg == "" || split.ChecksProperty(p)) {
+		if p.ChecksAt(depth) {
 			props = append(props, p)
 		}
 	}
-	return split.Stages, props, nil
+	m.Properties = props
+	return split.Stages, split.Select(m).Properties, nil
 }
 
 // legSpan runs the leg's schedule at --jobs jobs in every start order (spanOf), with the run's
