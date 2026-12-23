@@ -139,7 +139,6 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"PROJECT_NOT_FOUND","error":"project not found"}`))
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
-				// The interim Dispatch listing includes a project the full member cannot read.
 				issueReads.Add(1)
 				_ = json.NewEncoder(w).Encode([]map[string]any{{
 					"key": key, "title": "Labelled triage root", "status": "triage", "last_seq": 1,

@@ -212,12 +212,6 @@ func (b *scratchBroker) answersWhoami(next http.Handler) http.Handler {
 	})
 }
 
-// servesBrokerDaemon answers the daemon's boot reads and controller publication for a token the
-// broker minted. The whoami gives its session, its person as owner and the one project it names.
-// The daemon setting can be null for a visible project. The controller publication is answered
-// with the binding Dispatch would store. Every Dispatch stand-in serves these calls:
-// dispatchBoard and newLiveDispatch through answersWhoami, and a board of a test's own through
-// servedBootCall.
 func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Request) bool {
 	answer, minted := b.presented(r)
 	switch {

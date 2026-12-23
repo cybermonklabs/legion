@@ -77,8 +77,6 @@ type credentialRequest struct {
 	at                   time.Time
 }
 
-// credentialDispatch answers whoami, an empty issue list and a project with no daemon setting.
-// Every other route answers `{}`. It keeps every request.
 type credentialDispatch struct {
 	*httptest.Server
 	mu       sync.Mutex

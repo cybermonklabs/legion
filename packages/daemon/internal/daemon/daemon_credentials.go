@@ -166,8 +166,6 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // (renewBrokerCredential). Dispatch's reading of that token, GET /api/v1/whoami, waited out as the
 // boot waits out a Dispatch that does not answer (dispatch.Unreachable), must name the daemon's
 // session, its project and a person (checkDaemonCaller).
-// The token must also read its project: whoami can name a project that the token's person
-// cannot see, so identity alone does not prove that the daemon can work on the project.
 //
 // release is the build the whoami's client names itself by (dispatch.Release), as openWorkflow's
 // client does; empty names none.
