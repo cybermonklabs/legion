@@ -78,14 +78,14 @@ The council studies the plan Legion runs, not a draft.
 
 5. **Register at most one plan change.**
    If you choose a change, start from the plan Legion runs.
-   If its live document has unrelated draft task edits, keep the draft as it is and record why no change took.
+   If its live document has unrelated draft edits, keep the draft and record why no change took.
    Pass `--summary '<what changed>, <finding it serves>, <why>'` when you save.
    Use one `dispatch doc-edit` batch with the live `--precondition-json '{"document":"<TOKEN>"}'`.
    If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
    If the token is stale, reread the plan before saving.
-   Read the exact saved version and compare its task changes with the running plan.
+   Compare the exact saved version with the running plan, including tasks and plan-defined roles.
    Reread the approved spec and running plan before registration.
-   If they still support the change and the saved version contains only the intended task changes, give it to Legion.
+   If they still support the change and the saved version contains only the intended changes, give it to Legion.
    Pass `issue`, `artifactId` and the saved `version` to `register_plan`.
    Confirm the result with `read_record`.
 
