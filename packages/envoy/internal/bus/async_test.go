@@ -7,11 +7,13 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -22,8 +24,6 @@ const (
 	uncapturedTopic    = "notifications.role.uncaptured"
 )
 
-// numberedEnvelope is the index'th of a run of dispatch envelopes on topic, carrying index as its
-// source event id.
 func numberedEnvelope(topic string, index int) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:       fmt.Sprintf("dispatch-%d", index),
@@ -44,9 +44,6 @@ func sourceEventID(t *testing.T, data []byte) string {
 	return envelope.SourceEventID
 }
 
-// PublishAsync sends each envelope without waiting for the answer to the one before, every one is
-// answered accepted, and the stream stores a run sent back to back on one window's connection in
-// send order.
 func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 	t.Parallel()
 	const count = 500
@@ -92,10 +89,6 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 	}
 }
 
-// A topic the stream does not capture is answered at once, before anything is sent, with
-// ErrNotCaptured: neither a refusal, which a caller counts as reached, nor ErrUnavailable, which it
-// resends with no attempt counted, so the caller backs the envelope off. Nothing reaches a core
-// subscriber of the topic.
 func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -122,11 +115,6 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	default:
 		t.Fatalf("a publish to %s returned with no answer, as if it had sent something", uncapturedTopic)
 	}
-	// Nothing was sent, which two flushes prove with no span. The server takes a connection's
-	// messages in order, so once the client's flush is answered it has routed anything the client
-	// sent, into the reader's connection ahead of anything later; once the reader's own flush is
-	// answered, that message is in the subscription's queue. A window of 300 ms (before) could pass
-	// with a wrongly sent message still on its way on a loaded machine.
 	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the client: %v", err)
 	}
@@ -138,9 +126,6 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	}
 }
 
-// A window's send names an envelope under a Legion daemon outbox key as a publish does
-// (bus.MsgIDKey): sent again with the same content it is stored once, and an envelope with other
-// content under the same key is stored beside it.
 func TestAWindowStoresADaemonOutboxEnvelopeOncePerContent(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -191,9 +176,6 @@ func TestAWindowStoresADaemonOutboxEnvelopeOncePerContent(t *testing.T) {
 	}
 }
 
-// A window whose connection is lost sends nothing more, and says so before it returns: its answer
-// is in the channel at once, ErrUnavailable, which a caller tells apart from a failure of the
-// envelope itself.
 func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
@@ -223,10 +205,6 @@ func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.
 	}
 }
 
-// A JetStream publish NATS answers with no responders while the window's connection stays
-// connected is not a lost connection, so it is not ErrUnavailable, which a caller resends on the
-// next connection with no attempt counted: it is ErrNotAcknowledged, which the caller backs off.
-// Deleting the stream makes the server answer the stream's subject with no responders.
 func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -248,13 +226,12 @@ func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *test
 	}
 }
 
-// A JetStream publish NATS never acknowledges while the window's connection stays connected, as a
-// server that has gone silent leaves it, is ErrNotAcknowledged once the acknowledgement's 5 s run
-// out, not ErrUnavailable: the connection never read as lost.
 func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t, bus.WithPublishAcknowledgementClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -267,6 +244,14 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 	thaw := server.Freeze(t)
 	defer thaw()
 	answered := window.PublishAsync(numberedEnvelope(orderedStreamTopic, 1))
+	deadline := start.Add(5 * time.Second)
+	clock.AwaitArmedAt(t, "the publish acknowledgement deadline", deadline)
+	select {
+	case err := <-answered:
+		t.Fatalf("an unacknowledged publish answered before its deadline: %v", err)
+	default:
+	}
+	clock.Set(deadline)
 	if err := testwait.Receive(t, "the publish to be answered", answered); !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrAsyncPublishTimeout) || errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("a publish never acknowledged on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrAsyncPublishTimeout, not ErrUnavailable", err)
 	}
@@ -275,8 +260,6 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 	}
 }
 
-// A successful publish to another stream would settle an event the outbox still owes
-// ENVOY_NOTIFICATIONS. The expected-stream header makes the other stream refuse it instead.
 func TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	client, js := windowWithAnotherStream(t, orderedStreamTopic)
@@ -288,7 +271,6 @@ func TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged(t *testing.T) {
 	checkWindowStreamRefusal(t, js, err)
 }
 
-// A role forward sent as a core request must also be refused before another stream stores it.
 func TestAWindowRequestAnotherStreamWouldStoreAnswersAnError(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.agent.other-stream"
@@ -321,8 +303,6 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}
 	bustest.RemoveStream(t, js)
-	// Deleting the account's last stream leaves a goroutine removing its empty directories.
-	// The next create must not race that removal.
 	testnats.AwaitStreamDeleteCleanups(t)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})
 	return client, js
@@ -342,8 +322,6 @@ func checkWindowStreamRefusal(t *testing.T, js natsgo.JetStreamContext, err erro
 	}
 }
 
-// Run captured server replies through the same decision used by the window's request inbox.
-// Only the expected stream can acknowledge a copy; a no-responders reply leaves the wait open.
 func TestARequestSettlesOnlyOnTheNotificationStreamsAcknowledgement(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.agent.ack-capture"
@@ -386,8 +364,6 @@ func TestARequestSettlesOnlyOnTheNotificationStreamsAcknowledgement(t *testing.T
 	}
 }
 
-// Two daemon outbox messages under one key whose summary and payload join to the same bytes are
-// two messages: the summary's length goes into the hash first (MsgIDKey).
 func TestMsgIDKeyTellsTheSummaryFromThePayload(t *testing.T) {
 	t.Parallel()
 	a := contracts.Envelope{DedupeKey: "legion-outbox:1", PayloadSummary: "ab", Payload: "c"}

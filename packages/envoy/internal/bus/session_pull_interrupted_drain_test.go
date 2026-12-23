@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A confirmed unsubscribe does not confirm that nats.go delivered the messages it
-// already held. Closing that connection must not make an interrupted drain succeed.
-// The row calls no Next, so the pull sends one request, at Pull, and the publishes reach the pull
-// only on it, and its wait counts what nats.go holds for the inbox: that request draws deliveries
-// alone while the row runs (pullsGetOnlyDeliveries, requirePullGetsOnlyDeliveries), since one that
-// expired before the publishes would leave the server nothing to deliver them on, and a status held
-// behind receive would count as a delivery.
 func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -38,8 +31,6 @@ func TestADrainWhoseConnectionClosesAfterItsFlushReportsUnreadMessages(t *testin
 	pull := pullSession(t, consumers, session)
 	requirePullGetsOnlyDeliveries(t, pull)
 
-	// Hold receive before any real message reaches pull.queue. The subscription's
-	// pending count proves that nats.go still holds deliveries when the link closes.
 	pull.mu.Lock()
 	defer pull.mu.Unlock()
 	for i := range 3 {

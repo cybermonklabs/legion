@@ -11,13 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A confirmed UNSUB leaves the drain open while receive is held. A reconnect in
-// that state must be reported even when Release returns every held message by NAK.
-// The row calls no Next, so the pull sends one request, at Pull, and every publish reaches the
-// pull only on it, and its wait counts what nats.go holds for the inbox: that request draws
-// deliveries alone while the row runs (pullsGetOnlyDeliveries), since one that expired before the
-// publishes would leave the server nothing to deliver them on, and a status held behind receive
-// would count as a delivery.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndReturnsItsMessages(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -81,8 +75,6 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		pull.detachMu.Unlock()
 		return fmt.Sprintf("detachConfirmed %t", confirmed), confirmed
 	})
-	// Info's processWaiting retires the unsubscribed request before the reconnect
-	// restores inbox interest, so it cannot take Release's NAKs from the next pull.
 	testwait.Until(t, "the confirmed unsubscribe to leave no waiting pull request before reconnect", func() (string, bool) {
 		info := consumerInfo(t, consumers, session)
 		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting == 0

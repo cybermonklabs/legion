@@ -8,26 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// setRecordFault makes every resume record consumers writes call fault(session id) first and fail,
-// unsent, with the error it returns; nil removes it (recordFault).
 func setRecordFault(consumers *SessionConsumers, fault func(sessionID string) error) {
 	consumers.pendingMu.Lock()
 	defer consumers.pendingMu.Unlock()
 	consumers.recordFault = fault
 }
 
-// A delete whose resume record could not be written deletes nothing: Delete answers the record's
-// error, the consumer stands and the stream holds no record, so the session's position is never
-// left nowhere. Once the record can be written, the delete made again records the floor the
-// consumer had acked and deletes the consumer. The record's write fails here with the loss its
-// client answers for a connection that is down (ErrRequestLostWithConnection, unsent), while the
-// connection stays up and the consumer API answers throughout (recordFault fails the record's write
-// alone), so a delete that went on after the record failed would delete the consumer. The rows
-// above cannot tell that apart: there the connection that refuses the record refuses the delete
-// too.
-//
-// The control is this row with Delete's return after a record that failed taken out: the delete
-// goes on, and the consumer is gone with no record stored.
 func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t, acknowledgementsUntilTheGiveUp(t))

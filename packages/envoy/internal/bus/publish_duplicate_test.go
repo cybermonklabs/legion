@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// LEGION-271. A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
-// so the stream recognises a repeat of a key it already holds: it stores nothing new, and the
-// publish still reaches the agent's subject. Publish throws that verdict away, which is why
-// Dispatch cannot tell a retry the stream already held from one it stored.
-// PublishReportingDuplicate returns it. Publish itself keeps its signature: it is an interface
-// method in cistore, outbox and webhook.
 func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
 	heldClock := movedAtTheGiveUp(t, clocktest.New(time.Now()))
@@ -57,8 +51,6 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a repeat of a dedupe key the stream already holds must report a duplicate")
 	}
 
-	// The control that keeps the first assertion honest: a different key is not a duplicate,
-	// so "duplicate" is not simply what the second publish always answers.
 	other := envelope("third")
 	other.DedupeKey = "agent.ses_dup.message-1:btw"
 	duplicate, err = client.PublishReportingDuplicate(other)
@@ -69,9 +61,6 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a different dedupe key must not report a duplicate")
 	}
 
-	// A caller-chosen key can name distinct events, so their own event ids name the stored
-	// envelopes (StoredMsgID). Different event ids under one key are not duplicates; a second
-	// send of the same envelope is.
 	agent := envelope("fourth")
 	agent.Source = "agent"
 	agent.Topic = "notifications.agent.ses_dup"
@@ -96,9 +85,6 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	}
 }
 
-// PublishRetained stores a payload that is not an envelope on a subject the stream captures, keeps
-// one copy of every publish under one MsgId, and refuses a subject the stream does not capture
-// rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, acknowledgementsUntilTheGiveUp(t))...)
@@ -109,7 +95,6 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 	ctx := testwait.Context(t)
 	const subject = "notifications.legion.infra.agents.ses_handoff"
 
-	// The duplicate's acknowledgement names the copy the stream already holds, by its sequence.
 	var first uint64
 	for i, want := range []bool{false, true} {
 		ack, err := client.PublishRetained(ctx, subject, []byte(`{"copy":`+strconv.Itoa(i)+`}`), "handoff.key-1")
@@ -146,8 +131,6 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 		t.Fatalf("stored %s, want the first copy", stored.Data)
 	}
 
-	// A role topic is live delivery the listener's role lane owns, and no stream subject captures
-	// it (streamSubjects).
 	if _, err := client.PublishRetained(ctx, "notifications.role.legion-infra-infra-204-tester", []byte(`{}`), ""); err == nil ||
 		!strings.Contains(err.Error(), "does not capture") {
 		t.Fatalf("a subject the stream does not capture = %v, want refused", err)
