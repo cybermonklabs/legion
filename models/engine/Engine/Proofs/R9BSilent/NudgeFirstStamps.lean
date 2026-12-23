@@ -101,6 +101,7 @@ theorem firstInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Boo
     bootedDrainHasExactFenceOrigin r boot limits config seed issue old target seedPhase
   have fenceStamp : record.fence = epoch+1 := atSeed.symm.trans (throughFence seed beforeSeed (Nat.le_refl _)).2
   have beforeSeedRow := cancellationFreshIdentifier (r.nativeStepAt seed _ actualSeed (by intro _ impossible; cases impossible)).drainEffect
+  change (world (r.state seed)).dispatch.obligations owed = none at beforeSeedRow
   have fresh : (world (r.state fence)).dispatch.obligations owed = none := by
     cases found : (world (r.state fence)).dispatch.obligations owed with
     | none => rfl

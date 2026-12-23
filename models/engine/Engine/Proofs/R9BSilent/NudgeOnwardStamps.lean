@@ -102,8 +102,8 @@ theorem onwardInheritedNudgeInstallationIsExact (r : Runner Original) (boot : Bo
           obtain ⟨_, _, _, _, t, pr, _⟩ := enabled
           by_cases same : j = fence
           · subst j
-            exact Phase.noConfusion (actualFence.1.symm.trans pr)
-          · exact Phase.noConfusion (((window j (by omega) (Nat.le_of_lt upper)).1).symm.trans pr)
+            exact OpaqueModeDrain.Phase.noConfusion (actualFence.1.symm.trans pr)
+          · exact OpaqueModeDrain.Phase.noConfusion (((window j (by omega) (Nat.le_of_lt upper)).1).symm.trans pr)
       have noClosed : ∀ row, (world (r.state install)).dispatch.issues issue = some row → row.closed ≠ some key := by
         intro row found closed
         exact unreplaced install (Nat.le_of_lt later) (Nat.le_refl _) ⟨row, found, Or.inl closed⟩
