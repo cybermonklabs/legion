@@ -134,7 +134,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 		}
 		b.mu.Lock()
 		if b.grantAt.IsZero() {
-			// afterFirstHold: this read is the first, and its hold has just ended undecided.
 			b.grantAt = b.now().Add(grantAfter)
 		}
 		granted := !b.now().Before(b.grantAt)
@@ -158,9 +157,6 @@ func newWaitBroker(t *testing.T, key *proofKey, honoursWait, afterFirstHold bool
 	mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, fakeSettings)
 	})
-	// The handlers read publicURL on the server's goroutines, and the request that reaches them
-	// comes from another process, which orders nothing in this one. So the URL is written before
-	// the server starts: the listener is bound unstarted, its address read, and only then served.
 	b.Server = httptest.NewUnstartedServer(mux)
 	publicURL = "http://" + b.Listener.Addr().String()
 	b.Start()

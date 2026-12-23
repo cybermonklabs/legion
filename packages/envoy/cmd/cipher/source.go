@@ -105,8 +105,6 @@ func (c *client) source(ctx context.Context) source {
 func (s source) withSettings(settings Settings) source {
 	b, err := backends.Lookup(cmp.Or(settings.Store, secretstore.DefaultName))
 	if err != nil {
-		// A store this release does not know: name it as the broker spells it rather than
-		// leave the source silent about where the value came from.
 		s.kind = settings.words(settings.Store)
 		s.store = s.kind
 		return s

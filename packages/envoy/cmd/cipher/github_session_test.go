@@ -287,9 +287,6 @@ func githubSessionTestAncestorOwner(fixture string) func(string, int) int {
 	if !githubSessionBazelFixture() {
 		return nil
 	}
-	// The Bazel fixture models root-owned outer directories where the sandbox does
-	// not report an owner the relay can trust. Keep the real owner on the fixture
-	// itself and on all of its children. Do not change any type or mode checks.
 	base := filepath.Dir(fixture)
 	euid := os.Geteuid()
 	for path := base; ; path = filepath.Dir(path) {

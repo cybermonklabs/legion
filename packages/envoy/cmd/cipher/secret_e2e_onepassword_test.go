@@ -36,7 +36,6 @@ func onePasswordE2ERig(t *testing.T, options ...ciphertest.Option) (*ciphertest.
 		ciphertest.WithSecretsPrefix(testOnePasswordPrefix), ciphertest.WithRereadBudget(onepassword.RereadBudget))...)
 	stores := newTestStores(t)
 	onepasswordtest.Use(t, &stores.onepassword, fake, onepassword.OpAccount{Email: rigOperator})
-	// titled is every item of the vault whose title is the one a session asks for as name.
 	titled := func(name string) []onepassword.Item {
 		var items []onepassword.Item
 		for _, item := range fake.Items() {

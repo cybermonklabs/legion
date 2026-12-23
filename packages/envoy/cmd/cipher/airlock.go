@@ -246,22 +246,13 @@ const airlockBuildLifetime = time.Hour
 // bundle variable names or quotes what it holds - readTrustFile and commandWgetrcLines skip a file
 // they cannot read, and print nothing of it.
 func writeProxyFiles(own, command []string, release *AirlockRelease, grantID string, expiresAt *time.Time) (airlockFiles, error) {
-	// The grant id becomes one path element, so it must be one: the broker's ids are opaque, and
-	// a "." or a ".." would make this run tidy or write somewhere else entirely. A grant id that
-	// is no path element is not printed: it is the broker's text, which beside an address that
-	// carries a credential can repeat it.
 	if grantID == "" || grantID == "." || grantID == ".." || grantID != filepath.Base(grantID) {
 		return airlockFiles{}, errors.New("the grant id the broker answered is not a single path element (not printed), so its airlock files have nowhere to go")
 	}
-	// Before the tidy, which removes directories under the root, and before anything is
-	// written there: a root this user does not hold is one this run neither sweeps nor writes
-	// in.
 	root, err := makeAirlockRoot(own)
 	if err != nil {
 		return airlockFiles{}, err
 	}
-	// Before the tidy, which sweeps every directory it does not recognize: a directory where the
-	// key goes is refused (proxyTrustDirKey), not swept and replaced by a new key.
 	key, err := proxyTrustDirKey(root)
 	if err != nil {
 		return airlockFiles{}, err
@@ -272,20 +263,11 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	if err != nil {
 		return airlockFiles{}, fmt.Errorf("make the airlock directory: %w", err)
 	}
-	// A no-op once the rename has taken it, and the clean-up of a run that answers an error
-	// before that.
 	defer os.RemoveAll(build)
-	// MkdirTemp takes the umask off the mode it asks for, so the mode is set rather than asked
-	// for; the directory carries it through the rename.
 	if err := os.Chmod(build, 0o700); err != nil {
 		return airlockFiles{}, fmt.Errorf("make the airlock directory private: %w", err)
 	}
 
-	// The directory is named for the grant and for what its files hold (proxyTrustDirName), so the
-	// bundle and the inherited wgetrc lines are read first. Each file is written under the build
-	// directory and names the paths the command will read, which are the ones under dir: the
-	// wgetrc carries the bundle's path to wget, and a path under the build directory would be
-	// gone by the time the command read it.
 	bundle, wgetrcLines := trustBundle(command, release.CACertificate), commandWgetrcLines(command)
 	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines))
 	files := airlockFiles{bundle: filepath.Join(dir, "ca-bundle.pem"), wgetrc: filepath.Join(dir, "wgetrc")}
@@ -299,13 +281,6 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 		return airlockFiles{}, fmt.Errorf("write the airlock expiry: %w", err)
 	}
 	if err := os.Rename(build, dir); err != nil {
-		// The final name is this grant's and this trust's (proxyTrustDirName), so what holds it
-		// is a run of this same grant and the same trust that got there first: a finished
-		// directory, with this grant's expiry and the very bytes this run wrote. Its files are
-		// left as they are rather than written over, since the command of the run that put them
-		// there may be reading them now, and they are this run's answer too. A final name held
-		// by anything else — a directory no run of this grant finished — is this run's failure
-		// to report, and the command is not run on files it cannot trust.
 		if _, statErr := os.Stat(filepath.Join(dir, "expires")); statErr != nil {
 			return airlockFiles{}, fmt.Errorf("put the airlock directory in place: %w", err)
 		}
@@ -384,10 +359,6 @@ func tidyAirlockDirs(root, keep string, now time.Time) {
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
-			// A key a run wrote under its own name and was killed before it linked into place
-			// (writeProxyTrustDirKey): taken once it has stood longer than a build can take, as a
-			// build directory is, since a young one is a run in flight. The key itself and any
-			// other file are left.
 			if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), proxyTrustKeyTempPrefix) {
 				if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > airlockBuildLifetime {
 					_ = os.Remove(filepath.Join(root, entry.Name()))
@@ -400,9 +371,6 @@ func tidyAirlockDirs(root, keep string, now time.Time) {
 		}
 		dir := filepath.Join(root, entry.Name())
 		if strings.HasPrefix(entry.Name(), airlockBuildPrefix) {
-			// A directory another run is building now, or one a run that died left behind:
-			// age is what tells them apart, and taking a young one would be the very race
-			// the rename is there to close.
 			if info, err := entry.Info(); err == nil && now.Sub(info.ModTime()) > airlockBuildLifetime {
 				_ = os.RemoveAll(dir)
 			}
@@ -458,8 +426,6 @@ func trustBundle(environ []string, caPEM string) []byte {
 	var bundle []byte
 	var held [][]byte
 	add := func(data []byte) {
-		// One file is usually named by several of these variables, and an authority held
-		// twice says no more than the same authority held once.
 		if slices.ContainsFunc(held, func(have []byte) bool { return bytes.Equal(have, data) }) {
 			return
 		}
@@ -559,8 +525,6 @@ func proxyTrustDirKey(root string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the airlock key %s: %w", path, err)
 	}
-	// fileOwner, not the fileowner.Of checkAirlockRoot reads: the same uid, from a variable a test
-	// can name another owner through.
 	if uid, ok := fileOwner(info); ok && uid != os.Getuid() {
 		return nil, fmt.Errorf("the airlock key %s is owned by uid %d, not this user (uid %d); remove it and run again", path, uid, os.Getuid())
 	}
@@ -762,16 +726,13 @@ func wgetrcFor(inherited []byte, bundle string) []byte {
 // read the same way: what an inherited one names joins the one bundle (trustBundle), and, where
 // writeProxyFiles writes the bundle, every one of them names it in the command's environment.
 var airlockBundleVars = []string{
-	"SSL_CERT_FILE",                      // OpenSSL, and everything that links it; httpx reads it too
-	"CURL_CA_BUNDLE",                     // curl
-	"REQUESTS_CA_BUNDLE",                 // Python requests (httpx reads SSL_CERT_FILE, not this)
-	"NODE_EXTRA_CA_CERTS",                // Node, which adds these to its built-in roots
-	"GIT_SSL_CAINFO",                     // git over HTTPS
-	"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE", // gcloud
-	"AWS_CA_BUNDLE",                      // the AWS CLI and SDKs
-	// gRPC's C core, under its Python, Ruby, C++ and PHP clients, which reads its roots from
-	// this file in place of its own (https://github.com/grpc/grpc/blob/master/doc/environment_variables.md).
-	// grpc-go reads the system roots, which SSL_CERT_FILE names.
+	"SSL_CERT_FILE",
+	"CURL_CA_BUNDLE",
+	"REQUESTS_CA_BUNDLE",
+	"NODE_EXTRA_CA_CERTS",
+	"GIT_SSL_CAINFO",
+	"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE",
+	"AWS_CA_BUNDLE",
 	"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 }
 
@@ -827,8 +788,6 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 	for _, v := range airlockProxyVars {
 		vars[v.name] = holds[v.holds]
 	}
-	// No bundle was written where the command needs none, and then the command
-	// keeps each trust variable and the WGETRC it has.
 	if files.bundle != "" {
 		for _, key := range airlockBundleVars {
 			vars[key] = files.bundle
@@ -1020,8 +979,6 @@ func gitConfigCount(value string) (int, bool) {
 		negative, digits = digits[0] == '-', digits[1:]
 	}
 	if digits == "" || strings.TrimLeft(digits, "0123456789") != "" {
-		// strtoul read no digit, and so ends at value's first byte, or stopped before the end:
-		// only an empty value is a count then.
 		return 0, value == ""
 	}
 	n, err := strconv.ParseUint(digits, 10, 64)
@@ -1128,16 +1085,11 @@ func airlockNoProxy(environ []string, release *AirlockRelease) string {
 	entries := make([]string, 0, len(airlockFixedNoProxy)+8)
 	pieces := strings.FieldsFunc(inherited, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	for _, entry := range pieces {
-		// "*" turns the proxy off for everything, so no bound host would reach it. A list that
-		// holds it holds nothing else that matters.
 		if entry == "*" || overlapsBoundHost(entry, bound) {
 			continue
 		}
 		entries = append(entries, entry)
 	}
-	// A fixed entry is held to the bound hosts as an inherited one is: `.ts.net` covers a bound
-	// host on the tailnet, Dispatch's own name among them, and kept, it would send that host's
-	// requests straight out with a placeholder in them rather than through the proxy.
 	for _, entry := range airlockFixedNoProxy {
 		if !overlapsBoundHost(entry, bound) {
 			entries = append(entries, entry)
@@ -1215,7 +1167,6 @@ func noProxyHost(entry string) string {
 	host = strings.TrimPrefix(host, "*")
 	host = strings.TrimPrefix(host, ".")
 	if strings.HasPrefix(host, "[") {
-		// A bracketed IPv6 address, with or without a port.
 		if end := strings.Index(host, "]"); end >= 0 {
 			return host[1:end]
 		}
@@ -1747,8 +1698,6 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			return releasedEnv{}, refuseRelease("the release hands %s over as a value, and a dotted name names no variable of its own: give it one as %s=VARIABLE", n.Name, n.Name)
 		}
 	}
-	// Every variable a name fills is one it takes away too (newReleasedName), so its drops hold
-	// the name itself, its VARIABLE and each variable its entry names.
 	for _, n := range names {
 		if slices.Contains(n.drops, gitPlaceholderVar) {
 			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", n.Name, variableWords(gitPlaceholderVar))

@@ -29,7 +29,6 @@ func TestTheRunFormsHelpSaysHowToReadAGitHubProfilesToken(t *testing.T) {
 	if !strings.Contains(summary, "Never echo $NAME") {
 		t.Errorf("the run form's help does not say never to echo $NAME:\n%s", summary)
 	}
-	// The command is the help's indented lines, the only ones in the summary.
 	var lines []string
 	for _, line := range strings.Split(summary, "\n") {
 		if rest, indented := strings.CutPrefix(line, "  "); indented {

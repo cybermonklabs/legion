@@ -4,7 +4,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 # gazelle:build_tags onepasswordlive
 # gazelle:exclude modules_test.go
 
-# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive-if-local).
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -13,8 +12,6 @@ ALONE = [
     "TestIdentity",
 ]
 
-# The store-form rows whose passes cipher_backend_count_test's check counts on each backend
-# (backend-count.sh).
 # keep
 BACKEND_COUNT = [
     "TestEverySecretFormNamesTheSourceItUses",
@@ -23,10 +20,6 @@ BACKEND_COUNT = [
     "TestUseCommandOutsideASessionReachesTheMachineSource",
 ]
 
-# The relay tests run the agent-secrets binary when the fixture's outer owners pass its checks.
-# Otherwise the Bazel fixture starts the same command body in the Go test binary and supplies
-# root's UID only for untrusted owners outside the fixture. The directory modes, fixture
-# ownership, socket and launcher pipes are still real.
 # keep
 GITHUB_SESSION = [
     "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
@@ -37,7 +30,6 @@ GITHUB_SESSION = [
     "TestGitHubSessionStockCLI",
 ]
 
-# The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
 go_library(
@@ -259,10 +251,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec and
-# chain tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
-# and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
-# renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
 # keep
 go_binary(
     name = "cipher_test_backoff",
@@ -287,8 +275,6 @@ go_binary(
     visibility = ["//packages/envoy/cmd/cipherd:__pkg__"],
 )
 
-# The binaries cipher_test and its parts run in place of the builds cmdtest would make with the
-# host go, each by the flags its test asks cmdtest.BuildCommand for.
 _CIPHER_BINARIES = [
     {
         "flags": [],
@@ -318,7 +304,6 @@ _CIPHER_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/cipher/api:all_files",
 ]
 
-# cmdtest takes agent-secrets from these binaries rather than building it with the host go.
 _CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
     "command": "agent-secrets",
     "binaries": _CIPHER_BINARIES,
@@ -481,7 +466,6 @@ go_test(
     data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
     env = _CIPHER_TEST_ENV,  # keep
-    # Its rig tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     shard_count = 4,  # keep
     deps = [
@@ -658,9 +642,6 @@ go_test_part(
 )
 
 # If this test fails because it is brittle, delete it.
-# After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must
-# pass on every store of the registry (check). Its tests read no database, so it starts none of
-# cipher_test's servers.
 # keep
 go_test_part(
     name = "cipher_backend_count_test",
@@ -764,9 +745,6 @@ alias(
     }),
 )
 
-# GITHUB_SESSION runs in the sandbox with cipher_test's PostgreSQL service and both pinned
-# GitHub CLI binaries for the test platform. The clients talk only to the test's relay and
-# loopback fixtures.
 # keep
 go_test_part(
     name = "cipher_github_session_test",
@@ -781,8 +759,6 @@ go_test_part(
         ":github_session_gh_2106",
         ":github_session_gh_298",
     ],
-    # The wrapper and testwait reserve 35 seconds for diagnostics. The stock clients run before
-    # the renewal cases, which still need time to open their databases.
     deadline = 120,
     env = dict(
         _CIPHER_TEST_ENV,
@@ -792,7 +768,6 @@ go_test_part(
     tags = [],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["testdata/settings-file-keys.json"],

@@ -102,7 +102,6 @@ func loadClientConfig() error {
 	if path == "" {
 		return nil
 	}
-	// Stat before the open: an open of a FIFO left at the path would wait for a writer forever.
 	named, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -150,12 +149,8 @@ func loadClientConfig() error {
 		case !ok:
 			return fmt.Errorf("%s line %d is not KEY=value", path, n)
 		case key == renewTestSecondVar:
-			// Named, as no other key the file does not take is: it is this client's own name, and
-			// a test's setting no file may hold. Its value is not printed.
 			return fmt.Errorf("%s line %d sets %s, which is for tests alone and never allowed in the settings file; remove it", path, n, renewTestSecondVar)
 		case !slices.Contains(clientConfigKeys, key):
-			// The key is not printed: a token pasted into the file as a line of its own reads as
-			// a key up to its first '='.
 			return fmt.Errorf("%s line %d sets a key this file does not take (not printed); it takes %s", path, n, strings.Join(clientConfigKeys, ", "))
 		}
 		settings[key] = strings.TrimSpace(value)

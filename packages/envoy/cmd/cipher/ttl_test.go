@@ -130,8 +130,6 @@ func newTTLBroker(t *testing.T, wantSession string) *ttlBroker {
 		b.mu.Unlock()
 		writeJSON(w, map[string]any{"state": "cancelled"})
 	})
-	// The handler reads b.srv.URL, so b.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	b.srv = httptest.NewUnstartedServer(mux)
 	b.srv.Start()
 	t.Cleanup(b.srv.Close)
@@ -180,7 +178,6 @@ func TestTTLReachesTheSignedRequestObject(t *testing.T) {
 			if exit != 0 || len(revoked) != 0 || len(cancelled) != 0 {
 				t.Fatalf("exit %d, revoked %v, cancelled %v (stdout %q, stderr %q); want exit 0 ending nothing", exit, revoked, cancelled, stdout, stderr)
 			}
-			// This broker serves no settings, so the source names the broker alone (source.go).
 			want := "request_id: req-ttl_granted\nstate: granted\nsource: " + brokerSource(cipheraddr.New(b.srv.URL)).String() + "\n"
 			if tc.args[0] != "request" {
 				want = "ran value-of-TTL_GRANTED\n"

@@ -28,8 +28,6 @@ var inheritedSettings = []string{
 	"CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN",
 	renewTestSecondVar,
-	// The generated Bazel main has already selected this shard. A subprocess
-	// that runs a named helper must be able to see tests assigned to any shard.
 	"TEST_TOTAL_SHARDS",
 	"TEST_SHARD_INDEX",
 	"TEST_SHARD_STATUS_FILE",

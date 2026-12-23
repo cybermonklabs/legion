@@ -173,7 +173,6 @@ func TestTargetRulesAreCheckedBeforeAnyRequest(t *testing.T) {
 	binary := buildAgentSecrets(t)
 	b := newCommandBroker(t, knowsEveryField)
 	keyDir := newKeyDir(t)
-	// A value a location cannot hold is not printed (valueNotPrinted): it may be a pasted credential.
 	const account = "agent-secrets: --target names no GitHub login as its account: 1 to 39 letters, digits, '-' and '_', the first a letter or a digit " + valueNotPrinted + "\n"
 	const repository = "agent-secrets: --target names no repository name GitHub can hold: 1 to 100 letters, digits, '.', '-' and '_', neither . nor .. " + valueNotPrinted + "\n"
 	var tooMany []string

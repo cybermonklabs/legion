@@ -93,7 +93,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		b.bodies = append(b.bodies, string(raw))
 		b.mu.Unlock()
 		if len(raw) > 1<<20 {
-			// The broker's own cap on a JSON body (maxJSONBodyBytes, internal/cipher/api).
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 			writeJSON(w, map[string]string{"code": "REQUEST_TOO_LARGE", "error": "request body exceeds 1048576 bytes"})
 			return
@@ -142,8 +141,6 @@ func newCommandBroker(t *testing.T, knows releaseBodyFields) *commandBroker {
 		}
 		writeJSON(w, answer)
 	})
-	// The handler reads b.srv.URL, so b.srv is assigned before the server serves: Start, which
-	// sets the URL, runs after the assignment and before the goroutine that serves.
 	b.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.calls++

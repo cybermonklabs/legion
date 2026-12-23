@@ -77,8 +77,6 @@ func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	// The same call through the client made before the setup, beside it, so the two wait out their
-	// 10 s at once.
 	unrecorded := make(chan error, 1)
 	go func() { unrecorded <- call(bare) }()
 	recorded := call(cipherclient.HTTPClient())

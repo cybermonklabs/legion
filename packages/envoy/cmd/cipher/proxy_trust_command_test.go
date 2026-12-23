@@ -292,8 +292,6 @@ func TestPrepareAirlockRunsOfOneTrustShareOneFinishedDirectory(t *testing.T) {
 		var wg sync.WaitGroup
 		start := make(chan struct{})
 		answers := make([]airlockFiles, runs)
-		// Each worker reports with t.Errorf, which may be called from any goroutine, so no failure
-		// waits on a reader: a run that answers nothing fails here rather than stalling the test.
 		for i := range runs {
 			wg.Add(1)
 			go func() {

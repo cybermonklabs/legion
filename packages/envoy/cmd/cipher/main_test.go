@@ -345,13 +345,9 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 				"grant_id": "grant-airlock", "record_id": nil, "approver": nil,
 			})
 		case "NONEWLINE_ME":
-			// Written with http.ResponseWriter.Write directly, with NO trailing newline, unlike
-			// every other case (which goes through writeJSON's json.Encoder, always "\n"
-			// terminated) — this is the fixture for the writeVerbatim byte-exact test.
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"request_id":"req-nonewline","state":"granted","secrets":[{"name":"NONEWLINE_ME","decision":"automatic"}],"grant_id":"grant-nonewline","record_id":null,"approver":null}`))
 		case "WAITING_ME":
-			// The broker's refusal of a secret `secret create` made and has not yet filled.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"code":"PENDING_VALUE","error":"WAITING_ME exists and awaits its first value; ask again after its owner stores it"}`))
@@ -373,9 +369,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 			}
 		}
 		if name == "" {
-			// A request the fake decided immediately (granted or denied) must never be polled;
-			// failing loudly here (rather than serving it) is the reuse-transparency test's proof
-			// that cmdExec does not enter its pending-wait loop for an already-decided response.
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -410,9 +403,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		})
 	})
 	mux.HandleFunc("POST /v1/grants/grant-airlock/values", func(w http.ResponseWriter, r *http.Request) {
-		// The airlock's release: nothing in "values" for the name at all, and the proxy, the
-		// certificate to trust it by and the name's placeholder in "airlock", exactly as the
-		// broker answers one (internal/cipher/api's grantValuesResponse).
 		writeJSON(w, map[string]any{
 			"values":     map[string]string{},
 			"expires_at": time.Now().Add(time.Hour),
@@ -444,8 +434,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		}
 		writeJSON(w, settings)
 	})
-	// The handlers read srv.URL, so srv is assigned before the server serves: Start, which sets
-	// the URL, runs after the assignment and before the goroutine that serves.
 	srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&counters.calls, 1)
 		mux.ServeHTTP(w, r)
@@ -674,10 +662,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
 		"GRANT_ME", "--", "sh", "-c", `printf %s "$GRANT_ME" | sha256sum; echo the-child-ran >&2`)
-	// Nothing below prints stdout or stderr: the released value is in neither unless the very
-	// regression this test exists to catch has happened, and redactSecrets hides only the
-	// default fixture. Each failure says what was wrong instead: an exit code, a digest, which
-	// assertion about the two streams failed.
 	digest := func(s string) string {
 		sum := sha256.Sum256([]byte(s))
 		return hex.EncodeToString(sum[:])
@@ -690,8 +674,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 		t.Fatalf("the child printed no digest at all")
 	}
 	if fields[0] != want {
-		// The token is not printed: a regression that puts the value where the digest belongs
-		// would print it. Its own digest tells two failures apart and discloses nothing.
 		t.Fatalf("what the child printed first is not the released value's digest %s; sha256 of what it did print: %s", want, digest(fields[0]))
 	}
 	source, rest, ended := strings.Cut(stderr, "\n")
@@ -701,7 +683,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 	if rest != "the-child-ran\n" {
 		t.Fatalf("after the source line stderr holds %d bytes (sha256 %s), want the child's own line and nothing else", len(rest), digest(rest))
 	}
-	// The released value, whole and ending aside, in either stream is the leak.
 	for _, part := range []string{released, strings.TrimRight(released, "\r\n")} {
 		if strings.Contains(stdout+stderr, part) {
 			t.Fatalf("the released value reached this command's own output")
@@ -785,8 +766,6 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 				c := startCall(t, cmd)
 				want := "agent-secrets: request " + requestID + " to " + fakeSourceText(broker) + " is waiting for approval; waiting up to 200ms\n" +
 					"agent-secrets: " + sentence + "\n"
-				// The first two lines arrive while the poll is held, or never: the shared wait only
-				// guards against a call that says nothing and does not end.
 				testwait.Eventually(t, "the call's first two stderr lines while the status poll was held", func() bool {
 					return strings.Count(c.stderr.String(), "\n") >= 2 || c.ended()
 				})
@@ -1096,8 +1075,6 @@ func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 	defer broker.Close()
 	keyDir := newKeyDir(t)
 
-	// No default key dir or helper socket to fall back to: the inner call can reach the broker
-	// only through the variables the outer one kept for it.
 	env := []string{"BIN=" + binary, "XDG_RUNTIME_DIR=" + t.TempDir(), "AGENT_SECRETS_HELPER_SOCK="}
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, env,
 		"GRANT_ME", "--", "sh", "-c", `"$BIN" NONEWLINE_ME -- sh -c "printf %s \"\$NONEWLINE_ME\""`)
@@ -1226,8 +1203,6 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
-			// Compared as digests, and reported as digests: a failure here is a value that came
-			// out other than it went in, which is the one thing not to print.
 			want := []string{"GRANT_ME=" + value}
 			gotSum, wantSum := sha256.Sum256([]byte(strings.Join(got, "\n"))), sha256.Sum256([]byte(strings.Join(want, "\n")))
 			if gotSum != wantSum {
@@ -1708,10 +1683,6 @@ func TestRequestSignsARequestObject(t *testing.T) {
 	audience = srv.URL
 	mu.Unlock()
 
-	// Every one of requestSessionID's three env vars is cleared: this test's own process may run
-	// inside an omp session, whose id the client would otherwise forward as session_id (the
-	// behavior TestRequestAndExecFormSendSessionIDWithFallbackOrder pins), and a Claude Code or
-	// Envoy-registered session sets the other two the same way.
 	stdout, stderr, exit := runAgentSecrets(t, binary, srv.URL, keyDir,
 		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
 		"request", "GRANT_ME", "--reason", "need it for the build")
@@ -2012,9 +1983,6 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 	const held = "the helper still holds the launcher credential an earlier login issued"
 	const prefix = "agent-secrets machine login-status: "
 	const unknown = prefix + "the helper does not know when the launcher credential expires (it, or its broker, is older than this client)\n"
-	// The command words the time left until expires from its own clock, which a loaded machine can
-	// read minutes after the test's. Truncate makes expires the instant the command parses back from
-	// expiresAt, which RFC3339 holds in whole seconds.
 	expires := time.Now().Add(50 * time.Hour).UTC().Truncate(time.Second)
 	expiresAt := expires.Format(time.RFC3339)
 	const left = "(in LEFT)"
@@ -2214,7 +2182,6 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 		t.Fatalf("exec form session_id = %q, want %q", got, "sess-exec-456")
 	}
 
-	// OMP_SESSION_ID unset: the request form falls back to ENVOY_SESSION_ID.
 	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
 		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=sess-envoy-789", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
 		"request", "GRANT_ME")

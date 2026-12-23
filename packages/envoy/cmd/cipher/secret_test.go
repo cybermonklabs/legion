@@ -64,8 +64,6 @@ func TestSecretInvalidUTF8WritesNothing(t *testing.T) {
 					if store.has(t, "NEW_KEY") {
 						t.Fatal("create wrote the invalid value")
 					}
-					// A store whose create makes the secret before the value (GCP's) discards the
-					// empty secret and asks the broker to reread it; that reread carries no value.
 					want := 0
 					if args[0] == "create" && store.madeBeforeValue() {
 						want = 1
@@ -415,8 +413,6 @@ func runSecretIn(opts secretstore.WriterOptions, args ...string) (stdout, stderr
 // choose a credential instead - never a flag.
 func TestSecretFormsRefuseProfileFlag(t *testing.T) {
 	t.Parallel()
-	// No broker and no store are set up: the refusal comes before a form opens either, so it is
-	// the same whichever backend the broker would have named.
 	for _, form := range [][]string{
 		{"list"}, {"show", "X"}, {"create", "X", "--owner", "shared", "--tier", "agent"},
 		{"set", "X"}, {"retag", "X", "--tier", "human"}, {"delete", "X"}, {"restore", "X"},
@@ -560,7 +556,6 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 				t.Fatalf("stderr %q quotes a secret access key", stderr)
 			}
 
-			// The pipe command a prompt that cannot run names signs in as this one did.
 			useTerminal(t)
 			readHidden = func(int, time.Time, func(), func(error)) ([]byte, error) { return nil, errNoValuePrompt }
 			_, stderr, code = runSecretOn(t, stores, "set", "HELD_KEY")
@@ -568,7 +563,6 @@ func TestAWSRefusalNamesTheSourceAndTheChoice(t *testing.T) {
 				t.Fatalf("set: exit %d, stderr %q; want %d naming %q", code, stderr, exitUsageError, want)
 			}
 
-			// A sign-in in another account is refused, and the refusal says how to choose another.
 			inner := stores.aws.Clients
 			stores.aws.Clients = func(ctx context.Context, region string) (awsstore.WriterAPI, awsstore.STSAPI, []aws.CredentialSource, error) {
 				sm, _, sources, err := inner(ctx, region)
@@ -604,8 +598,6 @@ func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 		} {
 			t.Run(form.args[0], func(t *testing.T) {
 				useStdin(t, form.stdin)
-				// A store with no restore call refuses `restore` instead of running it, naming
-				// secretstore.ErrNoRestore, and still prints its one "using" line.
 				noRestore := form.args[0] == "restore" && !store.restores()
 				want := 0
 				if noRestore {
@@ -629,7 +621,6 @@ func TestEverySecretFormNamesTheSourceItUses(t *testing.T) {
 				if using != 1 {
 					t.Fatalf("stderr %q holds %d lines starting %q, want exactly one", stderr.String(), using, prefix)
 				}
-				// A refused restore makes no store call at all: the store has none to make.
 				if made := store.calls() - started; stderr.callsBefore != started || made == 0 && !noRestore {
 					t.Fatalf("the form made %d store calls before the line naming its credential and %d in all; want none before it, and at least one", stderr.callsBefore-started, made)
 				}
@@ -1237,8 +1228,6 @@ func TestSecretCreateAndSetPromptForTheValueAtATerminal(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("%v: exit %d, stderr %q; want 0", tc.args, code, stderr)
 			}
-			// A store whose create makes the secret before the value (GCP's) says first by when the
-			// value must come; the prompt is the line after it.
 			said := afterUsing(t, stderr, "secret "+tc.args[0])
 			if tc.args[0] == "create" && store.madeBeforeValue() {
 				deadline, prompt, _ := strings.Cut(said, "\n")
@@ -1491,8 +1480,6 @@ func TestSecretAValueThatStartsOrEndsWithASpaceIsStoredAsGivenWithANotice(t *tes
 							}
 							return
 						}
-						// The notice is one line naming the form, the secret and which end, and saying
-						// the value was stored as given; its wording is free.
 						var notices []string
 						for _, line := range strings.Split(stderr, "\n") {
 							if strings.Contains(line, "space") {
@@ -1812,8 +1799,6 @@ func TestSecretDeleteThenRestoreRereads(t *testing.T) {
 	if len(sent.outputs) != 1 || sent.outputs[0].DeletionDate == nil {
 		t.Fatalf("DeleteSecret outputs = %+v, want one with DeletionDate", sent.outputs)
 	}
-	// delete prints DeleteSecret's own UTC DeletionDate, the exact end of the 30-day duration it
-	// scheduled. DescribeSecret can only answer its DeletedDate, which is the UTC instant delete ran.
 	deadline := aws.ToTime(sent.outputs[0].DeletionDate)
 	if want := aws.ToTime(held.DeletedDate).Add(30 * 24 * time.Hour); !deadline.Equal(want) {
 		t.Fatalf("DeletionDate = %s, want DeletedDate plus 30*24h = %s", deadline, want)
