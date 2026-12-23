@@ -84,6 +84,7 @@ type fakeDocker struct {
 	removal  string
 }
 
+// The shell answers rm directly so these process integration cases do not start a second Go binary.
 const fakeDockerWrapper = `#!/bin/sh
 if [ "$1" = rm ]; then
 	printf '%s\0' "$@" >"$QUALITY_DOCKER_REMOVAL"
@@ -121,6 +122,7 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	return f
 }
 
+// Close the listener and every accepted connection, releasing any blocked helper.
 func (f *fakeDocker) close() {
 	_ = f.listener.Close()
 	for _, conn := range f.conns {
@@ -128,6 +130,10 @@ func (f *fakeDocker) close() {
 	}
 }
 
+// wait accepts the fake docker run's connection and reads its command with no deadline, since the
+// connection comes from a start of this Go test binary, which load can stretch past any fixed
+// bound. It fails the row if its Docker call returns (done) before the connection comes: no
+// connection follows then.
 func (f *fakeDocker) wait(t *testing.T, done <-chan error) []string {
 	t.Helper()
 	type accepted struct {
@@ -212,105 +218,134 @@ func startDockerCall(t *testing.T, call func(context.Context) error) (context.Ca
 	return cancel, done
 }
 
+const fakeDockerOwner = "quality-cleanup-fixture"
+const fakeDockerClientCleanup = 2 * time.Second
+
+func startDockerCleanup(t *testing.T, remove func(context.Context) (output, error)) (context.CancelFunc, <-chan error) {
+	t.Helper()
+	previous := dockerCommand
+	t.Cleanup(func() { dockerCommand = previous })
+	runStarted := make(chan struct{})
+	dockerCommand = func(ctx context.Context, _ string, _ []string, program string, args ...string) (output, error) {
+		if program != "docker" || len(args) == 0 {
+			return output{}, fmt.Errorf("unexpected command %q %q", program, args)
+		}
+		switch args[0] {
+		case "run":
+			if !slices.Equal(args, []string{"run", "--rm", "--name", fakeDockerOwner, "test-image"}) {
+				return output{}, fmt.Errorf("unexpected run args %q", args)
+			}
+			close(runStarted)
+			<-ctx.Done()
+			time.Sleep(fakeDockerClientCleanup)
+			return output{}, ctx.Err()
+		case "rm":
+			if !slices.Equal(args, []string{"rm", "-f", "-v", fakeDockerOwner}) {
+				return output{}, fmt.Errorf("unexpected removal args %q", args)
+			}
+			return remove(ctx)
+		default:
+			return output{}, fmt.Errorf("unexpected Docker operation %q", args[0])
+		}
+	}
+	cancel, done := startDockerCall(t, func(ctx context.Context) error {
+		_, err := dockerRunNamed(ctx, ".", fakeDockerOwner, dockerCleanupWait, "test-image")
+		return err
+	})
+	synctest.Wait()
+	select {
+	case <-runStarted:
+	default:
+		t.Fatal("Docker command never started")
+	}
+	return cancel, done
+}
+
 func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
-	checkDockerRemoval(t, "acknowledged")
+	synctest.Test(t, func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var logs bytes.Buffer
+		previous := log.Writer()
+		log.SetOutput(&logs)
+		t.Cleanup(func() { log.SetOutput(previous) })
+		cancel, done := startDockerCleanup(t, func(ctx context.Context) (output, error) {
+			close(started)
+			select {
+			case <-release:
+				return output{}, nil
+			case <-ctx.Done():
+				return output{}, ctx.Err()
+			}
+		})
+		cancel()
+		// Let the client finish its simulated cleanup and hold rm open for another second.
+		time.Sleep(fakeDockerClientCleanup + time.Second)
+		synctest.Wait()
+		select {
+		case <-started:
+		default:
+			t.Error("removal did not start after the Docker client stopped")
+		}
+		select {
+		case err := <-done:
+			close(release)
+			t.Fatalf("Docker returned before removal acknowledged completion: %v", err)
+		default:
+		}
+		close(release)
+		if err := <-done; !errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			strings.Contains(err.Error(), "remove container "+fakeDockerOwner) {
+			t.Fatalf("Docker cancellation = %v, want cancellation without a removal failure", err)
+		}
+		if strings.Contains(logs.String(), "Docker cancellation cleanup") {
+			t.Fatalf("cleanup diagnostic = %q, want none after successful removal", logs.String())
+		}
+	})
 }
 
 func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
-	for _, mode := range []string{"rejected", "stalled"} {
-		t.Run(mode, func(t *testing.T) { checkDockerRemoval(t, mode) })
+	for _, mode := range []string{"remove-fails", "remove-stalls"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				previous := log.Writer()
+				log.SetOutput(&logs)
+				t.Cleanup(func() { log.SetOutput(previous) })
+				cancel, done := startDockerCleanup(t, func(ctx context.Context) (output, error) {
+					if mode == "remove-fails" {
+						return output{Exit: 1, Stderr: []byte("removal refused\n")}, nil
+					}
+					select {
+					case <-ctx.Done():
+						return output{}, ctx.Err()
+					case <-time.After(2 * dockerCleanupWait):
+						t.Error("stalled removal did not get the cleanup deadline")
+						return output{}, errors.New("fixture stopped waiting for cancellation")
+					}
+				})
+				cancelled := time.Now()
+				cancel()
+				err := <-done
+				want := "removal refused"
+				when := cancelled.Add(fakeDockerClientCleanup)
+				if mode == "remove-stalls" {
+					want = context.DeadlineExceeded.Error()
+					when = cancelled.Add(dockerCleanupWait)
+				}
+				if now := time.Now(); !now.Equal(when) {
+					t.Errorf("Docker returned at %v, want %v on the fake clock", now, when)
+				}
+				if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "remove container "+fakeDockerOwner) ||
+					!strings.Contains(err.Error(), want) {
+					t.Fatalf("Docker cancellation = %v, want cancellation and removal failure %q", err, want)
+				}
+				if !strings.Contains(logs.String(), "Docker cancellation cleanup") || !strings.Contains(logs.String(), want) {
+					t.Fatalf("cleanup diagnostic = %q, want the failed removal reason %q", logs.String(), want)
+				}
+			})
+		})
 	}
-}
-
-func checkDockerRemoval(t *testing.T, mode string) {
-	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
-		dir := t.TempDir()
-		const name = "quality-owned-fixture"
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		started, removing, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-		done := make(chan error, 1)
-		var deadline time.Time
-		run := func(commandCtx context.Context, cwd string, _ []string, program string, args ...string) (output, error) {
-			if cwd != dir || program != "docker" {
-				t.Errorf("command = %s in %s, want docker in %s", program, cwd, dir)
-			}
-			switch {
-			case slices.Equal(args, []string{"run", "--rm", "--name", name, "test-image"}):
-				close(started)
-				<-commandCtx.Done()
-				<-time.After(time.Second)
-				return output{}, commandCtx.Err()
-			case slices.Equal(args, []string{"rm", "-f", "-v", name}):
-				deadline, _ = commandCtx.Deadline()
-				close(removing)
-				if mode == "rejected" {
-					return output{Exit: 1, Stderr: []byte("removal refused")}, nil
-				}
-				select {
-				case <-release:
-					return output{}, nil
-				case <-commandCtx.Done():
-					return output{}, commandCtx.Err()
-				}
-			default:
-				return output{}, fmt.Errorf("unexpected Docker arguments: %q", args)
-			}
-		}
-		go func() {
-			_, err := dockerRunWithCommand(ctx, run, dir, name, dockerCleanupWait, "test-image")
-			done <- err
-		}()
-		select {
-		case <-started:
-		case err := <-done:
-			t.Fatalf("Docker did not start the owned container: %v", err)
-		}
-		cancelled := time.Now()
-		cancel()
-		select {
-		case <-removing:
-		case err := <-done:
-			t.Fatalf("Docker returned without removing the owned container: %v", err)
-		}
-		if want := cancelled.Add(dockerCleanupWait); !deadline.Equal(want) {
-			t.Errorf("removal deadline = %v, want %v", deadline, want)
-		}
-		if mode == "acknowledged" {
-			synctest.Wait()
-			select {
-			case err := <-done:
-				t.Fatalf("returned before removal acknowledgement: %v", err)
-			default:
-			}
-			close(release)
-		}
-		guard := time.NewTimer(dockerCleanupWait + time.Second)
-		defer guard.Stop()
-		select {
-		case err := <-done:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
-			}
-			switch mode {
-			case "acknowledged":
-				if err.Error() != context.Canceled.Error() {
-					t.Fatalf("acknowledged removal returned a cleanup failure: %v", err)
-				}
-			case "rejected":
-				if !strings.Contains(err.Error(), "removal refused") || !strings.Contains(err.Error(), name) {
-					t.Fatalf("Docker cancellation lost the named removal failure: %v", err)
-				}
-			case "stalled":
-				if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), name) || !time.Now().Equal(deadline) {
-					t.Fatalf("stalled removal ended at %v with %v, want the named deadline failure at %v", time.Now(), err, deadline)
-				}
-			}
-		case <-guard.C:
-			t.Fatal("Docker returned neither its cancellation nor its removal failure")
-		}
-	})
 }
 
 // Each call runs its container under a name of its own, and its cancellation removes that name
