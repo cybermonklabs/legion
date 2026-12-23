@@ -4,8 +4,8 @@ package main
 // listener but an edge one: a frame of a private project reaches a session registered with a broker
 // token only where that token names the project, so a topic the session stored before the project
 // became private, a wildcard such as notifications.dispatch.issue.> among them, and a role it
-// claimed then hand it nothing of the project from that moment, not from its next registration. A
-// session registered with no broker token is a service's and is relayed every frame.
+// claimed then hand it nothing of the project from that moment, not from its next registration.
+// A session registered with no broker token is exempt from the private-project rule.
 //
 // The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
 // BrokerToken and CredentialAt), which every registration and every role claim that lands with a
@@ -54,12 +54,16 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 // entry the cache does not hold yet, or one an earlier build wrote naming no project, whose
 // credential nothing recorded (entryScope) - until a registration rewrites the entry. An entry
 // that names projects is a broker token's whatever it records of the token: only a broker token
-// lists projects. With no copy of the private projects every frame passes.
+// lists projects.
 //
 // The entry is this replica's session cache's (session.SessionRegistry.Get), fed by the bucket's
 // watcher: a registration or a claim another replica writes takes effect here once the watcher
 // delivers it, and a frame judged a moment before that is judged by the credential the cache held.
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	// The engine feed is for the daemon, even when a session's stored wildcard reaches it.
+	if contracts.IsDispatchEngineTopic(msg.Subject) {
+		return frameDrops(withheldPrivateProject)
+	}
 	if m.private == nil {
 		return framePasses()
 	}

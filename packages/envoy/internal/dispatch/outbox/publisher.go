@@ -1957,10 +1957,18 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
 func ownerSubjects(event model.Event, item contracts.Envelope) []string {
+	subjects := []string{item.Topic}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
+		subjects = append(subjects, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type))
 	}
-	return []string{item.Topic}
+	if event.Engine != nil && event.EngineProject != "" {
+		if event.IssueKey == nil {
+			subjects = append(subjects, contracts.DispatchEngineProjectSubject(event.EngineProject, event.Type))
+		} else {
+			subjects = append(subjects, contracts.DispatchEngineSubject(event.EngineProject, *event.IssueKey, event.Type))
+		}
+	}
+	return subjects
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the

@@ -320,6 +320,7 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/engineevent",
         "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",

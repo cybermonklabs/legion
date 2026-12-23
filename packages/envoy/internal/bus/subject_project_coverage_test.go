@@ -33,6 +33,7 @@ var subjectProjectCensus = map[string][]string{
 		"notifications.dispatch.document.>",
 		"notifications.dispatch.project.>",
 		"notifications.dispatch.record.>",
+		"notifications.dispatch.engine.>",
 		"notifications.dispatch.server.>",
 	},
 	// A repository's webhook events and the CI settlements derived from them.
