@@ -92,14 +92,20 @@ Every later run takes the chosen X as `LOAD_PASS_READ_SLEEP`, with Y as `LOAD_LI
 
 ## The turn patch
 
-`scripts/e2e/admission-pass-load-turn-holder.patch` is a temporary rig-only patch, never in the default build or the daemon's sources, applied after the sleeps the same way to the arms `LOAD_TURN_PATCH_ARMS` names (`base head` by default; `head` or `none`); it applies cleanly to `b989e76d`, `e4c19f78` and `b0d5283a`.
-Each fact that held its pool's fact turn longer than 5 s (50 ms in a smoke, so its short run writes the line too; `LEGION_RIG_TURN_HOLD_LONG`) logs `intake: a fact held the fact turn (temporary)` once it hands the turn on, with the fact's type, its source and event id, how long it held the turn, its wait for the fact lock, each handler's time, named by the handler's Go type, and its settle's time.
+`scripts/e2e/admission-pass-load-turn-holder.patch` is a temporary rig-only patch, never in the default build or the daemon's sources, applied after the sleeps to the arms `LOAD_TURN_PATCH_ARMS` names (`base head` by default; `head` or `none`).
+Each arm applies the patch from the commit it runs, so that patch can instrument the lock implementation in that commit.
+The patch in this tree measures the project barrier and the pool's fact gate.
+`LOAD_TURN_PATCH` names one patch file that both arms apply in place of their own.
+An arm whose patch does not apply is refused by name, with the files of the patch's diff that the arm's tree does not hold, such as "the turn patch does not apply to the base tree: the base tree has no packages/daemon/internal/store/fact_gate.go, packages/daemon/internal/store/scoped.go".
+The patch logs `intake: a fact held the fact turn (temporary)` when a fact releases the gate after holding it longer than 5 s.
+The smoke uses 50 ms, and `LEGION_RIG_TURN_HOLD_LONG` sets the bound.
+The log gives the fact's type, source and event ID, how long it held the gate, the wait for the project barrier, and the time of each handler and the settle.
 Each report counts those lines and keeps the ten longest, and the judge prints them as `TURNS` lines.
-The arm's `ARM` line and every result name the patch's sha256, or `none` for an arm that ran without it.
+Each arm's `ARM` line and every result name the sha256 of the patch that arm applied, or `none` for an arm that ran without it, so the two arms' lines can name different patches.
 
 ## The rank patch
 
-`scripts/e2e/admission-pass-load-rank-reader.patch` is a temporary rig-only patch, never in the default build or the daemon's sources, applied after the turn patch the same way to the arms `LOAD_RANK_PATCH_ARMS` names (`base head` by default; `head` or `none`); it applies cleanly to `b989e76d` and `7f434407`.
+`scripts/e2e/admission-pass-load-rank-reader.patch` is a temporary rig-only patch, never in the default build or the daemon's sources, applied after the turn patch to the arms `LOAD_RANK_PATCH_ARMS` names (`base head` by default; `head` or `none`), the checkout's one patch to both arms; it applies cleanly to `b989e76d` and `7f434407`.
 For each ask the rank reader takes (`readDeliveryRank`), once the read's fact applied, it logs `delivery rank: a read (temporary)` with the ask's id and project, when the ask committed (`asked`; admission keeps that time for the line alone), when the reader took it (`took`), the fetch's duration (`fetch_ms`), whether Dispatch answered (`answered`) or why the read is unread (`unread`), whether admission took the answer (`taken`), and the reader's failures after it and the retry backoff it kept (`failures`, `backoff_ms`).
 Each report keeps every such line, and the judge prints them as `RANKS` lines: how many reads each run took and how each ended, and the time from each ask's commit to the apply of the first taken read at or after it, its median, its longest, and the five longest.
 Where a `c-same-decisions` step's dumps differ, the head's result names, at each arm's dump, the last read applied before it and the next read after it: the ask's commit, the take, the apply and the outcome.
@@ -146,7 +152,6 @@ A smoke requires one such line of each arm that ran with the patch.
   It writes the window, the two log queries, the subject filters, each kind's count, the total, the shares and the rate.
   It exits nonzero for an empty window or a subject it cannot classify.
   Use the same file for the head run and each planted-fault run.
-  `python3 -m unittest scripts/e2e/test_github_mix.py` tests the counter.
 
 - `measure`: the three checks, each arm in turn.
 
@@ -203,7 +208,7 @@ Its report keeps the refresher's read, lock-wait and lock-held medians where the
 
 - `LOAD_SLEEP_PATCH`: the patch that adds both sleeps, `scripts/e2e/admission-pass-load-read-sleeps.patch` of the checkout when unset.
 
-- `LOAD_TURN_PATCH` and `LOAD_TURN_PATCH_ARMS`: the turn patch and the arms it applies to (above).
+- `LOAD_TURN_PATCH` and `LOAD_TURN_PATCH_ARMS`: one turn patch that both arms apply in place of each arm's own, and the arms a turn patch applies to (above).
 
 - `LOAD_RANK_PATCH` and `LOAD_RANK_PATCH_ARMS`: the rank patch and the arms it applies to (above).
 

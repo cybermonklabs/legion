@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
@@ -58,9 +60,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the head run: %w", describe, err)
 		}
 	}
-	// No first conflicting read, ask to merge forward, forward read, conflict notice or review
-	// decision are null, as no head run is.
-	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
+	// No first conflicting read, ask to merge forward, forward read, conflict notice, review
+	// decision or direct review are null, as no head run is.
+	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
 			return fmt.Errorf("%s: encode the first conflicting read: %w", describe, err)
@@ -86,6 +88,16 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the review decision: %w", describe, err)
 		}
 	}
+	if pr.DirectReview != nil {
+		if directReview, err = json.Marshal(pr.DirectReview); err != nil {
+			return fmt.Errorf("%s: encode the direct review: %w", describe, err)
+		}
+	}
+	if len(pr.ReviewFences) > 0 {
+		if reviewFences, err = json.Marshal(pr.ReviewFences); err != nil {
+			return fmt.Errorf("%s: encode the review fences: %w", describe, err)
+		}
+	}
 	var mergedAt *time.Time
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
@@ -105,9 +117,10 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own, review_decision, fix_attempts, blocked_attempts, head_counted)
+		merge_forward, forward_read, conflict_notice, merged_at, merged_into_issue_base, merged_as_own,
+		review_decision, dismissed_review_ids, review_applied, review_applied_at, review_applied_head, direct_review, review_fences, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, coalesce($40::bigint[], '{}'), $41, $42, $43, $44, $45, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -127,6 +140,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		merged_into_issue_base = case when pull_requests.state = 'merged' then pull_requests.merged_into_issue_base else excluded.merged_into_issue_base end,
 		merged_as_own = excluded.merged_as_own,
 		review_decision = excluded.review_decision,
+		dismissed_review_ids = excluded.dismissed_review_ids,
+		review_applied = excluded.review_applied, review_applied_at = excluded.review_applied_at,
+		review_applied_head = excluded.review_applied_head, direct_review = excluded.direct_review, review_fences = excluded.review_fences,
 		stacked_check_base = case when excluded.state = 'merged' then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
 		where pull_requests.state <> 'merged' or excluded.state = 'merged'
@@ -138,6 +154,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
 		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
+		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A write read before the merge of a merged row: nothing was written, so no issue write is
@@ -243,6 +260,9 @@ func (s *Postgres) MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.T
 }
 
 func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
 	tag, err := tx.Exec(ctx, `update pull_requests set `+unreadMergeState+`
 		where state = $2 and issue in (select key from issues where project = $3)`, time.Now().UTC(), PullRequestOpen, project)
 	if err != nil {
@@ -286,17 +306,6 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	}
 	noteIssueWrite(ctx, issue)
 	return nil
-}
-
-// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-// state and repository, through the one writer of a clear's clocks (clearPullRequests): the merge
-// task's merged row is saved as the issue's snapshot first (clearedMerge), and every deleted row's
-// clock is kept, so a late opened of one of its pull requests brings no row back. It is the
-// removal of the pull requests of a task a later version of the plan removed (workflow's
-// closeRemovedPullRequests), where DeletePullRequest deletes one pull request and keeps no clock.
-func (s *Postgres) DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error {
-	noteIssueWrite(ctx, issue)
-	return s.clearPullRequests(ctx, tx, "issue = $1 and branch = $2", fmt.Sprintf("delete the pull requests of %s on %s", issue, branch), "", 0, issue, branch)
 }
 
 // PutConflictNotice is Store.PutConflictNotice.

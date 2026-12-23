@@ -23,9 +23,11 @@ import (
 // the call's error as it is, an unreachableError that a later call may cure: `the broker at <host>
 // did not answer in time: GET <URL without its query> (AGENT_SECRETS_URL names <base>): net/http:
 // TLS handshake timeout`.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts.
 	stderr := swapTLSTimeouts(t)
+	quickTLSHandshakes(t)
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
 	_, err := newClient(base).do(context.Background(), http.MethodGet, "https://"+host+"/v1/requests/req-1?wait=30", nil, nil)
@@ -53,9 +55,11 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 // client made before the setup gives the same call, and the record under it (tlsTimeouts) writes
 // one line naming agent-secrets, the host and port alone and the handshake timeout as its event,
 // with neither the token the call carried nor its path or query.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	stderr := swapTLSTimeouts(t)
+	quickTLSHandshakes(t)
 	host := tlstimeouttest.Silent(t)
 	bare := cipherclient.HTTPClient()
 	t.Cleanup(func() { cipherclient.SetTransport(nil) })
@@ -73,8 +77,6 @@ func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		}
 		return err
 	}
-	// The same call through the client made before the setup, beside it, so the two wait out their
-	// 10 s at once.
 	unrecorded := make(chan error, 1)
 	go func() { unrecorded <- call(bare) }()
 	recorded := call(cipherclient.HTTPClient())
@@ -107,4 +109,19 @@ func swapTLSTimeouts(t *testing.T) *logtest.Buffer {
 	}
 	t.Cleanup(func() { tlsTimeouts = previous })
 	return stderr
+}
+
+func quickTLSHandshakes(t *testing.T) {
+	t.Helper()
+	original, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		t.Fatalf("http.DefaultTransport is a %T, not the *http.Transport this test clones", http.DefaultTransport)
+	}
+	quick := original.Clone()
+	quick.TLSHandshakeTimeout = 500 * time.Millisecond
+	http.DefaultTransport = quick
+	t.Cleanup(func() {
+		http.DefaultTransport = original
+		quick.CloseIdleConnections()
+	})
 }

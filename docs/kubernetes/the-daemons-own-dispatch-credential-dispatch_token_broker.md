@@ -147,16 +147,35 @@ Under the setting the daemon also logs `sandbox: live launches carrying a Dispat
 
 - `transitionLaunches`, the launches since this boot that carried the transition token, and `lastTransitionLaunchAt`, when the latest of them was sent, `null` before the first;
 
-- `liveLaunchesWithDispatchToken`, the live generations whose start carried a Dispatch token, whichever daemon started them.
+- `liveLaunchesWithDispatchToken`, the live generations whose start carried a Dispatch token, whichever daemon started them;
 
-Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0`, and keep `dispatch_token_broker: true`.
+- `liveLaunchesComplete`, whether that count holds the current generation of every claim.
+  A restarted daemon learns the generations an earlier daemon started only as it reads each claim its reconciliation adopted, so until then it reports `false` and the count can read low.
+  A claim whose generation it cannot read running, such as one whose launcher has not reconnected, keeps it `false`.
+  It can read `true` for a short time while a process that its claim has let go still holds a token: between a relaunch's start and the earlier process's stop, or after a daemon stopped in the middle of a launch.
+  The claim's next launch stops that process.
+  Until then, a project whose proven sessions are on in Dispatch refuses the writes that process makes with the shared token.
+
+Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0` and `liveLaunchesComplete` is `true`, and keep `dispatch_token_broker: true`.
 A generation started with the shared token keeps it until the generation ends, whether or not a new launch goes into its pod, and the launcher deletes the token's file with the generation.
 
-**The controller's P0 writes: `controller_p0`.**
-Under the setting the daemon publishes its registered controller's session to Dispatch (`PUT /api/v1/projects/<KEY>/controller`) at each registration, capability mint and boot.
-Dispatch then takes a write that makes work of the project P0 from a broker credential that proves that session, with no `p0` scope: the controller sets P0 itself, with no person's token.
-`controller_p0: true` in `legion.yaml` turns this on, and it is off by default.
-Off, each publication sends `null` in place of the session, at the same revision, so Dispatch holds no controller session and refuses the controller's P0 write with `403 OAUTH_SCOPE_REQUIRED`, as it refuses every other role's (`publishProjectController`, `packages/daemon/internal/daemon/outbox.go`).
-A daemon on `dispatch_token_file` publishes nothing, so there the key changes nothing: the loader takes it with a warning that says so, and a deployment can turn it on before it moves to the broker.
-Turning it off takes effect at the next boot, whose publication clears the session.
-A release before the key refuses it (`unknown key controller_p0`), so a rollback to such a release takes the key out of `legion.yaml` first.
+**The controller's status, P0 and settings writes.**
+At each registration, capability mint and boot, a broker-enabled daemon publishes `status_session` on `PUT /api/v1/projects/<KEY>/controller`.
+Dispatch uses that registered session to authorize the controller to reopen closed children where the parent status rule applies.
+Unregistering the controller clears both bindings.
+
+`controller_p0: true` in `legion.yaml` also publishes the session as `session`, which lets the controller make work in its own project priority zero without the `p0` scope.
+The same binding lets it write one of its own project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) without the `settings` scope; it writes no deployment setting and no other project's setting this way.
+With the setting off, its default, the daemon sends `session: null` and the controller can neither make work P0 nor write a setting without those scopes.
+Turning the setting off takes effect at the next daemon boot without revoking the controller's status authority.
+A daemon on `dispatch_token_file` publishes neither binding.
+A controller that presents the shared bearer `dispatch_token_file` names, as every pane does under `runtime: tmux`, proves no session: Dispatch holds its settings and P0 writes to the scopes of its token.
+Ticking `settings` and `p0` on that bearer lets every pane write the deployment's settings and make work P0, and where the file holds a shared agent token there is no box to tick.
+So tick the two scopes only on a token that the controller alone holds, the `dispatch_token_file` of an operator-launched controller's own file ([Operator-launched controller](operator-launched-controller.md#operator-launched-controller)), never the panes' bearer.
+
+Complete the Dispatch rollout before deploying daemons that publish `status_session`.
+An older Dispatch server ignores `status_session` and does not grant P0 if `session` is null.
+After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
+Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+After a Dispatch image rollback and roll-forward, clear the controller as a person the same way, or restart the broker-enabled daemons, before listing a project.
+The older image never updates `status_session`, and the newer image ignores a republish at the same revision, so the stored binding can name a session the daemon no longer publishes.

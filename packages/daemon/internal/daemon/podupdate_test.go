@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -224,14 +225,6 @@ func newPodUpdateRig(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 // false while the project runs. It is set before the boot restores the first machine, as the
 // pacing is. nil is a project that is never paused.
 //
-// pod is what the issue's live pod was built without, as the runtime the sweep reads answers it
-// (runtime.IssuePodRoles, runtime.IssuePodTaskBranches, runtime.IssuePodMergedHeads and
-// runtime.PlanSlotsDrift, podRolesRuntime): each role or slot the pod lacks, with that pod's uid,
-// the uid of a pod that lacks task-branch adoption, the contract the pod records its maker at, and
-// the pod's drift from the slots the issue's plan names. It is set before the supervision is
-// built, so no launch the boot restores reads another runtime. The zero value is a pod built with
-// every role and with task-branch adoption by this daemon, with no plan-slot drift.
-//
 // pauseStopped is the stop transaction a project pause's suspension ends in
 // (supervise.Deps.PauseStopped), as openSupervision hands the daemon's projectPause.stopped to its
 // machines. It is set before the boot restores the first machine, as paused is. nil writes a
@@ -294,7 +287,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, claims...)
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -308,7 +301,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	sup.beforeDecision = opts.beforeDecision
 	// The supervision is built before the machines are, because the machines are handed one of
 	// its answers: which claims a launch installs no plugin for, which only the daemon knows, from
-	// its configuration and the plan of each claim's issue (supervise.Deps.NoPluginInstall). A test that moves a role onto another
+	// its configuration (supervise.Deps.NoPluginInstall). A test that moves a role onto another
 	// backend writes rig.s.cfg, and the closure reads it when a registration asks.
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
@@ -363,13 +356,11 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// (staleRegistration), and a rig that left it false would accept every stale registration
 		// whatever the rest of the rule says.
 		PluginRelaunchable: true,
-		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
-			return noPluginInstall(ctx, s.cfg, s.backends, c)
-		},
-		RefreshGate:  supervise.NewRefreshGate(0),
-		WakePace:     pace,
-		Paused:       opts.paused,
-		PauseStopped: opts.pauseStopped,
+		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(s.cfg)(c) },
+		RefreshGate:        supervise.NewRefreshGate(0),
+		WakePace:           pace,
+		Paused:             opts.paused,
+		PauseStopped:       opts.pauseStopped,
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
@@ -1231,8 +1222,9 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
 	}
 	reason := notices[0].Reason
+	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
 	for _, want := range []string{
-		"The controller suspended implementer (suspended), reviewer (suspended). The controller can resume them.",
+		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {
@@ -1250,7 +1242,7 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the walk logged no line of the hold, want one naming each hold")
 	}
 	held, _ := lines[0]["held"].([]any)
-	if want := []any{"the controller's suspension holds implementer", "the controller's suspension holds reviewer"}; !slices.Equal(held, want) {
+	if want := []any{"the controller's suspension holds " + implementer, "the controller's suspension holds " + reviewer}; !slices.Equal(held, want) {
 		t.Errorf("the walk's line names the holds %v, want %v", held, want)
 	}
 }
@@ -1574,7 +1566,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
 		"These roles did not answer the update round before the pod went: " +
-		"implementer (ready). " + disk +
+		"implementer legion-legion-legion-484-implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
 
@@ -1639,7 +1631,7 @@ func (r *podUpdateRig) settle(role claim.Role) {
 	if !ok {
 		r.t.Fatalf("%s is not supervised", role)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 }
 
 // podGone scripts the runtime to answer that the pod the claims of the issue record is not there
@@ -2066,7 +2058,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Helper()
 	r.sup.stop()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store again: %v", err)
 	}
@@ -2360,11 +2352,7 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 
 	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		m, ok := rig.sup.Machine(rig.tokens[role])
-		if !ok {
-			t.Fatalf("%s is not supervised", role)
-		}
-		m.Wait()
+		rig.settle(role)
 	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -2835,7 +2823,7 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	if !ok {
 		t.Fatal("the Claude Code worker is not supervised")
 	}
-	m.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", m.Wait)
 
 	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady {
 		t.Fatalf("the Claude Code worker is %s outside every round, want it left running for the round over its pod", c.State)
@@ -3053,7 +3041,7 @@ func (r *podUpdateRig) settleAll() {
 		if !ok {
 			continue
 		}
-		m.Wait()
+		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
 	}
 }
@@ -3096,12 +3084,19 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		<-held
 	})
 	decided := make(chan error, 1)
-	release = sync.OnceFunc(func() {
+	// A flag on the test goroutine, not sync.OnceFunc: the wait below fails the test with
+	// t.FailNow where the decision never ends, which a OnceFunc turns into a panic of the binary.
+	released := false
+	release = func() {
+		if released {
+			return
+		}
+		released = true
 		close(held)
-		if err := <-decided; err != nil {
+		if err := testwait.Receive(t, who+"'s held decision to end", decided); err != nil {
 			t.Errorf("%s's held decision ended with %v, want nil: the probe found the process alive", who, err)
 		}
-	})
+	}
 	t.Cleanup(release)
 	// The decision runs beside the test, so it takes a hold mark of its own
 	// (pg.Worker): the mark is one flag per context, and a connection the decision

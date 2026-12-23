@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -66,7 +65,8 @@ type microVMPlan struct {
 // over, the paths a role's namespace replaces with the kind of each (the inventory), the
 // directory both roles and the stage share to say when each is ready (the /proc case), in a
 // state row, what its shim does and whether the session process it leaves ignores SIGTERM
-// (microVMRow), and in the dumpable case whether it makes itself not dumpable.
+// (microVMRow), in the dumpable case whether it makes itself not dumpable, and in the admin case
+// the run directory the stage serves vwsd's sockets in.
 type microVMAgentPlan struct {
 	Case        string
 	Label       string
@@ -78,6 +78,7 @@ type microVMAgentPlan struct {
 	Shim        string
 	IgnoreTerm  bool
 	NotDumpable bool
+	Run         string
 	Deadline    time.Time
 }
 
@@ -447,8 +448,9 @@ func roleInitByHand(t *testing.T, self string, cfg RoleInitConfig, attr *syscall
 
 // TestMicroVMRoleStageHelper is the stage of the microVM cases: it builds a role layout on a memory
 // filesystem of its own under the plan's directory and runs the plan's case over it.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMStageEnv)
 	if encoded == "" {
 		return
@@ -500,6 +502,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.state()
 	case "dumpable":
 		return s.dumpable()
+	case "admin":
+		return s.admin()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
@@ -564,9 +568,11 @@ func (s *microVMStage) start(role string, generation uint64, agent microVMAgentP
 }
 
 // finishGeneration takes raw, the status role-init reported once its status pipe ended, waits for
-// role-init, and prints `<who> status=` with the agent's exit, or none.
-func finishGeneration(who string, process *roleProcess, raw []byte) {
-	if err := process.cmd.Wait(); err != nil {
+// role-init within testwait's span, and prints `<who> status=` with the agent's exit, or none.
+func finishGeneration(t *testing.T, who string, process *roleProcess, raw []byte) {
+	var err error
+	testwait.Returns(t, who+"'s role-init to exit after its status", func() { err = process.cmd.Wait() })
+	if err != nil {
 		fmt.Printf("%s role-init=%v\n", who, err)
 	}
 	if status := parseStatus(raw); status == nil {
@@ -589,9 +595,7 @@ func (s *microVMStage) run(who string, role string, generation uint64, agent mic
 	if err != nil {
 		fmt.Printf("%s user-namespace=unread: %v\n", who, err)
 	}
-	raw, _ := io.ReadAll(process.status)
-	_ = process.status.Close()
-	finishGeneration(who, process, raw)
+	running(s.t, who, process).finish()
 	return user, nil
 }
 
@@ -600,7 +604,7 @@ func (s *microVMStage) run(who string, role string, generation uint64, agent mic
 // namespace: neither may reach a role, and nothing a role opens may reach the stage. It prints
 // `stage mqueue=` and answers the terminal for the caller to close.
 func holdContainersOwn(queue string) (*os.File, error) {
-	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	pty, err := openStageTerminal()
 	if err != nil {
 		return nil, err
 	}
@@ -618,6 +622,16 @@ func holdContainersOwn(queue string) (*os.File, error) {
 	}
 	fmt.Printf("stage mqueue=%s\n", mqueue)
 	return pty, nil
+}
+
+// openStageTerminal plants the container's terminal in a fresh devpts mount, not in the
+// runner's read-only device tree. A role that inherits this mount sees the planted terminal.
+func openStageTerminal() (*os.File, error) {
+	const pts = "/dev/pts"
+	if err := unix.Mount("devpts", pts, "devpts", 0, "newinstance,ptmxmode=0666"); err != nil {
+		return nil, fmt.Errorf("mount the stage's %s: %w", pts, err)
+	}
+	return os.OpenFile(pts+"/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 }
 
 // inventory plants what the container holds at every path a role's namespace replaces, prints the
@@ -764,7 +778,7 @@ func (s *microVMStage) proc() error {
 		if err != nil {
 			return err
 		}
-		roles = append(roles, running("stage-"+role.name, process))
+		roles = append(roles, running(s.t, "stage-"+role.name, process))
 	}
 	// Both agents stay until the release: a role-init that ends before its agent says it is ready
 	// ends the wait, and the case with it.
@@ -825,8 +839,9 @@ func (s *microVMStage) byHand() error {
 
 // TestMicroVMRoleAgentHelper is the stand-in shim the stage's role-init starts in microVM mode: it
 // reports what its case reads of the role, each line under its plan's label.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(microVMAgentEnv)
 	if encoded == "" {
 		return
@@ -851,6 +866,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = leaveRoleState(plan, say)
 	case "dumpable":
 		err = standAsAgentOfItsCommand(t, plan, say)
+	case "admin":
+		err = reachVWSSockets(plan, say)
 	default:
 		err = fmt.Errorf("no agent case %q", plan.Case)
 	}

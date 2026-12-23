@@ -177,9 +177,9 @@ export class ApiError extends Error {
    *  choice; the shape of each entry follows `code` (`ErrorCandidate`). Undefined for a refusal
    *  that listed nothing, which is almost all of them. */
   readonly candidates: readonly ErrorCandidate[] | undefined;
-  /** The issues a `409 PARENT_STATUS_CONFLICT` names: each one whose status the write would put
-   *  out of line with its parent's or its children's, with its status and whether it is the
-   *  parent or a child. Undefined for every other refusal. */
+  /** The issues a `409 PARENT_STATUS_CONFLICT` names: each one that holds the write, with its
+   *  status and its relation to the issue written - an open `child`, an open `descendant` below a
+   *  closed child, or a closed `parent`. Undefined for every other refusal. */
   readonly issues: readonly ParentStatusConflictIssue[] | undefined;
   /** What a refused `POST /api/v1/issues/{key}/status-change` changed before the refusal: the
    *  entry of each step that committed, in the order the steps ran. Empty when no step did, and
@@ -837,10 +837,10 @@ export function priorityPatchRequest(id: string, input: Body<"/api/v1/priorities
   return writeRequest("patch", "/api/v1/priorities/{id}", { id }, input);
 }
 
-/** `POST /api/v1/issues/{key}/status-change`: an issue's status with what happens to the issues
- *  under it or above it (`include_children`, `unlink_children`, `include_parent`), so that each
- *  parent's status stays in line with its children's. With `dry_run` it writes nothing and
- *  answers what the call would change, or the refusal the call would get. */
+/** `POST /api/v1/issues/{key}/status-change`: an issue's status with what happens to the open
+ *  issues under it (`include_children`, `unlink_children`), so that a closed issue has no open
+ *  issue below it. With `dry_run` it writes nothing and answers what the call would change, or the
+ *  refusal the call would get. */
 export function statusChangeRequest(
   key: string,
   input: Body<"/api/v1/issues/{key}/status-change", "post">
@@ -2061,6 +2061,26 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
+  /** `GET /api/v2/projects/{key}/delivery`: the project's lead times and CI runs over the window
+   *  `from` to `to` (RFC 3339, `to` exclusive), each number as Dispatch's telemetry views compute
+   *  it. With no window Dispatch reads the last 7 days. A project the caller cannot see is 404
+   *  `PROJECT_NOT_FOUND`. */
+  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
+    return this.read(
+      "/api/v2/projects/{key}/delivery",
+      { key },
+      window === undefined ? {} : { from: window.from, to: window.to }
+    );
+  }
+
+  /** `GET /api/v2/projects/{key}/pipeline`: the project's CI runs, slowest and failing jobs and
+   *  lead times over the seven UTC days ending on `at`'s day (RFC 3339; now when absent), each
+   *  number as Dispatch's telemetry views compute it. A project the caller cannot see is 404
+   *  `PROJECT_NOT_FOUND`. */
+  getProjectPipeline(key: string, at?: string) {
+    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
+  }
+
   /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
    *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
    *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
@@ -3070,6 +3090,17 @@ export class DispatchApiClient {
    *  through, so the route table holds no route for what it answers. */
   githubRest(path: string, init: { readonly signal?: AbortSignal } = {}): Promise<Response> {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
+  }
+
+  /** A read of one of Dispatch's event streams (`GET .../stream`): the response, its body the
+   *  caller's to read as `text/event-stream` (`readEventStream`), sent with the headers every read
+   *  carries and `lastEventId` as `Last-Event-ID` where given. A stream is quiet while nothing
+   *  changes, and Dispatch ends each one at its own bound, so no deadline holds it; `signal` ends
+   *  it. */
+  readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
+    const headers: [string, string][] = [["Accept", "text/event-stream"]];
+    if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
+    return this.response(path, { headers, signal }, null);
   }
 
   /** `GET /api/v1/credential-requests?approver=me`: every request the viewer may decide - the

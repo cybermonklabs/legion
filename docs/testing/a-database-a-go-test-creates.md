@@ -12,12 +12,11 @@ Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https:
 Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
 in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
-Each module's `internal/textcheck` test `TestEveryCreatedDatabaseRunsWithoutJIT` fails on any function that opens a database's creation in a string and calls no `WithoutJIT`, and `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
+`TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
 `testpg.URL`, which may start a container, keeps that cost for the tests that need it.
-The broker's `storetest` holds itself to it: `TestStoretestLinksNoContainerRuntime` fails when its dependencies reach testcontainers.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:
 `packages/daemon/internal/testpg`'s `Clone` answers the clone's URL, `ClonePool` an open `pgxpool` on it and `CloneStore` the opened store, each dropped when the test ends, and the package's `TestMain` is `testpg.Main("<prefix>", m.Run)`, which drops the template when the run ends and composes with the `TestMain` a package already has (`testpg.Main(prefix, func() int { return testnats.Main(m) })`).
@@ -40,6 +39,8 @@ Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once,
 `testpg.Main` supplies the daemon's migration for the packages that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's tests.
 The store's `migratedStore` takes a clone of that migrated schema.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
+For a historical fixture, `migrateThrough` passes the whole migration prefix to the runner, so it reads recorded versions once and still runs each missing migration in its own transaction.
+`bazel test //packages/daemon/internal/store:all` runs all Store shards and their partition check; `:store_test` runs only the first shard.
 `testdb` imports no package of the module except `internal/testwait`.
 A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
@@ -59,7 +60,7 @@ A clone copies the template's files between two checkpoints, which took about 80
 So two spare makers (`testdb.Template`'s `makeSpares`) each make a clone of `Main`'s prefix ahead of the test that asks for one, on the admin connections no drop holds, and `Main` drops the spares they hold when the run ends; a clone of another prefix is made when it is asked for.
 
 A scratch Dispatch that `internal/daemon`'s tests start from this process's build starts on a file copy of one template database, with JIT off, at a URL of `testdb.DatabaseURL` with no pgxpool key, because a child process reads it (`scratchDispatchClone`).
-A boot on an empty database runs every one of Dispatch's migrations before it serves.
+A boot on an empty database runs Dispatch's newest migration baseline and then each migration file the baseline does not name before it serves, except six optional index migrations, which `Store.MigrateForServing` leaves and `Store.MigrateDeferredIndexes` builds once it serves.
 The template's build deletes the `duty_passes` rows its boot wrote, so a copy's periodic duties run at its boot as a fresh database's do.
 A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
 A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`), since that binary migrates the schema of another build.
@@ -74,12 +75,13 @@ A test that moves its copy further forward applies only the migrations past its 
 The down-file walk clones the template at the preceding version when it starts or recovers from a failed rollback.
 After a successful rollback it keeps the same copy, so the next migration can detect changes to data that a schema dump cannot see.
 Each case of `TestTheMigrationRefusesADatabaseItCannotRead` needs a database of another locale, which only template0 makes: a copy keeps its template's locale.
-The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty, which the test compares the upgraded store with.
+The fresh store of `TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem` is a store migrated from empty file by file, without the set's baseline, which the test compares the upgraded store with.
 `TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem` creates the extension btree_gin at version 1.0 before any migration runs, and its subject is that every migration then keeps that version.
 Each copy is made through `testdb.DatabaseOn`, which bounds its connections and cleanup, and its pool closes through the shared wait (`testwait.Returns`), so a connection left in use fails the test by name rather than hanging the binary.
 
-Every top-level test of the store package calls `t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:` comment, why it cannot: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
-`TestEveryTestCallsParallelOrSaysWhyNot` (`parallel_rule_test.go`) fails naming each test with neither the call nor the comment.
+Every top-level test of the store package calls `t.Parallel()` as its first statement, or gives its reason in `//nolint:paralleltest // <reason>` immediately above its `func` line, below any doc comment: the default logger it swaps, a package variable it writes, a value of the process that every owner lock writes and it reads (the mode `lastOwnerLockMode` reads), the process's heap it measures, or a wall-clock bound it holds.
+When `paralleltest` recognizes a `t.Setenv` or `t.Chdir` call, it exempts the test; keep its plain `// Not parallel:` reason inside the body without a directive.
+`.golangci.yml` enables `paralleltest` with `ignore-missing-subtests: true` and `nolintlint` with `require-explanation: true` to check top-level parallel calls and require reasons on suppressions.
 Eight run at once (`storeTestParallelism`).
 
 A timer of the store's own code that a test waits past runs on a clock the test sets to a `clocktest.Fake` and moves: the store's clock or the clock a health probe is given (`HealthyOn`, `HealthyOnBy`).

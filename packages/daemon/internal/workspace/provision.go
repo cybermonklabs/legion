@@ -372,16 +372,35 @@ func CloneRoot(stateDir string) string {
 // <owner>/<name>/<issue> below it (Location).
 func WorkspaceRoot(stateDir string) string { return filepath.Join(stateDir, "workspaces") }
 
+// VirtualRoot is where a virtual-mode issue pod's vwsd mounts each workspace, at
+// <owner>/<name>/<issue> below it (LocationIn): vwsd's admin socket refuses a mount anywhere else.
+// VirtualStateDir is the issue volume that pod's clone sits on (sandbox.TreeRoot), so a workspace
+// under VirtualRoot belongs to the clone under VirtualStateDir (locationOf).
+const (
+	VirtualRoot     = "/vws/workspaces"
+	VirtualStateDir = "/legion"
+)
+
 // Location is the deterministic workspace location Provision creates for one issue, and the shared
 // clone it is a jj workspace of. The repository arrives parsed (ghrepo.Parse); a `.` or `..`
 // issue is refused: joined under the repository's workspaces directory it names that directory,
 // or its owner's, and Remove deletes a workspace directory whole.
 func Location(stateDir string, repository ghrepo.Repository, issue string) (Workspace, error) {
+	return LocationIn(WorkspaceRoot(stateDir), stateDir, repository, issue)
+}
+
+// LocationIn is Location with the workspace under root in place of stateDir's workspaces
+// directory, the clone still under stateDir: VirtualRoot for a virtual-mode pod's workspace
+// (ProvisionVirtual).
+func LocationIn(root, stateDir string, repository ghrepo.Repository, issue string) (Workspace, error) {
 	if repository.IsZero() {
 		return Workspace{}, errors.New("workspace repository is required")
 	}
 	if stateDir == "" {
 		return Workspace{}, fmt.Errorf("workspace state directory is required")
+	}
+	if root == "" {
+		return Workspace{}, errors.New("workspace root is required")
 	}
 	if issue == "." || issue == ".." {
 		return Workspace{}, fmt.Errorf("workspace issue %q is a %q segment; want an issue key", issue, issue)
@@ -390,7 +409,7 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 		return Workspace{}, fmt.Errorf("workspace issue must be a single path component")
 	}
 	return Workspace{
-		Dir:      filepath.Join(WorkspaceRoot(stateDir), repository.Owner(), repository.Name(), strings.ToLower(issue)),
+		Dir:      filepath.Join(root, repository.Owner(), repository.Name(), strings.ToLower(issue)),
 		Bookmark: Bookmark(issue),
 		Clone:    filepath.Join(CloneRoot(stateDir), repository.Owner(), repository.Name()),
 		Repo:     repository,
@@ -419,9 +438,11 @@ func stateDirOf(dir string) string {
 	return dir
 }
 
-// locationOf is the workspace Location puts at dir, read out of dir's path alone: the owner and
-// the name are the two directories above dir's own, the issue is dir's own base name, and the
-// state directory is layoutDepth above it. A dir Location does not put exactly there — one too
+// locationOf is the workspace Location or LocationIn puts at dir, read out of dir's path alone: the
+// owner and the name are the two directories above dir's own, the issue is dir's own base name, and
+// the root is the directory above the owner's. A root of VirtualRoot is a virtual-mode pod's, whose
+// clone is under VirtualStateDir; any other is a state directory's workspaces directory, whose clone
+// is under that state directory, layoutDepth above dir. A dir neither puts exactly there — one too
 // shallow for the layout, one whose owner and name are no repository, one whose issue Location
 // would case differently — is in no layout this inverts, and is refused rather than guessed at.
 //
@@ -430,13 +451,17 @@ func stateDirOf(dir string) string {
 // of a directory a process stands in. A caller's own refusals — the derivation's absolute path
 // among them — stay with that caller.
 func locationOf(dir string) (Workspace, error) {
-	stateDir := stateDirOf(dir)
+	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), VirtualStateDir
+	if root != VirtualRoot {
+		stateDir = stateDirOf(dir)
+		root = WorkspaceRoot(stateDir)
+	}
 	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
 	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
 	if err != nil {
 		return Workspace{}, err
 	}
-	want, err := Location(stateDir, repository, filepath.Base(dir))
+	want, err := LocationIn(root, stateDir, repository, filepath.Base(dir))
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -489,12 +514,8 @@ func workspaceName(branch string) (string, error) {
 	return name, nil
 }
 
-// TaskDir is the directory of the working copy of the task whose branch is branch, derived from
-// the directory of its issue's own working copy, issueWorkspace (a role's LEGION_WORKSPACE), and
-// the branch, never from a path anyone sends: issueWorkspace itself for "" and for the issue's own
-// branch, and the directory beside it that Location names for the task (workspaceName) otherwise.
-// issueWorkspace must be a working copy Location names, and branch one of its issue's: a branch of
-// another issue is refused.
+// TaskDir returns the issue workspace for its own branch, and the task's checkout on the issue
+// disk for a task branch. A branch of another issue is refused.
 func TaskDir(issueWorkspace, branch string) (string, error) {
 	issue, err := locationOf(issueWorkspace)
 	if err != nil {
@@ -510,8 +531,8 @@ func TaskDir(issueWorkspace, branch string) (string, error) {
 	return task.Dir, nil
 }
 
-// taskLocation is the working copy Location names for the task whose branch is branch, of the
-// issue whose own working copy is issue: of the same clone, in the same directory of workspaces.
+// taskLocation places task copies on the issue volume, while the issue's own branch keeps its
+// current workspace.
 // locationOf reads the issue's key from its directory, which Location lower-cases, so the key is
 // compared in lower case. TaskCopy is set when branch is a task's own branch (not the issue's own).
 func taskLocation(issue Workspace, branch string) (Workspace, error) {
@@ -523,20 +544,19 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	if strings.ToLower(key) != filepath.Base(issue.Dir) {
 		return Workspace{}, fmt.Errorf("branch %s is of issue %s, not of the issue whose working copy is %s", branch, key, issue.Dir)
 	}
-	located, err := Location(stateDirOf(issue.Dir), issue.Repo, name)
+	if strings.EqualFold(name, filepath.Base(issue.Dir)) {
+		return issue, nil
+	}
+	located, err := Location(stateDirOf(issue.Clone), issue.Repo, name)
 	if err != nil {
 		return Workspace{}, err
 	}
-	located.TaskCopy = located.Dir != issue.Dir
+	located.TaskCopy = true
 	return located, nil
 }
 
-// TaskLocation is the working copy of the task whose branch is branch beside issue, the working
-// copy Location names for its issue (taskLocation): what the removal of the working copy of a task
-// a later version of the plan removed hands Remove (the daemon's removeTaskCopy). It reads no
-// file. issue must be a working copy Location names, and branch a task's own branch of its issue:
-// a branch of another issue is refused, and so is the issue's own, whose working copy is issue
-// itself, which only its issue's removal takes.
+// TaskLocation returns a task branch's checkout on the issue disk. It refuses the issue branch and
+// branches of another issue.
 func TaskLocation(issue Workspace, branch string) (Workspace, error) {
 	if !located(issue) {
 		return Workspace{}, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
@@ -599,9 +619,10 @@ func TaskCopies(issue Workspace) ([]Workspace, error) {
 // a workspace of, on the task's branch as origin has it. The branch is on GitHub from the task's
 // start, made by the daemon before any step of the task starts, so ProvisionTask needs no default
 // branch, and a branch that neither the clone nor origin has is refused by name (createWorkspace)
-// rather than started anywhere else. A pane's or a pod's shim calls it, holding no credential of
-// provisioning's: the fetch goes through the clone's own origin and its credential helper, which
-// the issue's provisioning wrote, and brings that one branch.
+// rather than started anywhere else. A role calls it in its own turn, by `legion working-copy`
+// (cmd/legion's newWorkingCopyCommand), holding no credential of provisioning's: the fetch goes
+// through the clone's own origin and its credential helper, which the issue's provisioning wrote,
+// and brings that one branch.
 //
 // It runs the steps of Provision that make a workspace of a clone that is there, and none that
 // make or configure the clone. A working copy that is there already is brought up to date as

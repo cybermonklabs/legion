@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -43,7 +44,7 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 	if err := s.forgetKept(ctx, tx, issue.Tree, issue.Key, forget, describe); err != nil {
 		return nil, err
 	}
-	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe)
+	return s.clearGeneration(ctx, tx, clearedIssue, issue.Key, issue.Generation, describe, keptPulls{})
 }
 
 // ClearTreeGeneration empties them for every issue of the tree. A root set back to todo starts a
@@ -53,20 +54,46 @@ func (s *Postgres) ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, 
 // so it raises the tree's run too: the root's tree_generation takes the root's generation, which
 // the re-admission beside it raised. A root's next change raises its generation alone and never
 // calls this (ClearChangeGeneration).
+//
+// The members keep their generation and stand where they stood, so the clear keeps the own pull
+// request of each member standing at its merge, whatever its state (keptAtMerge): that row is the
+// one merge the member waits for, and with it gone its restarted merger finds nothing to merge and
+// nobody is told. A clear of one issue
+// (ClearGeneration) starts that issue's own next generation, whose tasks no longer stand at the old
+// run's merge, and keeps no such row.
 func (s *Postgres) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error) {
 	describe := fmt.Sprintf("clear the generation of tree %s", tree)
 	if err := s.forgetKept(ctx, tx, tree, "", forget, describe); err != nil {
 		return nil, err
+	}
+	kept, err := s.keptAtMerge(ctx, tx, tree)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	tag, err := tx.Exec(ctx, `update issues set tree_generation = generation where key = $1 and tree = key`, tree)
 	if err != nil {
 		return nil, fmt.Errorf("%s: raise its tree generation: %w", describe, err)
 	}
 	noteRowsWritten(ctx, tag)
-	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe)
+	emptied, err := s.clearGeneration(ctx, tx, clearedTree, tree, generation, describe, kept)
 	if err != nil {
 		return nil, err
 	}
+	// The members keep their generation and their place, and the return starts each one's worker
+	// again: each row's completion goes with the handoff the clear emptied (completed_at back to its
+	// default, the zero time of a row with no completion, migration 0026), as clearHandoff empties
+	// both at a step's next start (workflow's phaseHandoff{}), so that worker is owed its turn
+	// (workflow's PhaseWorkerOwedTurn) and is not read as having completed it. The clear nulled each
+	// row's decision, so no reader meets a zero completion with a decision (dueReviewRows reads
+	// `completed_at <= $3` of a deferred decision alone). A clear of one issue starts its own next
+	// generation, and a next change's clear keeps a completion the change reads (ClearGeneration,
+	// ClearChangeGeneration), so neither resets it.
+	tag, err = tx.Exec(ctx, `update phases set completed_at = default
+		where issue in (select key from issues where tree = $1) and completed_at <> timestamptz '0001-01-01 00:00:00+00'`, tree)
+	if err != nil {
+		return nil, fmt.Errorf("%s: empty its rows' completions: %w", describe, err)
+	}
+	noteRowsWritten(ctx, tag)
 	// Converted generations marked as phases-owned keep their reset rule on every tree return.
 	// Native tasks, the root and earlier generations keep their counts.
 	tag, err = tx.Exec(ctx, `update plan_tasks task set backward_moves = '{}'::jsonb from issues member
@@ -243,10 +270,12 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 // The clock's row is never deleted: a pull request recorded again is fenced by its own row from
 // then on. The one-time rename pass moves it to a configured rename's new name with the issue's
 // other rows, and where it merges the moved row into one the new name already holds, that row
-// names the moved row's issue (RenameIssueRepository).
-func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string) ([]string, error) {
+// names the moved row's issue (RenameIssueRepository). A row of kept, the own pull request of a
+// member that stands at its merge (keptAtMerge), stays whatever its state.
+func (s *Postgres) clearGeneration(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string, generation uint64, describe string,
+	kept keptPulls) ([]string, error) {
 	where := by.relatedRows()
-	if err := s.clearPullRequests(ctx, tx, notOpen(where), describe, key, generation, key); err != nil {
+	if err := s.clearPullRequests(ctx, tx, notOpen(where)+keptSQL, describe, key, generation, key, kept.repos, kept.numbers); err != nil {
 		return nil, err
 	}
 	if err := clearNeverMergedConfirmations(ctx, tx, where, key, describe); err != nil {
@@ -336,7 +365,8 @@ func runStatements(where, phases string) []string {
 	return []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is
 		// not: its checks settlement is of a head nobody has judged since, and the
-		// review round's decision goes with the phases below, and so does its head run, whose
+		// review round's decision goes with the phases below, and so does the direct review a push
+		// could still apply (PullRequest.DirectReview) and its head run, whose
 		// replay would put the old generation's judgement back. Its pushes stay, each a fact about
 		// two commits, and so does its newest review, which orders every review it will have, and
 		// the checks its base branch requires, which belong to the base, not the generation. So
@@ -357,7 +387,7 @@ func runStatements(where, phases string) []string {
 		// open reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null, direct_review = null where " + where,
 		// The issue's links stay: they are Dispatch's, and outlive a run. What the old run told of
 		// them goes (PullRequestLink.ToldAt), so the new run tells its architect of each link that
 		// holds its close once again, and so does the mark of the old run's clear's read
@@ -444,6 +474,45 @@ func clearReviewAssignments(ctx context.Context, tx pgx.Tx, where, key, describe
 // a read applies the end in full (ReopenPullRequestsEndedWhileLeft, ReopenPullRequestEndedWhileLeft).
 func notOpen(where string) string {
 	return where + " and state <> 'open' and not ended_while_left"
+}
+
+// keptPulls is the rows a clear keeps whatever their state, by repository (lower case) and number,
+// as keptSQL reads them at $2 and $3.
+type keptPulls struct {
+	repos   []string
+	numbers []int64
+}
+
+// keptSQL narrows a clear's delete of the pull requests to the rows not of keptPulls ($2, $3).
+const keptSQL = " and (lower(repo), number::bigint) not in (select r, n from unnest($2::text[], $3::bigint[]) as kept(r, n))"
+
+// keptAtMerge is the own pull request of each member of tree that stands at its merge (StandsIn,
+// the reading the workflow's judge of a merge wait takes, awaitsMerge) and that is not open: the
+// row the merging task's run names, else the one the record ranks its own (MergeRunPullRequestRow,
+// which the workflow's merge reads as the issue's merge). A tree clear keeps it (ClearTreeGeneration):
+// the member keeps its generation and still stands at its merge, so its merge or close is the
+// task's, as an earlier run's clear keeps it (workflow's earlierRunChange). The root is re-admitted
+// at the generation the clear starts and stands at no merge of the old one.
+func (s *Postgres) keptAtMerge(ctx context.Context, tx pgx.Tx, tree string) (keptPulls, error) {
+	issues, err := s.TreeIssues(ctx, tx, tree)
+	if err != nil {
+		return keptPulls{}, err
+	}
+	kept := keptPulls{repos: []string{}, numbers: []int64{}}
+	for _, issue := range issues {
+		if issue.Key == tree || !StandsIn(issue, phase.Merging) {
+			continue
+		}
+		pr, err := s.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		if err != nil {
+			return keptPulls{}, fmt.Errorf("read the own pull request of %s, which stands at its merge: %w", issue.Key, err)
+		}
+		if pr != nil && pr.State != PullRequestOpen {
+			kept.repos = append(kept.repos, strings.ToLower(pr.Repo))
+			kept.numbers = append(kept.numbers, int64(pr.Number))
+		}
+	}
+	return kept, nil
 }
 
 // clearPullRequests deletes the pull requests where selects, with args from $1, and keeps each

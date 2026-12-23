@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -188,8 +189,8 @@ func (b *replayBoot) rewriteIssues(value any) {
 // replayRowSpec is what a row is seeded as: its name, the phase its issue stands in, whether its
 // issue's reviewer completed its round (a person's approval then decides it), whether its
 // implementer's claim is a launch the boot relaunches (the handoff route's), whether its facts take
-// no fact lock (intake.TestHooks.Unserialized), the branch of its pull request ("" for the issue's
-// own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
+// no project barrier (testpg.TransactUnserialized), the branch of its pull request ("" for the
+// issue's own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
 // and the facts spell.
 type replayRowSpec struct {
 	name         string
@@ -340,7 +341,7 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)
 	}
-	st, err := store.Open(ctx, b.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, b.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -362,8 +363,12 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}
 	b.board.show(key, status)
 	b.board.sequence(key, rank, 1)
-	restore := intake.UseTestHooksFor(number, intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
-		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact, Unserialized: spec.unserialized})
+	hooks := intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
+		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact}
+	if spec.unserialized {
+		hooks.Transact = testpg.TransactUnserialized
+	}
+	restore := intake.UseTestHooksFor(number, hooks)
 	t.Cleanup(restore)
 	b.mu.Lock()
 	b.rows = append(b.rows, r)
@@ -1086,6 +1091,8 @@ type replayPull struct {
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
 	// of a link), answered from published.
 	armed bool
+	// readRelease holds responses to GET /pulls/{number} while set.
+	readRelease <-chan struct{}
 }
 
 // replayPullState is a pull request's state, head and merge commit, and the reviews it shows.
@@ -1133,6 +1140,21 @@ func (p *replayPull) arm() {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
 	p.armed = true
+}
+
+// holdPullReads holds further reads of this pull request by number, but not its reviews or
+// any other pull request. The caller releases the reads after checking the recorded facts.
+func (p *replayPull) holdPullReads() (resume func()) {
+	p.gh.mu.Lock()
+	release := make(chan struct{})
+	p.readRelease = release
+	p.gh.mu.Unlock()
+	return sync.OnceFunc(func() {
+		p.gh.mu.Lock()
+		p.readRelease = nil
+		close(release)
+		p.gh.mu.Unlock()
+	})
 }
 
 // failPermission sets the status each read of a review author's permission on the pull request's
@@ -1341,6 +1363,17 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		if err != nil || p == nil || (!p.listed && !review) {
 			g.miss(w, req)
 			return
+		}
+		if release := p.readRelease; len(tail) == 2 && release != nil {
+			g.mu.Unlock()
+			select {
+			case <-release:
+			case <-req.Context().Done():
+			}
+			g.mu.Lock()
+			if req.Context().Err() != nil {
+				return
+			}
 		}
 		p.asked = time.Now()
 		switch {

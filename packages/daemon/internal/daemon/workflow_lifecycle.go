@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -75,7 +77,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		GitHubGap: func(ctx context.Context) error {
-			return serializedTx(ctx, w.pool, "record owed reads before recreating the GitHub consumer", func(ctx context.Context, tx pgx.Tx) error {
+			return store.TransactScoped(ctx, w.pool, "record owed reads after a GitHub consumer gap", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				return w.records.MarkProjectPullRequestMergeStatesUnread(ctx, tx, cfg.Project)
 			})
 		},
@@ -247,6 +249,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
+		return nil
+	})
+	group.Go(func() error {
+		w.tickWorkerLane(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	if w.rates != nil {

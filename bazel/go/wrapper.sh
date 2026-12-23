@@ -30,14 +30,16 @@
 # $(rootpath) arguments are found.
 #
 # Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
-# deadline (deadline.sh's LEGION_DEADLINE_END) less one, after what this script and the runner
-# that ran it spent first (the builds dispatch-build-test.sh prepares): rules_go sets the inner's
-# -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come no later than
-# deadline.sh's TERM. At least 1 s, as 0 would turn the alarm off.
+# deadline's budget (deadline.sh's LEGION_DEADLINE_END, 5 s before its TERM) less one, after what
+# this script and the runner that ran it spent first (the builds dispatch-build-test.sh prepares):
+# rules_go sets the inner's -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come
+# no later than the budget's end, before deadline.sh's TERM; an inner whose TestMain spends more
+# runs its tests through testwait.Run, which shortens the alarm to the budget's end again. At least
+# 1 s, as 0 would turn the alarm off.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
-# its alarm, a moment later. So a checked inner's run waits for the inner, and tee ignores TERM,
+# its alarm, if it still runs. So a checked inner's run waits for the inner, and tee ignores TERM,
 # which keeps what the inner writes after the TERM in the test's output and in inner.log. The
 # processes the inner started still get the TERM.
 #
@@ -95,12 +97,15 @@ if [ -n "$shards" ]; then
   export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
   # GO_TEST_WRAP=0: rules_go's test main lists the names itself, with no -test.v and no XML report
   # of its own over XML_OUTPUT_FILE, which is the test's.
-  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
+  # A list-only invocation never runs a test. Skip its race detector exit sleep
+  # without changing the options used by the actual test below.
+  list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
   fi
   export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
-  if ! GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
     exit 1
   fi

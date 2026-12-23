@@ -361,7 +361,7 @@ func TestPublishHandler_RejectsInvalidSource(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode JSON error: %v", err)
 	}
-	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch"
+	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon"
 	if response.Error != want {
 		t.Fatalf("error = %q, want %q", response.Error, want)
 	}
@@ -421,8 +421,9 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 // where the consumer of every session that follows the topic reads it whenever it comes back.
 // Before team topics were stored the route published them over core NATS, which hands a message
 // only to whoever holds the subject at that moment, so this message would have reached nobody.
+//
+//nolint:paralleltest // it requires the publish to a team topic to answer within 1 s of its start.
 func TestPublishHandlerStoresATeamTopicNoSessionIsConnectedFor(t *testing.T) {
-	// Not parallel: it requires the publish to a team topic to answer within 1 s of its start.
 	const topic = "notifications.team.deploy-squad"
 	harness := newListenerDeliveryHarness(t)
 	client := harness.client
@@ -584,7 +585,7 @@ func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *
 	harness := newListenerDeliveryHarness(t)
 	const role = "legion-delivery"
 	roleTopic := contracts.RoleTopicPrefix + role
-	if _, err := harness.registry.SetRole("ses_role_a", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_role_a", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role for A: %v", err)
 	}
 	// Set B as the KV value that the route must resolve. This models a
@@ -783,7 +784,7 @@ func TestPublishHandler_ExplicitDedupeKeyIsNotForwardedAgainOnceStored(t *testin
 	if err := harness.sessions.Put("ses_slow", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register slow holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_slow", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_slow", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	forwards := make(chan contracts.Envelope, 8)
@@ -887,6 +888,10 @@ func TestPublishHandler_SourceFieldWithNATS(t *testing.T) {
 		{
 			name: "refuses github source, which only the listener that receives GitHub's webhook writes",
 			body: `{"source":"github","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
+		},
+		{
+			name: "refuses legion-daemon source, which only a Legion daemon's own NATS connection writes",
+			body: `{"source":"legion-daemon","topic":"notifications.team.acme-widgets.pr","message":"{}"}`,
 		},
 	}
 
@@ -996,7 +1001,7 @@ func TestSendHandler_RejectsInvalidSource(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode JSON error: %v", err)
 	}
-	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch"
+	const want = "source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon"
 	if response.Error != want {
 		t.Fatalf("error = %q, want %q", response.Error, want)
 	}
@@ -1453,7 +1458,7 @@ func TestAdminInterestsHandler_ListAll(t *testing.T) {
 		"ses_list_b": {"notifications.test.>"},
 		"ses_list_a": {"notifications.github.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1479,7 +1484,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_get_test": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/ses_get_test", nil)
 	rec := httptest.NewRecorder()
@@ -1515,7 +1520,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
@@ -1545,7 +1550,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_delete_target": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
 	rec := httptest.NewRecorder()
@@ -1568,7 +1573,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
 	rec := httptest.NewRecorder()
@@ -1582,7 +1587,7 @@ func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1699,7 +1704,7 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil))
 	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
 	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
 	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
@@ -1736,7 +1741,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
@@ -1827,7 +1832,7 @@ func setupSessionsTestAt(t *testing.T, uri string, clock *clocktest.Fake, intere
 func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles ...string) {
 	t.Helper()
 	for _, role := range roles {
-		if _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
+		if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 		}
 	}
@@ -1870,7 +1875,7 @@ func TestSessionsHandler_JoinsRegistries(t *testing.T) {
 		},
 		[]string{"ses_a", "ses_b"},
 	)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -1951,7 +1956,7 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 		return fmt.Sprintf("session %+v (%v), interest %+v (cached %t)", entry, sessionErr, interest, cached), sessionErr == nil && cached
 	})
 
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -2039,7 +2044,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 	if err := sessions.Put("ses_omp", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register self-subscribed session: %v", err)
 	}
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 
@@ -2065,7 +2070,7 @@ func TestSessionsHandler_ReportsSelfSubscribedSession(t *testing.T) {
 
 func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
-	handler := sessionsHandler(nil, nil, nil)
+	handler := sessionsHandler(nil, nil, nil, nil)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
@@ -2079,7 +2084,7 @@ func TestSessionsHandler_MethodNotAllowed(t *testing.T) {
 func TestSessionsHandler_EmptyList(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -2108,7 +2113,7 @@ func TestSessionsHandler_OnlyLiveSessions(t *testing.T) {
 		// ses_dead intentionally not in the sessions registry — it's dead
 		[]string{"ses_live"},
 	)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -2142,7 +2147,7 @@ func TestSessionsHandler_NoInterestsData(t *testing.T) {
 		nil, // no interests
 		[]string{"ses_orphan"},
 	)
-	handler := sessionsHandler(registry, sessions, nil)
+	handler := sessionsHandler(registry, sessions, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
 	rec := httptest.NewRecorder()
@@ -3051,7 +3056,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if _, err := startListenerSubscription(t.Context(), client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }); err == nil {
 		t.Fatal("bound a durable the old task holds")
 	}
-	if _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
+	if _, _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
 		t.Fatalf("claim %s: %v", role, err)
 	}
 
@@ -3205,10 +3210,10 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const controller = "legion-controller"
-	if _, err := harness.registry.SetRole("ses_role", "test-machine", controller, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_role", "test-machine", controller, false); err != nil {
 		t.Fatalf("claim controller role: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_role", "test-machine", "legion-reviewer", false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_role", "test-machine", "legion-reviewer", false); err != nil {
 		t.Fatalf("claim reviewer role: %v", err)
 	}
 	controllerTopic := contracts.RoleTopicPrefix + controller
@@ -3257,7 +3262,7 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "expired-holder"
-	if _, err := harness.registry.SetRole("ses_expired", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_expired", "test-machine", role, false); err != nil {
 		t.Fatalf("claim expired role: %v", err)
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "expired-role-delivery")
@@ -3311,7 +3316,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 	if err := claimant.Put(holderID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole(holderID, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(holderID, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	var mu sync.Mutex
@@ -3353,7 +3358,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 	if err := harness.sessions.Put("ses_unreachable", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_unreachable", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_unreachable", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	var forwards atomic.Int32
@@ -3410,7 +3415,7 @@ func TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode(t *t
 	}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	var forwards atomic.Int32
@@ -3466,7 +3471,7 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 	}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	var forwards atomic.Int32
@@ -3559,7 +3564,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 			if err := harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register holder: %v", err)
 			}
-			if _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
 				t.Fatalf("claim role: %v", err)
 			}
 			cfg := harness.config
@@ -3713,7 +3718,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 	// consumer's to relay and the incapable one's is refused, so neither leaves a dedupe key
 	// behind (fanoutDelivery).
 	for _, target := range []string{capable, incapable} {
-		if harness.config.dedupeCache.Seen(item.DedupeKey, target) || harness.config.attemptCache.Seen(item.DedupeKey, target) {
+		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
 		}
 	}
@@ -3867,7 +3872,7 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 	noException(t, probe)
 	for _, target := range []string{firstTarget, nextTarget} {
-		if harness.config.dedupeCache.Seen(item.DedupeKey, target) || harness.config.attemptCache.Seen(item.DedupeKey, target) {
+		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
 		}
 	}
@@ -3907,7 +3912,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode(
 			harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 
 			for _, target := range []string{firstTarget, nextTarget} {
-				if harness.config.dedupeCache.Seen(item.DedupeKey, target) {
+				if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) {
 					t.Fatalf("%s was given a message whose delivery mode cannot be read", target)
 				}
 			}
@@ -4131,8 +4136,8 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		t.Fatalf("open session registry: %v", err)
 	}
 	waitForSessions(t, sessions)
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
@@ -5618,8 +5623,8 @@ func setupTestNATS(t *testing.T) *bus.Client {
 // entries of takeoverUnrecordedWarnings a test asserts on, every goroutine's stack,
 // testing.AllocsPerRun, testnats.Hook) or that hold a wall-clock bound or a quiet window within a
 // second or two of what they wait for (a close, a probe count, a recovery, a relay's receipt wait
-// of 500 ms); those stay serial, run before the rest, and say why on their first line in a
-// `// Not parallel:` comment. A test here spends most of its time waiting on NATS, a listener
+// of 500 ms); those stay serial, run before the rest, and say why in a
+// `//nolint:paralleltest` directive above the function. A test here spends most of its time waiting on NATS, a listener
 // process or Postgres, not on a core, and each has a JetStream account of its own (testnats.URL)
 // or a server of its own. go test's default of GOMAXPROCS is four on CI's arm runner, but hundreds
 // on a dev box, where every test's account, rig and Dispatch database at once would swamp the one
@@ -5964,7 +5969,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 // the bucket's maximum age is read, and a record past the gone horizon deleted, only on a reaper
 // pass (session.ReapSessions), so an age another process set reaches a running listener within
 // two whole passes. A1 and A7 give that two minutes, and the setting's documentation
-// (packages/envoy/docs/architecture.md and the docs site's settings table) states one minute.
+// (the settings table of docs/site/src/content/docs/dispatch/envoy.md) states one minute.
 func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 	t.Parallel()
 	if got := 2 * defaultSessionReapInterval; got > 2*time.Minute {

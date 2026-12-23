@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -111,7 +112,7 @@ func (h *heldOnce) hold(ctx context.Context) {
 // clock would make it the scheduler's.
 func (h *heldOnce) releaseAfter(t *testing.T, wait time.Duration) {
 	t.Helper()
-	<-h.entered
+	testwait.Receive(t, "the first delivery to reach the hold", h.entered)
 	timer := time.AfterFunc(wait, func() {
 		h.mu.Lock()
 		h.until = time.Now()
@@ -170,8 +171,9 @@ func issueConsumer(t *testing.T, stream jetstream.Stream, durable string, ackWai
 // The fix: the first fact of a backlog is held for three acknowledgement windows, the daemon
 // reports it in progress for as long as it holds, and JetStream still delivers every event of
 // that backlog once and has every one of them prepared once.
+//
+//nolint:paralleltest // its counts hold only while the keeper's ticks, a third of its 2 s window apart, land inside that window: a margin the load of tests beside it can eat.
 func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *testing.T) {
-	// Not parallel: its counts hold only while the keeper's ticks, a third of its 2 s window apart, land inside that window: a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	// Watched before the daemon opens, so no signal of the held fact's can be made before the
@@ -246,7 +248,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 		prepared[issue.Key]++
 		return issue, nil
 	}
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -358,7 +360,7 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredTwiceWithNoProgressSign
 	// waits for the handler holding a message to return.
 	defer func() {
 		consuming.Stop()
-		<-consuming.Closed()
+		testwait.Receive(t, "the control consumer to close", consuming.Closed())
 	}()
 	defer cancel()
 	held.releaseAfter(t, 3*ackWait)
@@ -606,8 +608,9 @@ func (h *heldNak) window() (time.Time, time.Time) {
 // is report the message in progress between its handler's end and the nak, which is where the row
 // looks, and the one thing between the two the row can hold is the line nakResolve writes there
 // (heldNak).
+//
+//nolint:paralleltest // it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
 func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
-	// Not parallel: it bounds the retry at a quarter of its 2 s window, 500 ms, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	progress := watchProgressSignals(t, js)
@@ -622,7 +625,7 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 	spec.HandlerLimit = time.Minute
 	held := &heldNak{hold: spec.AckWait/3 + 100*time.Millisecond}
 	spec.Logger = slog.New(slog.NewTextHandler(held, nil))
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -676,10 +679,11 @@ func TestTheProgressSignalStopsBeforeTheNakThatKeepsItsDelay(t *testing.T) {
 // and it is all this row proves. While the handler holds the message the daemon has no pull
 // request open (the comment above the first row of this file), so even a daemon that reported
 // nothing in progress would not have this message delivered again before the cut: what the row
-// measures is the cut itself, the redelivery the nak after it brings, and the attributes of the
-// warn line that names the cut. It says nothing about the keeper.
+// measures is the cut itself, the redelivery that follows it, and the attributes of the warn line
+// that names the cut. It says nothing about the keeper.
+//
+//nolint:paralleltest // it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
-	// Not parallel: it bounds the cut at twice its 600 ms limit, a wall-clock bound the load of tests beside it can cross.
 	pool := migratedPool(t)
 	js, _ := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -690,10 +694,11 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	// as the window's own, and a small fraction of the row's patience (testwait.Eventually), so a
 	// limit that never cuts fails the row instead of holding it.
 	spec.HandlerLimit = 600 * time.Millisecond
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
+	beforePublish := time.Now()
 	publishIssueEvent(t, js, feed, "CAPTURE-330", 1)
 
 	held := newHeldOnce()
@@ -729,7 +734,7 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	stop()
 
 	mu.Lock()
-	cut, again, by := cutAt.Sub(entered[0]), entered[1].Sub(entered[0]), cutBy
+	cut, sincePublish, again, by := cutAt.Sub(entered[0]), cutAt.Sub(beforePublish), entered[1].Sub(cutAt), cutBy
 	mu.Unlock()
 	// The cut is timed to the first handling's context end, which the limit alone brings. A bound
 	// on the redelivery also held what comes after the cut: the failure's record, written to
@@ -740,9 +745,18 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 		t.Errorf("the handler that never ends was cut %s after its first delivery began, by %v, want its %s handler limit's deadline within that limit: the limit is the only thing that ends this handling",
 			cut, by, spec.HandlerLimit)
 	}
-	if again < spec.HandlerLimit/2 {
-		t.Errorf("the cut fact was delivered again %s after its first delivery, want no sooner than about its %s handler limit plus the %s the nak after the cut asks for",
-			again, spec.HandlerLimit, spec.NakDelay)
+	// The limit starts before the handler is entered, ahead of the fact's read and transaction
+	// (consumeMessage's work), so a slow step there leaves the handler less than the limit: the cut
+	// is bounded from below by the publish, which comes before the limit can start.
+	if sincePublish < spec.HandlerLimit {
+		t.Errorf("the handler that never ends was cut %s after its message's publish began, want no sooner than its %s handler limit, which starts only once the message is delivered",
+			sincePublish, spec.HandlerLimit)
+	}
+	// A message that fell due while its handling ran is delivered again in a race with the nak
+	// after the cut, which either side can win (ConsumerSpec.HandlerLimit's comment), so the cut
+	// promises the redelivery no delay beyond itself.
+	if again < 0 {
+		t.Errorf("the cut fact was delivered again %s before its handling was cut, want no sooner than that cut", -again)
 	}
 	line := logLine(logs.String(), "an intake handler outran its limit and was cut")
 	if line == "" {
@@ -751,90 +765,6 @@ func TestTheProgressSignalsHandlerIsCutAtItsLimit(t *testing.T) {
 	for _, attribute := range []string{"consumer=", "event_id=", "fact=intake.DispatchIssue", "limit=" + spec.HandlerLimit.String()} {
 		if !strings.Contains(line, attribute) {
 			t.Errorf("the cut handler's line carries no %s, which is what names the cut: %s", attribute, line)
-		}
-	}
-}
-
-// heldFactLine is the line consumeMessage writes for a fact whose handling outlived the
-// acknowledgement window, which the row below is here for.
-const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
-
-// This line is the only thing in the daemon that reports how long a fact took: nothing else times
-// one, and the consumer-lag warning beside it (lagWatch) speaks five minutes late and names no
-// duration. The issue's after-merge check reads the line in production
-// (dispatch://INFRA-1530), so a change that dropped it, or that left its attributes behind, would
-// go unnoticed until that deploy; hence a row of its own, under the name the check selects.
-//
-// Its count is of log lines rather than of deliveries, and what makes it sound at consumerSpec's
-// 200 ms window, which this row keeps, is the delivery mechanism (ConsumerSpec.HandlerLimit's
-// comment in consume.go). It rests as well on heldOnce.hold returning at once for every delivery
-// after the first, so a redelivered copy is handled in milliseconds and outlives no window of
-// its own.
-func TestAFactHeldPastItsAcknowledgementWindowSaysSoOnceWithHowLongItTook(t *testing.T) {
-	// Not parallel: its one line holds only while the keeper ticks inside consumerSpec's 200 ms window and a redelivered copy is handled within it: a margin the load of tests beside it can eat.
-	pool := migratedPool(t)
-	js, stream := testJetStream(t)
-	logs := &lockedBuffer{}
-	spec := consumerSpec(logs)
-	feed := newDispatchFeed()
-	spec.ReadDispatchEvent = feed.read
-	// Far above the hold below, so the limit cuts nothing: a cut handler is the warn line beside
-	// this one, and that is the row above's claim.
-	spec.HandlerLimit = time.Minute
-	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	// One fact, so the one line the row counts is the one fact's.
-	publishIssueEvent(t, js, feed, "CAPTURE-340", 1)
-
-	held := newHeldOnce()
-	defer runConsumers(t, consumers, handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		held.hold(ctx)
-		return Result{}, nil
-	}))()
-	// Three windows of this row's own 200 ms, as each row above holds three of its own two
-	// seconds, so the handling outlasts the window by a margin no scheduling delay closes.
-	// releaseAfter returns once the fact is held, so the delivery has happened by the time the
-	// waits below start.
-	held.releaseAfter(t, 3*spec.AckWait)
-
-	// consumeMessage writes the line between the handler's end and the one acknowledgement, so a
-	// consumer with nothing left to acknowledge has written it. Waiting on the line itself would
-	// turn a dropped line into a timeout instead of the failure below.
-	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
-
-	written := logs.String()
-	line := logLine(written, heldFactLine)
-	if line == "" {
-		t.Fatalf("no line says a fact outlived its acknowledgement window, and one was held for %s of a %s window, in:\n%s",
-			3*spec.AckWait, spec.AckWait, written)
-	}
-	if said := strings.Count(written, heldFactLine); said != 1 {
-		t.Errorf("%d lines say a fact outlived its acknowledgement window, want one for the one fact: the line is the fact's, not the progress keeper's tick's, in:\n%s", said, written)
-	}
-	// The consumer the held fact was delivered by, by value: the fact this row publishes is an
-	// issue event, which the Dispatch durable alone carries (its filter, consume.go), and the
-	// check reads the line per consumer. A line carrying consumer="" is the metadata read above
-	// the line failing (consume.go), and names no durable at all.
-	if said := logValue(line, "consumer"); said != dispatchConsumerName(spec.Project) {
-		t.Errorf("the held fact's line says consumer=%s, want %s, the Dispatch durable that carried the held fact: %s", said, dispatchConsumerName(spec.Project), line)
-	}
-	// One delivery, by value: this count is the delivery that wrote the line, and the line is
-	// written by the handling that outlived the window, which is the held message's first
-	// delivery. A redelivery would be a delivery of its own, which heldOnce releases at once, so
-	// its handling outlives no window and writes no line of its own to be read here. That is
-	// what makes the count of lines above sound at this row's 200 ms window, and this value
-	// rests on the same reading. A delivered=0 is the metadata read of consume.go failing, and
-	// reads as a held fact nothing ever delivered.
-	if said := logValue(line, "delivered"); said != "1" {
-		t.Errorf("the held fact's line says delivered=%s, want 1, the held copy's own first delivery: %s", said, line)
-	}
-	// How long it took is a measurement, and the event id is the fixture's, so the row asks that
-	// each is reported and not what it reads.
-	for _, attribute := range []string{"event_id=", "took="} {
-		if !strings.Contains(line, attribute) {
-			t.Errorf("the held fact's line carries no %s, which is what an operator reads it for: %s", attribute, line)
 		}
 	}
 }

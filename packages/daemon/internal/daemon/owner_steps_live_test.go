@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -64,28 +65,20 @@ const (
 	ownerStepsWakeAhead = 2 * time.Hour
 )
 
-// ownerStepsLive is one run of the proof: the rig over five issues of one project, and the
-// person's CLI over the same rig (reads).
+// ownerStepsLive holds the daemon rig and the Dispatch CLI reader for the same issues.
 type ownerStepsLive struct {
 	*ownerStepsRig
 	reads *stepRecordsLive
 }
 
-// TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
-// seven issues of one project: the first walks its owner's plan `implementer reviewer`, the second
-// the default steps, the third finishes the default walk and checks its rows before and after deletion,
-// the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
-// gate opens, the fifth is refused the plan `tester implementer reviewer` and then walks its
-// owner's plan `implementer reviewer tester`, the sixth finishes its implementer's step with one
-// call carrying its report and then waits on CI, and the seventh declares such a wait whose CI
-// never settles.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 func TestOwnerStepsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
-	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 7)
+	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 8)
 	planned, byDefault, rowsDeleted, unplanned, anyOrder := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
 	oneCall, unsettled := l.issues[5].key, l.issues[6].key
-	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s, %s, %s, %s and %s; daemon at dispatch_url %s",
-		l.dispatch.base, l.cfg.Project, liveRepo, planned, byDefault, rowsDeleted, unplanned, anyOrder, oneCall, unsettled, l.cfg.DispatchURL)
+	retest := l.issues[7].key
+	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s, %s, %s, %s, %s and %s; daemon at dispatch_url %s",
+		l.dispatch.base, l.cfg.Project, liveRepo, planned, byDefault, rowsDeleted, unplanned, anyOrder, oneCall, unsettled, retest, l.cfg.DispatchURL)
 	var plan string
 	l.check("plan-written", func() {
 		l.on(planned)
@@ -278,6 +271,131 @@ func TestOwnerStepsLive(t *testing.T) {
 		l.note("control: %s's tester, whose CI has not settled, was told nothing in %s and is not woken before its wake time %s: its wait %s stands and %s holds no admission slot",
 			unsettled, liveSettle, standing.WakeAt.Format(time.RFC3339), standing.ID, unsettled)
 	})
+	l.check("acceptance-wait-returns-to-testing", func() {
+		l.on(retest)
+		l.returnAcceptanceAtMovedHead()
+	})
+}
+
+func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
+	t := l.t
+	t.Helper()
+	steps := []string{"implementer", "tester", "reviewer", "acceptance:owner"}
+	l.planRegistered(l.planWritten(steps), steps)
+	l.openGate(phase.Implementing)
+	l.runStep("implementer", answerPass, phase.Testing)
+	l.test()
+	l.review("APPROVED", phase.Accepting)
+
+	movedHead := stepCommitsTested
+	movedAt := time.Now().UTC().Truncate(time.Second)
+	l.github.mu.Lock()
+	pull := l.github.find(l.number)
+	if pull == nil {
+		l.github.mu.Unlock()
+		t.Fatalf("the implementer never opened pull request %d", l.number)
+	}
+	pull.head, pull.updated = movedHead, movedAt
+	l.github.mu.Unlock()
+	l.publishSynchronizeOf(l.number, l.key, movedHead, "main", l.title(), movedAt)
+	if recorded := linkedRow(t, l.st.Pool(), liveRepo, l.number); recorded == nil ||
+		recorded.State != record.PullRequestOpen || recorded.HeadSHA != movedHead {
+		t.Fatalf("pull request %d after synchronize = %+v; want it open at %s", l.number, recorded, movedHead)
+	}
+
+	signOff := func() {
+		owner := l.worker(claim.RoleArchitect)
+		owner.ownTurn()
+		if status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
+			GrantID: owner.grant(), Issue: l.key, Task: "a",
+		}, false); status != http.StatusOK {
+			t.Fatalf("sign-off of %s = %d %s, want 200", l.key, status, body)
+		}
+	}
+	l.waitPhase(phase.Accepting)
+	signOff()
+	task := func() record.PlanTask {
+		t.Helper()
+		p := l.storedPlan(l.key, 1)
+		if p == nil || !p.TaskAttestations {
+			t.Fatal("the running plan has no attestation gate")
+		}
+		a, ok := p.TaskOf("a")
+		if !ok {
+			t.Fatal("the running plan no longer contains task a")
+		}
+		return a
+	}
+	waiting := task()
+	if waiting.Place.Position != 4 || waiting.StepWait != record.StepWaitAttestation || waiting.JoinedHead != stepRecordsHead {
+		t.Fatalf("after signing off %s's old evidence: task %+v; want acceptance waiting on attestation", l.key, waiting)
+	}
+	checkMergeRun := func(want bool) {
+		t.Helper()
+		var started bool
+		if err := l.st.Pool().QueryRow(t.Context(), `select exists (
+			select 1 from step_starts where issue = $1 and kind = 'merge'
+		)`, l.key).Scan(&started); err != nil || started != want {
+			t.Fatalf("merge run exists = %v, read error = %v; want %v", started, err, want)
+		}
+	}
+	l.waitSteps("the first acceptance to close in Dispatch", func(read stepRecordsRead) error {
+		first := read.find("step", 4, 1)
+		if first.Task != "a" || first.EndedAt == nil {
+			return fmt.Errorf("first acceptance record = %+v; want a closed run", first)
+		}
+		return nil
+	})
+	checkMergeRun(false)
+	l.note("%s's pull request %d moved from %s to %s during acceptance; sign-off left it waiting for attestation, with no merger",
+		l.key, l.number, stepRecordsHead, movedHead)
+
+	owner := l.worker(claim.RoleArchitect)
+	owner.ownTurn()
+	if status, body := l.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
+		GrantID: owner.grant(), Issue: l.key, Task: "a", To: phase.Testing, Reason: "Run the checks on the current pull request head.",
+	}, false); status != http.StatusOK {
+		t.Fatalf("architect's backward move of %s = %d %s, want 200", l.key, status, body)
+	}
+	l.waitPhase(phase.Testing)
+	returned := task()
+	if returned.StepWait != record.StepWaitNone || returned.Place.Position != 2 ||
+		returned.BranchOf(l.key) != waiting.BranchOf(l.key) || returned.PlanVersion != waiting.PlanVersion {
+		t.Fatalf("after return: task %+v; want the same branch and plan at testing with no wait", returned)
+	}
+	waitStartedAt := func(kind string, step, attempt int, head string) {
+		t.Helper()
+		l.waitSteps(fmt.Sprintf("%s %d run %d at %s", kind, step, attempt, head), func(read stepRecordsRead) error {
+			run := read.find(kind, step, attempt)
+			if run.Task != "a" || run.StartedAt == nil || run.StartCommit == nil || *run.StartCommit != head {
+				return fmt.Errorf("Dispatch has record %+v; want task a's run at %s", run, head)
+			}
+			return nil
+		})
+	}
+	tester := l.worker(claim.RoleTester)
+	tester.take()
+	waitStartedAt("step", 2, 2, movedHead)
+	reviewer := l.worker(claim.RoleReviewer)
+	previous := l.d.claim(reviewer.token).Generation
+	l.finish(tester, "test", testCompletion(movedHead), phase.Reviewing)
+	resumed := l.awaitResumePast(reviewer.token, previous)
+	l.awaitActualLaunch(reviewer.token, resumed)
+	reviewer.closeConn()
+	reviewer.relaunched()
+	reviewer.take()
+	waitStartedAt("step", 3, 2, movedHead)
+	l.approveAt(reviewer, l.number, movedHead)
+	l.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "Reviewed the current head.", Commit: movedHead}, phase.Accepting)
+	checkMergeRun(false)
+
+	signOff()
+	l.waitPhase(phase.Merging)
+	l.worker(claim.RoleMerger).take()
+	waitStartedAt("step", 4, 2, movedHead)
+	waitStartedAt("merge", 0, 1, movedHead)
+	checkMergeRun(true)
+	l.note("%s returned to testing without a new branch or plan; the tester and reviewer passed %s, and only its fresh sign-off started the merger", l.key, movedHead)
 }
 
 // newOwnerStepsLive is the run a live driver of an owner's plan makes around its checks: the broker
@@ -347,7 +465,7 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	if id == "" {
 		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 as the daemon: %v", id, err)
 	}
@@ -543,7 +661,7 @@ func (l *ownerStepsLive) refused() {
 	if status == http.StatusConflict {
 		decodeInto(t, "the refusal of register_plan", body, &refusal)
 	}
-	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, want) {
 		t.Fatalf("register_plan of the plan `implementer checker` = %d %s, want 409 PLAN_REFUSED with the reason %+v", status, body, want)
 	}

@@ -241,11 +241,10 @@ func pluginsLine(cfg config.Config) string {
 		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
 			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
 	}
-	// The roles Claude Code runs here: each issue role worker_backends puts on it, Legion's in
-	// claim.Roles' order (the default steps' order), then each role of the deployment, in the
-	// file's order (config.Config.IssueRoles); the loader refuses any other.
+	// The roles Claude Code runs here: each issue role worker_backends puts on it, in claim.Roles'
+	// order (the default steps' order); the loader refuses any other.
 	var claude []string
-	for _, role := range cfg.IssueRoles() {
+	for _, role := range legionclaim.Roles {
 		if cfg.BackendFor(role) == runtime.BackendClaude {
 			claude = append(claude, string(role))
 		}
@@ -290,13 +289,10 @@ func pluginsLine(cfg config.Config) string {
 // `watched_workflows` names entries, one naming each entry with the events it resolved to
 // (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
 // naming the models a role an owner's plan defines may name (modelsLine of
-// config.Config.ListedModels): the file's `models`, then each model a role of `roles` names, the
-// list the owner is told and register_plan judges a plan by. Then, where the file sets
-// `plan_guidance`, one line naming the path boot reads the owners' guidance from and who carries
-// it (planGuidanceLine); a file that sets none prints no such line. Then one line per role the
-// deployment defines in `roles`, in the file's order (roleLine): its type, its model, the GitHub
-// App it names and its prompt file, which the check reads as boot does (config.ReadRolePrompt,
-// through daemon.CheckStart). After them, one line per configured repository rename
+// config.Config.ListedModels): the file's `models`, the list the owner is told and register_plan
+// judges a plan by. Then, where the file sets `plan_guidance`, one line naming the path boot reads
+// the owners' guidance from and who carries it (planGuidanceLine); a file that sets none prints no
+// such line. After them, one line per configured repository rename
 // (`repository_renames`), so an operator reads back what the daemon will treat as one repository
 // before a transfer moves the events onto the new name; a file that configures none prints no
 // such line. Then one line per deployment capability the file alone leaves open, in the words
@@ -369,9 +365,6 @@ func checkConfig(configPath string, stdout, stderr io.Writer) int {
 	if line, ok := planGuidanceLine(cfg); ok {
 		fmt.Fprintln(stdout, line)
 	}
-	for _, role := range cfg.Roles {
-		fmt.Fprintln(stdout, roleLine(role))
-	}
 	for _, rename := range cfg.RepositoryRenames.Pairs() {
 		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
 			rename.From, rename.To, rename.From)
@@ -442,24 +435,13 @@ func productionCheckLine(key string, project config.Project) string {
 // modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
 // name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
 // is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
-// model goes is named by its key here too, as on the role's own line (roleLine).
+// model goes is named by its entry here too (`models entry <n>`).
 func modelsLine(cfg config.Config) string {
 	models := cfg.ModelsShown()
 	if len(models) == 0 {
 		return "models: none"
 	}
 	return "models: " + strings.Join(models, ", ")
-}
-
-// roleLine is `legion config check`'s line for one role of `roles`: its type, its model (the
-// overlay's default where the file names none, and its key where it holds a token's run,
-// config.Role.ModelShown), the GitHub App it names and its prompt file as the loader resolved it.
-func roleLine(role config.Role) string {
-	model := role.ModelShown()
-	if model == "" {
-		model = "the overlay's default"
-	}
-	return fmt.Sprintf("roles.%s: type %s, model %s, App %s, prompt %s", role.Name, role.Type, model, role.GitHubApp, role.PromptFile)
 }
 
 // controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
@@ -1009,6 +991,9 @@ const waitingLineNamedCap = 10
 // line counts the issues the memory line counted before any experiment was declared, the
 // issues whose `memoryGroup` is set.
 //
+// A default-plan draw whose issue selected an owner plan is also left out of that comparison.
+// The other experiments of that issue still count, and --json keeps the original draw.
+//
 // The list is built from the settings and not from `settings.projects.<KEY>.experiments` alone,
 // because the two keys a project declares an experiment with are carried apart there: a
 // deployment that writes the `memory` block and no `experiments` key — which is what this fleet
@@ -1066,7 +1051,7 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 			continue
 		}
 		for _, assignment := range issue.Assignments {
-			if assignment.DrawnAt == nil {
+			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue
 			}
 			count(assignment.Experiment, armDraw{variant: assignment.Variant, mode: assignment.Mode})
@@ -1387,13 +1372,13 @@ type issueRound struct {
 	roles []string
 }
 
-// openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims in role order: a round is the daemon holding a process back from replacement
-// until its worker has pushed its work and answered.
+// openRounds is every update round the state's issues have open, by issue and then round:
+// a round holds a process back from replacement until its worker has pushed and answered.
+// Claims are in token order, or role order for a legacy state.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
 	var keys []string
-	add := func(issue, role string, view api.ClaimView) {
+	add := func(issue, label string, view api.ClaimView) {
 		if view.UpdateRound == "" {
 			return
 		}
@@ -1402,7 +1387,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
 			keys = append(keys, key)
 		}
-		named := role
+		named := label
 		if view.UpdateHead != "" {
 			// The head is the worker's own word, which nothing verifies, so it is quoted: a
 			// newline in it would otherwise forge a row of this summary (claims.go's
@@ -1411,14 +1396,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 		}
 		rounds[key].roles = append(rounds[key].roles, named)
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, add)
 	slices.Sort(keys)
 	open := make([]issueRound, len(keys))
 	for i, key := range keys {
@@ -1462,24 +1440,36 @@ type claimCall struct {
 // instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
-	open := func(issue, role string, view api.ClaimView) {
+	open := func(issue, label string, view api.ClaimView) {
 		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
 			return
 		}
-		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
+		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			open(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, open)
 	slices.SortFunc(calls, func(a, b claimCall) int {
 		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role))
 	})
 	return calls
+}
+
+// A legacy state has no token-keyed claims, so use its architect and workers instead.
+func eachStateClaim(issues map[string]api.Issue, visit func(issueKey, label string, view api.ClaimView)) {
+	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				visit(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
+		if issue.Architect != nil {
+			visit(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			visit(key, string(role), issue.Workers[role].Claim)
+		}
+	}
 }
 
 // openCallsSummary is the one line an operator reads for the agents in a tool call right now: how

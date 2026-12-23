@@ -15,20 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 const defaultEditNoticeQuiet = 30 * time.Second
 
-// openEditNotice opens a document's quiet window at a person's settled version, or moves on the
-// one already open: from_version stays the version before the window's first person's version,
-// to_version becomes this one, the editors gain this version's people, and the window ends a
-// quiet time from the moment this statement runs. That moment is clock_timestamp(), never now():
-// now() is the transaction's start, before the owner and advisory locks a busy document makes the
-// writer wait on, so a window counted from it could already be over when the notice commits.
-// It and holdEditNotice are the two writes a version makes to the table (recordEditNotice). The
-// others are deletes: the sweep's (claimEditNotice), and that of a closed issue's settlement, which
-// deletes the document's row when it writes a version (dropEditNotice).
 const openEditNotice = `
 	insert into document_edit_notices (artifact_id, from_version, to_version, editors, last_editor, due_at)
 	values ($1, $2 - 1, $2, $3, $4, clock_timestamp() + $5::interval)
@@ -49,34 +41,6 @@ const holdEditNotice = `
 		due_at = case when document_edit_notices.last_editor is null then null
 			else clock_timestamp() + $4::interval end`
 
-// recordEditNotice opens or moves on artifactID's edit notice for a version just written, when
-// that version lists a person: a person's browser edit is what the notice tells the document's
-// sessions about. A version that lists no person writes nothing.
-//
-// Every writer of a version that can list a person calls it in its own transaction, after it took
-// the document owner's lock (lockArtifactOwner) and wrote the version, so the row's lock comes
-// second; the sweep (sendEditNotice) takes the two in the same order. Those writers are the
-// settlement, NamedVersion, SnapshotVersion and a person's rebuild (RebuildDocument): a person's
-// edit an agent's version captures before the settlement runs is in that version, and the
-// settlement then has nothing of it to version. A settlement of a closed issue's document is the
-// one writer that does not call it: it records no notice, and when it writes a version it deletes
-// the document's row (dropEditNotice), in the same lock order. An upload writes its
-// version through no room and lists its uploader alone; it opens no window, and the plan leaves it
-// out on purpose.
-//
-// The notice's last editor is latest, the sender of the document's latest edit as that version's
-// own capture read it (authorCapture.latest, latestEditSource), never a name chosen out of the
-// set of people the version credits. That set is what a browser edit leaves when several writable
-// peers were connected: ygo does not say which of them sent the update, so the room credits them
-// all and records no sender. A read-only peer sends nothing and is never credited, so it never
-// makes a writer's edit ambiguous (soleWriter). A version whose latest edit has no known person
-// sender, or whose sender is not a person this version credits, names nobody, and no later notice
-// leaves it out (holdEditNotice): in an open window it moves the window on and keeps the window's
-// last editor, the last person the window knows edited; with no window open it starts one that
-// names nobody and is not due until a later version names a person, whose notice then covers it.
-// While no later version names a person, no notice goes for it. A two-writer edit is what reaches
-// this branch: an agent's edit after a person's leaves the document's latest person sender as it
-// was (latestPersonOf), so a later version still names that person.
 func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID string, version int, authors []model.Actor, latest *model.Actor) error {
 	var editors []string
 	for index := range authors {
@@ -92,9 +56,6 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 		return fmt.Errorf("encode edit notice editors: %w", err)
 	}
 	if latest == nil || latest.Kind != "user" || !slices.Contains(editors, latest.ID) {
-		// The log names no person: editors and latest hold people's logins, which the request's
-		// identity header carried. It records how many people the version lists and what kind of
-		// sender its latest edit had ("" for none), which is what tells the cases apart.
 		latestKind := ""
 		if latest != nil {
 			latestKind = latest.Kind
@@ -115,63 +76,33 @@ func (s *Service) recordEditNotice(ctx context.Context, tx pgx.Tx, artifactID st
 // 0157): the channel whose pglisten.Hub wake the server passes to RunEditNotices.
 const EditNoticesChannel = "dispatch_edit_notices"
 
-// editNoticeLease names the lease one sweep runs under, editNoticeBatch the most due notices one
-// sweep sends, and editNoticeDiffBytes the most a notice's diff holds.
 const (
 	editNoticeLease     = "edit-notices"
 	editNoticeBatch     = 20
 	editNoticeDiffBytes = 4096
 )
 
-// editNoticeSchedule is the sweep's pace. minGap is the least time from one sweep attempt's
-// start to the next, including lease acquisition (duty.WokenLoop.MinGap), and also how long
-// an attempt waits, plus up to a tenth again, when another process holds the lease
-// (duty.WokenLoop.Retry). A test runs the loop faster.
 type editNoticeSchedule struct {
 	minGap time.Duration
 }
 
-// editNoticeSweepSchedule sets the production minimum gap between sweeps.
 var editNoticeSweepSchedule = editNoticeSchedule{minGap: 5 * time.Second}
 
-// dueEditNotices lists the documents whose quiet window has ended, oldest first. It is read with no
-// lock: each id is read again and claimed on its own, under its owner's lock, by dueEditNotice and
-// claimEditNotice.
 const dueEditNotices = `
 	select artifact_id::text from document_edit_notices
 	where due_at <= now() order by due_at limit $1`
 
-// dueEditNotice reads one due notice under its document owner's lock, which every writer of the
-// row holds - the version writers (recordEditNotice), a closed issue's settlement (dropEditNotice)
-// and the sweep - so the notice it reads is the one the claim deletes. A settlement that moved the
-// window on since the unlocked read leaves it not due, and another process's sweep that sent it
-// leaves no row: in both it reads nothing and this sweep sends nothing. It writes nothing, so the
-// sweep does its document work on the notice before its transaction holds a transaction id.
 const dueEditNotice = `
 	select from_version, to_version, editors, last_editor from document_edit_notices
 	where artifact_id = $1 and due_at <= now()`
 
-// claimEditNotice claims the due notice dueEditNotice read by deleting it, the sweep's first
-// write; what it returns is checked against what was read.
 const claimEditNotice = `
 	delete from document_edit_notices where artifact_id = $1 and due_at <= now()
 	returning from_version, to_version`
 
-// dropEditNotice deletes a document's edit notice, due or held. A closed issue's settlement queues
-// it in the transaction that writes its version, after the owner lock (settlement.commitVersion),
-// for its write phase, so neither a reopen inside the notice's quiet time nor the first notice
-// after the reopen, which would start from the row's from_version (openEditNotice), carries the
-// edits that version saves.
 const dropEditNotice = `
 	delete from document_edit_notices where artifact_id = $1`
 
-// nextEditNoticeDue is how long until the earliest due time of any notice, in microseconds on the
-// database's clock - the clock dueEditNotices judges by, so a skew between this host's clock and
-// the database's neither wakes the loop before the notice is due nor holds it after - rounded up,
-// so the sweep it schedules finds the notice due; null when no notice has one (a held row,
-// holdEditNotice, has none). A notice still due after a sweep - one past a full batch, or one
-// whose send failed - answers a wait at or below zero, so the next sweep is as soon as the loop's
-// gap allows. min(due_at) is read from document_edit_notices_due (migration 0129).
 const nextEditNoticeDue = `
 	select ceil(extract(epoch from min(due_at) - now()) * 1000000)::bigint
 	from document_edit_notices`
@@ -202,14 +133,11 @@ func (s *Service) runEditNotices(ctx context.Context, leases duty.Leases, wake <
 		Wake:   wake,
 		MinGap: schedule.minGap,
 		Retry:  schedule.minGap,
+		Clock:  s.clock,
 		Pass:   s.editNoticePass,
 	})
 }
 
-// editNoticePass is one sweep: it sends the due notices (sendDueEditNotices) and returns when the
-// loop next needs to run with no wake, the earliest due time left (nextEditNoticeDue), or the zero
-// time when no notice has one. A sweep whose read of the due ids or of that time failed asks again
-// now, which the loop holds to its gap.
 func (s *Service) editNoticePass(ctx context.Context) time.Time {
 	sent, err := s.sendDueEditNotices(ctx)
 	if sent > 0 {
@@ -220,7 +148,7 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 		return time.Time{}
 	case err != nil:
 		s.log().Error("dispatch: send edit notices", "error", err)
-		return time.Now()
+		return s.clock.Now()
 	}
 	var wait *int64
 	if err := s.store.Pool.QueryRow(ctx, nextEditNoticeDue).Scan(&wait); err != nil {
@@ -228,17 +156,14 @@ func (s *Service) editNoticePass(ctx context.Context) time.Time {
 			return time.Time{}
 		}
 		s.log().Error("dispatch: read the next edit notice's due time", "error", err)
-		return time.Now()
+		return s.clock.Now()
 	}
 	if wait == nil {
 		return time.Time{}
 	}
-	return time.Now().Add(time.Duration(*wait) * time.Microsecond)
+	return s.clock.Now().Add(time.Duration(*wait) * time.Microsecond)
 }
 
-// sendDueEditNotices sends up to editNoticeBatch due notices, each in a transaction of its own, and
-// reports how many it sent. A notice it cannot send is logged and left due for the next sweep, so
-// one document never holds back the others; err is the read of the due ids alone.
 func (s *Service) sendDueEditNotices(ctx context.Context) (int, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, dueEditNotices, editNoticeBatch)
@@ -278,20 +203,6 @@ func ignoreUnclaimed(err error) error {
 	return err
 }
 
-// sendEditNotice claims artifactID's due notice and appends its artifact.human_edited event in one
-// transaction, then publishes the event once it commits, and reports whether it sent one. It takes
-// the document owner's lock (lockArtifactOwner), under which it reads the notice, both versions it
-// names, tells a server-state-only change from a person's edit and cuts the diff, all before its
-// first write; then it claims the notice (claimEditNotice) and appends the event
-// (events.Broker.QueueAppend, which takes the owner's lock again and the owner's row) in one
-// batch, so the transaction holds a transaction id only for those and the commit. The claim still
-// decides: a notice it does not delete as read is not sent, which the claim's callback reports
-// (errEditNoticeUnclaimed), stopping the batch before the append is read, and the transaction
-// rolls back. No statement here locks `for update`.
-//
-// A document deleted since the unlocked read has taken its notice with it (on delete cascade), and
-// one whose issue has closed takes no more edits: either way nothing is sent, and a closed issue's
-// notice is dropped.
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -317,9 +228,6 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if s.afterEditNoticeRead != nil {
 		s.afterEditNoticeRead(artifactID)
 	}
-	// claimed checks what the claim deleted against the notice read above: errEditNoticeUnclaimed
-	// when the row is no longer the one read, which no writer holding the owner's lock leaves, so
-	// nothing is sent for it.
 	claimed := func(row pgx.Row) error {
 		var from, to int
 		err := row.Scan(&from, &to)
@@ -350,22 +258,19 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err := json.Unmarshal(lastEditor, &actor); err != nil {
 		return false, fmt.Errorf("decode edit notice last editor: %w", err)
 	}
-	before, beforeFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.FromVersion)
+	before, beforeFound, err := editNoticeVersion(ctx, tx, artifactID, payload.FromVersion)
 	if err != nil {
 		return false, err
 	}
-	after, afterFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.ToVersion)
+	after, afterFound, err := editNoticeVersion(ctx, tx, artifactID, payload.ToVersion)
 	if err != nil {
 		return false, err
 	}
 	if beforeFound && afterFound {
 		if serverStateOnly(before, after) {
-			// An answer, a resolve or a retraction wrote only the server's own attributes of a
-			// typed block, as the person who made it: that change reaches the spec's writers as
-			// its own ask event, so the window goes with no notice, as a closed issue's does.
 			return drop()
 		}
-		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before, after, editNoticeDiffBytes)
+		payload.Diff, payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
 	}
 	payload.ArtifactID = artifactID
 	payload.Name = owner.Name
@@ -390,24 +295,12 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	return true, nil
 }
 
-// serverStateOnly reports whether two stored versions differ only in the attributes the server
-// keeps on its typed blocks: an ask's state, who answered it and when, the options selected and
-// the answer's words, which a version written while another build serves keeps in step with the
-// ask. Both are compared without those attributes (pmdoc.StripServerOwnedAttrs), so a version a
-// person's answer or resolve wrote is no edit of theirs. Block ids are left out too
-// (pmdoc.Node.Equal): a stored version carries only a typed block's id, and each parse mints the
-// others afresh. A list's and a list item's spread is left
-// out as well, but only of a list whose item holds a typed block (stripListSpread): that is the
-// shape whose reading changed, a document stored before the reader learned to read a blank line
-// inside a typed block in a list item as that item's reading back spread where the live tree is
-// tight. A person's own spacing edit of any other list still sends its notice. A version that
-// does not read back is not judged, and its notice goes.
-func serverStateOnly(before, after string) bool {
-	beforeTree, err := pmdoc.ParseRendering(before)
+func serverStateOnly(before, after versions.Stored) bool {
+	beforeTree, err := before.Tree()
 	if err != nil {
 		return false
 	}
-	afterTree, err := pmdoc.ParseRendering(after)
+	afterTree, err := after.Tree()
 	if err != nil {
 		return false
 	}
@@ -418,9 +311,6 @@ func serverStateOnly(before, after string) bool {
 	return beforeTree.Equal(afterTree)
 }
 
-// stripListSpread takes the spread off each list whose item holds a typed block, and off that
-// list's items, so that two readings that differ in it alone compare equal (serverStateOnly). A
-// list no item of which holds one keeps its spread, since no reading of this change moved it.
 func stripListSpread(node *pmdoc.Node) {
 	switch node.Type {
 	case "bullet_list", "ordered_list":
@@ -436,8 +326,6 @@ func stripListSpread(node *pmdoc.Node) {
 	}
 }
 
-// listItemHoldsTypedBlock reports whether an item of list holds a typed block among its own
-// blocks, or in a footnote definition it holds, whose lines that item's reading counts as its own.
 func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	for _, item := range list.Children {
 		for _, block := range item.Children {
@@ -456,18 +344,13 @@ func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	return false
 }
 
-// editNoticeVersionMarkdown reads the markdown of artifactID's version number, and reports whether that
-// version is stored: a rebuild can leave a notice naming a version that is not.
-func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool, error) {
-	var markdown string
-	err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+func editNoticeVersion(ctx context.Context, tx pgx.Tx, artifactID string, number int) (versions.Stored, bool, error) {
+	stored, err := versions.Text(ctx, tx, artifactID, number)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return versions.Stored{}, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read document version %d: %w", number, err)
+		return versions.Stored{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return markdown, true, nil
+	return stored, true, nil
 }

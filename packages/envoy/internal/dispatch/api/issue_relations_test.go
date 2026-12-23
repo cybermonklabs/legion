@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ func requireIssueWaits(t *testing.T, what string, fields map[string]json.RawMess
 	}
 }
 
-func requireIssueSummaryWaits(t *testing.T, what string, issue model.IssueSummary, want []string) {
+func requireIssueSummaryWaits(t *testing.T, what string, issue displaymodel.IssueSummary, want []string) {
 	t.Helper()
 	if issue.Needs == nil || issue.BlockedBy == nil || !slices.Equal(issue.Needs, want) || !slices.Equal(issue.BlockedBy, want) {
 		t.Fatalf("%s needs = %v, blocked_by = %v, want both %v", what, issue.Needs, issue.BlockedBy, want)
@@ -147,7 +148,7 @@ func TestIssueDependencyReadsKeepNeedsAndDeployedArtifactFields(t *testing.T) {
 	if listedV2.Code != http.StatusOK {
 		t.Fatalf("v2 list: %d %s", listedV2.Code, listedV2.Body.String())
 	}
-	v2Page := decodeBody[page[model.IssueSummary]](t, listedV2)
+	v2Page := decodeBody[page[displaymodel.IssueSummary]](t, listedV2)
 	summary, found := listedRow(v2Page.Items, keys[0])
 	if !found {
 		t.Fatal("the v2 listing contains no waiting issue")

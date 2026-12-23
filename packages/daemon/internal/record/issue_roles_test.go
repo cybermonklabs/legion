@@ -11,7 +11,7 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A role of the deployment that stands at two steps of a task has a row for each under the key by
+// A role of the issue's plan that stands at two steps of a task has a row for each under the key by
 // step, and IssueRoles names it once, so each walk of the roles (a close, a linger and its end)
 // reaches its claim once.
 func TestIssueRolesNameARoleAtTwoStepsOnce(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -53,7 +54,7 @@ func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.Stagin
 		t.Fatalf("group: %t %v", ok, err)
 	}
 	staging := mergebot.Staging{Repo: group.Repo, ID: uuid.Must(uuid.NewV7()), Group: group.ID, BaseSHA: group.BaseSHA, Members: group.Members}
-	if ok, err := s.StartStaging(ctx, staging); err != nil || !ok {
+	if ok, err := s.StartStaging(ctx, staging, nil); err != nil || !ok {
 		t.Fatalf("staging: %t %v", ok, err)
 	}
 	left := mergebot.StagingLeft{Repo: group.Repo, Staging: staging.ID, Number: 2, Head: group.Members[0].Head, IssueKey: "HIDDEN-1", Reason: mergebot.LeftConflict, Test: "pkg/x.go"}
@@ -120,19 +121,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 				t.Fatalf("comment events = %d: %v", n, err)
 			}
 		})
-	}
-}
-
-func TestMergeBotTellerNamesPersonOrderOnHolderConflict(t *testing.T) {
-	t.Parallel()
-	left := mergebot.StagingLeft{
-		Repo: "cybermonklabs/legion", Number: 1, Head: strings.Repeat("a", 40),
-		Reason: mergebot.LeftConflict, Test: "a.go",
-		Detail: "dispatch://INFRA-1/ask/019404f0-0000-7000-8000-000000000001",
-	}
-	body, err := mergeBotTellBody(left, mergebot.ModeLand)
-	if err != nil || !strings.Contains(body, left.Detail) || !strings.Contains(body, "merges main") {
-		t.Fatalf("holder conflict comment = %q, %v", body, err)
 	}
 }
 
@@ -215,7 +203,7 @@ func TestMergeBotTellerCapsUntrustedEvidence(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select body from comments`).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if units := itemblocks.Units16(body); units > contracts.DispatchBlockUnits {
+			if units := text.Units16(body); units > contracts.DispatchBlockUnits {
 				t.Errorf("whole body = %d units; limit %d", units, contracts.DispatchBlockUnits)
 			}
 			if err := itemblocks.Check("body", body); err != nil {

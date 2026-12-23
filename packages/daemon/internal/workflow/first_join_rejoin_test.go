@@ -37,7 +37,7 @@ func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 // for its first join at attempt 1, with no run of its reviewer. X's own pull request stands open at
 // A's head.
 //
-// Two writes are seeded, as the copy's state has them, since no path makes them before X's first join:
+// The fixture seeds two writes because no path makes them before X's first join:
 // X's joined head is set to joined (newAttestationFixture writes "head-x" for every task, and no path
 // writes one before a first join, so the case sets ""), and X's pull request is put at A's head (that
 // join makes X's branch and opens the pull request, daemon/outbox_task_branch.go's joinBranchAt and
@@ -93,7 +93,7 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	if app {
 		review.Author, review.AuthorCanWrite = testReviewApp, false
 	}
-	result, err := factAnswered(t, j.f, "review-x", review)
+	result, err := factAnswered(t, j.f.pool, j.f.engine, "review-x", review)
 	after := tasksOf(t, j.f.pool, j.f.engine, j.key)
 	var evidence []record.Attestation
 	seedRecord(t, j.f.pool, func(tx pgx.Tx) (err error) {

@@ -20,9 +20,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const pinsPath = ".github/ci-tools.yaml"
-const installHint = "Install with `bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
-	"Add the directory of the printed QUINT to PATH. Export the printed QUINT_HOME."
+const rootMarker = ".bazelversion"
+const installHint = "Use the Bazel target with the declared Quint tool. For a direct run, use " +
+	"`bash .github/actions/install-model-tools/install.sh <tools dir>`, put the printed QUINT on PATH, and export QUINT_HOME."
 
 // QuintRunner runs the pinned Quint in the repository containing the test package.
 type QuintRunner struct {
@@ -48,11 +48,11 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
-	root, err := repoRoot()
+	root, err := RepoRoot()
 	if err != nil {
 		return QuintRunner{}, err
 	}
-	version, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	version, evaluator, err := readQuintPins(root)
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -111,7 +111,7 @@ type executableIdentity struct {
 }
 
 // A digest is taken the first time a cached call needs it, and again only once the file's size or
-// modification time changes; a tool rewritten with both kept is not seen (packages/envoy/README.md).
+// modification time changes; a tool rewritten with both kept is not seen.
 func executableDigest(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -138,26 +138,62 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-func repoRoot() (string, error) {
+// RepoRoot looks for the workspace marker, but does not climb from a Bazel test's
+// runfiles into the live checkout. Nested Go tests outside the runfiles use the
+// marker copied into their own source tree.
+func RepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
+	dir = filepath.Clean(dir)
+	top := runfilesRoot(dir)
 	for {
-		if _, err := os.Stat(filepath.Join(dir, pinsPath)); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, rootMarker)); err == nil {
 			return dir, nil
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}
 		parent := filepath.Dir(dir)
+		if dir == top {
+			return "", fmt.Errorf("cannot find %s above the test package up to TEST_SRCDIR %s", rootMarker, top)
+		}
 		if parent == dir {
-			return "", fmt.Errorf("cannot find %s above the test package", pinsPath)
+			return "", fmt.Errorf("cannot find %s above the test package", rootMarker)
 		}
 		dir = parent
 	}
 }
 
-func readQuintPins(path string) (version, evaluator string, err error) {
+// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
+// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
+func runfilesRoot(dir string) string {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	root = filepath.Clean(root)
+	if rel, err := filepath.Rel(root, dir); err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
+}
+
+// Bazel replays read their tool rows, not a manifest from the checkout. Direct
+// Go runs and the model runner's installer path still use their tree's pins.
+func readQuintPins(root string) (version, evaluator string, err error) {
+	if os.Getenv("QUINT_ROW") == "" && os.Getenv("QUINT_EVALUATOR_ROW") == "" && runfilesRoot(root) == "" {
+		return readCheckoutQuintPins(filepath.Join(root, ".github", "ci-tools.yaml"))
+	}
+	version, err = readQuintRow("QUINT_ROW", "quint")
+	if err != nil {
+		return "", "", err
+	}
+	evaluator, err = readQuintRow("QUINT_EVALUATOR_ROW", "quint-evaluator")
+	return version, evaluator, err
+}
+
+func readCheckoutQuintPins(path string) (version, evaluator string, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", "", err
@@ -179,13 +215,26 @@ func readQuintPins(path string) (version, evaluator string, err error) {
 			evaluator = tool.Version
 		}
 	}
-	if version == "" {
-		return "", "", fmt.Errorf("%s has no version for quint", path)
-	}
-	if evaluator == "" {
-		return "", "", fmt.Errorf("%s has no version for quint-evaluator", path)
+	if version == "" || evaluator == "" {
+		return "", "", fmt.Errorf("%s must pin quint and quint-evaluator", path)
 	}
 	return version, evaluator, nil
+}
+
+func readQuintRow(env, name string) (string, error) {
+	path := os.Getenv(env)
+	if path == "" {
+		return "", fmt.Errorf("%s is unset", env)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", env, err)
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) != 3 || (fields[0] != name && fields[0] != name+"-aarch64") {
+		return "", fmt.Errorf("%s (%s) does not name a %s pin row", env, path, name)
+	}
+	return fields[1], nil
 }
 
 // RunOptions sets the seed and bounds of a single-threaded Quint simulation.

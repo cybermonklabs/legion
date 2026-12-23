@@ -1,0 +1,235 @@
+package docs
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	gws "github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+var fullCommitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+const (
+	hocuspocusSyncType       = 0
+	hocuspocusAuthType       = 2
+	hocuspocusStatelessType  = 5
+	hocuspocusSyncStatusType = 8
+)
+
+func writableStatusFramePage() url.Values {
+	return page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable())
+}
+
+type statusFramePage struct {
+	t            *testing.T
+	connection   *gws.Conn
+	artifactID   string
+	doc          *crdt.Doc
+	lines        []string
+	reads        []uint64
+	statuses     []uint64
+	step2s       int
+	updates      int
+	answered     int
+	tokenAnswers int
+	stateless    []string
+	refused      *[2]uint64
+	ended        error
+}
+
+func dialStatusFramePage(t *testing.T, serverURL, artifactID string, query url.Values) *statusFramePage {
+	t.Helper()
+	return &statusFramePage{
+		t:          t,
+		connection: mustDialPage(t, serverURL, artifactID, query),
+		artifactID: artifactID,
+		doc:        crdt.New(),
+	}
+}
+
+func dialWritableStatusFramePage(t *testing.T, serverURL, artifactID string) *statusFramePage {
+	t.Helper()
+	page := dialStatusFramePage(t, serverURL, artifactID, writableStatusFramePage())
+	page.answerToken()
+	return page
+}
+
+func (s *statusFramePage) answerToken() {
+	s.t.Helper()
+	s.send(hocuspocusTokenMessage(s.artifactID, strconv.Itoa(pmdoc.SchemaVersion())))
+	s.readUntil("the room's answer to the page's token", func() bool { return s.tokenAnswers == 1 })
+}
+
+func (s *statusFramePage) send(message []byte) {
+	s.t.Helper()
+	if err := s.connection.WriteMessage(gws.BinaryMessage, message); err != nil {
+		s.t.Fatalf("send a message to the room: %v", err)
+	}
+	s.lines = append(s.lines, "sent "+hex.EncodeToString(message))
+}
+
+func (s *statusFramePage) sendSync(syncMessage []byte) {
+	s.t.Helper()
+	kind, _, err := ygsync.ReadSyncMessage(syncMessage)
+	if err != nil {
+		s.t.Fatalf("read the sync message the page sends: %v", err)
+	}
+	s.send(hocuspocusSyncMessage(s.artifactID, syncMessage))
+	if kind == ygsync.MsgSyncStep2 || kind == ygsync.MsgUpdate {
+		s.answered++
+	}
+}
+
+func (s *statusFramePage) handshake() {
+	s.t.Helper()
+	s.sendSync(ygsync.EncodeSyncStep1(s.doc))
+	s.readUntil("the room's document and its SyncStatus for the page's SyncStep2", func() bool {
+		return s.step2s == 1 && len(s.statuses) == 1
+	})
+}
+
+func (s *statusFramePage) readUntil(what string, done func() bool) {
+	s.t.Helper()
+	for !done() {
+		if s.ended != nil {
+			s.t.Fatalf("the socket ended (%v) before %s", s.ended, what)
+		}
+		s.readOne(what)
+	}
+}
+
+func (s *statusFramePage) readToTheEnd(what string) {
+	s.t.Helper()
+	for s.ended == nil {
+		s.readOne(what)
+	}
+}
+
+func (s *statusFramePage) readTheAnswers(what string) {
+	s.t.Helper()
+	s.readUntil(what, func() bool { return len(s.statuses) == s.answered })
+	if last := len(s.statuses) - 1; last >= 0 && s.statuses[last] == 0 {
+		s.readToTheEnd("the close after " + what)
+	}
+}
+
+func (s *statusFramePage) refusing(update []byte) {
+	s.t.Helper()
+	ranges, err := insertedRanges(update)
+	if err != nil || len(ranges) == 0 {
+		s.t.Fatalf("read what the refused edit inserts: %d ranges, %v", len(ranges), err)
+	}
+	first := ranges[0]
+	for _, span := range ranges {
+		if span.client != first.client {
+			s.t.Fatalf("the refused edit inserts for the clients %d and %d, and the row names one", first.client, span.client)
+		}
+		first.clock = min(first.clock, span.clock)
+	}
+	s.refused = &[2]uint64{uint64(first.client), first.clock}
+}
+
+func (s *statusFramePage) readOne(what string) {
+	s.t.Helper()
+	_ = s.connection.SetReadDeadline(rowDeadline(s.t))
+	_, message, err := s.connection.ReadMessage()
+	if err != nil {
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			s.t.Fatalf("the socket was still open at the read deadline, waiting for %s: %v", what, err)
+		}
+		s.ended = err
+		return
+	}
+	s.lines = append(s.lines, "read "+hex.EncodeToString(message))
+	_, kind, read, named := documentMessageKind(message)
+	if !named {
+		s.t.Fatalf("read the document name and type of the room's message %x", message)
+	}
+	s.reads = append(s.reads, kind)
+	switch kind {
+	case hocuspocusSyncType:
+		payload := message[read:]
+		syncKind, _, err := ygsync.ReadSyncMessage(payload)
+		if err != nil {
+			s.t.Fatalf("read the room's sync message %x: %v", message, err)
+		}
+		reply, err := ygsync.ApplySyncMessage(s.doc, payload, nil)
+		if err != nil {
+			s.t.Fatalf("apply the room's sync message %x: %v", message, err)
+		}
+		switch syncKind {
+		case ygsync.MsgSyncStep1:
+			s.sendSync(reply)
+		case ygsync.MsgSyncStep2:
+			s.step2s++
+		case ygsync.MsgUpdate:
+			s.updates++
+		}
+	case hocuspocusAuthType:
+		s.tokenAnswers++
+	case hocuspocusStatelessType:
+		payload, err := encoding.NewDecoder(message[read:]).ReadVarString()
+		if err != nil {
+			s.t.Fatalf("read the payload of the room's stateless message %x: %v", message, err)
+		}
+		if !utf8.ValidString(payload) {
+			s.t.Fatalf("the room's stateless message %x holds a payload that is not UTF-8, which a trace's stateless line cannot write", message)
+		}
+		quoted, err := json.Marshal(payload)
+		if err != nil {
+			s.t.Fatalf("write the payload of the room's stateless message %x as JSON: %v", message, err)
+		}
+		s.stateless = append(s.stateless, payload)
+		s.lines = append(s.lines, "stateless "+string(quoted))
+	case hocuspocusSyncStatusType:
+		flag, err := encoding.NewDecoder(message[read:]).ReadVarUint()
+		if err != nil {
+			s.t.Fatalf("read the flag of the room's SyncStatus %x: %v", message, err)
+		}
+		s.statuses = append(s.statuses, flag)
+	}
+}
+
+func (s *statusFramePage) requireRefusal() {
+	s.t.Helper()
+	if len(s.stateless) != 1 {
+		s.t.Fatalf("the page read the stateless messages %q, and the row expects the refusal message alone", s.stateless)
+	}
+	payload, prefixed := strings.CutPrefix(s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix)
+	var pairs [][]uint64
+	if !prefixed || json.Unmarshal([]byte(payload), &pairs) != nil || len(pairs) != 1 || !slices.Equal(pairs[0], s.refused[:]) {
+		s.t.Fatalf("the room's stateless message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
+			s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
+	}
+	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.reads[last] != hocuspocusSyncStatusType {
+		s.t.Fatalf("the page read messages of the types %v, and the row expects the refusal message and then a SyncStatus last", s.reads)
+	}
+	closed, framed := s.closeFrame()
+	if !framed || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentUpdateRefusedCloseReason {
+		s.t.Fatalf("the socket ended with %v, and the row expects the close %d %s", s.ended, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	}
+}
+
+func (s *statusFramePage) closeFrame() (*gws.CloseError, bool) {
+	var closed *gws.CloseError
+	if !errors.As(s.ended, &closed) || closed.Code == gws.CloseAbnormalClosure {
+		return nil, false
+	}
+	return closed, true
+}

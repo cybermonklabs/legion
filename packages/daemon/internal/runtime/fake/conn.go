@@ -3,7 +3,6 @@ package fake
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -19,28 +18,12 @@ var (
 )
 
 // Prompt is one prompt frame the daemon sent, recorded whether the agent took it or refused it:
-// a refused send is still a send, and the budget that counts them has to see it. Request is the
-// request id the frame went out under (Conn.Prompt).
+// a refused send is still a send, and the budget that counts them has to see it. SendID is the
+// send's own id (runtime.Send), the request id the frame went out under (Conn.Prompt).
 type Prompt struct {
 	DeliveryID string
+	SendID     string
 	Message    string
-	Request    string
-}
-
-// Adoption is one working-copy adoption the daemon asked the agent's side to perform: the
-// identity, the branch of the task whose working copy it is ("" for the issue's own) and the
-// budget.
-type Adoption struct {
-	Identity runtime.GitIdentity
-	Branch   string
-	Timeout  time.Duration
-}
-
-// StartAtBranchRequest is one start of the working copy at a branch the daemon asked the agent's
-// side for.
-type StartAtBranchRequest struct {
-	StartAt runtime.StartAt
-	Timeout time.Duration
 }
 
 // WorkspaceWorkRead is one workspace read the daemon asked the agent's side to make, with the
@@ -63,21 +46,23 @@ type Conn struct {
 	seq         uint64
 	mu          sync.Mutex
 	prompts     []Prompt
-	adoptions   []Adoption
-	startAts    []StartAtBranchRequest
-	started     runtime.StartedAt
 	compactions []Compaction
 	compactGate chan struct{}
 	// compactsHeld is how many Compact calls wait at compactGate now (CompactsHeld).
 	compactsHeld int
 	workReads    []WorkspaceWorkRead
 	work         *runtime.WorkspaceWork
-	enrollments  []string
-	podToken     string
-	tokenReads   int
-	state        runtime.ConnState
-	unresulted   string
-	failures     map[string]error
+	// unpushedReads is each read for unpushed work asked (UnpushedReads), and unpushed the reading
+	// SetUnpushedWork gave, nil while none was given.
+	unpushedReads []runtime.UnpushedRead
+	unpushed      *runtime.UnpushedWork
+	enrollments   []string
+	podToken      string
+	tokenReads    int
+	shutdowns     int
+	state         runtime.ConnState
+	unresulted    string
+	failures      map[string]error
 }
 
 // NewConn is a connection that accepts everything and reports no turn in flight.
@@ -99,19 +84,18 @@ func (c *Conn) registered(seq uint64) {
 	c.seq = seq
 }
 
-// Prompt records the prompt and answers the request id it went out under: the delivery id, the
-// stream's separator and the prompt's number on this connection, so each send of one delivery is
-// told from the others as the stream's random suffix tells them.
-func (c *Conn) Prompt(_ context.Context, deliveryID, message string) (string, error) {
+// Prompt records the prompt under the send's own id (runtime.Send), which the daemon chose: each
+// send of one delivery is told from the others by it, as the stream tells them.
+func (c *Conn) Prompt(_ context.Context, send runtime.Send, message string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	request := fmt.Sprintf("%s.request-%d", deliveryID, len(c.prompts)+1)
-	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, Message: message, Request: request})
+	deliveryID := send.Delivery
+	c.prompts = append(c.prompts, Prompt{DeliveryID: deliveryID, SendID: send.ID, Message: message})
 	if err := c.failures["Prompt"]; err != nil {
-		return request, err
+		return err
 	}
 	c.unresulted = deliveryID
-	return request, nil
+	return nil
 }
 
 // TakePromptResult is the agent reporting how one prompt's work ended, which Oh My Pi writes as a
@@ -137,46 +121,6 @@ func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
 }
 
 func (c *Conn) Shutdown(_ context.Context) error { return nil }
-
-func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.adoptions = append(c.adoptions, Adoption{Identity: id, Branch: branch, Timeout: timeout})
-	return c.failures["AdoptWorkingCopy"]
-}
-
-// StartAtBranch records the start the daemon asked for and answers what SetStartAtBranch set, or
-// FailStartAtBranch's error. It first holds the start to the rule the wire holds the frame the
-// daemon would send to (stream.Conn.StartAtBranch, shimwire.StartAtBranch.Validate): a malformed
-// start, an empty merged head or one that is no commit id among them, is a bug the fake names
-// rather than a refusal it records, as the wire would answer it.
-func (c *Conn) StartAtBranch(_ context.Context, at runtime.StartAt, timeout time.Duration) (runtime.StartedAt, error) {
-	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(timeout.Milliseconds())}
-	if err := frame.Validate(); err != nil {
-		return runtime.StartedAt{}, err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.startAts = append(c.startAts, StartAtBranchRequest{StartAt: at, Timeout: timeout})
-	if err := c.failures["StartAtBranch"]; err != nil {
-		return runtime.StartedAt{}, err
-	}
-	return c.started, nil
-}
-
-// SetStartAtBranch makes every later StartAtBranch that does not fail answer started.
-func (c *Conn) SetStartAtBranch(started runtime.StartedAt) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.started = started
-}
-
-// StartAts is every start at a branch asked over this connection, in order.
-func (c *Conn) StartAts() []StartAtBranchRequest {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]StartAtBranchRequest(nil), c.startAts...)
-}
 
 // Compact answers the daemon asking Oh My Pi to shorten the session, recording what it asked
 // for. A gate HoldCompact opened makes the answer wait for the test to open it, or for the
@@ -254,6 +198,32 @@ func (r compactRefusal) RefusalReason() string { return r.reason }
 // FailCompact makes every later Compact return err: the transport failing under the frame, or
 // the wait for Oh My Pi's answer running out.
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
+
+// ReadUnpushed answers the daemon's read of the agent's workspace for unpushed work: the reading
+// SetUnpushedWork gave it, recorded with the read asked. With none given it refuses (the release's
+// own reads run on the idle rig's role processes), so a release that asked sees the request
+// refused rather than a workspace with nothing unpushed.
+func (c *Conn) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, _ time.Duration) (runtime.UnpushedWork, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unpushedReads = append(c.unpushedReads, read)
+	if c.unpushed == nil {
+		return runtime.UnpushedWork{}, errors.New("fake: the agent's side reads no workspace for unpushed work")
+	}
+	return *c.unpushed, nil
+}
+
+func (c *Conn) SetUnpushedWork(w runtime.UnpushedWork) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unpushed = &w
+}
+
+func (c *Conn) UnpushedReads() []runtime.UnpushedRead {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.unpushedReads)
+}
 
 // WorkspaceWork answers the daemon asking the agent's side whether its workspace holds work origin
 // does not hold: the reading SetWorkspaceWork gave it, recorded with the issue asked about and the
@@ -349,13 +319,6 @@ func (c *Conn) Prompts() []Prompt {
 	return append([]Prompt(nil), c.prompts...)
 }
 
-// Adoptions is every working-copy adoption asked over this connection, in order.
-func (c *Conn) Adoptions() []Adoption {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]Adoption(nil), c.adoptions...)
-}
-
 // Enrollments is every enrollment id asked over this connection, in order.
 func (c *Conn) Enrollments() []string {
 	c.mu.Lock()
@@ -391,12 +354,6 @@ func (r promptRefusal) RefusalReason() string { return r.reason }
 
 // FailGetState makes every later GetState return err.
 func (c *Conn) FailGetState(err error) { c.fail("GetState", err) }
-
-// FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
-func (c *Conn) FailAdoptWorkingCopy(err error) { c.fail("AdoptWorkingCopy", err) }
-
-// FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
-func (c *Conn) FailStartAtBranch(err error) { c.fail("StartAtBranch", err) }
 
 // FailAgentSecretsToken makes every later AgentSecretsToken return err; nil clears it.
 func (c *Conn) FailAgentSecretsToken(err error) { c.fail("AgentSecretsToken", err) }

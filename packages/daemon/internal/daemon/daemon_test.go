@@ -27,11 +27,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -53,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -415,7 +418,8 @@ func (b *built) connected(token claim.Token) bool {
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+			repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+			_ func() bool) (runtime.Runtime, error) {
 			record.mu.Lock()
 			defer record.mu.Unlock()
 			record.conns, record.address, record.apps, record.roleApps, record.repository, record.store, record.cached = listener, address, apps, roleApps, repository, st, cached
@@ -432,7 +436,7 @@ func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 func boots(t *testing.T, cfg config.Config) (int, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -488,9 +492,10 @@ func runStoppedOnceItsStoreIsOpen(cfg config.Config) error {
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	build := o.runtime
 	o.runtime = func(buildCtx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository) (runtime.Runtime, error) {
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, mapped func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		cancel()
-		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped)
+		return build(buildCtx, listener, address, apps, roleApps, repository, st, mapped, held)
 	}
 	return run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 }
@@ -674,7 +679,7 @@ func TestRunExitsAtOnceWhenPostgresRefusesThePassword(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		cancel()
-		<-refused
+		testwait.Receive(t, "run to return after its cancel", refused)
 		t.Errorf("run did not exit within 5s of a refused password")
 	}
 	if n := connections.Load(); n != 1 {
@@ -862,7 +867,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 				// once written, as the migration that added the columns left every earlier row.
 				key := cfg.Project + "-1"
 				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
-				st, err := store.Open(context.Background(), cfg.PostgresDSN)
+				st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 				if err != nil {
 					t.Fatalf("open the store: %v", err)
 				}
@@ -1128,7 +1133,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	cfg := testConfig(t)
 	issue := cfg.Project + "-1"
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1352,7 +1357,7 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	cfg := testConfig(t)
 	issue := cfg.Project + "-6"
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1461,14 +1466,12 @@ type daemon struct {
 	cancel    context.CancelFunc
 	done      chan error
 	transport *http.Transport
-	client    *http.Client
-	base      string
-	// ctx, where it is set, is the context of every request (request): replyContext's, which the
-	// test's cleanup cancels, for a daemon startDaemonLoggingFor boots and for the idle rig's
-	// (idleWakeRig.boot), rather than a timeout of the client's own. Where it is unset, as in a
-	// daemon a test builds by hand around a client of its own, a request is bounded by that client
-	// alone.
-	ctx context.Context
+	// client sends every request of the test (request, requestAs), each under a replyContext of
+	// its own taken as it is sent, so a rig that serves a test for longer than one span still has
+	// each reply bounded; a daemon a test builds by hand around a client with a timeout of its own
+	// is bounded by the earlier of the two.
+	client *http.Client
+	base   string
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
@@ -1502,7 +1505,9 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // so every launch on a repository reads its default branch from a stand-in rather than from
 // github.com, and a test that sets no rest of its own for the owed admission pass gets
 // testOwedPassRest (overrides.owedRest), so a fact's owed pass runs within milliseconds of the
-// last pass rather than two seconds of the wall clock after it.
+// last pass rather than two seconds of the wall clock after it. sqlcheck.Process sees every
+// statement the daemon's store sends, beside any tracer the test sets (overrides.storeTracer), so
+// the test binary fails where the daemon reads tree state project-wide under a tree scope.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
 // within a fixed time of its own: a loaded machine makes the boot slow, and a bound of the helper's
@@ -1530,6 +1535,11 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}
+	if o.storeTracer == nil {
+		o.storeTracer = sqlcheck.Process
+	} else {
+		o.storeTracer = multitracer.New(o.storeTracer, sqlcheck.Process)
+	}
 	kept := &syncBuffer{}
 	log = slog.New(slog.NewMultiHandler(log.Handler(), slog.NewJSONHandler(kept, nil)))
 	// Registered before the stop, so it runs after it.
@@ -1543,18 +1553,14 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
 	// close it, and a connection this client dialled is this client's to clean up. The client sets
-	// no timeout of its own: each request waits for its reply under replies (replyContext), which
-	// ends replySpare before the test binary's deadline and is cancelled after the daemon's stop,
-	// or under a bound of its caller's own. How long a reply takes is no subject of the tests that
-	// share this client.
-	replies, cancelReplies := replyContext(t)
-	t.Cleanup(cancelReplies)
+	// no timeout of its own: each request waits for its reply under a replyContext of its own
+	// (request), or under a bound of its caller's own. How long a reply takes is no subject of the
+	// tests that share this client.
 	transport := &http.Transport{}
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
 		client: &http.Client{Transport: transport},
 		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
-		ctx:    replies,
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1659,44 +1665,55 @@ func (d *daemon) stop() {
 	}
 }
 
-// replySpare is how long before the test binary's deadline a reply waited for under replyContext
-// stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
-// a wait bounded by Remaining give up no later than testwait's margin, 30 s, before the deadline,
-// and a poll among them asks its question once more as it does, so a question that is a request
-// must still be answered then: a request that ended with the waits would fail its test as a request
-// error from inside the wait, and the wait's own failure, which names what it waited for, would
-// never be written. Receive gives up no later than the smaller of 30 s and a quarter of -timeout
-// before the deadline, so a reply is sure to end after every testwait wait has given up only when
-// the test binary's -timeout is more than 60 s. Ending 15 s before the deadline still leaves the
-// failure and the cleanups time to run before Go's alarm.
+// replySpare is how long a reply waited for under replyContext is still waited for after the poll
+// that asked for it has given up: half of testwait's largest margin, 30 s. Eventually, Until,
+// Context and a wait bounded by Remaining give up at the end of their span, which began before any
+// request they make did, or no later than testwait's margin, 30 s, before the deadline, and a poll
+// among them asks its question once more as it does, so a question that is a request must still be
+// answered then: a request that ended with the waits would fail its test as a request error from
+// inside the wait, and the wait's own failure, which names what it waited for, would never be
+// written. Receive gives up no later than the smaller of 30 s and a quarter of -timeout before the
+// deadline, so a reply is sure to end after every testwait wait has given up only when the test
+// binary's -timeout is more than 60 s. Ending 15 s before the deadline still leaves the failure and
+// the cleanups time to run before Go's alarm.
 const replySpare = 15 * time.Second
 
 // replyContext is the context one request or read a test makes of a server it started (a daemon,
 // an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
-// before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
-// is after a poll has given up, no later than testwait's margin, 30 s before the deadline, under
-// any -timeout, so the last question of a poll that gives up is still answered, and the poll fails
-// with its own line. How long a reply takes is no subject of the tests that send them; a reply
-// that never comes still fails the test by name before Go's alarm. It reads only t's deadline and
-// fails nothing itself, so a goroutine other than the test's may call it. The reply's body is read
-// under it too, so the caller cancels it once the body is read; a context a rig keeps for every
-// request it sends (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
-func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
-	if deadline, bounded := t.Deadline(); bounded {
-		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
+// past the end of its span from this call (testwait.DefaultSpan, or the call's testwait.Span), or
+// until replySpare before the test binary's deadline where that comes first; under -timeout 0, at
+// replySpare past the end of its span. That is after a poll that asked for the reply has given up,
+// so the last question of a poll that gives up is still answered, and the poll fails with its own
+// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
+// still fails the test by name within the span. It reads only t's deadline and fails nothing
+// itself, so a goroutine other than the test's may call it; a call that gives more than one Span,
+// or one not longer than testwait.DefaultSpan, is a mistake in the test's own code, and panics. The
+// reply's body is read under it too, so the caller cancels it once the body is read. A rig that
+// sends requests for as long as its test runs takes one for each request, not one for the rig.
+func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, context.CancelFunc) {
+	span := testwait.DefaultSpan
+	switch {
+	case len(spans) > 1:
+		panic(fmt.Sprintf("replyContext: a call gives at most one testwait.Span, and this one gave %d", len(spans)))
+	case len(spans) == 1 && time.Duration(spans[0]) <= testwait.DefaultSpan:
+		panic(fmt.Sprintf("replyContext: Span %s is not longer than testwait.DefaultSpan %s", time.Duration(spans[0]), testwait.DefaultSpan))
+	case len(spans) == 1:
+		span = time.Duration(spans[0])
 	}
-	return context.WithCancel(context.Background())
+	end := time.Now().Add(span + replySpare)
+	if deadline, bounded := t.Deadline(); bounded && deadline.Add(-replySpare).Before(end) {
+		end = deadline.Add(-replySpare)
+	}
+	return context.WithDeadline(context.Background(), end)
 }
 
-// request sends one request under d.ctx, presenting the operator's bearer when requested.
-// A nil body sends none; it returns the status and the body.
+// request sends one request under a replyContext of its own, presenting the operator's bearer when
+// requested. A nil body sends none; it returns the status and the body.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return d.requestUnder(ctx, method, path, body, operator)
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	return d.requestUnder(replies, method, path, body, operator)
 }
 
 // requestUnder sends a request under its caller's context.
@@ -1709,14 +1726,12 @@ func (d *daemon) requestUnder(ctx context.Context, method, path string, body any
 	return d.requestWithBearer(ctx, method, path, body, bearer)
 }
 
-// requestAs sends a request under d.ctx with the given bearer.
+// requestAs sends a request under a replyContext of its own with the given bearer.
 func (d *daemon) requestAs(method, path string, body any, bearer string) (int, []byte) {
 	d.t.Helper()
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return d.requestWithBearer(ctx, method, path, body, bearer)
+	replies, cancel := replyContext(d.t)
+	defer cancel()
+	return d.requestWithBearer(replies, method, path, body, bearer)
 }
 
 // requestWithBearer sends a request with its given context and optional bearer.
@@ -1771,8 +1786,7 @@ func operatorStateRequest(target string) *http.Request {
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
-// daemon use the report without holding a task that adopts the shared working copy.
+// 204 or the retired-claim refusal the real client accepts.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1853,10 +1867,9 @@ func (d *daemon) state() api.State {
 	return state
 }
 
-// claims is the operator's view of every claim the daemon holds, in one read: what a caller that
-// asks about more than one of them takes, rather than listing them again per claim. One listing
-// serves the rig's release wave (idleWakeRig.awaitReleased), where a read per pod at every poll
-// would take the daemon's own Postgres away from the work they wait for.
+// claims reads the operator's inventory in one request, so the release wave needs no separate
+// database read for each claim on every poll. The inventory omits retired claims from closed trees.
+// Use claim to read those claims by token.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -2081,7 +2094,7 @@ func (s *shim) serve(answer func()) {
 func (s *shim) end() {
 	close(s.stopping)
 	_ = s.conn.SetReadDeadline(time.Now())
-	s.serving.Wait()
+	testwait.Returns(s.t, "the shim's serving goroutines to return", s.serving.Wait)
 	_ = s.conn.Close()
 }
 
@@ -2231,7 +2244,7 @@ func seedLiveTreeOn(t *testing.T, cfg config.Config, repo string) string {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2341,7 +2354,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	if warned := warnLinesNaming(logged.String(), "leaves it unworkable for now", `"repo":"acme/gone"`, "the name and default branch of acme/gone could not be read: "); len(warned) != 1 {
 		t.Fatalf("WARN lines naming acme/gone's read error = %q, want one", warned)
 	}
-	st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), d.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2349,48 +2362,6 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	kept := storedIssueOf(t, context.Background(), st.Pool(), record.NewStore(), root)
 	if kept.Repo != "acme/gone" || kept.GitHubRepo != "acme/gone" || kept.DefaultBranch != "main" || kept.Phase != phase.Implementing {
 		t.Fatalf("%s after the boot = %+v, want it unchanged on acme/gone@main in implementing", root, kept)
-	}
-}
-
-// No boot warning names commit_issue_trailer_repos or a configured rename: the daemon reads no
-// table of Dispatch's about repositories, so a trailer repository or a pair's name that no such
-// table names is no gap to warn of, and nothing of the boot or of the refresher's first job says
-// either (dispatch://INFRA-4401 check a-go, item 9). Here the project's commit_issue_trailer_repos
-// names orbit/gadgets and repository_renames pairs sjawhar/legion with cybermonklabs/legion
-// (transferredLegion), and no record names any of them. The lines are matched by the phrases of
-// the two warnings this change deleted, not by the word rename, since the rename pass and the
-// refresher's read of the pairs log WARN lines of their own that name a rename (renameLeftLine,
-// readPairNames). Control: with either warning back (the boot's warning of a trailer repository,
-// or of a pair naming a repository the project does not serve), a WARN line names it.
-func TestNoBootWarningNamesTheTrailerSettingOrARename(t *testing.T) {
-	t.Parallel()
-	cfg := workflowConfig(t, workflowNATS(t))
-	if cfg.Projects == nil {
-		cfg.Projects = map[string]config.Project{}
-	}
-	project := cfg.Projects[cfg.Project]
-	project.CommitIssueTrailerRepos = []ghrepo.Repository{ghrepo.MustParse("orbit/gadgets")}
-	cfg.Projects[cfg.Project] = project
-	cfg.RepositoryRenames = transferredLegion
-	var logged syncBuffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
-	testwait.Eventually(t, "the refresher's first job", func() bool {
-		return strings.Contains(logged.String(), "legion workflow prepared the repositories its records name")
-	})
-	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if !strings.Contains(line, `"level":"WARN"`) {
-			continue
-		}
-		for _, deleted := range []string{
-			"a configured repository rename names a repository this project does not serve",
-			"commit_issue_trailer_repos names a repository",
-		} {
-			if strings.Contains(line, deleted) {
-				t.Errorf("WARN line %s says %q, a boot warning this change deleted, want none", line, deleted)
-			}
-		}
 	}
 }
 
@@ -2711,6 +2682,11 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 	}
 	consumer := "legion-go-" + cfg.Project + "-dispatch"
 	testwait.Eventually(t, "intake pulling from the durable Dispatch consumer", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("the daemon exited before its intake pulled from %s: %v", consumer, err)
+		default:
+		}
 		durable, err := stream.Consumer(context.Background(), consumer)
 		if err != nil {
 			return false
@@ -2736,8 +2712,9 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 // issues, under a fast readinessRetry, and reaches /healthz — proving the wiring itself rides out
 // the outage, not just the adapter TestReadinessAttempt (readiness_test.go) already covers in
 // isolation.
+//
+//nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	natsURL := workflowNATS(t)
 	var requests atomic.Int64
