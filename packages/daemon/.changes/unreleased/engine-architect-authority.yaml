@@ -1,0 +1,5 @@
+kind: Fixed
+body: Use the architect session's authority epoch when submitting decisions instead of copying another session's authority from the work record.
+time: 2026-12-23T16:22:32Z
+custom:
+    Issue: INFRA-3570

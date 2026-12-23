@@ -13,15 +13,17 @@ import (
 func TestResolveRefusesStaleEpoch(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		run, mode int64
-		state     string
-		wantStale bool
+		name          string
+		startRun, run int64
+		mode          int64
+		state         string
+		wantStale     bool
 	}{
-		{"current", 5, 2, "open", false},
-		{"old run", 4, 2, "open", true},
-		{"old mode", 5, 1, "open", true},
-		{"cancelled", 5, 2, "cancelled", true},
+		{"current", 5, 5, 2, "open", false},
+		{"old run", 5, 4, 2, "open", true},
+		{"closed run with queued start", 4, 4, 2, "stale", true},
+		{"old mode", 5, 5, 1, "open", true},
+		{"cancelled", 5, 5, 2, "cancelled", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -36,11 +38,14 @@ func TestResolveRefusesStaleEpoch(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			resolver := Resolver{base: server.URL, client: *server.Client()}
-			start := runtime.SessionStart{Issue: "TEST-1", Role: "implementer", RequestID: "e115361e-9b32-48bd-a1d2-15ffe72d7132", RuntimeHandle: key, RunEpoch: 5, ModeEpoch: 2}
+			start := runtime.SessionStart{Issue: "TEST-1", Role: "implementer", RequestID: "e115361e-9b32-48bd-a1d2-15ffe72d7132", RuntimeHandle: key, RunEpoch: row.startRun, ModeEpoch: 2}
 			got, err := resolver.Resolve(t.Context(), start)
 			if row.wantStale {
 				if !errors.Is(err, runtime.ErrStaleHandle) {
 					t.Fatalf("Resolve = %v, want stale_handle", err)
+				}
+				if got.Brief != nil || got.Checkout != nil {
+					t.Fatal("the refused launch received work from the obsolete handle")
 				}
 				return
 			}
