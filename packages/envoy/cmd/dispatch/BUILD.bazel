@@ -1181,6 +1181,9 @@ go_source_tree(
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
+    # Let each partition prepare its independent fixtures without waiting for another Go test
+    # to finish. Process reservations still bound the number of active Dispatch servers.
+    args = ["-test.parallel=16"],
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
