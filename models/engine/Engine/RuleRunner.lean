@@ -1569,18 +1569,34 @@ theorem requestControl (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State
     let refusedSeen := RequestTransport.seen .preconditionFailed
     (Path {} (ready pending) (ready (RequestTransport.seen .committed)) ∧
       Path badRules (ready pending) (ready lost) ∧
-      Step badRules (ready lost) .daemon (.request (.retry 6)) (ready pending) ∧ ¬ lost.retryValid 6) ∧
+      Step badRules (ready lost) .daemon (.request (.retry 6)) (ready RequestTransport.retried) ∧
+        ¬ lost.retryValid 6) ∧
     (Path {} (refused pending) (refused refusedSeen) ∧
       Path badRules (refused pending) (refused refusedSeen) ∧
       Step badRules (refused refusedSeen) .daemon (.request (.retry 5)) (refused refusedSeen) ∧
       ¬ refusedSeen.retryValid 5) := by
-  obtain ⟨publish, lose, retry, receive, badPublish, badLose, badRetry, wrongId⟩ :=
+  obtain ⟨publish, lose, retry, republish, receive, badPublish, badLose, badRetry, wrongId⟩ :=
     RequestTransport.lostAnswerRetriesSameId
   obtain ⟨refuse, refused, badRefuse, badRefused, replay, invalid⟩ := RequestTransport.refusalIsNotReplayed
   refine ⟨⟨?_, .next (.next .initial (.request _ rfl badPublish)) (.request _ rfl badLose),
     .request _ rfl badRetry, wrongId⟩, ⟨.next (.next .initial (.request _ rfl refuse)) (.request _ rfl refused),
     .next (.next .initial (.request _ rfl badRefuse)) (.request _ rfl badRefused), .request _ rfl replay, invalid⟩⟩
   exact .next (.next (.next (.next (.next .initial (.request _ rfl publish)) (.request _ rfl lose))
-    (.request _ rfl retry)) (.request _ rfl publish)) (.request _ rfl receive)
+    (.request _ rfl retry)) (.request _ rfl republish)) (.request _ rfl receive)
+
+/-- Independent replay transfers the same retained work reply back onto the
+wire. The cursor is still timed out until the ordinary receive step. -/
+theorem retainedWorkReplyReplays (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) :
+    let ready := attachRequest RequestTransport.accepted merge mode
+    Step {} (ready (RequestTransport.onWire .committed)) .daemon (.request (.lose 5))
+      (ready RequestTransport.lost) ∧
+    Step {} (ready RequestTransport.lost) .dispatch (.request (.replay 5 .committed))
+      (ready RequestTransport.replayed) ∧
+    Step {} (ready RequestTransport.replayed) .daemon (.request (.receive 5))
+      (ready (RequestTransport.seen .committed)) := by
+  obtain ⟨lose, replay, receive⟩ := RequestTransport.lostAnswerReplaysRetained
+  exact ⟨.request _ rfl lose, .request _ rfl replay, .request _ rfl receive⟩
+
+#print axioms retainedWorkReplyReplays
 
 end Engine.V7.RuleRunner

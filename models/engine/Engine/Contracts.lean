@@ -914,7 +914,9 @@ def singleOwnership {rules : Rules} (r : Runner rules) : Prop :=
       (t.request.map RequestTransport.Cursor.timedOut) = (s.request.map RequestTransport.Cursor.timedOut)) ∧
     (p ≠ .dispatch → (t.gap.map GapControls.Cursor.published) = (s.gap.map GapControls.Cursor.published)) ∧
     (∀ c d, s.request = some c → t.request = some d → c.wire ≠ d.wire →
-      (r.event n = .request (.publish c.id) ∧ p = .dispatch ∧ d.wire = (fleet s).workReplies c.id) ∨
+      ((r.event n = .request (.publish c.id) ∨
+        ∃ reply, r.event n = .request (.replay c.id reply) ∧ d.wire = some reply) ∧
+        p = .dispatch ∧ d.wire = (fleet s).workReplies c.id) ∨
       ((r.event n = .request (.receive c.id) ∨ r.event n = .request (.lose c.id)) ∧
         p = .daemon ∧ d.wire = none ∧ (fleet t).workReplies = (fleet s).workReplies)) ∧
     (t.mode.landed ≠ s.mode.landed → ∃ id, r.event n = .mode (.landAuthorizedMerge id) ∧ p = .agent) ∧
@@ -1364,6 +1366,7 @@ inductive Input where
   | releaseBegin (episode : Nat) | releaseEnd (episode : Nat)
   | releaseQueued (episode : Nat) (actor : ReleaseActor)
   | wireLoss (request : Nat)
+  | workReplyReplay (request : Nat) (reply : WorkReply)
   | replyLoss (request : RequestRef)
   | senderAccepted (request : RequestRef)
   | silence (request : RequestRef)
@@ -1387,6 +1390,7 @@ def InputTrace.at (input : InputTrace) (n : Nat) : Option Input :=
 The after-state, not this label, records whether the event took effect. -/
 def nativeInputAt : RuleRunner.Event → Option Input
   | .queueRelease episode actor => some (.releaseQueued episode actor)
+  | .request (.replay id reply) => some (.workReplyReplay id reply)
   | .dutyInput (.work id) attempt => some (.dutyTaken (.work id) attempt)
   | .dutyInput (.refusal id) attempt => some (.dutyTaken (.refusal id) attempt)
   | .dutyInput (.parent id) attempt => some (.dutyTaken (.parent id) attempt)
@@ -1405,7 +1409,7 @@ def nativeInputAt : RuleRunner.Event → Option Input
 def Input.isNativeIntake : Input → Prop
   | .dutyTaken .. | .trainResult .. | .implementation .. | .pass .. | .retract ..
   | .trainCandidate .. | .selectedDelivery .. | .observedOpenDelivery ..
-  | .releaseQueued .. | .eligibility .. => True
+  | .releaseQueued .. | .workReplyReplay .. | .eligibility .. => True
   | _ => False
 
 def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
@@ -1509,6 +1513,19 @@ theorem fittedEligibility {rules : Rules} (r : Runner rules) (input : InputTrace
   cases event <;> simp [nativeInputAt]
   case dutyInput duty _ => cases duty <;> simp
   case trainInput event => cases event <;> simp
+  case request event => cases event <;> simp
+
+theorem fittedWorkReplyReplay {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (fits : FitsInputs r input) (n id : Nat) (reply : WorkReply) :
+    input.at n = some (.workReplyReplay id reply) ↔ r.event n = .request (.replay id reply) := by
+  rw [fittedNativeIntake r input fits n (.workReplyReplay id reply) trivial]
+  generalize r.event n = event
+  cases event <;> simp [nativeInputAt]
+  case dutyInput duty _ => cases duty <;> simp
+  case trainInput event => cases event <;> simp
+  case request event => cases event <;> simp
+
+#print axioms fittedWorkReplyReplay
 
 theorem Runner.ingressAt {rules : Rules} (r : Runner rules) (n : Nat) (event : RuleRunner.Ingress)
     (taken : r.event n = .ingress event) :
