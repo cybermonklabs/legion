@@ -31,6 +31,7 @@ private theorem releaseRoute {s t : RuleRunner.State} {p event e}
     · exact actual
     · cases observed <;> contradiction
   case acceptReady => subst e; contradiction
+  case recoverReady => subst e; contradiction
   case dutyInput =>
     cases ‹NativeDuties.Duty› <;> simp at seen
     subst e
@@ -140,6 +141,13 @@ private theorem composedEpochGuard {s t : RuleRunner.State} {p e event limits}
     obtain rfl := Option.some.inj (found.symm.trans pending.2.2)
     exact ⟨current.1.resolve_right (by intro mutant; cases mutant.1),
       originalEndsOlder (current.2.resolve_left (by intro no; rw [configured] at no; cases no))⟩
+  case recoverReady =>
+    subst e
+    expose_names
+    intro a found
+    obtain rfl := Option.some.inj (found.symm.trans live.1.2.2)
+    exact ⟨current.1.resolve_right (by intro mutant; cases mutant.1),
+      originalEndsOlder (current.2.resolve_left (by intro no; rw [configured] at no; cases no))⟩
   case gap =>
     cases ‹GapControls.Event› <;> simp at seen
     subst e
@@ -196,6 +204,40 @@ theorem epochSafe (r : Runner Original) (limits : Limits)
   · exact epochGuardAt r n _ send (configured n) a found
   · exact epochGuardAt r n _ receive (configured n) a found
 
+theorem startIntentCurrent (r : Runner Original) (n : Nat) (id : SessionId) (key : EscalationKey)
+    (selected : Seen r n (.start key id) ∨ Seen r n (.worker key id)) :
+    (timed (r.state n)).current key :=
+  selected.elim (fun h => architectCurrent (releaseAt r n _ h trivial))
+    (fun h => workerCurrent (releaseAt r n _ h trivial))
+
+private theorem outboxWritten {w next : World} {id : SessionId}
+    (step : Move w .daemon (.sendStart id) next) :
+    ∃ a, w.daemon.attempts id = some a ∧ next.daemon.runtimeOutbox id = some a.key := by
+  cases step
+  exact ⟨_, by assumption, by simp [put]⟩
+
+private theorem timedSendWrites {s t : TimedFleet.State} {p id}
+    (step : TimedFleet.Step s p (.send id) t) :
+    ∃ ticket, s.pending id ticket ∧ t.sent id = some () ∧
+      t.fleet.engine.world.daemon.runtimeOutbox id = some ticket.key := by
+  cases step
+  expose_names
+  have raw : Move s.fleet.engine.world .daemon (.sendStart id) next.engine.world := by
+    cases move
+    exact V7.projectsWorldStep (by assumption)
+  have posted := outboxWritten raw
+  obtain ⟨a, exactAttempt, posted⟩ := posted
+  cases Option.some.inj (exactAttempt.symm.trans pending.2.2)
+  exact ⟨ticket, pending, by simp [put], posted⟩
+
+theorem sendWrites (r : Runner Original) (n : Nat) (id : SessionId)
+    (seen : Seen r n (.send id)) :
+    ∃ ticket, (timed (r.state n)).pending id ticket ∧ (timed (r.state (n+1))).sent id = some () ∧
+      (world (r.state (n+1))).daemon.runtimeOutbox id = some ticket.key :=
+  timedSendWrites (releaseAt r n _ seen trivial)
+
+#print axioms startIntentCurrent
+#print axioms sendWrites
 #print axioms epochSafe
 #print axioms routeNotice
 #print axioms releaseSafe
