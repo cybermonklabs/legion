@@ -407,6 +407,57 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 	}
 }
 
+func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		pastBound  bool
+		wantReview string
+		wantPages  int
+	}{
+		{name: "approval on page two", wantReview: "APPROVED", wantPages: 1},
+		{name: "more than ten pages", pastBound: true, wantPages: 9},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			fake.pulls = []map[string]any{p}
+			primeReadiness(t, r)
+			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+			body := windowReviewBody(7, 701, "alice", "changes_requested", "head-7", "head-7", "2026-09-03T12:01:00Z")
+			body["review"].(map[string]any)["node_id"] = "review-701"
+			if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "review-701", "pr.7.review", "pull_request_review", body)); err != nil {
+				t.Fatal(err)
+			}
+			approval := map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:02:00Z",
+				"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}}
+			page := withReviewPage(p, windowMorePages())["latestOpinionatedReviews"].(map[string]any)
+			page["nodes"] = []any{map[string]any{"databaseId": 703, "state": "APPROVED", "submittedAt": "2026-09-03T12:03:00Z",
+				"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}}}
+			if tc.pastBound {
+				page["nodes"] = append(page["nodes"].([]any), approval)
+				fake.reviewsPastBound = true
+			} else {
+				fake.nextReviews = map[int][]any{7: {approval}}
+			}
+
+			err := r.sweepGitHubReadiness(ctx)
+			got := readGitHubReadinessTest(t, r)
+			if got["head"] != "head-7" || got["review"] != tc.wantReview ||
+				(tc.pastBound && !errors.Is(err, errReadinessIncomplete)) || (!tc.pastBound && err != nil) {
+				t.Errorf("readiness at head-7 = %q (sweep %v), want review %q; observation: %v", got["review"], err, tc.wantReview, got)
+			}
+			fake.mu.Lock()
+			pages := fake.reviewPages
+			fake.mu.Unlock()
+			if pages != tc.wantPages {
+				t.Errorf("read %d continuation pages, want %d", pages, tc.wantPages)
+			}
+		})
+	}
+}
+
 func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
