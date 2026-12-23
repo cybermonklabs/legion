@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // daemonBrokerToken is the access token credentialBroker mints for the daemon, and
@@ -546,11 +547,8 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 // TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath: once boot has settled the daemon's
 // Dispatch credential at the real broker, the client's own renewal loop trades for the next token
 // when boot's comes due, with no Dispatch call made, so the first call after that presents a new
-// token that the broker issued before the call was sent: no call traded for it. The broker's
-// tokens live 40 s, so boot's comes due 20 s after it was issued, and the transport presents it
-// until 10 s before it lapses (cipherclient's liveMargin), 30 s after it was issued. The call goes
-// 29 s after boot's trade returned. A transport with no renewal loop fails either way: before 30 s
-// it presents boot's token, and after it the call trades for a token issued as it was sent.
+// token that the broker issued before the call was sent: no call traded for it. The test fires
+// the first renewal timer and waits for the client to hold the broker's answer before calling Dispatch.
 func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	t.Parallel()
 	const lifetime = 40 * time.Second
@@ -560,15 +558,27 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
-	transport, err := settledDispatch(t.Context(), brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
+	due := make(chan time.Time, 1)
+	armed := make(chan time.Duration, 1)
+	renewals := make(chan string, 1)
+	settled, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", contractDeclarationEvery, getenvOf(env), quietLogger(), brokerRenewalHooks{
+		after: func(wait time.Duration) <-chan time.Time {
+			armed <- wait
+			return due
+		},
+		renewed: func(ctx context.Context, token *cipherclient.Token) error {
+			select {
+			case renewals <- token.AccessToken:
+			case <-ctx.Done():
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
-	// Boot's token was issued before this, so the renewal loop's timer fires by booted + 20 s, and
-	// the renewal has until the call, less the second exp rounds to, to land: 8 s for the timer's
-	// wake and one trade, whatever boot's own trade took.
 	booted := time.Now()
-	client := dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), transport)
+	client := dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), settled.dispatch)
 	// presented makes one Dispatch call, answering the token it carried and when it was sent.
 	presented := func() (string, time.Time) {
 		t.Helper()
@@ -586,11 +596,22 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	}
 
 	boot, _ := presented()
-	time.Sleep(time.Until(booted.Add(lifetime - 11*time.Second)))
+	if wait := testwait.Receive(t, "the first renewal timer", armed); wait <= 0 || wait > lifetime/2 {
+		t.Fatalf("the first renewal timer waits %s, want a pending timer within the boot token's half-life", wait)
+	}
+	due <- time.Now()
+	held := testwait.Receive(t, "the off-request-path renewal", renewals)
+	issuedBy := time.Now().Truncate(time.Second)
+	testwait.Eventually(t, "the broker's issuance second to precede the call by a full second", func() bool {
+		return issuedBy.Before(time.Now().Add(-time.Second))
+	})
 	renewed, sent := presented()
 	if renewed == boot {
 		t.Fatalf("the call %s after boot presented boot's token, want the one the renewal loop traded for when boot's came due",
 			sent.Sub(booted).Round(time.Second))
+	}
+	if renewed != held {
+		t.Fatal("the call did not present the token held by the renewal loop before the call")
 	}
 
 	// When the broker issued the renewed token: its expiry less its life, read back at the

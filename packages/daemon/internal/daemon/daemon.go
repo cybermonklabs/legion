@@ -167,8 +167,8 @@ var storeOpenRetry = bootprobe.Retry{Initial: fault.Backoff(0), Max: fault.Backo
 // storeOpenLongest is the longest the store's attempts take under retry: every attempt at its
 // limit (storeOpenAttempt), and every wait between two of them as bootprobe.Run waits it
 // (bootprobe.Retry.Delay).
-func storeOpenLongest(retry bootprobe.Retry) time.Duration {
-	longest := time.Duration(retry.Attempts) * storeOpenAttempt
+func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duration {
+	longest := time.Duration(retry.Attempts) * attempt
 	for transients := range retry.Attempts - 1 {
 		longest += retry.Delay(transients)
 	}
@@ -314,7 +314,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// migrates. The check has a budget of its own (bootTimeout), which starts once the plugin gate
 	// has passed, since no budget bounds the gate, and ends with the check.
 	if plan.clusterCheck != nil {
-		check, cancelCheck := bootBudget(ctx)
+		check, cancelCheck := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), cmp.Or(o.clusterCheckBound, programbound.Of(&bootTimeout)))
 		err := plan.clusterCheck(check)
 		cancelCheck()
 		if err != nil {
@@ -330,9 +330,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if o.storeOpenRetry != nil {
 		openRetry = *o.storeOpenRetry
 	}
+	openAttempt := cmp.Or(o.storeOpenBound, storeOpenAttempt)
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
-		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
-		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
+		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
+		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
@@ -341,7 +342,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
 			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
-		}, storeOpenAttempt, func(error) bool { return openFault.Class == fault.Transient }))
+		}, openAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {
 		if st != nil {
 			// The stop came as the attempt that opened the store returned.
@@ -510,6 +511,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if workflow.rateEvents != nil {
+			workflow.rateEvents.firstTick = o.rateEventsFirstTick
+		}
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}

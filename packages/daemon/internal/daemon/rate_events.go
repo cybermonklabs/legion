@@ -124,7 +124,8 @@ type rateEvents struct {
 	// stopBy is the latest the pass's stop may run until (githubrateevents.Config.StopBy): the end of
 	// the daemon's stop budget, which startRateEvents sets before the pass starts; nil leaves
 	// githubrateevents.ShutdownGrace as the bound.
-	stopBy func() time.Time
+	stopBy    func() time.Time
+	firstTick <-chan time.Time
 }
 
 // newRateEvents is the github_rate messages of the daemon of project, configured with configured's
@@ -177,6 +178,13 @@ func (e *rateEvents) run(ctx context.Context, conn *nats.Conn) {
 		return
 	}
 	e.log.Info(rateEventsStarts, "deployment", e.identity.Deployment, "process", e.identity.Process, "project", e.identity.Project)
+	if e.firstTick != nil {
+		select {
+		case at := <-e.firstTick:
+			pass.Once(ctx, at)
+		case <-ctx.Done():
+		}
+	}
 	pass.Run(ctx)
 }
 
