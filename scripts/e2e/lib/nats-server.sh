@@ -34,6 +34,11 @@ build_nats_server() {
 # caller's note. It reads the caller's work, nats_envoy and nats_version.
 require_nats_server() {
   nats_bin=${LEGION_E2E_NATS_BIN:-}
+  # Controls can start their broker before live_daemon_proof runs.
+  case $nats_bin in
+    ''|/*) ;;
+    *) nats_bin=${TEST_SRCDIR:+$TEST_SRCDIR/}$nats_bin ;;
+  esac
   if [ -z "$nats_bin" ]; then
     note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $work/bin"
     nats_bin=$work/bin/nats-server

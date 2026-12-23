@@ -312,9 +312,6 @@ live_daemon_proof() {
     require_test_pg_dsn go awk python3
     note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
   fi
-  if [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then
-    LEGION_E2E_NATS_BIN=$(runfile "$LEGION_E2E_NATS_BIN")
-  fi
   require_nats_server
   pass
 
