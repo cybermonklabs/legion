@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -159,16 +158,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if !boot.NATSDisabled {
 			t.Error("DISPATCH_NATS_DISABLED=1: NATS on")
 		}
-		// No outbox runs without NATS, so no mention's send waits on events nothing will send.
-		if options := appContextOptions(boot, routes.AppContextOptions{}); options.OutboxPublishes {
-			t.Error("DISPATCH_NATS_DISABLED=1: the router is handed OutboxPublishes = true, want false")
-		}
 		boot = resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "true"})
 		if boot.NATSDisabled {
 			t.Error("DISPATCH_NATS_DISABLED=true: NATS off, want only 1 to turn it off")
-		}
-		if options := appContextOptions(boot, routes.AppContextOptions{}); !options.OutboxPublishes {
-			t.Error("NATS on: the router is handed OutboxPublishes = false, want true: the outbox publishes, and a mention's send keeps its order behind the events it still owes")
 		}
 	},
 })

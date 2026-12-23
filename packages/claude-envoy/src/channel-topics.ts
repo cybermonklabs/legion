@@ -9,42 +9,19 @@ import type {
 import { expandSubscriptionTopics } from "@legion/envoy-client/transport"
 import { z } from "zod"
 
-/**
- * A message as the connection yields it (a nats.js `Msg`, or a relay socket's). Two kinds carry a
- * reply: a relay frame, whose reply is the relay's own answer token (`RelayMessage`, consumer
- * delivery), and a request on the live view's control subject, answered there
- * (`./agent-stream-runner`). No Envoy envelope is answered on a reply: a session publishes no
- * receipt. Only a relay frame carries headers read here.
- */
 export type ChannelBrokerMessage = InboundMessage
 
 export type ChannelTopicSubscription = InboundSubscription
 
 export type ChannelConnectionStatus = InboundStatus
 
-/**
- * The inbound connection a channel session holds, NATS or the listener's relay socket
- * (`@legion/envoy-client/inbound-connection`). Over NATS a channel session opens two
- * subscriptions on it: the session's relay subject, where every Envoy message arrives, and the
- * live view's control subject, which a viewer takes the session on (`./agent-stream-runner`). Over
- * the relay socket it opens the relay subject alone: the socket carries no live view.
- */
 export type ChannelConnection = InboundConnection
 
-/**
- * The topics this session follows, and the broker connection it holds now. Nothing is subscribed
- * for a topic: the listener relays every followed subject from the session's own durable consumer
- * (`ConsumerDelivery`), so a topic is followed by registering it, and the only subscription that
- * carries Envoy traffic is that consumer's relay subject.
- */
 export interface ChannelTopics {
   follow(topic: string): void
-  /** Stop following the given topics, or every topic when the list is empty. */
   unfollow(topics: readonly string[]): void
   topics(): readonly string[]
-  /** True once the connection held now is closed for good. */
   isClosed(): boolean
-  /** Drain the connection held now; never rejects. */
   close(): Promise<void>
 }
 
@@ -52,9 +29,6 @@ export interface ChannelTopicsOptions {
   readonly drainTimeoutMs?: number
 }
 
-// A delivery's identity fields parse independently: a field the shared rule refuses identifies
-// nothing, and its valid sibling can still recognise a repeat. `topic` follows the same rule
-// before it is exposed as the envelope topic.
 const DeliveryIdentity = DedupeIdentitySchema.extend({
   event_id: DedupeIdentitySchema.shape.event_id.catch(undefined),
   dedupe_key: DedupeIdentitySchema.shape.dedupe_key.catch(undefined),
@@ -80,14 +54,6 @@ function report(what: string, error: unknown): void {
   process.stderr.write(`envoy-channel: ${what} — ${natsFailureReason(error)}\n`)
 }
 
-/**
- * One channel process follows its direct Envoy route and every topic a human or a tool added to
- * it. Each is a concrete subject the registration carries (`expandSubscriptionTopics`), and the
- * listener relays all of them from the session's own consumer, so nothing here subscribes: the
- * set is what a registration advertises and what the relay is filtered on. `connection` answers
- * the connection the session holds now: a server opens a new one when its connection closes for
- * good (`ChannelSessionOptions.reopen`).
- */
 export function createChannelTopics(
   connection: () => ChannelConnection,
   options: ChannelTopicsOptions = {},
@@ -114,7 +80,6 @@ export function createChannelTopics(
     },
     async close() {
       following.clear()
-      // The connection held as the close begins: the session swaps none in once it is stopping.
       const held = connection()
       if (held.isClosed()) return
       const timeout = Promise.withResolvers<void>()

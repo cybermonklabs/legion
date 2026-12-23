@@ -18,14 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// updateResultsFixtures rewrites packages/contracts/fixtures/dispatch-results from this Dispatch's
-// answers, each of which the Legion daemon's client test reads as one of Dispatch's captured
-// answers in packages/contracts/fixtures/dispatch-results (its results read, or the issue read of
-// issue-with-a-backlog-child).
 var updateResultsFixtures = flag.Bool("update-results-fixtures", false,
 	"rewrite packages/contracts/fixtures/dispatch-results from the answers of TestTheResultsReadOfEachCodeState, TestTheResultsReadOfEachLiveState and TestTheResultsReadOfAPartMergedFirst")
 
-// resultsFixtureDir is where the daemon's fixtures of the results route live, from this package.
 var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
 // TestTheResultsReadOfEachCodeState holds the fixtures the Legion daemon reads Dispatch's computed
@@ -37,11 +32,10 @@ var resultsFixtureDir = filepath.Join("..", "..", "..", "..", "contracts", "fixt
 // appearance and by order of time, so the answer reads the same on every run. Each case builds its
 // own rig and holds its own fixture, so the cases run in parallel; a live check's states are
 // TestTheResultsReadOfEachLiveState's.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachCodeState(t *testing.T) {
 	t.Parallel()
 	const codeCheck = ":::check{#k5 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
-	// merged is a code check's issue whose #70 merged into main as afterMergeM, main carrying C0
-	// before it and C1 and C2 after it, whose histories hold it.
 	merged := func(t *testing.T, rig *afterMergeRig) string {
 		t.Helper()
 		issue := rig.issue(t, "A merged change", codeCheck)
@@ -92,8 +86,6 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		t.Parallel()
 		rig := newAfterMergeRig(t)
 		issue := rig.issue(t, "A parent", codeCheck)
-		// A new issue starts in triage whatever its create names, so the child is moved to backlog
-		// as a person files one there.
 		child := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": afterMergeProject, "title": "A child", "spec": "A spec\n", "parent": issue, "force": true}, "alice")
 		if child.Code != http.StatusCreated {
@@ -140,8 +132,6 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		recordAfterMerge(t, handler, issue, "k4", "tester", "pass", toolsMerge)
 		holdResultsFixture(t, "code-linked-merge-only", wantResultsAnswer(t, handler, issue, "", "k4", "yes", ""))
 	})
-	// integration is #70 merged into the integration branch legion/ACME-0 as m1, which main
-	// reaches through #5 as m2 where landed says so, with a result at onMain.
 	integration := func(t *testing.T, landed bool) (*afterMergeRig, string) {
 		t.Helper()
 		const (
@@ -181,10 +171,6 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		rig, issue := integration(t, true)
 		holdResultsFixture(t, "default-branch-merged-elsewhere-landed", wantResultsAnswer(t, rig.handler, issue, "", "k6", "yes", ""))
 	})
-	// beforeMerge is a before_merge check's issue whose #101 merged at headCommit and whose #102 is
-	// open at newHeadCommit, with the tester's verdict recorded at headCommit where verdict is not
-	// "", whose id it answers. The read with no query names #102's head alone as a subject, and the
-	// read at headCommit answers the state of that one head.
 	beforeMerge := func(t *testing.T, verdict string) (*afterMergeRig, string, string) {
 		t.Helper()
 		rig := newAfterMergeRig(t)
@@ -203,9 +189,6 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 		holdResultsFixture(t, "before-merge-second-pull-request-open", wantResultsAnswer(t, rig.handler, issue, "", "k1", "no", ""))
 		holdResultsFixture(t, "before-merge-at-first-head", wantResultsAnswer(t, rig.handler, issue, "?at="+headCommit, "k1", "yes", ""))
 	})
-	// A fail at the merged head, and no result there: the read at that head answers no for the
-	// reason a subject there gives, and a fail names its result and the head, so a reader of that
-	// one head tells the two apart.
 	for _, tc := range []struct{ name, verdict, reason string }{
 		{name: "before-merge-fail", verdict: "fail", reason: "fail"},
 		{name: "before-merge-no-result", reason: "no_result"},
@@ -240,6 +223,7 @@ func TestTheResultsReadOfEachCodeState(t *testing.T) {
 // part's final head alone, and its pass stands there, since a check that names branches is compared
 // only with the heads of pull requests on them: the head of the issue's newest merge, #2's, is no
 // subject of it.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -257,6 +241,7 @@ func TestTheResultsReadOfAPartMergedFirst(t *testing.T) {
 
 // TestTheResultsReadOfEachLiveState holds the fixtures of each state of a live check as
 // TestTheResultsReadOfEachCodeState holds those of a check of code.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	t.Parallel()
 	liveCheck := func(program string) string {
@@ -266,7 +251,6 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 		}
 		return fmt.Sprintf(":::check{#live when=\"after_merge\" subject=\"production\"%s}\nThe running program answers.\n:::\n", named)
 	}
-	// live is a live check's issue, merged as #101 into main as afterMergeM, with a result at C1.
 	live := func(t *testing.T, rig *afterMergeRig, program string) string {
 		t.Helper()
 		issue := rig.issue(t, "A running program", liveCheck(program))
@@ -308,8 +292,6 @@ func TestTheResultsReadOfEachLiveState(t *testing.T) {
 	}
 }
 
-// wantResultsAnswer reads issue's results through handler (with query) and fails t unless check
-// answers answer for reason, and answers the body.
 func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, answer, reason string) []byte {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results"+query, nil, "alice")
@@ -322,15 +304,11 @@ func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, 
 	return response.Body.Bytes()
 }
 
-// fixtureUUID and fixtureTimestamp are the ids and the times a server makes, which a fixture writes as a
-// placeholder.
 var (
 	fixtureUUID      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	fixtureTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
 )
 
-// holdResultsFixture compares answer, with its ids and times written as placeholders, with the
-// fixture name, or writes it there under -update-results-fixtures.
 func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	t.Helper()
 	var decoded any
@@ -367,7 +345,6 @@ func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	}
 }
 
-// resultsFixtureTime is value as a time a server makes, and whether it is one.
 func resultsFixtureTime(value string) (time.Time, bool) {
 	if !fixtureTimestamp.MatchString(value) {
 		return time.Time{}, false
@@ -376,7 +353,6 @@ func resultsFixtureTime(value string) (time.Time, bool) {
 	return at, err == nil
 }
 
-// collectFixtureTimes adds each time value holds to times.
 func collectFixtureTimes(value any, times *[]time.Time) {
 	switch value := value.(type) {
 	case map[string]any:
@@ -394,8 +370,6 @@ func collectFixtureTimes(value any, times *[]time.Time) {
 	}
 }
 
-// placeFixtureValues is value with each id a placeholder by its first appearance and each time a
-// placeholder by its rank among times, so the order of two times is kept.
 func placeFixtureValues(value any, ids map[string]string, times []time.Time) any {
 	switch value := value.(type) {
 	case map[string]any:

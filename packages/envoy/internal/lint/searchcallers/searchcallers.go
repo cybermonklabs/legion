@@ -49,17 +49,12 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// apiPackage is the package whose source and test files the rule reads.
-	apiPackage = routes.APIPackage
-	// census is the test file's variable that names the entry points the record test drives.
-	census = "searchEntryPoints"
-	// entryPoint is the name of the function whose callers the census names.
-	entryPoint = "runSearch"
-	// packageLevel is the name of a caller outside every function.
+	apiPackage   = routes.APIPackage
+	census       = "searchEntryPoints"
+	entryPoint   = "runSearch"
 	packageLevel = "a package-level declaration"
 )
 
-// entry is one name the census holds, and where it holds it.
 type entry struct {
 	name string
 	at   token.Pos
@@ -128,9 +123,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// censusEntries is each key of searchEntryPoints, a map literal keyed by the entry points' names.
-// A census or a key in a form the rule cannot read is reported where it is, never passed over,
-// and ok is false when the census is gone or is no composite literal.
 func censusEntries(pass *analysis.Pass) (listed []entry, ok bool) {
 	value := astread.Value(pass.Files, census)
 	if value == nil {

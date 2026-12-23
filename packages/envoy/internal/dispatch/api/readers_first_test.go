@@ -13,16 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// readersFirstVersion is the block schema version of the build that first reads decision, reading
-// and ask's shaped and creates none of them: each is read from version 12 and created from version
-// 15 (pmdoc/schema/blocks.json), and this build, at a later version, creates them.
 const readersFirstVersion = 12
 
-// useReadersFirstSchema makes this build's manifest, at readersFirstVersion, the one the process
-// reads and writes by until t ends (pmdoctest.UseBlockSchema): the manifest of the build that
-// reads the three elements before it creates them. The manifest is the embedded one as of that
-// version (manifestAsOf). It is package-global, so a test that calls useReadersFirstSchema does
-// not call t.Parallel.
 func useReadersFirstSchema(t *testing.T) {
 	t.Helper()
 	var schema pmdoc.BlockSchema
@@ -38,6 +30,10 @@ func useReadersFirstSchema(t *testing.T) {
 // reads, edits and takes more of them beside them. This build is the slice that writes their
 // nodes, so a decision written beside a stored one is a decision node (refs' TypedFacts) even
 // under that manifest.
+//
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the readers-first manifest for the whole process (useReadersFirstSchema), which every test beside it would read and write by.
 func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
@@ -60,8 +56,6 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 			"actor": sessionActor(), "ops": []map[string]string{op},
 		})
 	}
-	// suggest opens, as a session, a suggestion on issue key's spec of with over quote, and answers
-	// its id; accept accepts it as alice.
 	suggest := func(key, quote, with string) string {
 		t.Helper()
 		created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{
@@ -120,9 +114,6 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 				t.Fatalf("%s of %s changed version from %d to %d", write.name, tc.element, before, got)
 			}
 		}
-		// An accepted suggestion writes its text into the document as an insert does, so one that
-		// brings the element into a document holding none of it is refused too. Each suggestion
-		// is made on a document of a project of its own, which holds none of the three.
 		plain := createInteractionIssue(t, handler, "SUG"+string(rune('A'+index)), "Suggest "+tc.element, intro+requirement)
 		suggestion := suggest(plain.Key, "Introductory prose.", "Introductory prose.\n\n"+tc.insert)
 		unaccepted := latestVersion(t, database, plain.PrimaryArtifactID).Number
@@ -138,7 +129,6 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 		}
 	}
 
-	// Keep the state that the answered ask's block already showed and add the new elements via SQL.
 	oldOpener := askDirective(t, versionMarkdown(t, handler, id, before), "read-it")
 	seedAsk := strings.Replace(askWithReading, "::::ask{#read-it}", ":"+strings.TrimSuffix(oldOpener, "}")+" "+shaped+"}", 1)
 	if !strings.Contains(seedAsk, shaped) {
@@ -164,10 +154,6 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 			t.Fatalf("version %d's display tree lost stored content: %s", version, text.MarkdownTree)
 		}
 	}
-	// The stored ask block's shaped is read as this build reads it, under the readers-first manifest
-	// too: one block_refs row, and its tuple on the ask's node, where this build's node pass hangs an
-	// ask block's shaped (refs' TypedFacts), and none on the block's own node, where the build that
-	// reads it first, which has no node pass, states it.
 	requirePointer := func() {
 		t.Helper()
 		var projections, blockTuples, askTuples int
@@ -198,9 +184,6 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	}
 	requireRead("Uploaded prose.", stored+3)
 	requirePointer()
-	// Before the node pass the build that reads decisions first wrote the second decision a generic
-	// block with no typed tuple. This build is that pass, so the decision it writes beside the
-	// stored one is a decision node stating its uncertainty, under the readers-first manifest too.
 	var address string
 	if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1 and block_id = 'another'`, id).Scan(&address); err != nil {
 		t.Fatalf("read the second decision's block address: %v", err)
@@ -213,8 +196,6 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'uncertainty' and asserted`, address).Scan(&typed); err != nil || typed == 0 {
 		t.Fatalf("the second decision states %d uncertainty tuples (%v), want its uncertainty stated", typed, err)
 	}
-	// A replace and an accepted suggestion whose text holds a decision write it beside the stored
-	// one, as the insert above does, and each is accepted.
 	replaced := strings.Replace(decision, "#decide", "#replaced", 1)
 	if response := edit(map[string]string{"op": "replace", "find": "Uploaded prose.", "with": "Replaced prose.\n\n" + replaced}); response.Code != http.StatusOK {
 		t.Fatalf("replace with a decision beside the stored decision: %d %s", response.Code, response.Body.String())

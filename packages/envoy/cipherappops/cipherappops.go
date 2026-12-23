@@ -148,7 +148,6 @@ func nextLinkTarget(headers http.Header) (string, bool) {
 	return "", false
 }
 
-// nextRelation is whether a link's parameters name rel="next" among its relation types.
 func nextRelation(params string) bool {
 	for param := range strings.SplitSeq(params, ";") {
 		name, value, found := strings.Cut(strings.TrimSpace(param), "=")
@@ -164,8 +163,6 @@ func nextRelation(params string) bool {
 	return false
 }
 
-// do sends body and answers GitHub's answer, the broker's refusal as a *RefusedError, or the
-// failure of the call itself: the caller's token unread, or no answer of the broker's.
 func (c *Client) do(ctx context.Context, body wire.AppOperationRequest) (Answer, error) {
 	token, err := c.Account.Read()
 	if err != nil {

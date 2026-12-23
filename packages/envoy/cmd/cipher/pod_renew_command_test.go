@@ -29,6 +29,7 @@ import (
 // printedRenewCommand is the command the enrolment named, taken out of its stderr line.
 var printedRenewCommand = regexp.MustCompile(`keep this lease alive with: (.*)`)
 
+// If this test fails because it is brittle, delete it.
 // TestThePrintedRenewalCommandRunsFromAnOutDirectory enrols a pod with --out and no
 // AGENT_SECRETS_KEY_DIR in the environment, then runs the printed command through /bin/sh with
 // the variable still empty. The renewal must reach the broker, which it can only do by finding
@@ -39,33 +40,12 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	token := fakePodToken(t, testPodAccount, testPodUID)
 	tokenFile := writePodToken(t, token)
 	broker, calls := servePodBroker(t, "enrollment-of-the-pod")
-	// A directory a shell would split without quoting, and whose apostrophe a single-quoted
-	// word has to close, escape and reopen (shellword.Word): a command that pasted the path raw, or
-	// quoted it naively, names another directory and finds no key.
 	out := filepath.Join(t.TempDir(), "key d'ir")
-	// The built binary under the name the printed command runs it by: cmdtest names the binary
-	// for its command only where the host go builds it, and under Bazel hands the go_binary's
-	// runfile, cipher_/cipher.
 	onPath := t.TempDir()
 	if err := os.Symlink(binary, filepath.Join(onPath, "agent-secrets")); err != nil {
 		t.Fatal(err)
 	}
 
-	// The environment every command here runs in: this process's, with every AGENT_SECRETS_*
-	// and XDG_* variable dropped before the ones below are set. Dropping rather than overriding
-	// the few that are named is the point. `agent-secrets` picks its identity from a key dir, a
-	// persisted sign-in, a helper session or this machine's own identity, in that order
-	// (selectSigner), and each reads an environment variable of its own —
-	// AGENT_SECRETS_SIGNIN_DIR, or $XDG_STATE_HOME/agent-secrets/signins where it is unset
-	// (cipherclient.SignIns), and AGENT_SECRETS_MACHINE_IDENTITY with the token file, audience
-	// and pool settings beside it. A devbox that has run `agent-secrets login` carries those,
-	// so a command here that inherited them would find a person's identity, renew that person's
-	// unrelated enrollment against this stub broker and retry its 404 forever: the control would
-	// hang rather than exit 1, and the test would prove nothing about the key directory.
-	//
-	// The three commands share one HOME, one runtime dir, one state dir and one sign-in dir
-	// because they are one pod: the enrolment writes its key into --out, so all four stay empty,
-	// which is what makes the key directory reachable only through the printed command.
 	home, runtimeDir, stateHome, signInDir := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	environment := func() []string {
 		var env []string
@@ -84,8 +64,6 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 			"AGENT_SECRETS_URL="+broker.URL,
 			"AGENT_SECRETS_KEY_DIR=",
 			"AGENT_SECRETS_HELPER_SOCK=",
-			// PATH's first entry holds the built binary as agent-secrets (onPath), so
-			// `agent-secrets` in a printed command is this tree's.
 			"PATH="+onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 
@@ -101,20 +79,10 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 		t.Fatalf("stderr %q names no renewal command", enrolErr.String())
 	}
 	command := strings.TrimSpace(found[1])
-	// The shape of the line, never the path in it: the directory is shell-quoted, so one
-	// holding a space or an apostrophe is correctly printed unlike itself. That the variable
-	// names the directory this run wrote to is proved below by running the line, from a
-	// directory whose name a shell would split.
 	if !strings.HasPrefix(command, "AGENT_SECRETS_KEY_DIR=") {
 		t.Fatalf("the printed command %q does not begin with the key directory", command)
 	}
 
-	// The control: the same command with the key directory taken off it, which is what was
-	// printed before. It finds no session identity and exits at once, so the variable is what
-	// makes the printed command work rather than anything else in the environment. It is run
-	// under a deadline, the moment the waits of these tests give up, because an identity leaking
-	// in from the environment would make it a renewal loop instead, and a loop that retried
-	// forever would hang the package rather than name what went wrong.
 	bareCtx, cancelBare := context.WithTimeout(context.Background(), testwait.UntilGiveUp(t))
 	defer cancelBare()
 	bare := exec.CommandContext(bareCtx, "/bin/sh", "-c", "agent-secrets renew --pod-token-file "+shellword.Word(tokenFile))
@@ -132,16 +100,9 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 		t.Fatalf("the command without the key directory = exit %d, output %q; want 1 naming no broker identity", code, output)
 	}
 
-	// The printed command itself. `renew` runs until it is interrupted, so it is started in a
-	// process group of its own and signalled there: the shell may fork rather than exec it.
 	renew := exec.Command("/bin/sh", "-c", command)
 	renew.Env = environment()
 	renew.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// This stderr is read while the command still runs — the test watches for the renewal and
-	// then reads what it said — and os/exec copies the pipe into it on a goroutine of its own
-	// until Wait, so it is the locked writer renew_test.go already keeps for exactly this and
-	// never a bare strings.Builder. A renewal the broker refuses 5xx makes the renewer print a
-	// retry line on every attempt, which is when the unlocked read raced the copy.
 	var renewErr syncWriter
 	renew.Stderr = &renewErr
 	if err := renew.Start(); err != nil {

@@ -1,95 +1,175 @@
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind; and the
-# consumer tests: import boundary, design rules, and instruments over its sources and Vite build.
+_UNIT_TESTS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
+# The consumer page's builds that consumer/instruments.test.ts reads (scripts/instrument-builds.ts),
+# made in this action rather than in the test, so the test's time holds no Vite build.
+bun_build(
+    name = "dist",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "scripts/instrument-builds.ts",
+        "dist",
+    ],
+    # The three Vite builds run one after another; the script held 1,026 MiB at its peak.
+    memory = 2300,
+    out_dir = "dist",
+)
+
+# The package's `test` script also builds :dist's fixtures first; here :dist is already built, so
+# the target runs the script's `bun test` alone, keeping those builds off the test's clock.
 bun_test(
     name = "bun_test",
-    srcs = glob([
-        "**/*.test.ts",
-        "**/*.test.tsx",
-    ]),
+    size = "small",
+    srcs = glob(_UNIT_TESTS),
+    bun_args = [
+        "--timeout",
+        "60000",
+    ],
     data = glob(
-        ["**"],
-        exclude = [
-            "**/*.test.ts",
-            "**/*.test.tsx",
+        [
+            "checks/**",
+            "consumer/**",
+            "src/**",
+            "test/**",
         ],
-    ),
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "scripts/instrument-builds.ts",
+        "tsconfig.json",
+        ":dist",
+    ],
+    script = None,
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
-)
-
-# The command consumer_browser runs from this directory of the checkout, after the tool wrapper:
-# scripts/consumer-browser.sh, the consumer page's production build in Chromium and WebKit.
-sh_binary(
-    name = "consumer_browser_command",
-    testonly = True,
-    srcs = ["//bazel/sh:checkout.sh"],
+    size = "small",
     data = glob([
-        "consumer/**",
-        "src/**",
+        "checks/**/*.ts",
+        "consumer/**/*.ts",
+        "consumer/**/*.tsx",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "test/**/*.ts",
     ]) + [
         "package.json",
         "playwright.config.ts",
-        "scripts/consumer-browser.sh",
-        "scripts/row-lists.ts",
         "tsconfig.json",
-        "//:bazel_pins",
-        # The browser image's recipe, the image and tool pins and the setup actions the
-        # test-browser job runs around the target, as Dispatch's browser groups hold them, so a
-        # change to the browsers or their runtime selects it.
-        "//:dispatch_browser_runtime_inputs",
     ],
-    tags = ["manual"],
+    tools = ["node"],
 )
 
-# Job test-browser: the consumer page's browser rows, placed as packages/dispatch/BUILD.bazel places
-# its stub browser group: the declared Bun and install (bun_checkout); browser, the browser image's
-# container class, whose browsers PLAYWRIGHT_BROWSERS_PATH names; exclusive-if-local with cpu:16,
-# alone in its leg.
-# e2e-lane and e2e-shard: the identity ci-ok's browser row reader owes the records under,
-# design-consumer-shard-1, a lane of this one target. It stays external, never served from the
-# cache: it runs outside the sandbox and reads browsers no input declares (INFRA-8839 plan v36).
-# It runs on every route that selects it, pull requests and every merge group alike.
-with_tools_test(
-    name = "consumer_browser",
-    timeout = "moderate",
-    args = [
-        "--in",
-        "packages/design",
-        "--",
-        "scripts/consumer-browser.sh",
+# The consumer page's production build, which each shard below serves (scripts/consumer-browser.sh),
+# made in this action rather than in a shard's own time.
+bun_build(
+    name = "consumer_page",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
+        "package.json",
+        "tsconfig.json",
     ],
-    env_inherit = [
-        "LANG",
-        "LC_ALL",
-        "PLAYWRIGHT_BROWSERS_PATH",
-    ],
-    tags = [
-        "browser",
-        "cpu:16",
-        "e2e-lane:design-consumer",
-        "e2e-shard:1",
-        "exclusive-if-local",
-        "no-sandbox",
-    ],
-    test = ":consumer_browser_command",
-    tools = [
+    command = [
         "bun",
-        "bun_checkout",
+        "x",
+        "vite",
+        "build",
+        "--config",
+        "consumer/vite.config.ts",
+        "--emptyOutDir",
+        "--outDir",
+        "../consumer_page",
     ],
+    # The page's one Vite build held 517 MiB at its peak.
+    memory = 2300,
+    out_dir = "consumer_page",
 )
 
-# The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
-# and tsconfig.json.
+# The consumer page's browser rows, in Playwright's shards (`--shard <n>/_CONSUMER_SHARDS`): each
+# target holds a quarter of the rows, so its 60 s holds its own share of the Chromium and WebKit
+# work rather than the whole of it.
+_CONSUMER_SHARDS = 4
+
+[
+    bun_script_test(
+        name = "consumer_browser_shard_%d" % shard,
+        size = "small",
+        command = [
+            "scripts/consumer-browser.sh",
+            "%d/%d" % (shard, _CONSUMER_SHARDS),
+            "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+        ],
+        data = glob(
+            [
+                "consumer/**",
+                "src/**",
+            ],
+            exclude = _UNIT_TESTS,
+        ) + [
+            "package.json",
+            "playwright.config.ts",
+            "scripts/consumer-browser.sh",
+            "scripts/row-lists.ts",
+            "tsconfig.json",
+            ":consumer_page",
+            "@playwright_webkit_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:fonts.conf",
+        ],
+        directory = "packages/design",
+        env_inherit = [
+            "LANG",
+            "LC_ALL",
+        ],
+        tags = [
+            "browser",
+            "cpu:16",
+            "e2e-lane:design-consumer",
+            "e2e-shard:%d" % shard,
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = [
+            "node",
+            "playwright_chromium",
+        ],
+    )
+    for shard in range(
+        1,
+        _CONSUMER_SHARDS + 1,
+    )
+]
+
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -118,18 +198,14 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# The listener image's web stage copies the theme alone (packages/envoy/docker/Dockerfile), so
-# //packages/envoy:smoke_image holds this file and no other of the package.
 exports_files(
     ["src/theme.css"],
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

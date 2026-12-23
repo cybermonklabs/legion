@@ -19,37 +19,15 @@ import { expect, test } from "./test";
 import { readStored } from "./witness/shadow";
 import { processHook } from "./witness/surfaces";
 
-/**
- * During a roll a newer build can write an element this build does not know into a document both
- * builds serve. This tree's page that opens such a document says so and offers no upload or
- * rebuild to replace it, since a replacement deletes that element. It writes nothing over the
- * document either: while the page holds it open, the stored document keeps the element and gains
- * no update.
- *
- * Each row pins every request of its context to one process (`dispatch-e2e-process`), seeds the
- * document there, and writes the element with that process's test hook
- * (`POST /api/v1/artifacts/{id}/_test/newer-content`, `docs.InjectUnknownElementForTest`). The hook
- * is called on that process's own port (`processHook`, e2e/witness/surfaces.ts), because the
- * round-robin proxy sends every `/_test/` request to both processes. B's row runs only where B is
- * this tree, its server and its page (`servesThisTree`, e2e/harness-processes.ts).
- */
-
-/** The type name of the element the hook writes (`docs.UnknownElementForTest`). */
 const NEWER_ELEMENT = "test_newer_block";
 
-/** How long the stored document is watched once the page shows that it cannot show it: longer than
- *  a document socket's first reconnect draw, a room's write and the harness's settle delay (250 ms,
- *  e2e/run-server.sh), so a write the page made once it loaded has landed by its end. */
 const WATCH_MS = 3_000;
 
-/** The document `id` as a load reads it from the database: the head its stored updates fold to,
- *  which every write over the document moves and a compaction does not, and the tree. */
 async function storedDocument(id: string): Promise<{ head: number; tree: DocumentJSON }> {
   const { head, tree } = await readStored(id);
   return { head, tree };
 }
 
-/** The status and body of the document `id`'s text read on `target`. */
 async function textOn(
   id: string,
   target: DispatchProcess
@@ -60,8 +38,6 @@ async function textOn(
   return { body: await answer.text(), status: answer.status };
 }
 
-/** Requires that the document `id`'s text read on `target` is refused as newer content, naming the
- *  element the hook wrote. */
 async function expectNewerContent(id: string, target: DispatchProcess): Promise<void> {
   const text = await textOn(id, target);
   expect(text.status, text.body).toBe(409);
@@ -99,8 +75,6 @@ for (const target of dispatchProcesses) {
         message: "the stored document ends with the element the hook wrote",
       })
       .toBe(NEWER_ELEMENT);
-    // Two reads half a second apart, past the harness's settle delay, so a write the hook left in
-    // flight has landed before the page opens.
     const before = await settledValue(
       "the stored document before the page opens it",
       () => storedDocument(id),
@@ -125,8 +99,6 @@ for (const target of dispatchProcesses) {
       ).toHaveCount(0);
       await expect(documentEditor(page)).toBeHidden();
 
-      // Nothing on the page says it wrote over the document, so the store is read again and again
-      // for WATCH_MS.
       for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
         expect(
           await storedDocument(id),

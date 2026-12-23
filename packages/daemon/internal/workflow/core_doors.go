@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The doors below are the engine's writes and reads the workflow core's adapter
-// (internal/corerun/workflowcore) carries the core's effects through and loads its state with. They
-// take and answer record types alone, since the adapter reaches the engine through an interface of
-// its own and imports no internal/workflow: the engine's own tests build that adapter over their
-// engine.
-
 // StartStep starts role's step of task on issue, the step the task stands at as the record holds it
 // once its move is written, as a move's start does (start): the task its worker is told is composed
 // from where the work stands, the report of the step that ended, handoff, the row that report
@@ -43,13 +37,15 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
+	if movedBack && handoff.Role != "" {
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(handoff, true))); err != nil {
+			return false, err
+		}
+	}
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-// refuseLostStart leaves the obligation open: restoring the model or changing the plan lets the
-// task continue without losing that start. The controller is told only when a refusal is first
-// recorded against an owed step.
 func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
@@ -66,17 +62,8 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed})
 }
 
-// obligationStepKind is the obligation kind of an owed task or entry (workflow.ObligationStep,
-// which the adapter sets on the ref): the one obligation whose start carries an owed effect. A
-// start obligation (an await for an agent) has another kind, "start".
 const obligationStepKind = "step"
 
-// owedStartMarks is the start's marks of an owed obligation. Only a step obligation's start carries
-// an owed effect and its ref: its episode is the owe_task effect the outbox reads back as the task
-// that reached its claim (record.SuperviseRequest validate, which requires a start's obligation to
-// match its owed effect and its generation). A start obligation (an await for an agent) names no
-// owed task; its start carries neither, and the core tracks that obligation in its own table. A
-// zero ref carries nothing.
 func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) startMarks {
 	if owed.Kind != obligationStepKind || owed.Episode == 0 {
 		return startMarks{}
@@ -84,14 +71,8 @@ func owedStartMarks(owed record.ObligationRef, obligationGeneration uint64) star
 	return startMarks{owedEffect: owed.Episode, obligation: &owed, obligationGeneration: obligationGeneration}
 }
 
-// obligationStartKind is the obligation kind of an await for an agent (agent_wait.go opens it): its
-// start keeps the effect's id on the task's row, the mark by which the loader reads the wait as the
-// core's (workflowcore's agentWaiters).
 const obligationStartKind = "start"
 
-// agentWaitEffectOf is the id a start writes to plan_tasks.agent_wait_effect: the episode of a start
-// obligation (an await for an agent), 0 for a step obligation or none. KeepWaitedStart writes it
-// when the step keeps its wait, and SetStepWait clears it when the wait ends.
 func agentWaitEffectOf(owed record.ObligationRef) int64 {
 	if owed.Kind == obligationStartKind {
 		return owed.Episode
@@ -236,6 +217,18 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return false, err
 	}
+	if movedBack {
+		sender, trigger := handoff.Role, coreTrigger(handoff, true)
+		if sender == "" && standing {
+			sender = claim.Role(left.role)
+		}
+		if handoff.Role == "" && runs.requestedBack(issue.Key, id) {
+			trigger = TriggerBackward
+		}
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, from, to, string(trigger)); err != nil {
+			return false, err
+		}
+	}
 	switch {
 	case standing && wasNamed:
 		runs.ends[at] = named
@@ -256,10 +249,6 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
-// coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
-// move the core chose names in the engine's journal: the planner's, the implementer's, the tester's
-// and the reviewer's own, the architect's sign-off of the owner's acceptance it moved on (the core's
-// settle of attestations), and a step's pass or fail for any other role.
 func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	switch handoff.Role {
 	case claim.RolePlanner:
@@ -427,8 +416,19 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	if err != nil || pr == nil {
 		return err
 	}
+	decision.CarryReviewSource(pr.ReviewDecision)
 	pr.ReviewDecision = decision
 	return e.putPullRequest(ctx, tx, *pr)
+}
+
+// DropDismissedDecisions clears the decisions of task's review round whose review GitHub dismissed
+// (dropDismissedDecisions), when the core moves the task's step out of its attestation wait.
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	return e.dropDismissedDecisions(ctx, tx, s)
 }
 
 // HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).

@@ -13,8 +13,6 @@ import (
 // Attribute is the Git attribute that holds a path's class.
 const Attribute = "quality-class"
 
-// emptyTree is Git's empty tree: check-attr with it as --source reads no .gitattributes of the
-// work tree or of any commit.
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // ClassifyAt maps each path to its class, as git check-attr reads the attributes of the tree-ish
@@ -31,10 +29,6 @@ func ClassifyUnder(ctx context.Context, repo, attrs string, paths []string) (map
 	return checkAttr(ctx, repo, []string{"-c", "core.attributesFile=" + attrs}, emptyTree, paths)
 }
 
-// checkAttr runs git check-attr -z --stdin for Attribute over paths, with config (git -c options)
-// before the command, and reads its answer: one record of three NUL-terminated fields (the path,
-// the attribute and its value) for each distinct path. An answer that does not end in a NUL, that
-// is not whole records, or that names another count of paths is an error, never a shorter map.
 func checkAttr(ctx context.Context, repo string, config []string, source string, paths []string) (map[string]string, error) {
 	out := make(map[string]string, len(paths))
 	if len(paths) == 0 {

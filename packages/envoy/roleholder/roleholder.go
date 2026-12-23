@@ -13,9 +13,8 @@
 // listed here before the listener gives it: the listener raises the refusal's exception only for a
 // reason IsNoHolderReason accepts.
 //
-// KeptRoleWindow and MaxRoleKeeps are in this public package, not in internal/bus, because the
-// depguard rule dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the
-// module root) keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
+// KeptRoleWindow and MaxRoleKeeps are public because the dispatchboundary analyzer
+// keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
 package roleholder
 
 import "time"

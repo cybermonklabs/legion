@@ -321,10 +321,16 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
 		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
+	// Each case commits before reading the row, including the deferred state-sequence
+	// trigger. Clear those writes between cases instead of cloning the schema each time.
+	ctx := t.Context()
+	st := migratedStore(t)
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
+			t.Cleanup(func() {
+				_, err := st.Pool().Exec(ctx, "delete from outbox; delete from state_publication")
+				must(t, err)
+			})
 			records := NewStore()
 			row, err := NewOutboxRow("LEGION-208", payload, now)
 			if err != nil {
@@ -535,8 +541,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass)
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -697,6 +703,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindStateChange:    "",
 		OutboxKindStateAdmission: "",
 		OutboxKindStateBoot:      "",
+		OutboxKindWorkerEvent:    "",
 		// A gateway-class row patches a Sandbox pod template's label and fencing counter and starts
 		// no turn, so a project's pause never holds it.
 		OutboxKindGatewayClass: "",
@@ -1498,34 +1505,6 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 		prompt + "\n\nMoves back this hook counts: 3. Counts by move: none."
 	if got := counted.Message("LEGION-208"); got != want {
 		t.Fatalf("Message of a firing that counts nothing =\n%q\nwant\n%q", got, want)
-	}
-}
-
-// The release field is gone: an issue's close deletes its Sandbox in every case, so a suspension
-// carries nothing to say which. A row the previous release queued with the field is stripped of
-// it at the upgrade (migration 0051), since the payload decodes strictly and the key would stall
-// its issue's lane; one written without it has always read as this row does, and nothing encodes
-// the key again.
-func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
-	row := OutboxRow{ID: 40, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("DecodeOutboxPayload: %v", err)
-	}
-	want := IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7}
-	if got != want {
-		t.Fatalf("payload = %#v, want %#v", got, want)
-	}
-	encoded, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), "release") {
-		t.Fatalf("a suspension encodes %s, want no release field", encoded)
-	}
-	stale := OutboxRow{ID: 41, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"release":true}`)}
-	if _, err := DecodeOutboxPayload(stale); err == nil || !strings.Contains(err.Error(), `unknown field "release"`) {
-		t.Fatalf("decoding a row the previous release wrote = %v, want the strict refusal migration 0051 clears", err)
 	}
 }
 

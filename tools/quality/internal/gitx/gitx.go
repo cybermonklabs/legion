@@ -36,8 +36,8 @@ func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]b
 
 // Change is one path a change adds, modifies, deletes or renames.
 type Change struct {
-	Status  byte   // 'A', 'M', 'D' or 'R'
-	Path    string // the head path; for 'D', the base path
+	Status  byte
+	Path    string
 	OldPath string
 }
 
@@ -145,7 +145,6 @@ func Blobs(ctx context.Context, repo, rev string, paths []string) (map[string][]
 	if err != nil {
 		return nil, err
 	}
-	// Each answer is "<object> missing" or "<oid> <type> <size>", the content and a newline.
 	for _, p := range batch {
 		end := bytes.IndexByte(answers, '\n')
 		if end < 0 {

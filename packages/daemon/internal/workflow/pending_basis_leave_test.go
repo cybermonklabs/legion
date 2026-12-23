@@ -36,8 +36,6 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	apply("register-pending", onBasis(pendingBasis(), 6))
 	seeds := len(pendingSeeds(t, pool, gatedRoot))
 
-	// The record took the person's retro at seq 10 and the copy then took a reading at seq 11
-	// that shows the ancestor back in_progress, as a boot's listing does.
 	ancestor := issueRecord(t, pool, basisAncestor)
 	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "retro", 10
 	seedIssue(t, pool, *ancestor)
@@ -54,16 +52,11 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	if got := len(pendingSeeds(t, pool, gatedRoot)); got != seeds+1 {
 		t.Fatalf("pending-basis seeds after the late retro = %d, want %d: the event is a cue, and the seed's read of Dispatch judges it", got, seeds+1)
 	}
-	// The seed the late retro queued reads Dispatch showing the person's undo, in_progress.
 	apply("late-retro-seed", seedRead(requestOpen(), ancestorAtWork))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("the seed of the late retro, with the copy at seq 11 showing in_progress and the record still holding retro, left the spec step %#v; want it still waiting", gate)
 	}
 
-	// A session's retro, with the copy showing it, ends nothing at once either. The record has taken
-	// the person's undo at seq 11 by then, as the boot's listing records it, so the session's retro
-	// is a status change the daemon sets back (sessionStatusWrite), not an edit of a status the record
-	// already holds.
 	ancestor = issueRecord(t, pool, basisAncestor)
 	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "in_progress", 11
 	seedIssue(t, pool, *ancestor)
@@ -72,8 +65,6 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("a session's retro at seq 12 left the spec step %#v; want it still waiting: the daemon may set that write back", gate)
 	}
-	// The daemon set the session's write back, and the seed reads Dispatch before that write lands,
-	// still showing the session's retro.
 	var over map[string]bool
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		var err error
@@ -87,17 +78,12 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("the seed after the session's retro, reading Dispatch still showing retro with the daemon's re-assert queued, left the spec step %#v; want it still waiting", gate)
 	}
-	// A person's event of the ancestor while that set-back stands, the copy showing the session's
-	// retro, ends nothing at once either: the daemon writes retro back.
 	copyReading(t, pool, basisAncestor, "retro", 13)
 	apply("person-under-set-back", retro(13, ""))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("a person's event at seq 13, with the daemon's set-back over retro still queued, left the spec step %#v; want it still waiting", gate)
 	}
 
-	// The set-back lands: the outbox writes the ancestor's status back and finishes its row, and the
-	// write's own event reaches the copy and the record. The person's fresh retro, with the copy
-	// showing it, moves the ancestor into retro again and ends the wait.
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DropStatusWrites(t.Context(), tx, basisAncestor) })
 	copyReading(t, pool, basisAncestor, "in_progress", 14)
 	ancestor = issueRecord(t, pool, basisAncestor)
@@ -140,8 +126,6 @@ func TestAPersonsEditUnderARetroTheRecordAlreadyHoldsEndsNoWaitAtOnce(t *testing
 	}
 }
 
-// copyReading writes the daemon's copy of Dispatch for key as one reading at seq showing status,
-// as the copy's own handler writes it for an event of the issue.
 func copyReading(t *testing.T, pool *pgxpool.Pool, key, status string, seq int64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

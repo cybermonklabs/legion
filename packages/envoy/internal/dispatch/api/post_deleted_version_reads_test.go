@@ -1,15 +1,5 @@
 package api
 
-// post_deleted_version_reads_test.go holds R3 of dispatch://INFRA-1523 on the reads of a
-// document's versions the census found no test of after the delete of an accepted suggestion: the
-// slug reads of a document (row 6.3), the document lists (6.4), the issue read (6.5), the one
-// version (6.6) and a citing document's outgoing references (6.7). An accept names the version it
-// makes after the suggestion's body (acceptedVersionName), so every one of them gives that body
-// as a version's name until the delete renames it.
-//
-// The row numbers in subtest names are the rows of the issue's surface census,
-// dispatch://INFRA-1523/artifact/surface-census-md.
-
 import (
 	"net/http"
 	"slices"
@@ -18,7 +8,6 @@ import (
 	"testing"
 )
 
-// versionSummaries is every version name an answer carries, wherever its shape holds one.
 func versionSummaries(t *testing.T, read string, body []byte) []string {
 	t.Helper()
 	var summaries []string
@@ -52,29 +41,18 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 	specVersion := strconv.Itoa(versionNamed(t, documentVersionNames(t, handler, issue.PrimaryArtifactID), spec.phrase))
 	ledgerVersion := strconv.Itoa(versionNamed(t, documentVersionNames(t, handler, ledger.ID), notes.phrase))
 
-	// Every row reads artifact_versions.summary, which renameAcceptedVersion rewrites in place in
-	// the delete's transaction: the delete renames the version the accept recorded.
 	rows := []struct {
 		read, path string
 		version    accepted
 	}{
-		// Read by getArtifact.
 		{"6.3 GET /api/v1/issues/{key}/artifacts/{slug}", "/api/v1/issues/" + issue.Key + "/artifacts/spec", spec},
-		// Read by getArtifact.
 		{"6.3 GET /api/v1/projects/{key}/artifacts/{slug}", "/api/v1/projects/TEST/artifacts/" + ledger.Slug, notes},
-		// Read by listArtifacts.
 		{"6.4 GET /api/v1/issues/{key}/artifacts", "/api/v1/issues/" + issue.Key + "/artifacts", spec},
-		// Read by listProjectArtifacts.
 		{"6.4 GET /api/v1/projects/{key}/artifacts", "/api/v1/projects/TEST/artifacts", notes},
-		// Read by getIssue (readIssue's artifacts and their versions).
 		{"6.5 GET /api/v1/issues/{key}", "/api/v1/issues/" + issue.Key, spec},
-		// Read by getArtifactVersion.
 		{"6.6 GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/" + specVersion, spec},
-		// Read by getArtifactVersion.
 		{"6.6 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "/api/v1/issues/" + issue.Key + "/artifacts/spec/versions/" + specVersion, spec},
-		// Read by getArtifactVersion.
 		{"6.6 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}", "/api/v1/projects/TEST/artifacts/" + ledger.Slug + "/versions/" + ledgerVersion, notes},
-		// Read by getArtifactReferences (refs.Outgoing, the cited document's versions).
 		{"6.7 GET /api/v1/artifacts/{id}/references, a cited document's versions", "/api/v1/artifacts/" + citer.ID + "/references", notes},
 	}
 	for _, row := range rows {

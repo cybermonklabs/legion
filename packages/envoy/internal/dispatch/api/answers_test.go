@@ -124,8 +124,6 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 		if row.Kind != "answer" || row.Answer == nil || !row.Current || row.Answer.User != "alice" {
 			t.Fatalf("answer row = %#v, want Alice current answer", row)
 		}
-		// An issue ask's ref is the SPA's item route: the bare issue page reads no `?ask=`, so a
-		// caller following `/issues/KEY?ask=ID` would land on the issue and not the ask.
 		if row.Owner.Issue == nil || row.Ref != "/issues/"+row.Owner.Issue.Key+"/asks/"+row.AskID {
 			t.Fatalf("answer owner/ref = %#v, want the ask's item route", row)
 		}
@@ -143,8 +141,6 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	if invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers?limit=0", nil, "alice"); invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("invalid answer page: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
-	// The page is the calling person's own, so the deployment's shared token, which holds no
-	// scope, is turned away, and Alice's own token reads the three rows her browser reads.
 	if bearer := sessionRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil); bearer.Code != http.StatusForbidden ||
 		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 		t.Fatalf("the shared token's answer page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
@@ -213,8 +209,6 @@ func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 			answersToAsk++
 		}
 	}
-	// Each half is held on its own, so a read that drops one half's rows names that half, and the
-	// counts are held apart from both: the total, and the rows the page lists.
 	if replies != 1 {
 		t.Errorf("alice's answers = %#v, want her one reply %s, stored under \"Alice\" by an earlier build", answers, reply.ID)
 	}
@@ -278,8 +272,6 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 		t.Fatalf("delete answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
-	// Current settlement leaves an answered row when its block is deleted. Rows written before that
-	// rule can still hold settlement's retraction while their answer survives only in events.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks
 		set state = 'resolved', answer = null,
@@ -309,8 +301,6 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	if len(answeredEvents) != 2 {
 		t.Fatalf("ask.answered events = %d, want initial answer and restoration", len(answeredEvents))
 	}
-	// The restoration records no new answer: it says so (restored), so a reader of the event that
-	// takes an ask.answered for a person's answer — the Legion daemon waking a root — does not.
 	if answeredEvents[0].Payload.Restored || !answeredEvents[1].Payload.Restored {
 		t.Fatalf("restored flags = %t, %t; want the answer unmarked and the restoration marked", answeredEvents[0].Payload.Restored, answeredEvents[1].Payload.Restored)
 	}
@@ -371,8 +361,6 @@ func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 	}
 }
 
-// The filters must select before counting and paging, and must not confuse a token's
-// recorded act with the credential used to read the page.
 type answerFilterFixture struct {
 	handler                  http.Handler
 	root, child, leaf, other string
@@ -416,8 +404,6 @@ func newAnswerFilterFixture(t *testing.T) answerFilterFixture {
 		t.Fatalf("document answer: %d %s", response.Code, response.Body)
 	}
 	f.asks = append(f.asks, docAsk)
-	// Times are fixture state, not the wall clock. Both halves of the list must use
-	// the recorded write's time, not the ask's creation or current answer time.
 	for index, ask := range f.asks {
 		at := time.Date(2026, 1, index+1, 12, 0, 0, 0, time.UTC)
 		if _, err := database.Pool.Exec(context.Background(), `update events set created_at=$2 where type='ask.answered' and payload->>'id'=$1`, ask.ID, at); err != nil {

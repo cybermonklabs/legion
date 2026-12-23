@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// searchComment writes one comment on an issue as login and answers its id: the corpus of every
-// filter test below is comments, since a comment carries an author of its own and an issue of
-// its own, which is what the filters read.
 func searchComment(t *testing.T, handler http.Handler, issueKey, login, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments",
@@ -29,8 +26,6 @@ func searchComment(t *testing.T, handler http.Handler, issueKey, login, body str
 	return decodeBody[model.Comment](t, response).ID
 }
 
-// searchIssueMessage writes one issue message as login and answers its id: a message carries an
-// author and an issue of its own as a comment does, and, since this change, an edit of its own.
 func searchIssueMessage(t *testing.T, handler http.Handler, issueKey, login, body string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages",
@@ -59,8 +54,6 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 		}
 	}
-	// Both projects are moved to the same four-digit number: an issue's number is its project's
-	// next, and a one-digit query is below the route's own two-character minimum.
 	if _, err := database.Pool.Exec(ctx,
 		"update projects set next_number = 1042 where key in ('SRCH', 'OTHER')"); err != nil {
 		t.Fatalf("move both projects to number 1042: %v", err)
@@ -70,9 +63,6 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 	if named != "SRCH-1042" || twin != "OTHER-1042" {
 		t.Fatalf("seeded issues are %q and %q, want SRCH-1042 and OTHER-1042", named, twin)
 	}
-	// An issue citing the key, which ts_rank_cd scores no lower than the issue's own key, and a
-	// comment naming the number as a word of its own, which is the only other row a bare number
-	// matches: both must sit behind the issues the query names.
 	citing := createSearchIssue(t, handler, "SRCH", named+" follow-up", "")
 	comment := searchComment(t, handler, citing, "alice", "Budget line 1042 is closed.")
 
@@ -126,8 +116,6 @@ func TestSearchListsAnIssueItsKeyAndItsWordsBothMatchOnce(t *testing.T) {
 	named := createInteractionIssue(t, handler, "SRCH", "Navigation instruments", "").Key
 	citing := createSearchIssue(t, handler, "SRCH", named+" follow-up", "")
 
-	// Both arms really do answer this issue: without the vector match the union has nothing to
-	// list twice and the test decides nothing.
 	var matchesItsOwnKey bool
 	if err := database.Pool.QueryRow(ctx,
 		`select search @@ websearch_to_tsquery('english', $2) from issues where key = $1`,
@@ -171,8 +159,6 @@ func TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project SRCH: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// A four-digit number, as the key-forms test above seeds one: the issue's number is its
-	// project's next, and the space form of a one-digit key matches the key's own parts.
 	if _, err := database.Pool.Exec(ctx,
 		"update projects set next_number = 1042 where key = 'SRCH'"); err != nil {
 		t.Fatalf("move SRCH to number 1042: %v", err)
@@ -219,9 +205,6 @@ func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 		}
 	}
-	// Both projects are moved to the same four-digit number, as the key-forms row above moves
-	// them: an issue's number is its project's next, and a one-digit query is below the route's
-	// own two-character minimum.
 	if _, err := database.Pool.Exec(ctx,
 		"update projects set next_number = 1042 where key in ('SRCH', 'OTHER')"); err != nil {
 		t.Fatalf("move both projects to number 1042: %v", err)
@@ -231,9 +214,6 @@ func TestSearchReadsABareNumberInThePageProjectWithoutNarrowingToIt(t *testing.T
 	if named != "SRCH-1042" || twin != "OTHER-1042" {
 		t.Fatalf("seeded issues are %q and %q, want SRCH-1042 and OTHER-1042", named, twin)
 	}
-	// A row of the other project that the number matches by its words alone: it is on the page
-	// of a search that narrows by nothing, and off the page of one narrowed to SRCH, which is
-	// the whole difference between the context and the filter.
 	elsewhere := createSearchIssue(t, handler, "OTHER", "Dock inventory", "")
 	comment := searchComment(t, handler, elsewhere, "alice", "Budget line 1042 is closed.")
 
@@ -300,10 +280,6 @@ func TestSearchFindsAnAskByItsOwnWordsPastWhatBroadeningWouldBury(t *testing.T) 
 
 	const question = "The harbour chronometer drifts whenever the pilot boat leaves its mooring before dawn, " +
 		"so the ferry timetable needs a second reading taken from the lighthouse clock."
-	// Every word of the question but the one naming the instrument, written twice: an ask that
-	// holds all but one word of the question, each twice as often as the ask asked for does.
-	// Twenty-four of them is more than a page, so a build that ranks them above it puts the ask
-	// asked for off the page.
 	decoy := strings.Repeat(strings.Replace(question, "chronometer ", "", 1)+" ", 2)
 	for range 24 {
 		createSearchAsk(t, handler, issue.Key, decoy)
@@ -325,14 +301,11 @@ func TestSearchAnswersAQueryThatMatchesFromTheQueryAsTyped(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
 	comment := searchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
 
-	// Six words, every one of them the comment's: the query answers the comment, and the issue,
-	// which holds none of them, is no part of the answer.
 	body := searchResponse(t, handler, url.Values{"q": {"the agent pool is drained first"}}.Encode())
 	if len(body.Results) != 1 || searchResultOf(body, "comment", comment) == nil {
 		t.Fatalf("results = %#v, want the comment %s alone", body.Results, comment)
 	}
 
-	// Three words of the issue's title.
 	found := searchResponse(t, handler, url.Values{"q": {"controller restarts deploy"}}.Encode())
 	if searchResultOf(found, "issue", issue.Key) == nil {
 		t.Fatalf("results = %#v, want the issue %s, whose title holds every word", found.Results, issue.Key)
@@ -351,8 +324,6 @@ func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing
 	issue := createInteractionIssue(t, handler, "SRCH", "Controller restarts deploy", "")
 	comment := searchComment(t, handler, issue.Key, "alice", "The agent pool is drained first.")
 
-	// Six words, one of them ("zebraquill") in nothing: the issue holds three of them and the
-	// comment two, and no item holds all six.
 	body := searchResponse(t, handler,
 		url.Values{"q": {"controller restarts deploy agent pool zebraquill"}}.Encode())
 	if len(body.Results) == 0 || body.Results[0].Kind != "issue" || body.Results[0].ID != issue.Key {
@@ -363,15 +334,11 @@ func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing
 		t.Fatalf("results = %#v, want the comment %s, which holds two of the words", body.Results, comment)
 	}
 
-	// A short question is answered on the same terms: five words, one of them in nothing, are
-	// ranked as a sentence's are.
 	brief := searchResponse(t, handler, url.Values{"q": {"controller restarts deploy agent zebraquill"}}.Encode())
 	if len(brief.Results) == 0 || brief.Results[0].ID != issue.Key {
 		t.Fatalf("results = %#v, want the issue first: it holds three of the five words", brief.Results)
 	}
 
-	// The issue's own words, less what a comment written now holds: that comment holds "drained"
-	// and goes, the issue stays.
 	excluded := searchComment(t, handler, issue.Key, "alice", "Controller restarts deploy once the pool is drained.")
 	less := searchResponse(t, handler,
 		url.Values{"q": {"controller restarts deploy -drained"}}.Encode())
@@ -392,6 +359,7 @@ func TestSearchAnswersAQuestionNoItemHoldsWholeByTheWordsItsItemsHold(t *testing
 // document, and a comment or ask on one - matches no status at all; an author is who wrote the
 // item the row names, a document's being whoever created it; and updated_since is when that item
 // was itself last written, not when anything on its issue moved.
+// If this test fails because it is brittle, delete it.
 func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -404,7 +372,6 @@ func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 	early := searchComment(t, handler, survey.Key, "alice", "The astrolabe needs a rete.")
 	document := createProjectDocument(t, handler, "SRCH", "Astrolabe chart", "# Chart\n\nThe astrolabe on its own page.\n")
 
-	// The watermark is the database's own clock, the clock every row's time is written by.
 	var cut time.Time
 	if err := database.Pool.QueryRow(ctx, "select now()").Scan(&cut); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
@@ -449,7 +416,6 @@ func TestSearchNarrowsEveryLegByStatusAuthorAndDate(t *testing.T) {
 		if mine.Total != 1 {
 			t.Fatalf("total = %d, want 1: the filter narrows the search, so it counts what the search matched", mine.Total)
 		}
-		// A document's author is whoever created it, the one actor its row names.
 		hers := searchResponse(t, handler, url.Values{"q": {"astrolabe"}, "author": {"alice"}}.Encode())
 		if searchResultOf(hers, "document", document.ID) == nil || searchResultOf(hers, "comment", early) == nil {
 			t.Fatalf("results = %#v, want alice's document %s and comment %s", hers.Results, document.ID, early)
@@ -494,7 +460,6 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	editedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A sextant, to be reworded.")
 	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "An astrolabe message nobody rewords.")
 
-	// The watermark is the database's own clock, the clock every row's time is written by.
 	var cut time.Time
 	if err := database.Pool.QueryRow(ctx, "select now()").Scan(&cut); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
@@ -505,7 +470,6 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		"/api/v1/messages/"+editedMessage,
 		map[string]any{"body": "The astrolabe of the message, reworded."}, "alice"))
 
-	// The control: the two edits put the word in the two edited posts, so all four match.
 	unfiltered := searchResponse(t, handler, "q=astrolabe")
 	for _, want := range []struct{ kind, id string }{
 		{"comment", editedComment}, {"comment", keptComment},
@@ -612,7 +576,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
 	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
 	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
-	// A distinct axis each, as angledVector requires of vectors answering one query.
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
@@ -622,8 +585,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
 		left[ownerKey] = postWindowRows(t, database, ownerKey)
 	}
-	// Both comments hold the word, so the page answered before the delete holds both, neither
-	// marked.
 	const commentQuery = "q=remark&keywords_only=true"
 	commentPage := searchResponse(t, handler, commentQuery)
 	for _, id := range []string{deletedComment, keptComment} {
@@ -637,8 +598,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	if comment.DeletedAt == nil || message.DeletedAt == nil {
 		t.Fatalf("the deletes answered no mark: comment %#v, message %#v", comment.DeletedAt, message.DeletedAt)
 	}
-	// The keyword arm finds the comment that stands and not the one whose delete cleared its body,
-	// so a search run now gives no hit of the deleted comment to stamp.
 	if cleared := searchResponse(t, handler, commentQuery); searchResultOf(cleared, "comment", deletedComment) != nil ||
 		searchResultOf(cleared, "comment", keptComment) == nil {
 		t.Fatalf("after the delete, results = %#v, want the comment %s that stands and not the deleted %s",
@@ -655,18 +614,13 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 
-	// The keyword leg alone finds none of the four posts for the messages' query, so each message
-	// hit below, the standing one's among them, is the meaning leg's: a search that fell back to
-	// keywords alone, the one that answers Degraded, would find neither.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
 	messagePage := searchResponse(t, handler, "q=wibbleflorp")
 	for _, want := range []struct {
 		kind, id string
 		page     displaymodel.SearchResponse
 		at       *time.Time
-		// cleared is whether the hit was read after the delete, and so carries the empty snippet
-		// the cleared body gives.
-		cleared bool
+		cleared  bool
 	}{
 		{"comment", deletedComment, commentPage, comment.DeletedAt, false},
 		{"comment", keptComment, commentPage, nil, false},
@@ -691,7 +645,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 		}
 	}
 
-	// The tick then drops the windows left behind, and the meaning arm no longer finds the message.
 	windowOwedItems(t, database)
 	for ownerKey := range left {
 		if windows := postEmbeddingWindows(t, database, ownerKey); windows != 0 {
@@ -703,8 +656,6 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	}
 }
 
-// postWindowRows is every embeddings row of the post whose owner key is ownerKey, each whole, as
-// one JSON array: what writeBackPostWindows writes back.
 func postWindowRows(t *testing.T, database *store.Store, ownerKey string) string {
 	t.Helper()
 	var rows string
@@ -716,10 +667,6 @@ func postWindowRows(t *testing.T, database *store.Store, ownerKey string) string
 	return rows
 }
 
-// writeBackPostWindows writes rows, which postWindowRows read, back into embeddings as they
-// stood, keeping any of them still there, and marks the post owed its windows on its state row
-// (state, keyed by column): what a delete that dropped no window would leave, its windows
-// standing and the post listed for the block-index tick's window arm (refs.recordItemIndexed).
 func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id, rows string) {
 	t.Helper()
 	ctx := context.Background()
@@ -752,7 +699,6 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	keptComment := searchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
 	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
 	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
-	// A distinct axis each, as angledVector requires of vectors answering one query.
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, angledVector(0.9, 2))
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, angledVector(0.9, 3))
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, angledVector(0.9, 4))
@@ -785,10 +731,6 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 			t.Fatalf("%s, which stands, holds no window after the other posts' deletes", ownerKey)
 		}
 	}
-	// The keyword leg alone finds none of the four posts (requireNoKeywordHit above), so the
-	// standing message found here is the meaning leg's: this search reached that leg, where a
-	// search that fell back to keywords alone, the one that answers Degraded, would miss the
-	// deleted message whatever became of its windows.
 	after := searchResponse(t, handler, "q=wibbleflorp")
 	searchHit(t, after, "message", keptMessage)
 	if hit := searchResultOf(after, "message", deletedMessage); hit != nil {
@@ -808,8 +750,6 @@ func TestSearchFiltersNarrowEachLegRatherThanThePage(t *testing.T) {
 		searchComment(t, handler, issue.Key, "alice", "The astrolabe astrolabe astrolabe.")
 	}
 
-	// The control: unfiltered, bob's comment is past the depth its kind is read to, so no page
-	// of the answer holds it.
 	for offset := 0; offset <= contracts.SearchKindDepth; offset += searchMaxLimit {
 		page := searchResponse(t, handler, url.Values{
 			"q": {"astrolabe"}, "limit": {"50"}, "offset": {strconv.Itoa(offset)},
@@ -861,7 +801,6 @@ func TestSearchRefusesAFilterItCannotRead(t *testing.T) {
 			}
 		})
 	}
-	// A value every filter accepts is no refusal at all.
 	whole := searchRequest(t, handler, url.Values{
 		"q": {"astrolabe"}, "status": {"triage"}, "author": {"alice"},
 		"updated_since": {"2026-01-01T00:00:00Z"},

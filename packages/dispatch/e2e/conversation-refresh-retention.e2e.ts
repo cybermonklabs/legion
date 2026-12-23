@@ -14,7 +14,6 @@ import { expect, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
-/** The Conversation's activity pages, not the margin's flat read on the same path. */
 function commentPageRead(url: URL, issueKey: string): boolean {
   return (
     url.pathname === `/api/v1/issues/${issueKey}/comments` &&
@@ -172,7 +171,6 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
         if (!finalRefetch) return route.continue();
         finalRefetch = false;
         laterAsked.resolve();
-        // The SQL read must happen after the reply, not merely its delivery to the browser.
         await releaseLaterRead.promise;
         const response = await route.fetch();
         finalCaptured.resolve((await response.json()) as CommentThreadPage);
@@ -225,8 +223,6 @@ test("a thread omitted by a complete non-atomic refetch keeps its original Reply
     releaseFinal.resolve();
     const owed = await owedCaptured.promise;
     expect(owed.threads?.some((row) => row.comment.id === oldest.id)).toBe(true);
-    // The trigger's card proves the complete walk was committed; the correcting first page is
-    // still held, so it cannot hide an intervening unmount of the original field.
     await expect(page.locator(`[data-turn="comment:${trigger.id}"]`)).toHaveCount(1);
     expect(
       await original.evaluate((node) => ({

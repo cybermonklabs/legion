@@ -137,7 +137,6 @@ func TestALinkedRejectionReturnsNoImplementingTaskWhoseOwnWorkIsOnMain(t *testin
 				pr.State = record.PullRequestMerged
 				seedPR(t, f.pool, pr)
 			}
-			// C's implementer passed at the pull request's head, so its reviewer's report has a recorded input.
 			seedRecord(t, f.pool, func(tx pgx.Tx) error {
 				return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "c", pr.HeadSHA)
 			})
@@ -297,8 +296,6 @@ func TestARequestForChangesOnMergedWorkWhoseRunNamesNoPullRequestReturnsNothing(
 	}
 }
 
-// ownOnMainTells is the bodies of the prompts to C's reviewer (agent rev-c) that say the failure is
-// main's.
 func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
 	t.Helper()
 	var bodies []string
@@ -310,7 +307,6 @@ func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
 	return bodies
 }
 
-// failsOf counts the fails of task by attester the record holds on the fixture's issue.
 func failsOf(t *testing.T, f *attestationFixture, task, attester string) int {
 	t.Helper()
 	fails := 0
@@ -326,7 +322,6 @@ func failsOf(t *testing.T, f *attestationFixture, task, attester string) int {
 	return fails
 }
 
-// processedKeys is the event ids of the marks of source under prefix, in order (record.ProcessedUnder).
 func processedKeys(t *testing.T, f *attestationFixture, source, prefix string) []string {
 	t.Helper()
 	var keys []string

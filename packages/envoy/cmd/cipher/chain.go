@@ -478,7 +478,6 @@ func machineSource(ctx context.Context, keep bool) (cipherclient.Source, []ciphe
 	settings, err := newClient(base).Settings(ctx)
 	var refused *apiError
 	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
-		// A broker that serves no settings at all publishes no exchange audience either.
 		settings, err = Settings{}, nil
 	}
 	if err != nil {

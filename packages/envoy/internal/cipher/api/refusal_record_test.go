@@ -157,6 +157,8 @@ func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any
 // grant's authorization_pending and slow_down write no record and are counted. No record holds
 // the value of a secret the port released, or a refusal's message.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -171,18 +173,12 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 			return login(ctx, form, userCode)
 		}
 		d.Draining = draining.Load
-		// One reread an hour from an address, so the second answers writeError's 429.
 		d.RereadLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1}
-		// The Envoy listener, a listed caller that holds no decision's power.
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 	})
-	// A server whose page and account routes take one request an hour from an address, so the
-	// second answers the approval page's own 429 (Page.WriteRateLimited).
 	limited := newTestServerWith(t, func(d *api.Deps) { d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
 
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
-	// WORKER_TOKEN is granted at once and its value released through the port, so the record
-	// of the refusal that follows on the same grant has a value to keep out.
 	worker := ts.requestAs(t, key, enrollmentID, "WORKER_TOKEN")
 	if worker.GrantID == nil {
 		t.Fatalf("POST /v1/requests for WORKER_TOKEN = %+v, want an automatic grant", worker)
@@ -216,8 +212,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		{
 			writer: writerWriteError, name: "a session's request",
 			drive: func(t *testing.T) answered {
-				// Signed by a key the session does not hold: the request object opens, so its
-				// names are read, and is then refused as not the session's own.
 				return send(t, http.DefaultClient, ts.sessionCall(t, key, enrollmentID, http.MethodPost, "/v1/requests",
 					map[string]any{"request": signAgentSecretRequest(t, newSigningKey(t), ts.URL, "need it", "DEEL_API_KEY", "SHARED_KEY"), "session_id": nil},
 					map[string]string{"X-Correlation-Id": correlation}))
@@ -228,8 +222,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		{
 			writer: writerWriteError, name: "a grant's release",
 			drive: func(t *testing.T) answered {
-				// A body carrying github_app on a grant that is no GitHub profile's is refused once
-				// the grant is read, so the record names the grant's secret.
 				return send(t, http.DefaultClient, ts.sessionCall(t, key, enrollmentID, http.MethodPost, "/v1/grants/"+*worker.GrantID+"/values",
 					map[string]any{"github_app": map[string]any{"owner": "ada", "read_only": true}}, nil))
 			},
@@ -385,8 +377,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 					t.Errorf("%s: the record's %s is %v, want %v: %v", row.writer, field, record[field], value, record)
 				}
 			}
-			// The broker's own envelope words its refusal under error, beside its code; an OAuth
-			// error's error is its code, and its words are its error_description.
 			if message, _ := body["error"].(string); body["code"] != nil && message != "" && strings.Contains(fmt.Sprint(record), message) {
 				t.Errorf("%s: the record quotes the refusal's message %q: %v", row.writer, message, record)
 			}
@@ -408,8 +398,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		t.Fatalf("the table drove %d of the API port's %d writers; it never drove %v", len(drove), writersOfTheAPIPort, missing)
 	}
 
-	// The answers that write no record: each is counted under its own outcome, and the 500 keeps
-	// the line its writer logs.
 	machineKey := newSigningKey(t)
 	var deviceCode string
 	silent := 0
@@ -470,7 +458,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 			status: http.StatusBadRequest, labels: `outcome="pending",code="authorization_pending",caller_class="public"`,
 		},
 		{
-			// Polled again at once, inside the interval the device authorization named.
 			name: "slow_down", server: ts,
 			drive: func(t *testing.T) answered {
 				return pollToken(t, ts, machineKey, deviceCode)
@@ -506,8 +493,6 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		t.Errorf("the 500 left %d %q lines, want its writer's one", failed, "broker: OAuth request failed")
 	}
 
-	// No record, under any message, holds the value of a secret the port serves, though one was
-	// released through it above.
 	for _, value := range []string{"worker-v1", "deel-v1", "shared-v1"} {
 		for _, record := range capture.Records() {
 			text := record.Message

@@ -97,15 +97,11 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// options are the flags of one run.
 type options struct {
 	callers, requests, leftOut, tests bool
-	// baseTags are the module's base tags (-base-tags), which each -tests run but one joins.
-	baseTags []string
+	baseTags                          []string
 }
 
-// diagnosticWriter forwards stderr unchanged and keeps its first write error, including a short
-// write, so run fails when a diagnostic or summary could not be written.
 type diagnosticWriter struct {
 	w   io.Writer
 	err error
@@ -123,9 +119,6 @@ func (w *diagnosticWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// run is the census of the module root args name: it writes its lines to stdout, its usage and
-// its summary to stderr, and returns its exit code. Individual fmt results are discarded because
-// stdout's buffer and diagnosticWriter retain write errors; run checks both before returning.
 func run(args []string, stdout, stderr io.Writer) int {
 	diagnostics := &diagnosticWriter{w: stderr}
 	stderr = diagnostics
@@ -187,43 +180,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// census is one run's reading of the module.
 type census struct {
-	root string
-	// module is the root's module path, and dir its directory as go list names it.
+	root        string
 	module, dir string
 	fset        *token.FileSet
-	// goarch is the GOARCH the listing was built for, whose sizes the type checks use; "" for the
-	// census's own.
-	goarch string
-	// exports are the export data files of the plain build's packages, by import path;
-	// packages are the module's, sorted, and nats nats.go's, in go list's order,
-	// which lists each package after its dependencies.
-	exports  map[string]string
-	packages []*listedPackage
-	nats     []*listedPackage
-	// variants are the packages go list -test builds for each package's test binary, by the
-	// package under test.
-	variants map[string][]*listedPackage
-	// legacy are the names of the interfaces of nats.go's root package whose methods a legacy
-	// JetStream context answers (legacyInterfaces), read by requestSet.
-	legacy map[string]bool
-	// unknown are the UNKNOWN lines, and seen each one written, so a dependency's error that many
-	// packages share is written once.
-	unknown []string
-	seen    map[string]bool
+	goarch      string
+	exports     map[string]string
+	packages    []*listedPackage
+	nats        []*listedPackage
+	variants    map[string][]*listedPackage
+	legacy      map[string]bool
+	unknown     []string
+	seen        map[string]bool
 }
 
-// site is one line the census prints for a place in a file.
 type site struct {
 	file string
 	line int
 	text string
 }
 
-// report loads the module and writes the lines o asks for, and returns the exit code. Under
-// -tests the listing is the first of the test runs, CI's own build (firstTestRun), whose plain
-// packages are the same as go list's without -test.
 func (c *census) report(o options, stdout, stderr io.Writer) int {
 	if o.tests {
 		c.goarch = firstTestRun.goarch
@@ -253,13 +229,9 @@ func (c *census) report(o options, stdout, stderr io.Writer) int {
 	default:
 		c.sites(o, stdout, stderr)
 	}
-	// An UNKNOWN line says the census could not read all it lists, so its 2 outranks the 1 of an
-	// UNWATCHED line.
 	return max(c.finish(stdout), code)
 }
 
-// sites writes the SKIP lines, then the REQ, LOCAL and VALUE lines of the packages not left out,
-// then the LEFTOUT lines, and the TEST, READ and UNREAD lines o asks for.
 func (c *census) sites(o options, stdout, stderr io.Writer) {
 	leftOut := c.leftOut()
 	requests := c.requestSet()
@@ -303,14 +275,11 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	_, _ = fmt.Fprintf(stderr, "census: %d REQ, %d LOCAL and %d VALUE lines in %d non-test files of %d packages scanned of %d of %s, %d left out\n",
 		counts["REQ"], counts["LOCAL"], counts["VALUE"], scanned, packages, len(c.packages), c.module, len(skipped))
 	if o.tests {
-		// The plain build's world and its importer's cache are no longer reachable, and its file
-		// set goes with c.fset's: the test runs each make worlds of their own.
 		c.fset = token.NewFileSet()
 		c.testInventory(o.baseTags, requests, stdout, stderr)
 	}
 }
 
-// finish writes the UNKNOWN lines and returns the exit code.
 func (c *census) finish(stdout io.Writer) int {
 	for _, line := range c.unknown {
 		_, _ = fmt.Fprintf(stdout, "UNKNOWN: %s\n", line)
@@ -329,7 +298,6 @@ func (c *census) unknownf(format string, args ...any) {
 	}
 }
 
-// relative is file, an absolute path, relative to the module's directory, with slashes.
 func (c *census) relative(file string) string {
 	if relative, err := filepath.Rel(c.dir, file); err == nil && filepath.IsLocal(relative) {
 		file = relative
@@ -337,14 +305,11 @@ func (c *census) relative(file string) string {
 	return filepath.ToSlash(file)
 }
 
-// position is pos's file, relative to the module's directory, and line, in fset, as the file
-// reads before any //line directive.
 func (c *census) position(fset *token.FileSet, pos token.Pos) (string, int) {
 	position := fset.PositionFor(pos, false)
 	return c.relative(position.Filename), position.Line
 }
 
-// writeSites writes sites sorted by file, then line, then text.
 func writeSites(w io.Writer, sites []site) {
 	slices.SortFunc(sites, func(a, b site) int {
 		return cmp.Or(cmp.Compare(a.file, b.file), cmp.Compare(a.line, b.line), cmp.Compare(a.text, b.text))
@@ -354,7 +319,6 @@ func writeSites(w io.Writer, sites []site) {
 	}
 }
 
-// oneLine is s on one line: its lines trimmed and joined by "; ".
 func oneLine(s string) string {
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(s), "\n") {

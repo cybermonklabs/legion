@@ -79,17 +79,12 @@ func TestAMergeTaskThatPassedAtNoHeadAndWhoseOwnPullRequestMergedToMainEndsItsMe
 	}
 }
 
-// completionAnswered applies the completion fact under id as the completion route does
-// (completeRaw: the workflow core's runner over the engine), but answers its error rather than
-// failing the test on it.
 func completionAnswered(t *testing.T, f *attestationFixture, id string, fact intake.HandoffComplete) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, f.pool, f.engine)
 	return intake.ApplyFact(context.Background(), testpg.ForProject(f.pool), "api", id, fact, completion(f.pool, f.engine, id), f.engine, admissionStub{})
 }
 
-// factAnswered applies fact under id as applyFactsRaw does, but answers its error rather than
-// failing the test on it.
 func factAnswered(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, pool, engine)
