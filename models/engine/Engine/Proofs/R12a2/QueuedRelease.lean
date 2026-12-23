@@ -3835,22 +3835,36 @@ private theorem pulseEnds {s : RuleRunner.State} {ep id : Nat} (frame : ActiveRe
   exact ⟨.queueRelease _ _ _ _ active (Nat.lt_succ_self _) noQueue, .releaseEndInput _ _,
     originalReleaseConcludes p ep active owner configured detached ungapped quiet⟩
 
+private theorem activeRetryFromSent {s : RuleRunner.State} {last ep id : Nat}
+    (configured : s.native.limits = some {}) (detached : s.modeIssue = none)
+    (ungapped : s.gap = none) (quiet : s.native.pendingInput = none)
+    (ready : (fleet s).release = .ready last) (queued : s.native.pendingRelease = some (ep, actor))
+    (inFlight : s.fleet.pending id (pulseTicket s)) (sent : s.fleet.sent id = some ())
+    (cap : s.fleet.backoffCap ≤ 1) : ActiveRetry (originalBeginsQueued s ep) ep id := by
+  refine ⟨rfl, rfl, configured, detached, ungapped, quiet, ?_, inFlight, sent, cap⟩
+  change (s.native.pendingRelease.bind fun x => match (fleet s).release, Fleet.Release.active ep with
+    | .ready _, .active _ => none | _, _ => some x) = none
+  rw [queued, ready] <;> rfl
+
+private theorem firstRetryInFlight (merge : OpaqueMerge.State) :
+    let s := firstRetrySent merge 0
+    s.fleet.pending 4 (pulseTicket s) ∧ s.fleet.sent 4 = some () := by
+  let t := firstRetryGap merge 0
+  have held : ReleaseRetry.RetryCut t key 4 issue := (firstOriginalRetryCut merge 0).1
+  have delivery := ReleaseRetry.transmittedPending (key := key) held.unanswered
+  have limit : t.fleet.startLimit = 1 := rfl
+  have time : (firstRetrySent merge 0).fleet.now = t.fleet.now := rfl
+  change (firstRetrySent merge 0).fleet.pending 4 ⟨key, .architect, (firstRetrySent merge 0).fleet.now + 1⟩ ∧ _
+  rw [time]
+  simpa only [ReleaseRetry.startTicket, limit] using delivery
+
 private theorem firstActiveRetry (merge : OpaqueMerge.State) :
     ActiveRetry (originalReleasePrefixState merge 29) 3 4 := by
-  let t := firstRetryGap merge 0
-  let sent := firstRetrySent merge 0
-  let s := originalBeginsQueued sent 3
-  change ActiveRetry s 3 4
   have held := (firstOriginalRetryCut merge 0).1
-  have delivery : sent.fleet.pending 4 (ReleaseRetry.startTicket t key) ∧ sent.fleet.sent 4 = some () :=
-    ReleaseRetry.transmittedPending (key := key) held.unanswered
-  have inFlight : s.fleet.pending 4 (pulseTicket s) := delivery.1
-  have known := firstRetryQueued merge 0
-  refine ⟨rfl, rfl, held.configured, held.unattached, held.ungapped, held.quiet, ?_,
-    inFlight, delivery.2, Nat.le_refl 1⟩
-  change (sent.native.pendingRelease.bind _) = none
-  rw [known]
-  rfl
+  have sent := firstRetryInFlight merge
+  change ActiveRetry (originalBeginsQueued (firstRetrySent merge 0) 3) 3 4
+  exact activeRetryFromSent held.configured held.unattached held.ungapped held.quiet rfl
+    (firstRetryQueued merge 0) sent.1 sent.2 (Nat.le_refl 1)
 
 theorem configuredOriginalTimeoutCycle (merge : OpaqueMerge.State) :
     let s := originalReleasePrefixState merge 29
@@ -4039,25 +4053,22 @@ private theorem pulseSeriesNext {s : RuleRunner.State} {ep id : Nat} (series : R
   let sent := pulseSent s ep id
   have cut := (pulseFreshRetry series).1
   have transmitted := ReleaseRetry.transmittedPending (key := key) cut.unanswered
-  have inFlight : t.fleet.pending (id + 1) (pulseTicket t) := by
+  have inFlight : sent.fleet.pending (id + 1) (pulseTicket sent) := by
     have limit : g.fleet.startLimit = 1 := series.startLimit
     change sent.fleet.pending (id + 1) ⟨key, .architect, g.fleet.now + 1⟩
     have registered : sent.fleet.pending (id + 1) (ReleaseRetry.startTicket g key) := transmitted.1
     unfold ReleaseRetry.startTicket at registered
     rw [limit] at registered
     exact registered
-  have queueClear : t.native.pendingRelease = none := by
-    change (sent.native.pendingRelease.bind _) = none
-    have queued : sent.native.pendingRelease = some (ep + 1, actor) := pulseSentQueue series
-    rw [queued]
-    rfl
+  have active : ActiveRetry t (ep + 1) (id + 1) :=
+    activeRetryFromSent cut.configured cut.unattached cut.ungapped cut.quiet rfl
+      (pulseSentQueue series) inFlight transmitted.2 series.pulse.cap
   have finalFrame : t.native.drain = sent.native.drain := by
     change (capture sent (.beginRelease (ep + 1))
       (setRelease sent.fleet (.active (ep + 1)) (some actor))).native.drain = _
     exact passiveDrain (.inr (.inl ⟨ep + 1, rfl⟩))
   refine {
-    pulse := ⟨rfl, rfl, cut.configured, cut.unattached, cut.ungapped, cut.quiet, queueClear, inFlight,
-      transmitted.2, series.pulse.cap⟩
+    pulse := active
     startLimit := series.startLimit
     issue := series.issue
     slots := series.slots
@@ -4224,12 +4235,20 @@ private theorem firstRetrySeries (merge : OpaqueMerge.State) :
     · change put (put (fun _ : SessionId => none) 3 (some ticket))
         4 (some (ReleaseRetry.startTicket gap key)) j = none
       simp [put, firstId, retryId]
-    · change put (fun _ : SessionId => none) 3 (some (.running 0)) j = none
+    · change put (fun _ : SessionId => (none : Option StartResult)) 3 (some (.running 0)) j = none
       simp [put, firstId]
-    · rw [beginDrain, intent, gapDrain]; exact noIntent
-    · rw [beginDrain, grant, gapDrain]; exact noGrant
-    · rw [beginDrain, receipt, gapDrain]; exact noReceipt
-    · rw [beginDrain, disposition, gapDrain]; exact noDisposition
+    · change (t.native.drain.rows 0).effects (.start, j) = none
+      rw [beginDrain]
+      exact intent.trans (by rw [gapDrain]; exact noIntent)
+    · change (t.native.drain.rows 0).effects (.executionGrant, j) = none
+      rw [beginDrain]
+      exact grant.trans (by rw [gapDrain]; exact noGrant)
+    · change (t.native.drain.rows 0).receipts (.start, j) = none
+      rw [beginDrain]
+      exact receipt.trans (by rw [gapDrain]; exact noReceipt)
+    · change (t.native.drain.rows 0).dispositions (.start, j) = none
+      rw [beginDrain]
+      exact disposition.trans (by rw [gapDrain]; exact noDisposition)
 
 private def originalRounds (merge : OpaqueMerge.State) : Nat → RuleRunner.State
   | 0 => originalReleasePrefixState merge 29
@@ -4725,10 +4744,15 @@ private theorem paddedEventByPhase (merge : OpaqueMerge.State) (n : Nat) :
     unfold releaseTakenIndex
     rw [paddedDiv, paddedMod]
     omega
-  change (if n = releaseTakenIndex (releaseSampleIndex n) then
-    roundEvent (releaseSampleIndex n / 5) (releaseSampleIndex n % 5) else .fleet releaseSample) = _
-  rw [propext taken, paddedDiv, paddedMod]
-  rfl
+  by_cases selected : n = releaseTakenIndex (releaseSampleIndex n)
+  · have phase := taken.mp selected
+    change (if n = releaseTakenIndex (releaseSampleIndex n) then
+      roundEvent (releaseSampleIndex n / 5) (releaseSampleIndex n % 5) else .fleet releaseSample) = _
+    rw [ite_eq_left selected, paddedDiv, paddedMod, paddedRoundEvent, ite_eq_left phase]
+  · have phase : n % 16 ≠ phaseTaken (paddedPhase (n % 16)) := fun h => selected (taken.mpr h)
+    change (if n = releaseTakenIndex (releaseSampleIndex n) then
+      roundEvent (releaseSampleIndex n / 5) (releaseSampleIndex n % 5) else .fleet releaseSample) = _
+    rw [ite_eq_right selected, paddedRoundEvent, ite_eq_right phase]
 
 private theorem originalTailEvent (merge : OpaqueMerge.State) (n : Nat) :
     (originalRepeatedRun merge).event (29 + n) = originalRoundEvent (n / 16) (n % 16) :=
@@ -4781,14 +4805,17 @@ private theorem repeatArmLateEvent (merge : OpaqueMerge.State) (bad : Bool) (n :
     (repeatedArm merge bad).event (29 + n) = commonRoundEvent bad (n / 16) (n % 16) := by
   cases bad
   · exact originalTailEvent merge n
-  · change (mutantRepeatedRun merge).event (13 + (16 + n)) = paddedRoundEvent (n / 16 + 1) (n % 16)
+  · have aligned : 29 + n = 13 + (16 + n) := by omega
+    rw [aligned]
+    change (mutantRepeatedRun merge).event (13 + (16 + n)) = paddedRoundEvent (n / 16 + 1) (n % 16)
     rw [mutantTailEvent, (shiftedRound n).1, (shiftedRound n).2]
 
 private theorem repeatArmLateInput (bad : Bool) (n : Nat) :
     (repeatedInputs (!bad)).at (29 + n) = roundCommands (n / 16 + 1) (n % 16) := by
   cases bad
   · exact originalRoundInput n
-  · change (repeatedInputs false).at (13 + (16 + n)) = _
+  · have aligned : 29 + n = 13 + (16 + n) := by omega
+    rw [aligned]
     rw [mutantRoundInput, (shiftedRound n).1, (shiftedRound n).2]
 
 private theorem repeatArmLateOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
@@ -4797,7 +4824,9 @@ private theorem repeatArmLateOwner (merge : OpaqueMerge.State) (bad : Bool) (n :
   cases bad
   · exact ⟨(originalReleasePrefix merge).joinOwnerAtTail (originalReleaseTail merge) rfl rfl rfl n,
       (originalReleasePrefix merge).joinSenderEventAtTail (originalReleaseTail merge) rfl rfl rfl n⟩
-  · exact ⟨(repeatBootPrefix merge).joinOwnerAtTail (paddedRepeatedRun merge) rfl rfl rfl (16 + n),
+  · have aligned : 29 + n = 13 + (16 + n) := by omega
+    rw [aligned]
+    exact ⟨(repeatBootPrefix merge).joinOwnerAtTail (paddedRepeatedRun merge) rfl rfl rfl (16 + n),
       (repeatBootPrefix merge).joinSenderEventAtTail (paddedRepeatedRun merge) rfl rfl rfl (16 + n)⟩
 
 private theorem mutantRoundQueuedActor (merge : OpaqueMerge.State) (q : Nat) :
@@ -4818,9 +4847,11 @@ private theorem repeatArmQueuedBeforeBegin (merge : OpaqueMerge.State) (bad : Bo
   cases bad
   · have before := (originalReleasePrefix merge).joinStateAtTail (originalReleaseTail merge) rfl rfl rfl n
     have after := (originalReleasePrefix merge).joinStateAtTail (originalReleaseTail merge) rfl rfl rfl (n + 1)
+    have before' : (originalRepeatedRun merge).state (29 + n) = _ := before
+    have after' : (originalRepeatedRun merge).state (29 + (n + 1)) = _ := after
     change ((originalRepeatedRun merge).state (29 + n)).native.pendingRelease = _ ∧
-      (timed ((originalRepeatedRun merge).state (29 + (n + 1)))).releaseActor = _
-    rw [before, after]
+      (timed ((originalRepeatedRun merge).state (29 + n + 1))).releaseActor = _
+    rw [Nat.add_assoc 29 n 1, before', after']
     have queued := pulseSentQueue (originalRoundSeries merge q)
     change (originalRoundState merge (n / 16) (n % 16)).native.pendingRelease = _ ∧
       (timed (originalRoundState merge ((n + 1) / 16) ((n + 1) % 16))).releaseActor = _
@@ -4830,9 +4861,11 @@ private theorem repeatArmQueuedBeforeBegin (merge : OpaqueMerge.State) (bad : Bo
     have quotient : (16 + n) / 16 = q + 1 := by rw [(shiftedRound n).1, dv]
     have phase' : (16 + (n + 1)) % 16 = 0 := (shiftedRound (n + 1)).2.trans md'
     have quotient' : (16 + (n + 1)) / 16 = q + 2 := by rw [(shiftedRound (n + 1)).1, dv']
-    change ((mutantRepeatedRun merge).state (13 + (16 + n))).native.pendingRelease = _ ∧
-      (timed ((mutantRepeatedRun merge).state (13 + (16 + (n + 1))))).releaseActor = _
-    rw [mutantPaddedState, mutantPaddedState]
+    have beginIndex : 29 + n = 13 + (16 + n) := by omega
+    have nextIndex : 29 + n + 1 = 13 + (16 + (n + 1)) := by omega
+    change ((mutantRepeatedRun merge).state (29 + n)).native.pendingRelease = _ ∧
+      (timed ((mutantRepeatedRun merge).state (29 + n + 1))).releaseActor = _
+    rw [nextIndex, beginIndex, mutantPaddedState, mutantPaddedState]
     change (roundState merge (releaseSampleIndex (16 + n) / 5) (releaseSampleIndex (16 + n) % 5)).native.pendingRelease = _ ∧
       (timed (roundState merge (releaseSampleIndex (16 + (n + 1)) / 5) (releaseSampleIndex (16 + (n + 1)) % 5))).releaseActor = _
     rw [paddedDiv, paddedMod, paddedDiv, paddedMod, phase, quotient, phase', quotient']
@@ -4877,10 +4910,10 @@ private theorem repeatArmEarly (merge : OpaqueMerge.State) (bad : Bool) (n : Nat
     (repeatedArm merge bad).senderEvent n = releasePrefixSenderEvent n := by
   cases bad
   · exact ((originalReleasePrefix merge).joinBefore (originalReleaseTail merge) rfl rfl rfl).2 n early
-  · let prefix := repeatBootPrefix merge
+  · let boot := repeatBootPrefix merge
     let suffix := paddedRepeatedRun merge
     by_cases common : n < 13
-    · simpa only [commonPrefixEvent, ite_true, common] using (prefix.joinBefore suffix rfl rfl rfl).2 n common
+    · simpa only [commonPrefixEvent, ite_true, common] using (boot.joinBefore suffix rfl rfl rfl).2 n common
     · let q := n - 13
       have eq : n = 13 + q := by dsimp [q]; omega
       have small : q < 16 := by omega
@@ -4890,21 +4923,21 @@ private theorem repeatArmEarly (merge : OpaqueMerge.State) (bad : Bool) (n : Nat
         have noBoot : ¬ n < 5 := by omega
         have noOffer : n ≠ 5 := by omega
         simp [releasePrefixOwner, noBoot, noOffer]
-      have event := (prefix.joinEventAtTail suffix rfl rfl rfl q).trans (paddedEventByPhase merge q)
+      have event := (boot.joinEventAtTail suffix rfl rfl rfl q).trans (paddedEventByPhase merge q)
       rw [Nat.div_eq_of_lt small, Nat.mod_eq_of_lt small] at event
       change (mutantRepeatedRun merge).owner n = _ ∧ (mutantRepeatedRun merge).event n = _ ∧
         (mutantRepeatedRun merge).senderEvent n = _
       refine ⟨?_, ?_, ?_⟩
       · change (mutantRepeatedRun merge).owner n = releasePrefixOwner n
         rw [daemon, eq]
-        exact prefix.joinOwnerAtTail suffix rfl rfl rfl q
+        exact boot.joinOwnerAtTail suffix rfl rfl rfl q
       · change (mutantRepeatedRun merge).event n = (if n < 13 then _ else _)
         rw [ite_eq_right common]
         change (mutantRepeatedRun merge).event n = paddedRoundEvent 0 q
         rw [eq]
         exact event
       · rw [noWire, eq]
-        exact prefix.joinSenderEventAtTail suffix rfl rfl rfl q
+        exact boot.joinSenderEventAtTail suffix rfl rfl rfl q
 
 private structure ReleaseInputSample (bad : Bool) (n : Nat) (e : RuleRunner.Event)
     (p : Part) (w : Option SenderAction) (i : Option Input) : Prop where
