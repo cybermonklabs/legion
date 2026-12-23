@@ -218,11 +218,16 @@ type cshapedStep struct {
 	StartUs int64 // the log line's time less the step's duration
 	DurUs   int64
 	Text    int // its text's place in the list, -1 where it is none of the list's
+	// Kind is parse, bind, execute or statement (simple protocol), one of cshapedStepKinds' own
+	// strings, so a step holds no slice of its log line.
+	Kind string
 	// Exec is whether the step ran a statement, as db_calls counts them: an execute of the extended
 	// protocol or a simple-protocol statement, not a parse or a bind. Row is whether its text is one
 	// of the list's issue row statements.
 	Exec, Row bool
 }
+
+var cshapedStepKinds = map[string]string{"parse": "parse", "bind": "bind", "execute": "execute", "statement": "statement"}
 
 // cshapedLoopStep is one logged step that may be the fill's, the sweep's or the mark loop's: a step
 // of a transaction that sends the count statement or a loop's write, or such a statement outside
@@ -315,7 +320,7 @@ func (s *cshapedStatementLog) read(r io.Reader, name string, dbs map[string]bool
 			i = -1
 		}
 		step := cshapedLoopStep{Log: name, Line: headLine, DB: db, Pid: pid, Kind: kind, StartUs: started, DurUs: dur, Text: text, step: len(s.Steps)}
-		s.Steps = append(s.Steps, cshapedStep{DB: db, Pid: pid, StartUs: started, DurUs: dur, Text: i,
+		s.Steps = append(s.Steps, cshapedStep{DB: db, Pid: pid, StartUs: started, DurUs: dur, Text: i, Kind: cshapedStepKinds[kind],
 			Exec: kind == "execute" || kind == "statement", Row: listed && strings.HasPrefix(text, cshapedIssueRowStatementStart)})
 		if utf8.RuneCountInString(text) > 120 {
 			step.Text = string([]rune(text)[:120]) + "…"
@@ -661,6 +666,9 @@ type cshapedAttribution struct {
 	Noise          []cshapedAttribNoise  `json:"noise"`
 	Loops          []cshapedLoopStep     `json:"loops"`
 	Rerun          []string              `json:"rerun"`
+	// reads and assigned are the judge's reads and, for each logged step, the read it gave the step
+	// (nil for none), which the per-text split reuses.
+	reads, assigned []*cshapedAttribRead
 }
 
 // cshapedAttribBoundary is what the Job script's BOUNDARY line says of the boundary before a pair:
@@ -935,6 +943,7 @@ func cshapedAttribute(plan cshapedPlan, records []cshapedRead, log cshapedStatem
 	a.Cost.Tolerance = min(a.Cost.Tolerances[0].Tolerance, a.Cost.Tolerances[1].Tolerance)
 
 	a.Loops = cshapedLoopsByPair(log.Loops, reads, assigned)
+	a.reads, a.assigned = reads, assigned
 	if !a.FailingTest.Result {
 		a.Rerun = append(a.Rerun, fmt.Sprintf("the failing set has %d whole blocks, fewer than %d: no result, as a Job that ended early", failing.Whole, cshapedAttribMinBlocks))
 	}
@@ -1389,6 +1398,97 @@ func (a cshapedAttribution) writeReads(w io.Writer) error {
 	return bw.Flush()
 }
 
+// cshapedTextSum is one read's logged steps of one text and step kind: how many, and their summed
+// time.
+type cshapedTextSum struct {
+	Text  int // the list's place; -1 for steps of no listed text that the unlisted figure counts
+	Kind  string
+	Steps int
+	DurUs int64
+}
+
+// cshapedSplitByText gives each read its steps by text and kind: those the judge's assignment gave
+// it, and the steps of no listed text that cshapedCountUnlisted counts for it, on one of its
+// connections and starting inside its widened window.
+func cshapedSplitByText(reads, assigned []*cshapedAttribRead, steps []cshapedStep) map[*cshapedAttribRead][]cshapedTextSum {
+	type key struct {
+		text int
+		kind string
+	}
+	sums := map[*cshapedAttribRead]map[key]*cshapedTextSum{}
+	add := func(r *cshapedAttribRead, s cshapedStep) {
+		if sums[r] == nil {
+			sums[r] = map[key]*cshapedTextSum{}
+		}
+		k := key{s.Text, s.Kind}
+		if sums[r][k] == nil {
+			sums[r][k] = &cshapedTextSum{Text: s.Text, Kind: s.Kind}
+		}
+		sums[r][k].Steps++
+		sums[r][k].DurUs += s.DurUs
+	}
+	on := cshapedConnWindows(reads)
+	for n, s := range steps {
+		if r := assigned[n]; r != nil {
+			add(r, s)
+		} else if w := on[cshapedBackend{s.DB, s.Pid}]; s.Text < 0 && w != nil {
+			w.holding(s.StartUs, func(r *cshapedAttribRead) { add(r, s) })
+		}
+	}
+	place := func(t cshapedTextSum) int {
+		if t.Text < 0 {
+			return math.MaxInt
+		}
+		return t.Text
+	}
+	kinds := map[string]int{"parse": 0, "bind": 1, "execute": 2, "statement": 3}
+	out := make(map[*cshapedAttribRead][]cshapedTextSum, len(sums))
+	for r, m := range sums {
+		for _, t := range m {
+			out[r] = append(out[r], *t)
+		}
+		slices.SortFunc(out[r], func(x, y cshapedTextSum) int {
+			return cmp.Or(cmp.Compare(place(x), place(y)), cmp.Compare(kinds[x.Kind], kinds[y.Kind]))
+		})
+	}
+	return out
+}
+
+// cshapedAttribTextsHeader heads the per-text split: each read's set, side, assignment, block, pair,
+// database and user agent, whether it counts toward its instance's 10 (ok), then one text and step
+// kind, its steps and their summed time in µs.
+const cshapedAttribTextsHeader = "set\tside\tassignment\tblock\tpair\tdb\tua\tok\ttext\tkind\tsteps\tdur_us"
+
+// writeTexts writes the per-text split: for each read, in the per-read table's order, one line for
+// each text and step kind among its steps; a text by its place in the list from 1, "unlisted" for
+// the steps the unlisted figure counts. A read's listed lines sum to its judged time.
+func (a cshapedAttribution) writeTexts(w io.Writer, steps []cshapedStep) error {
+	split := cshapedSplitByText(a.reads, a.assigned, steps)
+	bw := bufio.NewWriter(w)
+	fmt.Fprintln(bw, cshapedAttribTextsHeader)
+	for _, s := range a.Sets {
+		for _, p := range s.Pairs {
+			for i, reads := range [][]*cshapedAttribRead{p.First, p.Second} {
+				for _, r := range reads {
+					ok := 0
+					if r.ok() {
+						ok = 1
+					}
+					for _, t := range split[r] {
+						text := "unlisted"
+						if t.Text >= 0 {
+							text = strconv.Itoa(t.Text + 1)
+						}
+						fmt.Fprintf(bw, "%s\t%s\t%s\t%d\t%d\t%s\t%s\t%d\t%s\t%s\t%d\t%d\n", s.key(), []string{"first", "second"}[i], p.Assignment, p.Block, p.Pair,
+							r.db, r.UA, ok, text, t.Kind, t.Steps, t.DurUs)
+					}
+				}
+			}
+		}
+	}
+	return bw.Flush()
+}
+
 func runCshapedAttribution(args []string) error { return cshapedAttributionMain(args, os.Stdout) }
 
 // cshapedAttributionMain judges the attribution Job and writes the per-read table and the JSON
@@ -1404,6 +1504,7 @@ func cshapedAttributionMain(args []string, stdout io.Writer) error {
 	p2Base := fs.String("p2-base", "live_b", "P2's base database")
 	boundariesPath := fs.String("boundaries", "", "the Job script's BOUNDARY lines, one before each pair (required)")
 	out := fs.String("out", "", "where the judgement is written as JSON")
+	perText := fs.String("per-text", "", "where each read's steps by text and step kind are written (tab-separated)")
 	readsTable := fs.String("reads-table", "", "where the per-read table is written (tab-separated)")
 	var logs []string
 	fs.Func("pg-log", "a Postgres log of either instance with its statements logged (give each)", func(s string) error {
@@ -1463,20 +1564,31 @@ func cshapedAttributionMain(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var written []string
-	if *readsTable != "" {
-		f, err := os.Create(*readsTable)
+	create := func(path string, write func(io.Writer) error) error {
+		f, err := os.Create(path)
 		if err != nil {
 			return err
 		}
-		err = a.writeReads(f)
+		err = write(f)
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}
 		if err != nil {
-			return fmt.Errorf("%s: %w", *readsTable, err)
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		return nil
+	}
+	var written []string
+	if *readsTable != "" {
+		if err := create(*readsTable, a.writeReads); err != nil {
+			return err
 		}
 		written = append(written, "reads_table="+*readsTable)
+	}
+	if *perText != "" {
+		if err := create(*perText, func(w io.Writer) error { return a.writeTexts(w, log.Steps) }); err != nil {
+			return err
+		}
 	}
 	if *out != "" {
 		data, err := json.MarshalIndent(a, "", " ")

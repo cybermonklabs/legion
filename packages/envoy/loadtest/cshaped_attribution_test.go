@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -696,21 +697,19 @@ func (w *cshapedFirstWrite) Write(p []byte) (int, error) {
 	return w.out.Write(p)
 }
 
-// TestCshapedAttributionWritesFirst runs cshaped-attribution over a synthetic Job's files: the
-// per-read table and attribution.json exist before its first line, which names them, and the
-// decision lines follow; a table or a JSON it cannot write stops it before it prints anything.
-func TestCshapedAttributionWritesFirst(t *testing.T) {
-	t.Parallel()
-	plan := cshapedAttribTestPlan(t, 7290, 15)
-	reads, log, boundaries := cshapedAttribSynth{plan: plan, judged: func(r cshapedAttribRow) int { return 30000 + 100*r.minute }}.records(t)
-	dir := t.TempDir()
+// cshapedAttribFiles writes a synthetic Job's plan, read records, statement list, Postgres log and
+// BOUNDARY lines into a new directory, and returns cshaped-attribution's arguments for them.
+func cshapedAttribFiles(t *testing.T, synth cshapedAttribSynth) (args []string, dir string) {
+	t.Helper()
+	reads, log, boundaries := synth.records(t)
+	dir = t.TempDir()
 	file := func(name string, data []byte) string {
 		if err := os.WriteFile(dir+"/"+name, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return dir + "/" + name
 	}
-	planData, err := json.Marshal(plan)
+	planData, err := json.Marshal(synth.plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -725,9 +724,18 @@ func TestCshapedAttributionWritesFirst(t *testing.T) {
 	for p, b := range boundaries {
 		fmt.Fprintf(&bounds, "BOUNDARY pair=%d waited=%s quiet=%s\n", p, b.Waited, map[bool]string{true: "yes", false: "no"}[b.Quiet])
 	}
-	args := []string{"-plan", file("plan.json", planData), "-reads", file("reads.jsonl", []byte(lines.String())),
+	return []string{"-plan", file("plan.json", planData), "-reads", file("reads.jsonl", []byte(lines.String())),
 		"-statements", file("statements.txt", []byte(cshapedTestStatement+"\n")), "-pg-log", file("pg.log", []byte(log)),
-		"-boundaries", file("boundaries.log", []byte(bounds.String()))}
+		"-boundaries", file("boundaries.log", []byte(bounds.String()))}, dir
+}
+
+// TestCshapedAttributionWritesFirst runs cshaped-attribution over a synthetic Job's files: the
+// per-read table and attribution.json exist before its first line, which names them, and the
+// decision lines follow; a table or a JSON it cannot write stops it before it prints anything.
+func TestCshapedAttributionWritesFirst(t *testing.T) {
+	t.Parallel()
+	plan := cshapedAttribTestPlan(t, 7290, 15)
+	args, dir := cshapedAttribFiles(t, cshapedAttribSynth{plan: plan, judged: func(r cshapedAttribRow) int { return 30000 + 100*r.minute }})
 	table, js := dir+"/attribution-reads.tsv", dir+"/attribution.json"
 	w := &cshapedFirstWrite{paths: []string{table, js}}
 	if err := cshapedAttributionMain(append(slices.Clone(args), "-reads-table", table, "-out", js), w); err != nil {
@@ -745,6 +753,114 @@ func TestCshapedAttributionWritesFirst(t *testing.T) {
 		if err := cshapedAttributionMain(append(slices.Clone(args), "-reads-table", c.table, "-out", c.js), &out); err == nil || out.Len() != 0 {
 			t.Errorf("an unwritable %s: error %v and %d bytes printed, want an error and nothing printed", c.name, err, out.Len())
 		}
+	}
+}
+
+// TestCshapedAttributionPerTextFile runs cshaped-attribution over a synthetic Job's files with and
+// without -per-text: the printout, the per-read table and the JSON are the same bytes either way,
+// and the split holds one line for each read, its one execute of the list's one text, with the
+// read's judged time.
+func TestCshapedAttributionPerTextFile(t *testing.T) {
+	t.Parallel()
+	plan := cshapedAttribTestPlan(t, 7290, 15)
+	args, dir := cshapedAttribFiles(t, cshapedAttribSynth{plan: plan, judged: func(r cshapedAttribRow) int { return 30000 + 300*(r.pair%3) + 100*r.minute }})
+	run := func(name string, extra ...string) (string, []byte, []byte) {
+		var out strings.Builder
+		table, js := dir+"/"+name+".tsv", dir+"/"+name+".json"
+		if err := cshapedAttributionMain(append(append(slices.Clone(args), "-reads-table", table, "-out", js), extra...), &out); err != nil {
+			t.Fatal(err)
+		}
+		tableData, err := os.ReadFile(table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jsData, err := os.ReadFile(js)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(out.String(), name, "NAME"), tableData, jsData
+	}
+	out, table, js := run("plain")
+	out2, table2, js2 := run("split", "-per-text", dir+"/texts.tsv")
+	if out != out2 || !bytes.Equal(table, table2) || !bytes.Equal(js, js2) {
+		t.Fatalf("-per-text changed the printout %t, the table %t, the JSON %t", out != out2, !bytes.Equal(table, table2), !bytes.Equal(js, js2))
+	}
+	var a cshapedAttribution
+	if err := json.Unmarshal(js, &a); err != nil {
+		t.Fatal(err)
+	}
+	judged := map[string]int{}
+	for _, s := range a.Sets {
+		for _, p := range s.Pairs {
+			for _, r := range append(slices.Clone(p.First), p.Second...) {
+				judged[r.UA] = r.JudgedUs
+			}
+		}
+	}
+	data, err := os.ReadFile(dir + "/texts.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if lines[0] != "set\tside\tassignment\tblock\tpair\tdb\tua\tok\ttext\tkind\tsteps\tdur_us" || len(lines)-1 != len(judged) || len(judged) != 15*3*6*20 {
+		t.Fatalf("header %q and %d lines for %d reads, want %d", lines[0], len(lines)-1, len(judged), 15*3*6*20)
+	}
+	for _, line := range lines[1:] {
+		f := strings.Split(line, "\t")
+		if len(f) != 12 || f[7] != "1" || f[8] != "1" || f[9] != "execute" || f[10] != "1" || f[11] != strconv.Itoa(judged[f[6]]) {
+			t.Fatalf("line %q, want read %s's one execute of text 1 in %d µs, counted", line, f[6], judged[f[6]])
+		}
+	}
+}
+
+// TestCshapedAttributionSplitByText holds the per-text split to the judge's assignment: a read's
+// parse, bind and execute steps of each listed text, a text sent twice summed, its issue row
+// statement, and the unlisted steps on its own connection inside its window; not an unlisted step
+// on another connection, nor a listed step outside every window, nor another database's step.
+func TestCshapedAttributionSplitByText(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC)
+	ms := func(f float64) time.Time { return t0.Add(time.Duration(f * float64(time.Millisecond))) }
+	row := "with recursive subjects as (select $1::text as key) select key from subjects"
+	list := cshapedTestList(t, cshapedTestStatement, row)
+	var b strings.Builder
+	b.WriteString(cshapedPgLog(ms(12), 7, "live", "LOG", "duration: 0.100 ms  parse <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(13), 7, "live", "LOG", "duration: 0.200 ms  bind <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(15), 7, "live", "LOG", "duration: 1.000 ms  execute <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(20), 7, "live", "LOG", "duration: 2.000 ms  execute <unnamed>: "+row))
+	b.WriteString(cshapedPgLog(ms(22), 7, "live", "LOG", "duration: 0.500 ms  execute <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(25), 7, "live", "LOG", "duration: 0.300 ms  statement: select 1"))
+	b.WriteString(cshapedPgLog(ms(26), 8, "live", "LOG", "duration: 0.400 ms  execute <unnamed>: select 2"))
+	b.WriteString(cshapedPgLog(ms(80), 7, "live", "LOG", "duration: 9.000 ms  execute <unnamed>: "+cshapedTestStatement))
+	b.WriteString(cshapedPgLog(ms(18), 9, "live_b", "LOG", "duration: 3.000 ms  execute <unnamed>: "+cshapedTestStatement))
+	var log cshapedStatementLog
+	if err := log.read(strings.NewReader(b.String()), "pg.log", cshapedTestDBNames(), list); err != nil {
+		t.Fatal(err)
+	}
+	head, base := cshapedTestRead("H", "live", ms(10), 30), cshapedTestRead("B", "live_b", ms(10), 30)
+	reads := []*cshapedAttribRead{head, base}
+	split := cshapedSplitByText(reads, cshapedAssignSteps(reads, log.Steps), log.Steps)
+	show := func(r *cshapedAttribRead) string {
+		var parts []string
+		for _, s := range split[r] {
+			parts = append(parts, fmt.Sprintf("%d:%s:%d:%d", s.Text, s.Kind, s.Steps, s.DurUs))
+		}
+		return strings.Join(parts, " ")
+	}
+	if got, want := show(head), "0:parse:1:100 0:bind:1:200 0:execute:2:1500 1:execute:1:2000 -1:statement:1:300"; got != want {
+		t.Errorf("the head read's split %q, want %q", got, want)
+	}
+	if got, want := show(base), "0:execute:1:3000"; got != want {
+		t.Errorf("the base read's split %q, want %q", got, want)
+	}
+	var listed int64
+	for _, s := range split[head] {
+		if s.Text >= 0 {
+			listed += s.DurUs
+		}
+	}
+	if listed != int64(head.JudgedUs) {
+		t.Errorf("the head read's listed steps sum to %d µs, its judged time is %d", listed, head.JudgedUs)
 	}
 }
 
