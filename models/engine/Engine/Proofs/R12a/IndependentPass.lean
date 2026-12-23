@@ -40,6 +40,10 @@ private theorem finalizationEdge {s t : RuleRunner.State} {p label}
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact Or.inr rfl
     exact Or.inl ⟨_, _, by assumption⟩
   case finalization => exact Or.inl ⟨_, _, by assumption⟩
+  case creditWrongDelivery =>
+    obtain ⟨_, _, committed, _, record, _⟩ :=
+      (show NativeDuties.Step _ _ _ _ _ _ _ _ from by assumption).finalizationExactly
+    exact Or.inl ⟨_, committed, record⟩
 
 private theorem originalFinalizationEdge (r : Runner Original) (n : Nat) :
     (∃ e f, NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet

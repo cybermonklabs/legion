@@ -12,7 +12,7 @@ private def ReleaseAct : TimedFleet.Event → Prop
 private theorem releaseMove {s t : RuleRunner.State} {p label e}
     (move : RuleRunner.Step Original s p label t) (seen : timedEvent label = some e)
     (relevant : ReleaseAct e) : TimedFleet.Step s.fleet p e t.fleet := by
-  cases move <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+  cases move <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at seen
   case fleet =>
     subst e
     exact TimedFleet.Audit.originalStep (by assumption)
@@ -38,6 +38,9 @@ private theorem releaseMove {s t : RuleRunner.State} {p label e}
     cases ‹NativeDuties.Duty› <;> simp_all [ReleaseAct]
   case duties =>
     cases ‹NativeDuties.Event› <;> simp_all [NativeDuties.Event.timedEvent, ReleaseAct]
+  case eligibility =>
+    subst e
+    exact relevant.elim
 
 private theorem seenReleaseMove (r : Runner Original) (n : Nat) {e : TimedFleet.Event}
     (seen : Seen r n e) (relevant : ReleaseAct e) :
