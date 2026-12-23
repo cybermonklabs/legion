@@ -7,35 +7,52 @@ LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disabl
   CHECK_STATES_E2E_CASES=done-reads-checks bash scripts/e2e/check-states.sh
 ```
 
-Use the prerequisites in [`check-states.sh`](../../check-states.sh): loopback PostgreSQL with `pgvector` and a role that can create databases, and the local build and runtime tools. This group also needs `bun` on `PATH` and the checkout's dependencies (`bun install` at the root). It does not start a tester pane. The runner builds or takes the driver (`CHECK_STATES_DRIVER`), Dispatch (`CHECK_STATES_DISPATCH_BIN`), and listener (`CHECK_STATES_LISTENER_BIN`). Use the same driver and listener for the base, the fixed server, and each faulted server; set `CHECK_STATES_DISPATCH_BIN` to the Dispatch binary under test. Use a fresh `CHECK_STATES_EVIDENCE_DIR` per run.
+Use the prerequisites in [`check-states.sh`](../../check-states.sh): loopback PostgreSQL with `pgvector` and a role that can create databases, and the local build and runtime tools.
+This group also needs `bun` on `PATH` and the checkout's dependencies (`bun install` at the root).
+It does not start a tester pane.
+The runner builds or takes the driver (`CHECK_STATES_DRIVER`), Dispatch (`CHECK_STATES_DISPATCH_BIN`), and listener (`CHECK_STATES_LISTENER_BIN`).
+Use the same driver and listener for the base, the fixed server, and each faulted server; set `CHECK_STATES_DISPATCH_BIN` to the Dispatch binary under test.
+Use a fresh `CHECK_STATES_EVIDENCE_DIR` per run.
 
-The group files issues without a Legion run. In a run of this group alone, the parent is `ACME-1`, its eligible child is `ACME-2`, and the merged issue is `ACME-3`. The GitHub stand-in holds pull requests in the shared fixture repository `acme/widgets`. The driver posts `pull_request` deliveries to the real listener and waits for Dispatch to store their heads; it does not write the pull request or result tables. It records results and asks for the status change with the real `dispatch` command. The refusal probe captures the real server's HTTP envelope without changing it. P is the issue's assignee, S presents P's personal token as its own session, and the third caller presents a different person's token as a different session.
+The group files issues without a Legion run.
+In a run of this group alone, the parent is `ACME-1`, its eligible child is `ACME-2`, and the merged issue is `ACME-3`.
+The GitHub stand-in holds pull requests in the shared fixture repository `acme/widgets`.
+The driver posts `pull_request` deliveries to the real listener and waits for Dispatch to store their heads; it does not write the pull request or result tables.
+It records results and asks for the status change with the real `dispatch` command.
+The refusal probe captures the real server's HTTP envelope without changing it.
+P is the issue's assignee, S presents P's personal token as its own session, and the third caller presents a different person's token as a different session.
 
 | Row | What the close must do |
 | :--- | :--- |
-| `failing-check` | After #72 merges, `k2` fails at its final head and eleven other checks have no result. Each caller gets `409 ISSUE_CHECKS_NOT_PASSING` naming `k2` and the next nine checks, `and 2 more`, `dispatch results --issue ACME-3`, and the remedy. The issue stays open. |
-| `all-pass` | The remaining checks, `k2` and `k6`, pass at #72's final head. The close is taken. |
-| `no-merge` | A separate issue has a failing check at open #75 and no merged pull request. The close is taken. |
-| `edited` | Restore a failure of `k2` and leave `k6` passing. The close is refused before P deletes `k2` through `dispatch doc-edit` and is taken after that edit. |
-| `after-merge` | An `after_merge` check `k9` has no result at the merge of #72. The close is refused and names `k9`; with a pass at the merge commit it is taken. |
-| `open-pr` | Open #74 on a branch no check names. The refusal names branchless `k1` without a result at #74, not `k6`, whose named branch still compares at #72's final head. Once `k1` passes at #74, the close is taken. |
-| `no-state` | A manual check without a result gets `409 ISSUE_CHECKS_NOT_PASSING`; no read from the close appears in the stand-in's Dispatch API client log. A job-named check alone gets `503 ISSUE_CHECKS_UNREADABLE` when the stand-in answers its check-run read at #72's final head with 502. The 503 names the check and `read_failed`, the results command and remedy, and asks the caller to retry. Together with a manual check that reads no for a fail, the same unreadable check gets `409 ISSUE_CHECKS_NOT_PASSING` naming both. All three leave the issue open. |
-| `include-children` | The close would visit the eligible grandchild first, then the eligible lower-numbered sibling, then `ACME-3` with its failing `k2`, and finally `ACME-1`. Both dry and real requests get `409 ISSUE_CHECKS_NOT_PASSING` naming `ACME-3` and `k2`, with `changed: []`. All four issues stay open and their last event sequences stay unchanged. |
+| `failing-check` | After #72 merges, `k2` fails at its final head and eleven other checks have no result; each caller gets `409 ISSUE_CHECKS_NOT_PASSING` naming `k2` and the next nine checks, `and 2 more`, `dispatch results --issue ACME-3`, and the remedy; the issue stays open. |
+| `all-pass` | The remaining checks, `k2` and `k6`, pass at #72's final head; the close is taken. |
+| `no-merge` | A separate issue has a failing check at open #75 and no merged pull request; the close is taken. |
+| `edited` | Restore a failure of `k2` and leave `k6` passing; the close is refused before P deletes `k2` through `dispatch doc-edit` and is taken after that edit. |
+| `after-merge` | An `after_merge` check `k9` has no result at the merge of #72; the close is refused and names `k9`; with a pass at the merge commit it is taken. |
+| `open-pr` | Open #74 on a branch no check names; the refusal names branchless `k1` without a result at #74, not `k6`, whose named branch still compares at #72's final head; once `k1` passes at #74, the close is taken. |
+| `no-state` | A manual check without a result gets `409 ISSUE_CHECKS_NOT_PASSING`; no read from the close appears in the stand-in's Dispatch API client log; a job-named check alone gets `503 ISSUE_CHECKS_UNREADABLE` when the stand-in answers its check-run read at #72's final head with 502; the 503 names the check and `read_failed`, the results command and remedy, and asks the caller to retry; together with a manual check that reads no for a fail, the same unreadable check gets `409 ISSUE_CHECKS_NOT_PASSING` naming both; all three leave the issue open. |
+| `include-children` | The close would visit the eligible grandchild first, then the eligible lower-numbered sibling, then `ACME-3` with its failing `k2`, and finally `ACME-1`; both dry and real requests get `409 ISSUE_CHECKS_NOT_PASSING` naming `ACME-3` and `k2`, with `changed: []`; all four issues stay open and their last event sequences stay unchanged. |
 
-The stack part `done-reads-checks-github-outage` makes the shared GitHub stand-in answer 502 only for the Dispatch API client's check-run listing of #72's fixture commit. The two job-named attempts require that specific 502 in the stand-in's log after the close began; the earlier results reads do not count.
+The stack part `done-reads-checks-github-outage` makes the shared GitHub stand-in answer 502 only for the Dispatch API client's check-run listing of #72's fixture commit.
+The two job-named attempts require that specific 502 in the stand-in's log after the close began; the earlier results reads do not count.
 
 ## Controls
 
-Run the unchanged group first against a server that checks each close but does not check the whole group before writing. `include-children-real` must see a refusal that lists the grandchild and sibling in `changed`, because that server closes them before it reaches `ACME-3`. Then run it against the fixed server. Apply each of the following changes to production code alone in a separate scratch build. Reuse the unchanged driver and fixtures. The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
+Run the unchanged group first against a server that checks each close but does not check the whole group before writing.
+`include-children-real` must see a refusal that lists the grandchild and sibling in `changed`, because that server closes them before it reaches `ACME-3`.
+Then run it against the fixed server.
+Apply each of the following changes to production code alone in a separate scratch build.
+Reuse the unchanged driver and fixtures.
+The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
 | Row / assertion | Production change | Required failure |
 | :--- | :--- | :--- |
 | `failing-check` / `failing-check-refusal` | Remove the `closeChecksRefusal` call from `writeIssueAttempt` when writing `done`. | P's close returns 200, not 409. |
 | `no-merge` / `no-merge-accepted` | In `closeChecksRefusal`, do not return success when `issueHasMergedPullRequest` is false; run the normal check gate for that issue too. | The issue with only an open pull request is refused despite having no merge. |
-| `all-pass` / `all-pass-accepted` | In `closeChecksRefusal`, return the 409 `ISSUE_CHECKS_NOT_PASSING` error instead of success when the computed list of non-passing checks is empty. Leave the no-merge return alone. | A close with all passes is refused. |
+| `all-pass` / `all-pass-accepted` | In `closeChecksRefusal`, return the 409 `ISSUE_CHECKS_NOT_PASSING` error instead of success when the computed list of non-passing checks is empty; leave the no-merge return alone. | A close with all passes is refused. |
 | `after-merge` / `after-merge-refusal` | In `closeChecksRefusal`, skip checks whose `When` is not `before_merge` when selecting non-passing checks. | The close with `k9` missing is accepted. |
-| `open-pr` / `open-pr-refusal` | When an open pull request exists, pass its commit as `at` to `readIssueChecks` from `closeChecksRefusal` instead of leaving `at` empty. With no open pull request, keep the normal comparison. | The refusal wrongly lists `k6` from the open head, instead of only `k1`. |
-| `no-state` / `no-state-unreadable-refusal` | In `closeChecksRefusal` alone, count a job-named check whose effective reason is `read_failed` as passing. Leave the public results read unchanged. | The unreadable-only close is accepted. |
+| `open-pr` / `open-pr-refusal` | When an open pull request exists, pass its commit as `at` to `readIssueChecks` from `closeChecksRefusal` instead of leaving `at` empty; with no open pull request, keep the normal comparison. | The refusal wrongly lists `k6` from the open head, instead of only `k1`. |
+| `no-state` / `no-state-unreadable-refusal` | In `closeChecksRefusal` alone, count a job-named check whose effective reason is `read_failed` as passing; leave the public results read unchanged. | The unreadable-only close is accepted. |
 | `no-state` / `no-state-unreadable-refusal` | Return the ordinary 409 `ISSUE_CHECKS_NOT_PASSING` instead of the 503 for the case where all non-passing checks failed their reads. | The unreadable-only close returns 409, not 503. |
 | `no-state` / `no-state-mixed-refusal` | Select the 503 whenever any non-passing check failed its read, rather than only when all did. | The close with both a failed read and a failing result returns 503, not 409. |
 | `no-state` / `no-state-unreadable-refusal` | Remove `dispatch results --issue <KEY>` from the 503 message, leaving its status, code, check summary and retry instruction alone. | The real 503 and the command's output lack the required results command. |
