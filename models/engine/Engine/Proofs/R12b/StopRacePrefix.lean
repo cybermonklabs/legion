@@ -483,7 +483,7 @@ private theorem tailTicks {faulty : Bool} {tail : Runner (rules faulty)} {states
 private theorem sameRaceStates (n : Nat) (early : n ≤ 6) :
     sample false n = sample true n ∧ sender false n = sender true n := by
   have noMail : n < 11 := by omega
-  simp only [sample, sender, if_pos early, if_pos noMail, and_self]
+  simp only [sample, sender, ite_eq_left early, ite_eq_left noMail, and_self]
 
 private theorem sharedStates (a : Runner Original) (b : Runner (rules true))
     (aUniform aAt aMail bUniform bAt bMail) :
