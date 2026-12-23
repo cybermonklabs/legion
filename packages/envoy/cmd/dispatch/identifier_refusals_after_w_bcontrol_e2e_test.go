@@ -79,7 +79,7 @@ func afterWBControl(t *testing.T, h *identifierRefusalsHarness, b *identifierRol
 		assertWarningLogCount(t, "B", entry.ID, form, logs, req)
 	}
 
-	headWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field)
+	headWant := identifierExpectedHeadRefusalOn(t, b, req, entry.Method, entry.Pattern, entry.Branch, req.Path, entry.Status, entry.Code, entry.Field)
 	refusal := identifierHeadRefusalDiffs(headWant, req.Method, ans, window)
 	effects := identifierSnapshotTableDiffs(before, after, nil)
 	effects = append(effects, identifierSnapshotProbeDiffs(before, after, nil)...)
