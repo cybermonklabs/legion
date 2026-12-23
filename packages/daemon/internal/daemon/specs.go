@@ -284,13 +284,17 @@ func (s specs) EngineSpawnSpec(ctx context.Context, c supervise.Claim, start run
 	if s.backendFor != nil {
 		spec.Backend = s.backendFor(c.Role)
 	}
-	if start.Architect && s.repository != nil {
+	if start.Architect {
+		spec.Prompt.Addressing = DeploymentRolesFragment(s.roles)
+		spec.Prompt.PlanGuidancePath = s.planGuidance
+	}
+	if s.repository != nil {
 		repository, err := s.repository(ctx, c.Issue)
 		if err != nil {
 			return runtime.SpawnSpec{}, err
 		}
 		spec.Repository, spec.DefaultBranch = repository.Repo, repository.DefaultBranch
-		if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
+		if start.Architect && s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
 			if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
 				return runtime.SpawnSpec{}, err
 			}
