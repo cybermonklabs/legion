@@ -120,10 +120,14 @@ theorem ordinaryServiceCutWithinOneEdge (r : Runner Original) (n : Nat) (limits 
   cases pending : (r.state n).native.pendingInput with
   | none => exact ⟨n, Nat.le_refl _, by omega, pending⟩
   | some item =>
-    have valid := r.valid n
     have policy : r.policy n = Original := by simp [Runner.policy]
-    have urgent : RuleRunner.NativeUrgency.permits Original (r.state n) (r.event n) := by
-      cases tag : r.senderEvent n <;> rw [tag, policy] at valid <;> exact valid.2.2
+    have observed : RuleRunner.NativeUrgency.permits (r.policy n) (r.state n) (r.event n) := by
+      cases tag : r.senderEvent n <;>
+        have valid := r.valid n
+        simp only [tag, ComposedStep] at valid
+        exact valid.2.2
+    have urgent : RuleRunner.NativeUrgency.permits Original (r.state n) (r.event n) :=
+      by simpa only [policy] using observed
     have localConfig := (r.configurationIsImmutable n).trans configured
     have handling := (RuleRunner.NativeUrgency.originalSelectsBuffered localConfig pending).mp urgent
     have move := r.nativeStepAt n _ rfl (handlingIsNotSender handling)
@@ -155,7 +159,7 @@ theorem activeNativeAskCommitEnabled (s : RuleRunner.State) (limits : Limits) (i
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ worldMove rfl) trivial trivial) trivial trivial
   have kept : s.keepsMode f := coherent
   have native : Original.permitsNativeFleet s (askCommit id) f :=
-    by simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, unbuffered, askCommit]
+    by simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, unbuffered]
   have drain : Original.permitsDrainFleet s (askCommit id) f := by
     simp only [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨fun _ x existsRow => ⟨x, existsRow, rfl, rfl⟩, ?_, ?_⟩
@@ -196,5 +200,35 @@ theorem activeNativeAskCommitEnabled (s : RuleRunner.State) (limits : Limits) (i
         (Or.inl rfl) nativeGap drainGap, urgent _⟩
 
 #print axioms activeNativeAskCommitEnabled
+
+/-- Even reconnects and urgent buffered inputs cannot indefinitely defer an
+unpublished ask whose exact source remains active. -/
+theorem stableNativeAskPublishes (r : Runner Original) (input : InputTrace) (bootLimits : Limits)
+    (configured : (r.state 0).native.limits = some bootLimits) (service : DispatchService r)
+    (n id : Nat) (ask : PersonAsk) (stamp : OpaqueModeDrain.Effect)
+    (kept : ∀ m ≥ n,
+      let s := r.state m
+      s.keepsMode s.fleet ∧ (world s).agents.personAskIntents id = some ask ∧
+        (world s).dispatch.personAsks id = none ∧
+        (s.native.drain.rows ask.key.issue).effects (.personAsk, id) = some stamp ∧
+        (s.native.drain.rows ask.key.issue).receipts (.personAsk, id) = none ∧
+        (s.native.drain.rows ask.key.issue).dispositions (.personAsk, id) = none ∧
+        ∃ row, (world s).dispatch.issues ask.key.issue = some row ∧ ask.key = row.key ask.key.issue ∧
+          (s.native.drain.ledger s.fleet ask.key.issue).activeAt row stamp) :
+    ∃ m ≥ n, (project r input).actionReceipt m ask.key.issue (.ask id) := by
+  refine recurringAskPublicationIsServiced r input service n id ask (fun m later => (kept m later).2.1) ?_
+  intro k after
+  obtain ⟨m, later, _, quiet⟩ := ordinaryServiceCutWithinOneEdge r k bootLimits configured
+  obtain ⟨coherent, authored, fresh, captured, unanswered, undisposed, row, found, key, active⟩ :=
+    kept m (Nat.le_trans after later)
+  have fixed := (r.configurationIsImmutable m).trans configured
+  obtain ⟨event, t, label, move, urgent⟩ :=
+    activeNativeAskCommitEnabled (r.state m) bootLimits id ask row stamp fixed quiet
+      coherent authored fresh found key captured active unanswered undisposed
+  have policy : r.policy m = Original := by simp [Runner.policy]
+  exact ⟨m, later, event, t, label,
+    by simpa only [policy] using move, by simpa only [policy] using urgent⟩
+
+#print axioms stableNativeAskPublishes
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
