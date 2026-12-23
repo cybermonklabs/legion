@@ -3316,7 +3316,6 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
               table.querySelectorAll("[data-hand-off-container]")
             ).find((line) => line.querySelector("a[href]")?.textContent?.trim() === title);
             const bottom = Math.min(window.innerHeight, table.getBoundingClientRect().bottom);
-            // An undrawn target is only a useful precondition when the first group fills the window.
             return targetHeading === undefined
               ? table.scrollHeight > table.clientHeight && table.clientHeight > 0
               : targetHeading.getBoundingClientRect().top >= bottom;
