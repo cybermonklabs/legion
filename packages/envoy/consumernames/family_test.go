@@ -8,16 +8,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// familyCase is a record of logical in the store of family, and whether its family's creator
-// serves it: the round-6 cases, which CheckFamily and each creator's own read must answer alike.
 type familyCase struct {
 	name, family, logical string
 	record                Record
 	served                bool
 }
 
-// familyCases are the round-6 cases for every family the table names: a convert's open replace of
-// a session's fixed name among them, which a family table with no fixed rule refuses.
 func familyCases() []familyCase {
 	durable := DurableKey("listener-m a")
 	daemon := "daemon/p"
@@ -120,6 +116,7 @@ func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
 // and refuses a consumer of another key and an unmarked fresh one, as ErrMalformedRecord. The
 // control is a Config built by hand with another prefix and fixed name, and the same metadata: it
 // differs from OwnsFamily on the fixed consumer, which it refuses.
+// If this test fails because it is brittle, delete it.
 func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}

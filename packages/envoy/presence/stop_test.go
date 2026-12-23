@@ -51,8 +51,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	daemon, daemonErrs := r.connect(t, daemonSeed)
 	first, second, missing := instanceVectors(t)
 
-	// write writes v's record as session sid's presence through the admin and returns the revision
-	// the bucket stored it at.
 	write := func(t *testing.T, sid string, v presenceVector) uint64 {
 		t.Helper()
 		record := v.record(t)
@@ -61,14 +59,12 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.NoError(t, err)
 		return revision
 	}
-	// readOn is the daemon's read of sid (readGranted), failing the test on an error.
 	readOn := func(t *testing.T, sid string) presence.SessionPresence {
 		t.Helper()
 		session, err := readGranted(t, daemon, daemonErrs, sid)
 		require.NoError(t, err)
 		return session
 	}
-	// entryOf is the entry of v's instance that the daemon reads in sid.
 	entryOf := func(t *testing.T, sid string, v presenceVector) presence.PresenceEntry {
 		t.Helper()
 		record := v.record(t)
@@ -79,7 +75,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.GreaterOrEqual(t, at, 0, "the daemon reads no entry of %s in %s: %+v", record.ClientInstanceID, sid, session.Entries)
 		return session.Entries[at]
 	}
-	// conditions are the stop's conditions for the process of v's instance, from entry.
 	conditions := func(t *testing.T, v presenceVector, entry presence.PresenceEntry, endedAt time.Time) presence.StopConditions {
 		t.Helper()
 		record := v.record(t)
@@ -139,9 +134,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("an entry stored after the end is kept at the revision the conditions name", func(t *testing.T) {
-		// The daemon's read answered the relaunch's own entry, so the conditions name its revision,
-		// but the process ended a moment before the server stored it: a delete at that revision
-		// would remove the relaunch's presence.
 		const sid = "ses_late"
 		relaunch := write(t, sid, first)
 		entry := entryOf(t, sid, first)
@@ -186,10 +178,6 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	t.Run("a delete no stream answers is refused only once the stream is gone", func(t *testing.T) {
 		gone := `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":404,"err_code":10059,"description":"stream not found"}}`
 		standing := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
-		// stopOnStandIn is the stop of the process of ses_a's first instance against a stand-in
-		// whose stream info answers the read with that key alone and then answers stream, and its
-		// error. The stand-in stores each entry at the moment it answers, so the process's end, a
-		// minute on, comes after the entry.
 		stopOnStandIn := func(t *testing.T, stream string) error {
 			t.Helper()
 			s := startStandIn(t)

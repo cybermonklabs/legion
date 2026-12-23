@@ -1177,7 +1177,7 @@ func TestThePerReadCounterAndCallerAreTheServers(t *testing.T) {
 	t.Parallel()
 	for _, name := range []struct{ judged, server string }{
 		{githubRequestsMetric, dispatchapi.GitHubRequestsMetric},
-		{githubResultsCaller, dispatchapi.GitHubResultsCaller},
+		{githubResultsCaller, dispatchapi.ResultsCaller},
 	} {
 		if name.judged != name.server {
 			t.Errorf("the judge reads %q, and the server names it %q", name.judged, name.server)

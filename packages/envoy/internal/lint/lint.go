@@ -1,8 +1,10 @@
 // Package lint holds the module's code-rule analyzers, each an analyzer of
 // golang.org/x/tools/go/analysis in a package of its own under internal/lint, and Analyzers lists
-// them. The command cmd/code-rules runs them over the module in the Bazel test
-// //packages/envoy:code_rules_vet, once for each linux build tag set, so a change that breaks a
-// rule fails there with the file, the line and the analyzer's name.
+// them. //bazel/go:nogo runs each in non-race builds of the module.
+// //packages/envoy:code_rules_vet fails on findings under the Linux build tag sets.
+// The command cmd/code-rules runs them with go vet. The sleep rule of the tests of every Go module,
+// internal/lint/testsleep, is no analyzer: it reads files by their syntax alone, and each package's
+// Bazel test go_sleep_test (internal/lint/testsleep/defs.bzl) runs it.
 package lint
 
 import (
@@ -39,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/livecommits"
-	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
@@ -51,11 +52,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/schemawake"
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/searchlabel"
-	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
-	"github.com/sjawhar/envoy/internal/lint/testsleep"
 	"github.com/sjawhar/envoy/internal/lint/threadwrites"
 	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
@@ -92,7 +91,6 @@ var Analyzers = []*analysis.Analyzer{
 	itemwriters.Analyzer,
 	keyedwrite.Analyzer,
 	livecommits.Analyzer,
-	newestreview.Analyzer,
 	ownerlocks.Analyzer,
 	projectionwrites.Analyzer,
 	querykeys.Analyzer,
@@ -104,11 +102,9 @@ var Analyzers = []*analysis.Analyzer{
 	schemawake.Analyzer,
 	searchcallers.Analyzer,
 	searchlabel.Analyzer,
-	senderlocks.Analyzer,
 	specgraphimports.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,
-	testsleep.Analyzer,
 	threadwrites.Analyzer,
 	v2rawquery.Analyzer,
 }

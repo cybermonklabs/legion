@@ -43,6 +43,7 @@ func TestAMarkedCallerHoldingAConnectionIsRefusedASecond(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAConcurrentReadRefusalIsLoggedOncePerCaller(t *testing.T) {
 	loggedSites.Clear()
 	var out bytes.Buffer
@@ -61,6 +62,7 @@ func TestAConcurrentReadRefusalIsLoggedOncePerCaller(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReadSideBySideLogsEachRefusingCaller(t *testing.T) {
 	loggedSites.Clear()
 	var out bytes.Buffer

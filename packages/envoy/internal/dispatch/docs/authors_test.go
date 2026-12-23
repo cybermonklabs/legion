@@ -135,8 +135,6 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 	var release func()
 	service.afterSettleReconcile = func(room string) {
 		if room == artifactID && release == nil {
-			// bob edits again once the settlement has taken its authors. His edit's observer is
-			// held once it has credited him.
 			release = holdPeerEdit(t, service, artifactID, &service.afterCreditUpdate, replaceRun("Second.", "Second, edited."))
 		}
 	}
@@ -183,8 +181,6 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	service.addConnection(artifactID, 1, bob)
 	release := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
 
-	// The room holds bob's edit, and its observer has not credited him: the settlement's read
-	// credits him, stores the edit and versions it.
 	settleCurrentGeneration(t, service, artifactID)
 	const both = "First, alice.\n\nSecond, bob.\n"
 	requireLatestVersionMarkdown(t, service, artifactID, both)
@@ -194,7 +190,6 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	}
 
 	release()
-	// bob's edit's own settlement finds the document versioned and writes no version.
 	settleCurrentGeneration(t, service, artifactID)
 	if latest := latestVersionNumber(t, service, artifactID); latest != versioned {
 		t.Fatalf("latest version = %d, want %d, which already holds bob's edit", latest, versioned)
@@ -222,18 +217,12 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
 	for _, test := range []struct {
-		name string
-		// arrange leaves the room as the case needs it before the settlement: who edited last,
-		// and who is connected when the ask block arrives.
-		arrange func(t *testing.T, service *Service, artifactID string)
-		// observer is the observer hook the browser's update is held at: before the observer
-		// runs at all, or once it has recorded and credited the update.
+		name     string
+		arrange  func(t *testing.T, service *Service, artifactID string)
 		observer func(service *Service) *func(room string)
 		want     model.Actor
 	}{
 		{
-			// The only connected browser inserts the block, and its observer records and credits
-			// it before the settlement copies the tree (Deep's round-3 finding 2).
 			name: "a sole browser's block",
 			arrange: func(t *testing.T, service *Service, artifactID string) {
 				service.addConnection(artifactID, 1, bob)
@@ -242,9 +231,6 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 			want:     bob,
 		},
 		{
-			// The settlement copies the block before its update observer has run, so nothing has
-			// recorded who wrote it. The settlement leaves it to the settlement that observer
-			// arms, which knows (Deep's and Qual's probe A).
 			name: "a block whose observer has not run",
 			arrange: func(t *testing.T, service *Service, artifactID string) {
 				service.addConnection(artifactID, 1, bob)
@@ -253,9 +239,6 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 			want:     bob,
 		},
 		{
-			// Two people are connected, so the update cannot be pinned on either. Alice, who
-			// edited before the take, is the settlement's own actor and must not stand in
-			// (Deep's probe B, Qual's probe C, Acceptance's ambiguous-ask test).
 			name: "an update two browsers could have sent",
 			arrange: func(t *testing.T, service *Service, artifactID string) {
 				service.addConnection(artifactID, 1, alice)
@@ -266,9 +249,6 @@ func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {
 			want:     SettlementActor,
 		},
 		{
-			// An agent's edit leaves its session the room's latest editor, and the settlement's
-			// actor. A browser's block, sent while two people are connected, is not the session's,
-			// which would follow a person's question (Acceptance's agent test).
 			name: "an update two browsers could have sent after an agent's edit",
 			arrange: func(t *testing.T, service *Service, artifactID string) {
 				if _, err := joinedReplaceText(service, artifactID, "First, agent.\n\nSecond.\n", session); err != nil {
@@ -352,8 +332,6 @@ func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 	}
 }
 
-// currentLiveMarkdown is the room's live document as rendered right now, read directly rather than
-// through the room's own (possibly stale) contentMarkdown bookkeeping.
 func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
@@ -367,10 +345,6 @@ func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) stri
 	return markdown
 }
 
-// holdObserver runs write on a goroutine of its own and returns once its mutation has reached the
-// room - and its update observer has reached hook, one of the observer's test hooks, held there -
-// so write is in the live document but not yet delivered to the room's ask-block bookkeeping.
-// release lets the held observer go on and returns once write has finished.
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -490,10 +464,6 @@ func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAutho
 	}
 }
 
-// appendBlockWithCraftedID returns a live edit that appends the block markdown parses, like
-// appendBlocks, but with its block id overwritten to id - a value the browser editor itself would
-// never produce (one a hand-built client sent, or one Postgres cannot store), for a test of the
-// id-repair path rather than the browser editor's own stamping.
 func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	parsed, err := pmdoc.Parse(markdown)
@@ -508,8 +478,6 @@ func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Nod
 	}
 }
 
-// askAuthorByQuestion is the author asks records for the one open ask whose question is question,
-// for a test that cannot know a repaired block's minted id ahead of time.
 func askAuthorByQuestion(t *testing.T, service *Service, artifactID, question string) model.Actor {
 	t.Helper()
 	var raw []byte
@@ -645,6 +613,7 @@ func TestADiscardedJoinedWriteDoesNotOutrankALaterCommitOfTheSameAskID(t *testin
 // when the rename is a copy: another live block still carries that id, so it is not retired.
 // Forgetting it anyway would make the room's next observer treat the still-live original as newly
 // introduced (LEGION-503).
+// If this test fails because it is brittle, delete it.
 func TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -656,7 +625,6 @@ func TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive(t *testing.T) {
 	editAsPeer(t, service, artifactID, appendBlockWithCraftedID(t,
 		":::ask{urgency=\"high\" multiple=\"false\"}\nFirst question?\n:::\n", "first"))
 	settleCurrentGeneration(t, service, artifactID)
-	// This reuses "first"'s literal id on purpose, to produce a copy EnsureBlockIDs's repair re-mints.
 	editAsPeer(t, service, artifactID, appendBlockWithCraftedID(t,
 		":::ask{urgency=\"high\" multiple=\"false\"}\nDuplicate question?\n:::\n", "first"))
 	settleCurrentGeneration(t, service, artifactID)
@@ -670,9 +638,6 @@ func TestRecordStampedAskBlocksKeepsACopiedRenamesPreviousIDLive(t *testing.T) {
 	}
 }
 
-// holdPeerEdit applies a browser's edit to the room on a goroutine of its own and returns once
-// the edit's update observer reaches hook, one of the observer's test hooks, which holds it there.
-// release lets the observer go on and returns once the edit has finished applying.
 func holdPeerEdit(t *testing.T, service *Service, artifactID string, hook *func(room string), edit func(*pmdoc.Node) *pmdoc.Node) (release func()) {
 	t.Helper()
 	room := service.srv.GetDoc(artifactID)
@@ -693,6 +658,7 @@ func holdPeerEdit(t *testing.T, service *Service, artifactID string, hook *func(
 // must repair live and unrepaired; an agent's edit large enough to trip refuseGrowth is refused,
 // and the room's pendingAskAuthors must hold nothing afterward for any id the refused edit's own
 // stamp renamed (LEGION-503).
+// If this test fails because it is brittle, delete it.
 func TestARefusedGrowthDoesNotLeaveACarriedAskAuthorPending(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -799,8 +765,6 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	if count := asksOn(t, service, copied); count != 0 {
 		t.Fatalf("the copy opened %d asks, want none", count)
 	}
-	// Another person's later edit makes them the copy's latest editor, whom a block with no
-	// recorded author would be credited to.
 	if _, err := joinedApplyOps(service, copied, []model.EditOp{
 		{Op: "replace", Find: "Context", With: "Context, revisited"},
 	}, bob, nil); err != nil {
@@ -821,9 +785,6 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	})
 	settleCurrentGeneration(t, service, original)
 	requireOneOpenAskOn(t, service, "shared", copied)
-	// The ask row is visible once the copy's settlement commits, and that settlement forgets the
-	// room's owed author as it commits, under the room's lock (consumeAskAuthorsLocked); the room
-	// is read once the settlement has ended, so its count is read after the forgetting.
 	waitFor(t, 10*time.Second, "the copy's settlement that opened its ask to end", func() bool {
 		state.mu.Lock()
 		defer state.mu.Unlock()
@@ -835,9 +796,6 @@ func TestACopiedAskBlocksAuthorIsKeptForTheAskItOpensOnceItsSourceIsRetracted(t 
 	if opener := blockAskOpenedActor(t, service, copied, "shared"); opener != session {
 		t.Errorf("the copy's ask.opened names %#v, want the session", opener)
 	}
-	// The settlement forgets the author after the transaction that opened the ask has committed
-	// (consumeAskAuthorsLocked, which runs after commitSettlement), so the open ask above can be
-	// read before the room has let the author go.
 	waitFor(t, 10*time.Second, "the copy's room to forget the block's author once its ask has opened", func() bool {
 		state.mu.Lock()
 		defer state.mu.Unlock()

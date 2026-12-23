@@ -1,16 +1,5 @@
 package main
 
-// edge_roles_test.go holds the edge listener's rows for the roles a session brings to the edge
-// and a role read naming a holder of no project of the reader's: the release at the registration
-// of every claim of another project's role, also while the role claim copy refills, the 503 of a
-// registration whose release fails, and the place of an outside holder left out of a read. The
-// other request rules are in edge_mode_test.go, the GitHub rows in edge_repositories_test.go, and
-// the rig every edge row runs on is in edge_rig_test.go.
-//
-// As there, every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the
-// test's own environment sets it, and serves PRIV otherwise (edgeTestProjects), so the control
-// every row is run under once is the same command with ENVOY_EDGE_PROJECTS set empty.
-
 import (
 	"context"
 	"encoding/json"
@@ -38,8 +27,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The role rule: an edge session claims and reads only a role of its token's projects, the
-// project contracts.ClaimProject gives it, and its claim is keyed by contracts.RoleClaimKey.
 func TestEdgeHoldsRolesToTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -73,10 +60,6 @@ func mustClaimProject(t *testing.T, role, requested string) string {
 	return project
 }
 
-// On a listener in no edge mode, a free-form role claimed under a project is that
-// project's own claim, keyed by contracts.RoleClaimKey (PRIV.lead-reviewer), beside the claim of
-// the same name under no project (lead-reviewer), which keeps its bare key. Each is read, and
-// reached by a publish and by the role lane, under its own project.
 func TestAFreeFormRoleUnderAProjectIsClaimedReadAndReachedUnderThatProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, nil)
@@ -84,9 +67,6 @@ func TestAFreeFormRoleUnderAProjectIsClaimedReadAndReachedUnderThatProject(t *te
 	requireFreeFormRoleUnderItsProject(t, rig, "ses_ff_bare", "ses_ff_priv", "ses_ff_sender")
 }
 
-// At the edge, an edge session claims, reads and is reached through a free-form role of
-// its token's project, and a role of the same name under no project, claimed elsewhere, keeps its
-// own holder. The edge refuses the bare name, which works for no project, to claim and to publish.
 func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -115,12 +95,6 @@ func TestAnEdgeClaimsPublishesAndReadsAFreeFormRoleOfItsProject(t *testing.T) {
 	requireFrames(t, receiveFrames(t, standIn, 1), published)
 }
 
-// On every listener, a role message on one project's lane that names a Legion role of another
-// project reaches no holder: the claim of a Legion role is keyed on its bare name, so without the
-// rule a message on notifications.role.PRIV.legion-infra-reviewer would be forwarded to the holder
-// of INFRA's legion-infra-reviewer. The role lane drops it before it resolves a holder, and the
-// publish route refuses it 400, as POST /v1/roles/set refuses the claim of that role under PRIV.
-// Control: a message on the role's own lane, before and after, reaches its holder.
 func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, nil)
@@ -144,9 +118,7 @@ func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	requireFrames(t, receiveFrames(t, standIn, 1), own)
 
 	other := lane("PRIV", "lane-other")
-	// The lane records its forward before it hands it on, in the call that took the message, so
-	// a forward to the holder is seen here as soon as that call returns.
-	if cfg.attemptCache.Seen(other.DedupeKey, holder) || cfg.dedupeCache.Seen(other.DedupeKey, holder) {
+	if cfg.attemptCache.Seen(bus.MsgIDKey(other), holder) || cfg.dedupeCache.Seen(bus.MsgIDKey(other), holder) {
 		t.Fatalf("the role lane forwarded the message on %s to %s, the holder of INFRA's %s", other.Topic, holder, role)
 	}
 	after := lane("INFRA", "lane-after")
@@ -164,14 +136,6 @@ func TestARoleLaneOfAnotherProjectReachesNoHolderOfItsLegionRole(t *testing.T) {
 	}
 }
 
-// The role lane's drop of a message whose lane names a Legion role under a project it does not
-// work for is reported as every other role message that reaches no holder is: a delivery
-// exception with the reason no_holder on the lane's exception twin, which a core NATS publisher
-// watching notifications.envoy.exceptions.notifications.role.> reads. The probe reads the
-// exceptions in the order the listener's one connection published them, so a sentinel published
-// after the drop on that connection comes second. Control: with the drop logged and no exception
-// published (roleLaneProjectError's branch of resolveRoleForward before this row), the sentinel is
-// the first exception, and the row fails.
 func TestARoleLaneDropOfALegionRoleOfAnotherProjectReportsNoHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, nil)
@@ -211,10 +175,6 @@ func TestARoleLaneDropOfALegionRoleOfAnotherProjectReportsNoHolder(t *testing.T)
 	}
 }
 
-// requireFreeFormRoleUnderItsProject is the free-form role row on rig: bare claims lead-reviewer,
-// priv claims PRIV.lead-reviewer, both soft, and neither takes the other's role; a read, a publish
-// through the route and a message on the role lane each reach the holder of their own name's
-// claim.
 func requireFreeFormRoleUnderItsProject(t *testing.T, rig *edgeRig, bare, priv, sender string) {
 	t.Helper()
 	tokens := map[string]string{}
@@ -237,8 +197,6 @@ func requireFreeFormRoleUnderItsProject(t *testing.T, rig *edgeRig, bare, priv, 
 	toBare := publishToHeldRole(t, rig, tokens[sender], sender, contracts.RoleTopicPrefix+"lead-reviewer")
 	requireFrames(t, receiveFrames(t, standIns[bare], 1), toBare)
 
-	// The role lane, which takes every role message published on the bus itself (Dispatch's
-	// among them), resolves the claim the same way.
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleSubject("PRIV", "lead-reviewer"), "free-form-lane-"+priv)
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
@@ -246,17 +204,12 @@ func requireFreeFormRoleUnderItsProject(t *testing.T, rig *edgeRig, bare, priv, 
 	if frames[0].item.EventID != item.EventID {
 		t.Fatalf("the role lane's message reached %s as %s, want %s", priv, frames[0].item.EventID, item.EventID)
 	}
-	// The lane's message reached bare not at all: an event stored for bare after it is bare's
-	// next frame, since the relay sends in stream order and a forward is stored on bare's own
-	// subject before the call that took the message returns.
 	later, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(bare))
 	if next := receiveFrames(t, standIns[bare], 1); next[0].item.EventID != later.EventID {
 		t.Fatalf("%s's next frame is %s on %s, want the event stored after the role lane's message: that message reached the holder of the bare name", bare, next[0].item.EventID, next[0].item.Topic)
 	}
 }
 
-// receiveFrames returns the next n frames relayed to standIn, each through the shared wait, which
-// fails naming how many had come and which.
 func receiveFrames(t *testing.T, standIn *sessionStandIn, n int) []relayedFrame {
 	t.Helper()
 	frames := make([]relayedFrame, 0, n)
@@ -267,9 +220,6 @@ func receiveFrames(t *testing.T, standIn *sessionStandIn, n int) []relayedFrame 
 	return frames
 }
 
-// requireNamesNone fails the test unless body, an answer to asked, names none of names and has no
-// field naming a holder, its process, its state or its last registration, nor a kept reason that
-// says a holder lapsed.
 func requireNamesNone(t *testing.T, asked, body string, names ...string) {
 	t.Helper()
 	for _, name := range names {
@@ -291,9 +241,6 @@ func requireNamesNone(t *testing.T, asked, body string, names ...string) {
 	}
 }
 
-// stalledSessionGetKV is a session bucket whose direct get of key does not answer until released
-// is closed, as a bucket whose direct get of one entry stopped answering; every other call is the
-// bucket's own, and a read from the stream's leader does not reach it.
 type stalledSessionGetKV struct {
 	natsgo.KeyValue
 	key      string
@@ -308,15 +255,6 @@ func (kv stalledSessionGetKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return nil, errors.New("the session bucket's read of the entry never answered")
 }
 
-// callPastStalledReads makes one request of rig's whole stack, on a goroutine of its own, while
-// rig's routes run on fake (listenerDeps.clock), and answers it. began is the stall's stream
-// (stallSessionReads), on which each read the stall holds names itself as it starts. For each such
-// read the call waits until a bound is armed on fake at exactly roleHolderReadTimeout past the
-// fake's present, the moment such a read's bound was armed at, and moves the fake there, which
-// ends each read under it as its bound does, until the request answers. The fake moves only to
-// that bound, and only once for each read the stall holds. began is read only by waiting for its
-// next item (testwait.Next), so once the request has answered, the goroutine adds a read of no key
-// to began, which no stall holds: that item ends the wait for a held read once none can come.
 func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, began *testwait.Stream[stalledRead], method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := brokerTokenRequest(t, rig.caller, method, path, token, body)
@@ -333,8 +271,6 @@ func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, bega
 		if read.key == "" {
 			return <-answered
 		}
-		// A read that began before the last move ended with it, so a bound of its own may never be
-		// armed again: the answer that comes instead ends this wait too.
 		bound := fake.Now().Add(roleHolderReadTimeout)
 		testwait.Until(t, fmt.Sprintf("the bound of the read of %s begun under %s, at %s, or the answer to it", read.key, asked, bound),
 			func() (string, bool) {
@@ -347,31 +283,9 @@ func callPastStalledReads(t *testing.T, rig *edgeRig, fake *clocktest.Fake, bega
 	}
 }
 
-// The edge names a role's holder only when that holder is a session of the reader's projects
-// (edgeScope.holderConfirmed): a role of the reader's project can be claimed by any session, and its claim
-// record can be written by any writer of the role bucket, so a holder outside the reader's
-// projects is no holder the edge names, in a role read or in the answers of a role send. A PRIV
-// role's claim names S_pub, a live in-house session of PUB, under a distinctive process, and
-// another PRIV role's claim names S_gone, a PUB session with no record left. To S_priv, an outside
-// session of PRIV, each role reads as one no claim holds: GET /v1/roles/<role> is the 404 of an
-// unclaimed role, with no holder, process, state, last registration or claim revision, and its
-// text names neither session; a role send to either role names no holder in its answer; and the
-// 409 of a claim of S_pub's role, a soft one or one naming the revision 0 the read gave, names no
-// holder either, nor the claim revision the read did not give. The positive control: a third PRIV
-// role held by S_peer, a session of PRIV, is answered whole to the same token, a send to it names
-// S_peer, and so do the 409 of a soft claim of it and the 409 of a claim naming revision 0, which
-// gives the claim's revision too. A read of a holder's session that does not answer names no
-// holder either: with the session bucket's read of S_gone stalled, GET /v1/roles/<role>, a role
-// send to S_gone's role and a soft claim of it, with and without S_gone named as its predecessor,
-// are each the 503 of a bus that did not answer, with Retry-After, in the listener's own words,
-// where the read's own error names the session it read. Control: with edge mode off each answer
-// names its holder.
 func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
-	// The routes' bounds, and a registration's consumer calls with them, run on a fake that only
-	// the stalled reads below move (onStillClock), set before the rig's first request: every read
-	// before the stall answers inside its bound.
 	fake := clocktest.New(time.Now())
 	onStillClock(rig.deps, fake)
 	const reader, peer, foreign, gone = "ses_edge_answer_reader", "ses_edge_answer_peer", "ses_edge_answer_pub", "ses_edge_answer_pub_gone"
@@ -469,12 +383,6 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 		t.Errorf("a claim of %s at revision 0: status %d %s, want the 409 naming %s, a session of PRIV, and the claim's revision %d", peerRole, status, answer, peer, whole.ClaimRevision)
 	}
 
-	// The read of S_gone's session from the bucket, which a resolution makes for a holder the
-	// listener's copy does not hold live (roleHolderSessions.Holder), stalls until the test ends
-	// (stallSessionReads), and so does its read from the stream's leader, which a soft claim makes
-	// of the holder it would take the role from (roleSupersessionVerdict). Each such read ends at
-	// its bound, roleHolderReadTimeout on the routes' clock, which the row moves past once the read
-	// has begun and the bound is armed (callPastStalledReads).
 	began := stallSessionReads(t, rig.deps.consumers, rig.deps.sessions, gone)
 	sent := fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":%q,"message":"to the role"}`, contracts.RoleTopicPrefix+"PRIV."+goneRole, reader)
 	for _, unread := range []struct{ method, path, body string }{
@@ -496,15 +404,6 @@ func TestAnEdgeRoleAnswerNamesNoForeignHolder(t *testing.T) {
 	}
 }
 
-// A role send whose forward the bus refuses names no holder the edge does not show: the refusal's
-// own text names the subject the forward went to, the holder's agent subject, so at the edge the
-// answer for a holder the scope does not show is the listener's own text, under the status the
-// refusal gets (403 for a publish the server denied), and the refusal goes to the log. A holder
-// the scope shows is answered with the refusal as it is. The forward is the edge's own only once
-// a server denies it, which the edge's grant does not for an agent subject, so the row hands the
-// send its refusal. Each holder's record is stored as another listener's registration, so the
-// leader read that confirms a holder the scope shows (edgeScope.holderConfirmed) finds a writer's
-// record. Control: with edge mode off, the scope shows every holder and the row fails.
 func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -534,20 +433,6 @@ func TestAnEdgeRefusedRoleForwardNamesNoHiddenHolder(t *testing.T) {
 	}
 }
 
-// A role send whose window ends after its last forward ended while an earlier forward under its
-// Nats-Msg-Id was still in process (roleSend.maybeStored) names no holder the edge does not
-// show either. That forward's error can name the holder's agent subject: a send of it after the
-// stream's in-process refusal that publishConfirmed could not confirm carries the subject it went
-// to. So at the edge the answer for a holder the scope does not show is the listener's own text,
-// still the 503 maybe_stored with Retry-After that every listener gives such a send, and the
-// error goes to the log; a holder the scope shows is answered with the error as it is. Each send
-// runs through sendToRole, whose every forward ends in process until its window ends, which the
-// row ends at the send's third forward (sendEndingInProcess): the answer is then built by the
-// third pass, which resolved and held again the holder the passes before it held, so a later pass
-// that names that holder without the scope's confirmation fails the row. Each holder is stored as
-// another listener's registration (placeElsewhere), so the leader read that confirms a holder the
-// scope shows (edgeScope.holderConfirmed) finds a writer's record. Control: with edge mode off,
-// the scope shows every holder and the row fails.
 func TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -562,38 +447,6 @@ func TestAnEdgeRoleSendThatEndedInProcessNamesNoHiddenHolder(t *testing.T) {
 	}
 }
 
-// sendEndingInProcess claims role for holder, a session of project another listener registered,
-// and sends a message to role through sendToRole under the edge's scope (none under the control),
-// with every forward ending while an earlier forward is in process, its error naming the subject
-// it went to. With movedTo set, movedTo is a session of PRIV past the live window whose record the
-// scope shows (confirmed before the send), and the role moves to it under the first forward. It
-// fails t unless the answer is the 503 maybe_stored with
-// Retry-After of an earlier attempt in process, and returns the answer's body.
-//
-// The send's window, publishDeliveryWindow from its arrival as the route gives it, is timed on a
-// fake that the row moves past it itself, once the send has done what the row needs, so what the
-// send answers follows from what it did, not from how many passes fit in the window on the
-// machine's clock. The send runs on a goroutine of its own, and the row waits through the shared
-// wait for the step a later pass reports:
-//   - With movedTo empty, the third forward, which the send's third pass makes: the first pass
-//     forwards to the holder the send's first resolution held, and each later pass resolves and
-//     holds that holder again before it forwards (roleSend.hold), so the answer is built by a pass
-//     that held again a holder it already held. The forward reports itself and then waits until
-//     the send's context has ended, so the window ends inside it, the pause after it returns at
-//     once, and the third pass's forward is the send's last.
-//   - With movedTo set, the second read of movedTo's record after the move, which the third pass
-//     makes as it resolves the role (roleHolderSessions.Holder, which reads the bucket for a
-//     holder past the live window): the second pass reads it once and holds movedTo through the
-//     whole pass. That read does not answer, so the window ends while the read is held, and the
-//     pass ends there, as a window ending under a resolution does.
-//
-// Between two passes the send pauses publishRetryPause (pauseBeforeRetry), on the real clock at its
-// production value: no test sets it, and it decides no verdict, since the row waits for the later
-// pass's step through the shared wait, never for a span, and its own move of the fake is what ends
-// the send. Each send so waits out two real pauses, after its first pass and after its second. The
-// context reports no deadline of the fake's (clock.WithShownTimeout), so each forward is given its
-// whole wait (forwardWindow: the rig client's request wait where it sets one, else
-// roleForwardTimeout); the stand-in below answers at once.
 func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, movedTo string) string {
 	t.Helper()
 	var scope *edgeScope
@@ -608,21 +461,13 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	if _, _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
-	// began names the read of movedTo's record the third pass makes, which does not answer.
 	var began *testwait.Stream[stalledRead]
 	if movedTo != "" {
-		// A resolution reads movedTo's record by a direct get (roleHolderSessions.Holder), a read
-		// with no context; the leader reads that confirm movedTo at the edge
-		// (edgeScope.holderConfirmed) answer, and are not counted.
 		var readsSinceMove atomic.Int32
 		began = stallSessionReadsWhen(t, rig.deps.consumers, rig.harness.sessions, func(read stalledRead) bool {
 			return read.key == movedTo && read.ctx == nil && moved.Load() && readsSinceMove.Add(1) == 2
 		})
 		live, _ := rig.deps.sessions.Windows()
-		// The record names its own key, so it is a registration the edge shows (edgeScope.shows):
-		// a record naming no key is no session's, and the row could not tell the holder the forward
-		// went to from the holder the send resolved last. It is stamped a minute past the live window
-		// on the clock the listener's session registry judges it by.
 		lapsed, err := json.Marshal(session.SessionEntry{SessionID: movedTo, MachineID: "shared-listener", SelfSubscribed: true, Title: movedTo, Projects: []string{"PRIV"},
 			UpdatedAt: rig.harness.sessionClock.Now().Add(-live - time.Minute).UnixMilli()})
 		if err != nil {
@@ -639,9 +484,6 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 			entry, _ := rig.deps.sessions.Lookup(movedTo)
 			return entry.Title == movedTo
 		})
-		// The send judges the holder it resolves on the record its resolution reads
-		// (roleHolderSessions.Holder, which reads the bucket for a holder past the live window) through
-		// edgeScope.holderConfirmed, so the guard reads the record and judges it the same way.
 		read, err := roleHolderSessions{rig.deps.sessions, rig.deps.clk()}.Holder(context.Background(), movedTo)
 		if err != nil {
 			t.Fatalf("UNKNOWN: the resolution's read of %s: %v", movedTo, err)
@@ -652,7 +494,6 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		}
 	}
 	var forwards atomic.Int32
-	// forwarded is the number of each forward the send makes, as it makes it.
 	forwarded := &testwait.Stream[int32]{}
 	rig.deps.delivery.forwardRole = inlineForward(func(subject string, _ contracts.Envelope, _ string, _ time.Duration) error {
 		n := forwards.Add(1)
@@ -664,7 +505,6 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 		}
 		forwarded.Add(n)
 		if n == 3 && movedTo == "" {
-			// The row ends the window once it has seen this forward, and the forward ends after.
 			<-ctx.Done()
 		}
 		unconfirmed := fmt.Errorf("bus: %w: flush publish to %q: nats: timeout", bus.ErrPublishUnconfirmed, subject)
@@ -699,17 +539,6 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 	return body
 }
 
-// The same answer after the role has moved: the send's forward to a holder the edge does not show
-// (PUB) ends while an earlier forward is in process, the role then moves to a holder the edge
-// shows (PRIV) whose session is past the live window, so the send forwards nothing more, and its
-// window ends. The 503 maybe_stored carries the first forward's error, which names the PUB
-// holder's agent subject, so it is judged by the holder that forward went to, not by the holder
-// the send resolved last: it names neither the hidden holder nor its subject. The later holder's
-// record names its own key, and the scope is shown to name it before the send
-// (edgeScope.namesHolderConfirmed), so a judgment by the later holder would let the error through.
-// Controls: with edge mode off, the scope shows every holder and the row fails; with the error
-// judged when the window ends, by the holder the send resolved last (the 503's builder calling
-// shownForwardError, as the edge-mode change had it before its fix), the row fails.
 func TestAnEdgeRoleSendJudgesAnInProcessErrorByTheHolderItsForwardWentTo(t *testing.T) {
 	t.Parallel()
 	const hidden, shown = "ses_edge_moved_in_process_pub", "ses_edge_moved_in_process_priv"
@@ -717,16 +546,6 @@ func TestAnEdgeRoleSendJudgesAnInProcessErrorByTheHolderItsForwardWentTo(t *test
 	requireNamesNone(t, "the send's answer after the role moved", body, hidden)
 }
 
-// A sender's repeat after it took the role, an echo, is answered from the forward the route stored
-// for the role's earlier holder (roleSend.deliveredHeld). When that forward cannot be read back, a
-// verdict naming no sequence here, the 503's read error names the subject it read, the earlier
-// holder's agent subject. At the edge, for an earlier holder the scope does not show (PUB), the
-// answer is in the listener's own words, under the same status, Retry-After and prefix, and names
-// neither that holder nor its subject, although the holder this send resolved, the sender itself
-// (PRIV), is one the scope shows: each session's record is stored as another listener's
-// registration (placeElsewhere), so the leader read that confirms a holder the scope shows
-// (edgeScope.holderConfirmed, edgeScope.namesHolderConfirmed) finds a writer's record. Control:
-// with edge mode off, the scope shows every holder and the row fails.
 func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *testing.T) {
 	t.Parallel()
 	const hidden, sender, role = "ses_edge_echo_unread_pub", "ses_edge_echo_unread_priv", "legion-priv-priv-8-tester"
@@ -758,17 +577,6 @@ func TestAnEdgeEchoJudgesAnUnreadStoredForwardByTheEarlierHolderItWentTo(t *test
 	requireNamesNone(t, "the echo whose earlier holder's forward was not read", body, hidden)
 }
 
-// A session that holds a role of another project when it registers at the edge, which another
-// listener claimed for it, loses that role at the registration: the claim is released rather than
-// renewed, and the answer's warnings name it, as a claim of that role at the edge is refused. A
-// message on that role's lane after the registration then reaches no holder, and the session's
-// role of the token's project stays and is renewed. A role message the lane forwarded to the
-// session's agent subject before the registration is withheld from it
-// (TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration), and so is one forwarded under a
-// later claim another writer makes: the relay's check of each frame's topic (edgeFrameVerdict)
-// holds those frames. Controls: with edge mode off, and with the edge's release
-// (edgeTopicHold.releaseRefusedRoles) releasing nothing, the INFRA claim still names the session
-// after the registration, and the row fails.
 func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -806,13 +614,10 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 		t.Fatalf("after the registration at the edge %s's claim reads %+v (%v), want %s's, renewed past revision %d", privRole, priv, err, moved, before.Revision)
 	}
 
-	// A message on the INFRA role's lane reaches no holder now: the lane records a forward before
-	// it hands it on, in the call that took the message, and the PRIV event stored after it is
-	// the session's first frame, since the relay sends in stream order.
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+infraRole, "edge-infra-role-"+id.New())
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if cfg.attemptCache.Seen(item.DedupeKey, moved) || cfg.dedupeCache.Seen(item.DedupeKey, moved) {
+	if cfg.attemptCache.Seen(bus.MsgIDKey(item), moved) || cfg.dedupeCache.Seen(bus.MsgIDKey(item), moved) {
 		t.Fatalf("the role lane forwarded INFRA's %s message to %s, a session whose token lists only PRIV", infraRole, moved)
 	}
 	sentinel, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
@@ -822,17 +627,6 @@ func TestAnEdgeReleasesTheRoleClaimsOfOtherProjects(t *testing.T) {
 	}
 }
 
-// A role message the role lane forwarded to a session's own agent subject before its edge
-// registration is withheld after that registration: its topic is of INFRA, a project the session's
-// PRIV token does not list, so the edge's relay check of each frame's topic withholds it
-// (edgeFrameVerdict), a frame already forwarded to the session's own subject held by it like any
-// other. An edge listener runs with its grant, which turns the frame takeover off (takeOverFrame),
-// so nothing copies the forward to the role's kept lane; the relay holds it in place. Here the
-// session holds INFRA's role through another listener, the shared listener's role lane forwards a
-// message of that role to it, and the session then registers at the edge under a PRIV token, which
-// releases the INFRA claim. Its first frame is the PRIV sentinel, not the INFRA forward. Live
-// control: the frame rule off at the relay (edgeWithholds back to the base's GitHub-only verdict)
-// lets the INFRA forward through, and the row fails naming it.
 func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -846,12 +640,10 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 		held, err := rig.deps.registry.RolesHeldBy(sessionID)
 		return err == nil && slices.Contains(held, infraRole)
 	})
-	// The lane records the forward and stores it on the holder's own subject before the call that
-	// took the message returns.
 	cfg := wireTestRoleForwarder(t, rig.harness.config)
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+infraRole, "edge-forwarded-before-"+id.New())
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
-	if !cfg.attemptCache.Seen(item.DedupeKey, sessionID) && !cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {
+	if !cfg.attemptCache.Seen(bus.MsgIDKey(item), sessionID) && !cfg.dedupeCache.Seen(bus.MsgIDKey(item), sessionID) {
 		t.Fatalf("UNKNOWN: the role lane forwarded INFRA's %s message to no session, so the row has no frame to see", infraRole)
 	}
 
@@ -862,20 +654,9 @@ func TestAnEdgeWithholdsARoleMessageForwardedBeforeItsRegistration(t *testing.T)
 		t.Fatalf("after the registration at the edge %s's claim reads %+v (%v): the role was not released, so a frame of it is not one the release left", infraRole, claim, err)
 	}
 	sentinel, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
-	// The relay sends in stream order, so the forward, stored first, would be the first frame were
-	// it not withheld. Its role topic is of INFRA, a project the session's PRIV token does not list,
-	// so the edge withholds it (edgeFrameVerdict): the session's first frame is the PRIV sentinel.
 	requireFrames(t, receiveFrames(t, standIn, 1), sentinel)
 }
 
-// A registration at the edge releases a claim of another project's role also while the role claim
-// copy is refilling and names no role (store.Registry.RolesHeldBy refuses): the role's lane topic
-// on the session's stored row, as this listener's copy of the row holds it before the
-// registration plans anything (store.Registry.Cached), names the role then, and the read of the
-// role bucket the release makes while the copy refuses names it too. Control: with the release
-// weighing no stored row (store.Registry.ReleaseRefusedRoleClaims reading no topics in place of
-// the cached row's) and reading no bucket, the claim stands, and the row fails; with either one
-// off alone, the other still frees the claim.
 func TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -903,20 +684,12 @@ func TestAnEdgeReleasesAnotherProjectsClaimWhileTheClaimViewRefills(t *testing.T
 	}
 }
 
-// A registration at the edge releases a claim of another project's role that the session's
-// stored row does not name, also while the role claim copy is refilling and names no role
-// (store.Registry.RolesHeldBy refuses): neither source names the claim then, so the release reads
-// the role bucket itself, as a deregistration does when the copy refuses it. Controls: with edge
-// mode off, and with the release taking the copy's refusal as no claims (no read of the bucket),
-// the claim still names the session after the registration, and the row fails.
 func TestAnEdgeReleasesAClaimNoRowNamesWhileTheClaimViewRefills(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_role_unnamed", "legion-infra-infra-8-reviewer"
 	rig.placeElsewhere(t, moved)
-	// A claim whose lane topic is on no row of the session: written to the role bucket alone, as
-	// a grant through another listener whose row write was lost leaves it.
 	record, err := json.Marshal(store.RoleClaim{HolderSessionID: moved, ClaimedAt: time.Now().UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode %s's claim: %v", infraRole, err)
@@ -945,21 +718,12 @@ func TestAnEdgeReleasesAClaimNoRowNamesWhileTheClaimViewRefills(t *testing.T) {
 	}
 }
 
-// A claim of another project's role that the edge cannot release refuses the registration with
-// the retryable 503, and nothing of the registration is stored: the claim stands, and nothing else
-// frees it while the session lives. Here the claim's record cannot be read, so the release cannot
-// tell that it is not the session's, and the 503 names that record rather than a bus that did not
-// answer (edgeReleaseFailedPrefix). Controls: with edge mode off the registration is taken; with
-// the release's failure answered as a bus that did not answer (writeBusUnavailable), the text
-// check fails.
 func TestAnEdgeRegistrationWhoseRoleReleaseFailsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	const moved, infraRole = "ses_edge_release_fails", "legion-infra-infra-6-reviewer"
 	rig.placeElsewhereFollowing(t, moved, []string{}, contracts.RoleTopicPrefix+infraRole)
-	// JSON that is not a claim is a record no read can decode (store.ErrMalformedRoleClaim); a
-	// string that is not JSON would read as an earlier build's bare holder id.
 	if _, err := registryRoleKV(t, rig.deps.registry).Put(infraRole, []byte(`{"holder_session_id":7}`)); err != nil {
 		t.Fatalf("store an unreadable claim of %s: %v", infraRole, err)
 	}
@@ -970,9 +734,6 @@ func TestAnEdgeRegistrationWhoseRoleReleaseFailsIsRefused(t *testing.T) {
 		t.Fatalf("the registration whose release of %s fails: status %d, Retry-After %q (%s), want the retryable 503",
 			infraRole, answer.Code, answer.Header().Get("Retry-After"), strings.TrimSpace(answer.Body.String()))
 	}
-	// The bus answered, with a record no read can decode, so the answer names that record and
-	// says the claim stands; the bus-unavailable text would send an operator after an outage that
-	// never happened.
 	var refusal listenerwire.APIError
 	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
 		t.Fatalf("decode the refusal %s: %v", answer.Body.String(), err)

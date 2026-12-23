@@ -13,7 +13,7 @@ import (
 )
 
 // PoolAcquireMetric is the histogram of every wait for a connection of a Dispatch pool, by the
-// pool's name: the shared pool's (SharedPoolName) and each separate pool's, as openSeparateLocked
+// pool's name: the shared pool's (SharedPoolName) and each separate pool's, as openPoolLocked
 // names it.
 const PoolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 
@@ -21,7 +21,7 @@ const PoolAcquireMetric = "envoy_dispatch_db_pool_acquire_seconds"
 const SharedPoolName = "shared"
 
 // acquireTimes is where every pool of one Store observes its waits: Open makes one, and each pool
-// opened from the shared pool's configuration (openSeparateLocked) shares it through the tracer it
+// opened from the shared pool's configuration (openPoolLocked) shares it through the tracer it
 // copies. It observes nothing until ObserveAcquires gives it the histogram.
 type acquireTimes struct {
 	histogram atomic.Pointer[metrics.Histogram]

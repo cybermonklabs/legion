@@ -75,8 +75,6 @@ func TestRejectingAnInsertIntoTheHeaderRowPadsOnlyThatRowAtItsStart(t *testing.T
 	waitForDocumentText(t, service, artifactID, "Intro H1\n\n|  | H2 |\n| --- | --- |\n| A | B |\n| X |  |\n")
 }
 
-// shortenLiveRows leaves each of rows, the header row 0, of the live document's one table with its
-// first cell alone, as a browser edit writes the tree to the room.
 func shortenLiveRows(t *testing.T, service *Service, artifactID string, rows ...int) {
 	t.Helper()
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -88,8 +86,6 @@ func shortenLiveRows(t *testing.T, service *Service, artifactID string, rows ...
 	})
 }
 
-// assertLiveRowWidths fails t unless the rows of the live document's one table hold widths cells,
-// row by row, as the room holds them.
 func assertLiveRowWidths(t *testing.T, service *Service, artifactID string, widths ...int) {
 	t.Helper()
 	var got []int
@@ -101,8 +97,6 @@ func assertLiveRowWidths(t *testing.T, service *Service, artifactID string, widt
 	}
 }
 
-// assertLiveCells fails t unless the cells of the live document's one table hold want's text, row
-// by row, as the room holds them.
 func assertLiveCells(t *testing.T, service *Service, artifactID string, want [][]string) {
 	t.Helper()
 	var got [][]string
@@ -118,7 +112,6 @@ func assertLiveCells(t *testing.T, service *Service, artifactID string, want [][
 	}
 }
 
-// liveTableRows is the rows of the one table tree holds at its top level.
 func liveTableRows(t *testing.T, tree *pmdoc.Node) []*pmdoc.Node {
 	t.Helper()
 	var rows []*pmdoc.Node

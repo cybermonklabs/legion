@@ -296,7 +296,7 @@ var backgroundOutLoops = []backgroundOut{
 	{"private projects bucket", "keeps the NATS bucket of private project keys equal to the database's private projects, a pass at each event commit's wake and each interval (internal/dispatch/privateprojects/privateprojects.go:67-69); its work is the project list, not the load"},
 	{"shutdown", "runs once while the process stops: the NATS close, the HTTP drain, the pool's close (cmd/dispatch/shutdown.go:41-45,246-252,333-337) and the CI verify watch's end, a read bounded by the exit deadline (cmd/dispatch/main.go:45, cmd/dispatch/cireconcile.go:182-201)"},
 	{"/healthz file store probe", "runs inside one /healthz request, which waits for it (cmd/dispatch/startup_healthz.go:307-317)"},
-	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_store_loops.go:166-167); it owes no stored work"},
+	{"listener hub", "this process's one LISTEN connection, which wakes its loops (cmd/dispatch/startup_http.go:182); it owes no stored work"},
 	{"room sync", "catches this process's open rooms up from stored updates at another process's announce, in memory (cmd/dispatch/startup_store_loops.go:156-165); no owed work stands"},
 	{"schema installer", "reads the stored block schema again at each supertag write's announce (cmd/dispatch/startup_store_loops.go:32-52), one read however many announces; no owed work stands"},
 	{"schema admission", "checks this process's open document sockets against the live processes' schema numbers (cmd/dispatch/startup_store_loops.go:168-174); per-process state"},
@@ -335,4 +335,5 @@ var backgroundOutLoops = []backgroundOut{
 	{"architecture import", "a leased pass over the enabled architecture sources, and an import at a push (cmd/dispatch/startup_github_loops.go:208-213); no owed work stands between passes"},
 	{"delivery reconcile", "a leased pass every 5 minutes over GitHub's pull requests (cmd/dispatch/startup_delivery.go:35-49); no owed work stands between passes"},
 	{"GitHub rate reading", "reads each App installation's rate counters every 10 minutes (cmd/dispatch/startup_github_loops.go:215-224), a fixed count of reads"},
+	{"GitHub rate messages", "publishes one github_rate message for each scope of this process's GitHub API use every minute on the notification stream (cmd/dispatch/startup_github_loops.go:264-280); per-process state, which no write owes work"},
 }

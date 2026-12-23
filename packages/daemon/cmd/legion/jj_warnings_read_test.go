@@ -13,25 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The tests in this file read the filter of what jj prints on standard error for a command of
-// legion jj's own (jjOnceOnly, jj_reads.go), and hold the pod's wrapper's filter
-// (packages/daemon/docker/jj's once_only) to it, over what jj's releases print
-// (testdata/jj-stderr) and over hand-typed texts. They name the change's own Go names, as
-// jj_expand_read_test.go does; the tests of what each form of Legion's jj prints are in
-// jj_warnings_test.go, which names nothing the change adds.
-
-// capturedStderrs are what jj prints on standard error, captured from jj 0.38.0, 0.45.1-sami and
-// 0.46.0, each in a scratch repository with a local bare remote and a configuration that makes
-// one shape: testdata/jj-stderr/<release>/<shape>.txt holds on its first line the command that made
-// it, then that command's standard error, then a line `--- exit <status>`.
 const capturedStderrs = "testdata/jj-stderr"
 
-// capturedStderrReleases are the releases the captures are of, one directory each.
 var capturedStderrReleases = []string{"0.38.0", "0.45.1-sami", "0.46.0"}
 
-// capturedRun is one capture's frame, which capturedStderrs and capturedConfigLists
-// (jj_expand_read_test.go) share: its command, on its first line, what the command printed, up to
-// its last line `--- exit <status>`, and that status.
 func capturedRun(t *testing.T, path string) (command, printed string, code int) {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -50,29 +35,15 @@ func capturedRun(t *testing.T, path string) (command, printed string, code int) 
 	return command, rest[:at], code
 }
 
-// capturedKeeps is what jjOnceOnly keeps of a capture of one shape.
 type capturedKeeps int
 
 const (
-	// capturedKept is every line: a warning jj prints once, or a line of a snapshot's.
 	capturedKept capturedKeeps = iota
-	// capturedDropped is no line: a warning jj prints on every command, or the note of a key no
-	// configuration sets.
 	capturedDropped
-	// capturedRebased is the snapshot's line of the descendants it rebased, which starts
-	// `Rebased `, and every line after it, after a warning jj prints on every command.
 	capturedRebased
-	// capturedFailure is jj's error, which jj prints last with its causes and hints: every line
-	// where the filter keeps jj's error (the pod's wrapper's `once_only error`), and no line where
-	// it does not (jjOnceOnly, `once_only`). Its command exits non-zero, and every other shape's
-	// exits 0.
 	capturedFailure
 )
 
-// want is what a filter gives of stderr, a capture of a shape that keeps k: one that drops jj's
-// error (jjOnceOnly, `once_only`) where withError is false, and `once_only error`, which keeps
-// it, where withError is true. It is "" for a capture of capturedRebased that holds no line that
-// starts `Rebased ` after its first, which capturedStderrCases fails.
 func (k capturedKeeps) want(stderr string, withError bool) string {
 	switch {
 	case k == capturedKept, k == capturedFailure && withError:
@@ -85,44 +56,11 @@ func (k capturedKeeps) want(stderr string, withError bool) string {
 	return ""
 }
 
-// capturedStderrShape is one shape of the captures: kept, what jjOnceOnly keeps of a capture of
-// it, and releases, the releases that print it, every one where it is nil.
 type capturedStderrShape struct {
 	kept     capturedKeeps
 	releases []string
 }
 
-// capturedStderrShapes are the shapes of the captures, by file name: the inventory of what jj
-// prints on standard error for the commands legion jj and the pod's wrapper run, each kept or
-// dropped. Each capture is of the pane's read of the repository's configuration before a push
-// (`config list -T '""'`), of the step's snapshot (`log --no-graph -r root() -T commit_id` with no
-// --ignore-working-copy), or of a read the pod's wrapper makes, but two: aliases-from-args, of a
-// role's `jj --config 'aliases.st=…' st`, the command jj prints it for, and error, of a `log` with
-// --ignore-working-copy whose revset does not parse. Any other shape a read does not print is of
-// the snapshot.
-//
-// Kept, the warnings jj prints once and the lines of a snapshot: a copy made with `cp -a` of a
-// repository with a configuration of its own (copied); a repository whose configuration jj's
-// secure configuration has no file for, as under another HOME (per-repo-config-not-found); a
-// .jj/repo/config.toml that jj moves to its secure configuration (migrated-config); a new file
-// over snapshot.max-new-file-size (refused-snapshot); and a `git commit` in the colocated
-// repository, which the snapshot imports (git-import).
-//
-// Dropped, the warnings jj prints on every command and the note of a key no configuration sets:
-// an alias named log in the user's configuration (builtin-alias), with ui.color = "always" there
-// too (builtin-alias-color), under which jj colours it although the read carries --color=never;
-// an alias that is a string, which jj 0.46.0 alone warns of on a command that does not name it
-// (failed-alias); a revset alias and a template alias that do not load (failed-revset-alias,
-// failed-template-alias); a deprecated key, core.fsmonitor in jj 0.38.0 and a fix tool's
-// line-range-arg in jj 0.46.0, jj 0.45.1-sami having none (deprecated); git.auto-local-bookmark in
-// jj 0.38.0, whose warning goes on in two lines of no heading, `Example: …` and `For details,
-// see: …` (deprecated-multiline); an alias of --config that differs from the working directory's
-// (aliases-from-args); a trunk() that resolves to no commit (trunk); and a read of a key no
-// configuration sets (unset-key).
-//
-// Both: the snapshot's line of the descendants it rebased, right after the warning of an alias
-// named log (rebased-after-warning). jj's error, with its causes and hints: a revset that does not
-// parse (error), and a configuration that does not parse (config-error).
 var capturedStderrShapes = map[string]capturedStderrShape{
 	"copied":                    {kept: capturedKept},
 	"per-repo-config-not-found": {kept: capturedKept},
@@ -144,13 +82,6 @@ var capturedStderrShapes = map[string]capturedStderrShape{
 	"config-error":              {kept: capturedFailure},
 }
 
-// capturedStderrCases are the cases of every capture (capturedStderrs), each wanting what its
-// shape's entry says without jj's error and with it (capturedStderrShapes). A release directory
-// that is not one of capturedStderrReleases, a capture of no shape the table names or of a release
-// the shape's entry does not name, a shape a release prints that it holds no capture of, a
-// capture with no standard error, a capture whose exit status is not its shape's (non-zero for
-// jj's error alone), and a capture of capturedRebased with no line that starts `Rebased ` after
-// its first fail the test: the table is the inventory of the shapes.
 func capturedStderrCases(t *testing.T) []jjOnceOnlyCase {
 	t.Helper()
 	releases, err := os.ReadDir(capturedStderrs)
@@ -206,20 +137,6 @@ func capturedStderrCases(t *testing.T) []jjOnceOnlyCase {
 	return cases
 }
 
-// jjOnceOnlyBlocks are blocks of jj's standard error as jj 0.38.0, 0.45.1-sami and 0.46.0 print
-// them, each with whether jjOnceOnly keeps it: a warning jj prints once, a line of jj's of no
-// heading, a warning jj prints on every command, each warning with the lines jj prints as its
-// parts, and some with jj's colours, and jj's note of a key a read names and no configuration
-// sets. They are in an order that puts a block that jjOnceOnly keeps, one with no heading among
-// them, right after each that it drops, but in two runs of blocks it drops, where the kept block
-// follows the last of the run: the aliases that -R, --config or --config-file would define, then
-// jj's two notes of a key no configuration sets; and the coloured trunk() that does not resolve,
-// then the trunk() hint alone. Among them are lines on each side of each edge of the first lines
-// that jjEveryCommand matches and the pod's wrapper's once_only copies, the kept ones lines that no
-// jj prints: the built-in command's name in quotes or not; the alias table's name right after the
-// backtick or later in the line, of one letter or of none, and of a-z alone or with a digit; and
-// the source of a migrated setting one word of letters and `-`, two words, or none. So
-// TestThePodWrappersFilterOfJJsOutputIsLegionJJs fails where the two drift apart.
 var jjOnceOnlyBlocks = []struct {
 	name, text string
 	kept       bool
@@ -286,8 +203,6 @@ var jjOnceOnlyBlocks = []struct {
 		text: "Hint: Prefix the expression with `all:` to allow any number of revisions.\n"},
 }
 
-// jjOnceOnlyErrors are jj's errors, each with its causes and hints, as jj prints them last.
-// `Internal error:` is the one no capture holds, since no command makes it on demand.
 var jjOnceOnlyErrors = []string{
 	"Error: There is no jj repo in \".\"\n",
 	"Config error: Configuration cannot be parsed as TOML document\nCaused by: TOML parse error at line 1, column 9\n  |\n1 | [aliases\n  |         ^\nunclosed table, expected `]`\n\nHint: Check the config file: /home/.config/jj/repos/0123/config.toml\nFor help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.\n",
@@ -295,20 +210,11 @@ var jjOnceOnlyErrors = []string{
 	"\x1b[1m\x1b[38;5;1mError: \x1b[39mThere is no jj repo in \".\"\x1b[0m\n",
 }
 
-// jjOnceOnlyCase is a text of jj's standard error and what each filter gives of it: want, what
-// jjOnceOnly and the pod's wrapper's `once_only` give, which drop jj's error, and wantError, what
-// `once_only error` gives, which keeps it.
 type jjOnceOnlyCase struct {
 	name, text      string
 	want, wantError string
 }
 
-// jjOnceOnlyCases are the texts that each filter of jj's standard error is read over: each capture
-// of capturedStderrs, which gives what its shape's entry says (capturedStderrCases); each block of
-// jjOnceOnlyBlocks alone, which gives the block where its kept says so and nothing where not; all
-// of them in one text, which gives the blocks it keeps; and all of them followed by each of
-// jjOnceOnlyErrors, which gives the blocks it keeps and, where the filter keeps jj's error, the
-// error whole after them.
 func jjOnceOnlyCases(t *testing.T) []jjOnceOnlyCase {
 	t.Helper()
 	cases := capturedStderrCases(t)
@@ -347,6 +253,7 @@ func TestTheFilterOfJJsOutputDropsOnlyTheWarningsJJPrintsOnEveryCommand(t *testi
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The pod's wrapper's filter of what jj prints on standard error for one of its reads
 // (packages/daemon/docker/jj's once_only) is legion jj's (jjOnceOnly), one rule in two languages:
 // read out of the script, from `once_only() {` to the `}` that closes it, with `set -u`, as the
@@ -370,7 +277,6 @@ func TestThePodWrappersFilterOfJJsOutputIsLegionJJs(t *testing.T) {
 		t.Fatal("packages/daemon/docker/jj holds no `}` that closes once_only")
 	}
 	program := strings.Join(slices.Concat([]string{"set -u"}, lines[start:start+end+1], []string{`once_only "$1"`}), "\n")
-	// onceOnly is what once_only prints of text, under the argument mode.
 	onceOnly := func(name, mode, text string) string {
 		cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", program, "once_only", mode)
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}

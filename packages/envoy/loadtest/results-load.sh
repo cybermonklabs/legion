@@ -1,48 +1,52 @@
 #!/usr/bin/env bash
-# results-load.sh: the results check on one machine, against one Dispatch binary, with the copy's
-# rules read from a hand-written copy.json.
-#
-#   results-load.sh --pg ADMIN_URL --bin DIR --dispatch BINARY --label NAME --out DIR
-#                   [--multiple M] [--duration D] [--rate-multiple R] [--latency sample|0]
-#                   [--seed-intake]
-#   results-load.sh -h | --help
-#
-# ADMIN_URL is a Postgres URL with createdb rights (the stack's, `stack.sh start`); DIR holds
-# loadgen, nats-server, fixturebuckets, envoy-listener and dev-oidc-issuer (the stack's bin,
-# `stack.sh setup`). NAME, lower case, names the database and the run's build.
-#
-# loadgen copy writes to a scratch copy alone, so this run reads a hand-written copy.json at
-# multiple M, which names the multiple and the one project's clone issues, all that the replay and
-# loadgen pr-heads read of it:
-#   {"schema": 1, "multiple": 1, "project_spans": [{"project": "E2E", "issues": 10}]}
-#
-# It makes the database results_load_<label>, starts its own NATS, the listener and its token
-# issuer, the GitHub fake (loadgen github-fake --latency) and BINARY with a throwaway App whose
-# DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
-# Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
-# (1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again, which reads
-# those heads from the database (-pg-file) to list their open pull requests and find their merged
-# ones, with --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions;
-# without it the copy of intake's record stays empty), a replay of the results route for D
-# (default 10m) at R (default 2) times 432,000 requests a day with half moved to the checks route,
-# the sampler, the statements, judge-input and judge (loadgen judge -h gives the results.* and
-# github.* measures). It prints each results and GitHub line of OUT/step/report.json and the fake's
-# final counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
-# --rate-multiple and --latency (default sample) change the run's size, length, rate and the
-# fake's delay.
-#
-# From the repository root:
-#   LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh setup
-#   LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh start
-#   packages/envoy/loadtest/results-load.sh \
-#     --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
-#     --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir> --seed-intake
-#
-# On the cluster copy, cluster.sh's --github-fake, --github-fake-image and --ci-revisions-seed run
-# the same parts beside a run at ten times, with loadgen run's
-# -mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
-# (cluster.sh --help).
 set -uo pipefail
+results_load_help() {
+  cat <<'EOF'
+results-load.sh: the results check on one machine, against one Dispatch binary, with the copy's
+rules read from a hand-written copy.json.
+
+  results-load.sh --pg ADMIN_URL --bin DIR --dispatch BINARY --label NAME --out DIR
+                  [--multiple M] [--duration D] [--rate-multiple R] [--latency sample|0]
+                  [--seed-intake]
+  results-load.sh -h | --help
+
+ADMIN_URL is a Postgres URL with createdb rights (the stack's, `stack.sh start`); DIR holds
+loadgen, nats-server, fixturebuckets, envoy-listener and dev-oidc-issuer (the stack's bin,
+`stack.sh setup`). NAME, lower case, names the database and the run's build.
+
+loadgen copy writes to a scratch copy alone, so this run reads a hand-written copy.json at
+multiple M, which names the multiple and the one project's clone issues, all that the replay and
+loadgen pr-heads read of it:
+  {"schema": 1, "multiple": 1, "project_spans": [{"project": "E2E", "issues": 10}]}
+
+It makes the database results_load_<label>, starts its own NATS, the listener and its token
+issuer, the GitHub fake (loadgen github-fake --latency) and BINARY with a throwaway App whose
+DISPATCH_GITHUB_API_BASE names the fake, writes project E2E of 10 x M issues, each with a
+Verification document holding a check CI proves, and pull request heads on clone issues 1 to 9
+(1-6 open, 7-8 merged, 9 closed), then copy.json, loadgen pr-heads, the fake again, which reads
+those heads from the database (-pg-file) to list their open pull requests and find their merged
+ones, with --seed-intake loadgen ci-revisions-seed (for a build that reads intake's revisions;
+without it the copy of intake's record stays empty), a replay of the results route for D
+(default 10m) at R (default 2) times 432,000 requests a day with half moved to the checks route,
+the sampler, the statements, judge-input and judge (loadgen judge -h gives the results.* and
+github.* measures). It prints each results and GitHub line of OUT/step/report.json and the fake's
+final counts, and stops every process it started. --multiple (1 to 99, default 1), --duration,
+--rate-multiple and --latency (default sample) change the run's size, length, rate and the
+fake's delay.
+
+From the repository root:
+  LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh setup
+  LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh start
+  packages/envoy/loadtest/results-load.sh \
+    --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
+    --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir> --seed-intake
+
+On the cluster copy, cluster.sh's --github-fake, --github-fake-image and --ci-revisions-seed run
+the same parts beside a run at ten times, with loadgen run's
+-mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
+(cluster.sh --help).
+EOF
+}
 here=$(cd "$(dirname "$0")" && pwd)
 pg_admin="" bin="" dispatch="" label="" out="" multiple=1 duration=10m rate=2 latency=sample seed_intake=false
 while [ $# -gt 0 ]; do
@@ -58,10 +62,14 @@ while [ $# -gt 0 ]; do
     --latency) latency=$2; shift 2 ;;
     --seed-intake) seed_intake=true; shift ;;
     -h | --help)
-      sed -n '2,/^set -uo/p' "$0" | sed '$d; s/^# \{0,1\}//'
+      results_load_help
       exit 0
       ;;
-    *) echo "results-load.sh: unknown argument $1" >&2; exit 2 ;;
+    *)
+      echo "results-load.sh: unknown argument $1" >&2
+      results_load_help >&2
+      exit 2
+      ;;
   esac
 done
 die() { echo "results-load.sh: $*" >&2; exit 1; }

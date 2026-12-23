@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// A server's header identity reads X-Dispatch-User alone, so the driver refuses any other
-// -identity-header value, naming it, rather than open rooms that refuse every peer; every
-// spelling of X-Dispatch-User is accepted, and the peers name their person in X-Dispatch-User.
 func TestTheDriverNamesItsPeersInX_Dispatch_UserAlone(t *testing.T) {
 	parse := func(header string) error {
 		flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)

@@ -338,6 +338,7 @@ var dispatchPoolTable = map[string]dispatchPoolRow{
 var dispatchUnsizedPools = map[string]string{
 	"GitHubGraphQLBulk":     "the GitHub GraphQL lane of bulk reads, which INFRA-7369's branch, older than the lanes, does not open",
 	"GitHubGraphQLTargeted": "the GitHub GraphQL lane of targeted reads, which INFRA-7369's branch, older than the lanes, does not open",
+	"Relay":                 "the delivery relay's pool, which INFRA-7369's branch, older than the relay, does not open",
 }
 
 // TestEveryPoolOfTheServerHasARowOfThePoolTable: each pool whose size a Dispatch process sets, a

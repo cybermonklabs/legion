@@ -10,15 +10,12 @@ import (
 	"testing"
 )
 
-// The base64 payloads a replayed conversation carries, with the characters base64 holds that JSON
-// could escape or a converter could re-encode.
 const (
 	screenshotData = "iVBORw0KGgo+/A=="
 	diagramData    = "R0lGODlhAQABAIA+/A=="
 	redactedData   = "EvAFCkYIBRgCKkCp+/redacted==ThInKiNg"
 )
 
-// blocksOfKind are every JSON object anywhere in v whose "type" is kind, in the order they appear.
 func blocksOfKind(v any, kind string) []map[string]any {
 	var found []map[string]any
 	switch v := v.(type) {
@@ -39,6 +36,7 @@ func blocksOfKind(v any, kind string) []map[string]any {
 
 // An image in a replayed user message and an image inside a replayed tool result both reach the
 // Anthropic wire as base64 image blocks, with their media types and their data byte for byte.
+// If this test fails because it is brittle, delete it.
 func TestAnImageReplaysToTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 3, Output: 4}, anthropicText("Both pictures say plum.")))
@@ -167,6 +165,7 @@ func TestAStepsTextKeepsTheProvidersPhaseAndReplaysIt(t *testing.T) {
 
 // Redacted thinking a conversation kept reaches the Anthropic wire as a redacted thinking block,
 // with its payload byte for byte, so the model is given its own turn back as it came.
+// If this test fails because it is brittle, delete it.
 func TestRedactedThinkingReplaysToTheWire(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 2, Output: 3}, anthropicText("The note says plum.")))

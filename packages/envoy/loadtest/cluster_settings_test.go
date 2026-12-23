@@ -53,8 +53,20 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_API_V1_END":              "production's stack sets no apiV1End, so production renders none",
 	// Production's stack, of 2026-12-19, is older than the inputs that render these, so production
 	// renders none.
-	"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "production's stack has no parentStatusRuleProjects, so production renders none",
+	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":  "production's stack has no parentStatusRuleProjects, so production renders none",
+	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS": "production's stack has no issueCreateOutageProjects, so production renders none",
+	"DISPATCH_ANSWERER":                     retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_API_VERSION":       retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_DEPLOYMENT":        retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_ENDPOINT":          retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_SCOPE":             retiredAnswererSetting,
+	"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE": retiredAnswererSetting,
+	"DISPATCH_CHAT_ENDPOINT":                retiredAnswererSetting,
+	"DISPATCH_CHAT_MODEL":                   retiredAnswererSetting,
+	"DISPATCH_CHAT_TOKEN_FILE":              retiredAnswererSetting,
 }
+
+const retiredAnswererSetting = "the server reads it no more than to warn that it is retired (cmd/dispatch's retiredSettings): the command bar's card calls its own model group, whose DISPATCH_COMMAND_BAR_MODEL_* settings the copy sets (copyCommandBarSettings)"
 
 // The ClickHouse event store's settings are added here rather than in the literals of the tables:
 // the leak guard (packages/daemon/internal/leakguard) refuses a literal shaped like a credential,
@@ -785,7 +797,9 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_CREATE_STAGED":                      {"", whyTest},
 	"DISPATCH_TEST_DECISIONS_STEP_INTERVAL":            {"", whyTest},
 	"DISPATCH_TEST_DEFINE_BOUND":                       {"", whyTest},
+	"DISPATCH_TEST_DELIVERY_COMMIT":                    {"", whyTest},
 	"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":        {"", whyTest},
+	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS":               {"", whyTest},
 	"DISPATCH_TEST_EDIT_NOTICE_QUIET":                  {"", whyTest},
 	"DISPATCH_TEST_EMBEDDER_OFF":                       {"", whyTest},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":                {"", whyTest},
@@ -828,10 +842,13 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":           {"", whyTest},
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":           {"", whyTest},
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":        {"", whyTest},
+	"DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD":             {"", whyTest},
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY":          {"", whyTest},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":            {"", whyTest},
 	"DISPATCH_TEST_SEARCH_INDEX_RETRY":                 {"", whyTest},
+	"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD":           {"", whyTest},
 	"DISPATCH_TEST_SETTLE_DELAY":                       {"", whyTest},
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":             {"", whyTest},
+	"DISPATCH_TEST_STREAM_KEEP_PERIOD":                 {"", whyTest},
 	"DISPATCH_TEST_UNRECORDED_MARK_TTL":                {"", whyTest},
 }

@@ -32,7 +32,7 @@ import { projectsOnCommandLine } from "../configurations";
 
 /** Set to `1` by `bun run e2e:stub:record`: the rows run against the real harness and write
  *  what they fetched. Unset, which is every other run, they replay. */
-export const stubRecordVariable = "DISPATCH_E2E_STUB_RECORD";
+const stubRecordVariable = "DISPATCH_E2E_STUB_RECORD";
 
 /** Whether this run records. The fixture (`e2e/stub/stub-test.ts`) asks it of a worker's own
  *  environment and the config asks it of the command line's, and both read it here, so the
@@ -50,7 +50,7 @@ export function stubRecording(env: NodeJS.ProcessEnv = process.env): boolean {
  *  otherwise answer `false`. Setting it by hand is how a person runs this config with no
  *  harness started at all; it holds for the whole run, real-stack projects included, so a run
  *  that selects one of those and sets this addresses servers nothing started. */
-export const stubOnlyVariable = "DISPATCH_E2E_STUB_ONLY";
+const stubOnlyVariable = "DISPATCH_E2E_STUB_ONLY";
 
 /** What one run wants of the stubbed layer. */
 export interface StubSelection {

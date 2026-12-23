@@ -153,6 +153,10 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "singleton deployment delivery settings",
 	},
+	"new_issue_settings": {
+		Table: copyRuleGlobal,
+		Why:   "singleton deployment setting: the search bar's new-issue label and session",
+	},
 	"repo_projects": {
 		Table:         copyRuleGlobal,
 		MetaTextCols:  []string{"created_by"},
@@ -895,6 +899,10 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "per-process queue: the outbox of delivery change notices the eval and Legion tables' triggers write, which the copy's own writes fill again",
 	},
+	"delivery_intents": {
+		Table: copyRuleOmit,
+		Why:   "the relay's queue of each comment mention, direct message and broadcast copy to its addressee, which the copy's own writes fill again for the copy's listener",
+	},
 	"github_read_attempts": {
 		Table: copyRuleGlobal,
 		Why:   "GitHub read outcomes by read, read by githubreads",
@@ -1462,7 +1470,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id", "reply_id"},
 		IDCols:       []string{"target", "session_id", "envelope_id"},
 		TextCols:     []string{"error", "resolve_error"},
-		MetaTextCols: []string{"delivery", "state"},
+		MetaTextCols: []string{"delivery", "state", "requested_by"},
 		PKCols:       []string{"comment_id", "target", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
