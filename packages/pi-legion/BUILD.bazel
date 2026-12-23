@@ -377,10 +377,9 @@ bun_test(
 # (API_GENERATED); the commit leaves them out, as git ignores both.
 # It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
 # postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
-# the four rows of extensions/controller-start-omp-records.test.ts and
-# -handover.test.ts that run on a real Dispatch server, the one Bazel builds (_ROW_PROGRAMS), make
-# its database (DISPATCH_TEST_DATABASE_URL). Those four run only where LEGION_E2E_DISPATCH_STACK is
-# 1 (`dispatchStackEnabled`), which the target sets. Bun passes a run whose rows skipped, so the
+# four controller-start cases that run on the Bazel-built Dispatch server (_ROW_PROGRAMS) make
+# separate databases (DISPATCH_TEST_DATABASE_URL). The target sets LEGION_E2E_DISPATCH_STACK to 1
+# so `dispatchStackEnabled` runs all four. Bun passes a run whose rows skipped, so the
 # check reads the run's report and fails, naming each, when one of the four is absent, failed or, in
 # CI, did not run (scripts/dispatch-stack-rows-check.py); it is spelt as _PACKAGE's glob spells it,
 # so data names the file once.
