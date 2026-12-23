@@ -1291,6 +1291,7 @@ export function createLegionTool(deps: {
         "- `assign_review (issue, repo, pull_request, head)`: Assign a pull request to the reviewer of an issue in your tree. " +
         "Give the current full 40-character lowercase head from GitHub. Assign it before asking for the review. " +
         "Legion refuses `assign_review` if the issue has an open pull request of its own. Its reviewer reviews that one instead. " +
+        "On `OWN_PULL_REQUEST_OPEN`, put the change in the issue's own pull request for its Legion reviewer. " +
         "Assign only a pull request with no fork as its source. " +
         "It must not be any issue's own or linked pull request. " +
         "A reviewer already running at another head restarts at the assigned head after its turn or before its next task. " +
