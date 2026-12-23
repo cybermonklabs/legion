@@ -6,8 +6,10 @@ package api
 // (its own pull request merged, and not into another issue's branch), an implementing task failed
 // by its own tester or reviewer included, is taken, spends its key, and its
 // failure stands. No return can take merged work back, so for each failed task on main the issue
-// records a defect of kind `defect` at the completing role and the head the completion names, whose
-// text names that task and holds the completion's record and summary; the owning architect is told
+// records a defect of kind `defect` at the completing role and the head the completion names.
+// If the completion names no head, it uses the failed task's recorded head on main: the merged
+// pull request's head, or the passed head if that is the recorded on-main fact. The defect text
+// names the failed task and holds the completion's record and summary. The owning architect is told
 // (`defect-reported`), and the issue's next change carries it. For a current completion whose
 // failed tasks are all on main, the step goes on as after a pass. A current failure that also names
 // tasks not on main returns those tasks as before. An ended run's first late report stays on that
