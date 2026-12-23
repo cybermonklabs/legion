@@ -129,7 +129,8 @@ theorem lateSourceHasNoFrozenSnapshotOrProposal (r : Runner Original) (boot : Bo
   | some record =>
     obtain ⟨_, present⟩ := R9BSilent.typedProposalHasSnapshot r boot limits
       (fun j => (r.configurationIsImmutable j).trans configured) k issue old duty.native record h
-    exact (Option.noConfusion (noSnapshot.symm.trans present))
+    rw [noSnapshot] at present
+    cases present
 
 #print axioms lateSourceHasNoFrozenSnapshotOrProposal
 

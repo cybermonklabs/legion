@@ -262,9 +262,13 @@ theorem dutyBirthIsNotControlEdge {rules : Rules} (r : Runner rules) {m : Nat} {
     (∀ issue epoch owner target abort, ¬ CutoverConclusion r m issue epoch owner target abort) := by
   constructor
   · intro _ _ _ _ fenced
-    exact Option.noConfusion (born.symm.trans ((fenceKeepsDutySource r fenced duty).trans missing))
+    have stable := fenceKeepsDutySource r fenced duty
+    rw [born, missing] at stable
+    cases stable
   · intro _ _ _ _ _ installed
-    exact Option.noConfusion (born.symm.trans ((conclusionKeepsDutySource r installed duty).trans missing))
+    have stable := conclusionKeepsDutySource r installed duty
+    rw [born, missing] at stable
+    cases stable
 
 #print axioms dutyBirthIsNotControlEdge
 
