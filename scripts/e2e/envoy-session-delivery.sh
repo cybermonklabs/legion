@@ -187,7 +187,7 @@
 #
 # --serve leaves the stack running instead of driving the windows, so a browser can open it. It
 # serves Dispatch's web app, the build SESSION_DELIVERY_WEB_DIST names or else one it builds
-# (`bun run build:web` in packages/dispatch), writes each session --sessions names an envoy.json
+# (`bun --bun run build:web` in packages/dispatch), writes each session --sessions names an envoy.json
 # naming this run's own Dispatch and its agent token (a person's Send from the Agents page becomes
 # that person's own turn only after the session's plugin asks Dispatch to accept the delivery
 # attempt, which a session with Dispatch off never does), and, once each of those sessions has
@@ -1214,14 +1214,15 @@ fi
 # build takes a minute. It comes from the Dispatch tree, as Dispatch itself does, or, under
 # --conversation-fixtures, from the plugins tree, so the conversation driver can compare two
 # builds: the caller's build SESSION_DELIVERY_WEB_DIST names, served where it is, or else
-# `bun run build:web` into this run's own directory. DISPATCH_WEB_DIST then names it.
+# `bun --bun run build:web`, on Bun as the image builds it, into this run's own directory.
+# DISPATCH_WEB_DIST then names it.
 web_dist="$work/web-dist"
 if [[ -n "$prebuilt_web" ]]; then
   web_dist=$prebuilt_web
 elif [[ -n "$serve" ]]; then
   web_tree=$dispatch_tree
   [[ -z "$conversation_fixtures" ]] || web_tree=$plugins_tree
-  (cd "$web_tree/packages/dispatch" && bun run build:web --outDir "$web_dist") >"$work/logs/build-web.log" 2>&1 ||
+  (cd "$web_tree/packages/dispatch" && bun --bun run build:web --outDir "$web_dist") >"$work/logs/build-web.log" 2>&1 ||
     fail "Dispatch's web app did not build; see $work/logs/build-web.log"
 fi
 if [[ -n "$serve" ]]; then
