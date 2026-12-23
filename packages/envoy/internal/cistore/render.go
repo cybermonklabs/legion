@@ -325,6 +325,9 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		if name == "" {
 			name = key
 		}
+		if name == checknames.DispatchVerificationCheck {
+			check.Conclusion = s.verificationConclusion(check.CheckRunID, check.Conclusion)
+		}
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
 		}
@@ -379,11 +382,10 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	if len(s.PendingVerificationPasses) > 0 {
-		for _, refs := range [][]CheckRunRef{sum.CheckRuns, sum.CheckRunsByApp} {
-			for i := range refs {
-				if refs[i].Name == checknames.DispatchVerificationCheck {
-					refs[i].Conclusion = s.verificationConclusion(checkRunID(refs[i].ID), refs[i].Conclusion)
-				}
+		for i := range sum.CheckRunsByApp {
+			ref := &sum.CheckRunsByApp[i]
+			if ref.Name == checknames.DispatchVerificationCheck {
+				ref.Conclusion = s.verificationConclusion(checkRunID(ref.ID), ref.Conclusion)
 			}
 		}
 	}

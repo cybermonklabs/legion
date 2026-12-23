@@ -709,7 +709,6 @@ func TestAMarkedPassWaitsForTheClaimGenerationToAdvance(t *testing.T) {
 	run := verificationObservation(3, "completed", "failure", "", windowApp)
 	other := verificationObservation(9, "completed", "success", "2026-11-22T00:09:00Z", foreignApp)
 	h.observe(t, run)
-	h.observe(t, other)
 	before, _ := recordRunsStored(t, h.s)
 	run.Conclusion, run.ObservedAt = "success", "2026-11-22T00:10:00Z"
 	h.observe(t, run)
@@ -717,6 +716,16 @@ func TestAMarkedPassWaitsForTheClaimGenerationToAdvance(t *testing.T) {
 	if pending.Generation != before.Generation || pending.Claim == nil {
 		t.Fatalf("pass replaced the original claim: generation %d, claim %+v", pending.Generation, pending.Claim)
 	}
+	for _, readMarks := range []bool{false, true} {
+		summary := SummaryOf(pending, readMarks)
+		ref := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305}
+		if !slices.Contains(summary.CheckRuns, ref) || slices.Contains(summary.Passed.Checks, verificationName) ||
+			slices.Contains(summary.Running.Checks, verificationName) {
+			t.Fatalf("pending App result leaked into an ordinary group or exposed its pass: %+v", summary)
+		}
+	}
+	h.observe(t, other)
+	pending, _ = recordRunsStored(t, h.s)
 	checkConclusion := func(summary Summary, want string) {
 		t.Helper()
 		ref := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305, Conclusion: want}
