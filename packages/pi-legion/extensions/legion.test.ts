@@ -1395,15 +1395,16 @@ describe("live arm launch", () => {
     }
   );
 
-  test("a Task child's model requests read each journal entry's data once and walk only what the branch gained", async () => {
+  test("a Task child's model requests read each journal entry's data once, also after the branch moves, and walk only what the branch gained", async () => {
     const reads = new Map<string, number>();
     const walks = new Map<string, number>();
     const stored = storedBranch(reads, walks);
+    let moved: unknown[] = [];
     const { child, childContext } = await taskChildTrial({
       arm: "rewrite",
       passage: "Read the rewritten passage.",
       verified: true,
-      branch: (pane) => [...stored, ...pane.entries],
+      branch: (pane) => [...stored, ...moved, ...pane.entries],
     });
     await hook(child.handlers, "before_agent_start")(
       { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
@@ -1415,6 +1416,15 @@ describe("live arm launch", () => {
     await providerRequest(request, childContext);
 
     expect(walks).toEqual(walked);
+    moved = [
+      {
+        type: "message",
+        id: "m5",
+        message: { role: "assistant", content: [{ type: "text", text: "Another branch." }] },
+      },
+    ];
+    await providerRequest(request, childContext);
+
     expect(experimentEntries(child)).toHaveLength(1);
     expect(reads).toEqual(
       new Map([

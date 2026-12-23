@@ -958,7 +958,7 @@ describe("the re-read in a model request", () => {
     expect(s.branch).toHaveLength(records + 1);
   });
 
-  test("requests read each re-read the branch records once per process, and walk only what the branch gained", async () => {
+  test("requests read each re-read the branch records once per process, also after the branch moves, and walk only what the branch gained", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const reads = new Map<string, number>();
     const counted = (field: string, value: unknown) => ({
@@ -991,6 +991,10 @@ describe("the re-read in a model request", () => {
     s.branch.push(messageEntry(user(3)));
     await s.reread([user(1), assistant(2), user(3)]);
     expect(reads).toEqual(new Map());
+
+    s.branch.splice(2, s.branch.length - 2, messageEntry(assistant(4)));
+    await s.reread([user(1), assistant(4)]);
+    expect(reads.get("data")).toBeUndefined();
   });
 });
 
