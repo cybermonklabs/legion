@@ -111,7 +111,7 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 	oldGCPercent := debug.SetGCPercent(20)
 	defer debug.SetGCPercent(oldGCPercent)
 	logEditCostRuntime(t, "guarded")
-	markdown := proseFixture1MiB(t)
+	markdown := proseMarkdown(t, 1<<20)
 	service, artifactID := editCostRoom(t, markdown)
 	// editCostRoom seeds the fixture over createDocument's placeholder version 1, which no pass
 	// indexed: the first edit would be the document's first indexing, which reads that version

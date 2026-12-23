@@ -242,7 +242,9 @@ go_test(
     srcs = [
         "adapter_verdict_test.go",
         "agent_edit_alloc_test.go",
+        "agent_edit_bench_marked_test.go",
         "agent_edit_bench_test.go",
+        "agent_edit_log_test.go",
         "agent_edit_test.go",
         "anchor_blocks_test.go",
         "anchor_blocks_xid_window_test.go",

@@ -920,33 +920,3 @@ func TestASparseFragmentKeepsOnlyTheStagedElementsItsCurrentDocumentHolds(t *tes
 		}
 	})
 }
-
-// renderedOrNil is the tree's markdown, or what stands in its place when there is no tree or it
-// cannot be rendered: a failure message, never a panic.
-func renderedOrNil(tree *Node) string {
-	if tree == nil {
-		return "<nil>"
-	}
-	markdown, err := Render(tree)
-	if err != nil {
-		return fmt.Sprintf("<render: %v>", err)
-	}
-	return markdown
-}
-
-// corpusTrees is every testdata/corpus document parsed and stamped, under the name its failures
-// give it (namedTree), since the tests that read it name the blocks by id.
-func corpusTrees(t testing.TB) []namedTree {
-	t.Helper()
-	documents := corpusMarkdown(t)
-	trees := make([]namedTree, 0, len(documents))
-	for _, document := range documents {
-		tree, err := Parse(document.markdown)
-		if err != nil {
-			t.Fatalf("parse %s: %v", document.name, err)
-		}
-		EnsureBlockIDs(tree)
-		trees = append(trees, namedTree{name: document.name, tree: tree})
-	}
-	return trees
-}
