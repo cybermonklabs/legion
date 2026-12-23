@@ -231,7 +231,7 @@ func ciPartFixture(t *testing.T) (*fixture, []fields) {
 		{"name": "hold-two", "part": "hold"},
 		{"name": "witness-two", "part": "witness"},
 		{"name": "controls", "part": "faults", "members": []string{"proved-fault"}},
-		{"name": "proof", "part": "inductive", "members": []string{"proved"}},
+		{"name": "proof", "part": "inductive"},
 	}
 	ci["legs"] = legs
 	return f, legs
@@ -350,8 +350,14 @@ func TestCIPartsPartitionInductiveHoldsExactlyOnce(t *testing.T) {
 	f, legs := ciPartFixture(t)
 	f.write(fixtureMain, strings.TrimSuffix(inductiveSource, "}\n")+"  val provedTwo = true\n}\n")
 	addProperty(f.model, fields{"name": "provedTwo", "kind": "hold", "stage": "inductive"})
-	second := fields{"name": "proof-two", "part": "inductive", "members": []string{"provedTwo"}}
-	f.depth("ci")["legs"] = append(slices.Clone(legs), second)
+	legs[6]["obligation"], legs[6]["members"] = "implies", []string{"proved"}
+	second := fields{"name": "proof-two", "part": "inductive", "obligation": "implies", "members": []string{"provedTwo"}}
+	common := append(slices.Clone(legs),
+		fields{"name": "initial", "part": "inductive", "obligation": "init"},
+		fields{"name": "control", "part": "inductive", "obligation": "false-init"},
+		fields{"name": "preservation", "part": "inductive", "obligation": "preserve", "step": "step"},
+	)
+	f.depth("ci")["legs"] = append(slices.Clone(common), second)
 	m := f.load().Models()[0]
 	for _, tc := range []struct{ leg, property string }{{"proof", "proved"}, {"proof-two", "provedTwo"}} {
 		leg, _ := m.Depths["ci"].Leg(tc.leg)
@@ -361,10 +367,10 @@ func TestCIPartsPartitionInductiveHoldsExactlyOnce(t *testing.T) {
 		}
 	}
 	second["members"] = []string{"proved"}
-	f.refused("depths.ci.legs[7].members", "proved is already assigned")
+	f.refused("depths.ci.legs[10].members", "proved is already assigned")
 	second["members"] = []string{"mutex"}
-	f.refused("depths.ci.legs[7].members", "mutex is not a CI inductive check")
-	f.depth("ci")["legs"] = legs
+	f.refused("depths.ci.legs[10].members", "mutex is not a CI inductive check")
+	f.depth("ci")["legs"] = common
 	f.refused("depths.ci.legs", "no inductive part proves provedTwo")
 	delete(legs[6], "members")
 	f.refused("depths.ci.legs[6].members", "expected an array")

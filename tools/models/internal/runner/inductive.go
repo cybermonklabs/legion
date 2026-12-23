@@ -189,6 +189,11 @@ func names(props []manifest.Property) []string {
 // holds its slot: the start of its own Apalache server, then quint verify against that server, which
 // ends at the deadline. The server's CPU counts in the check's.
 func (ind *inductive) check(ctx context.Context, s *session, tree string) checker.Output {
+	flags := append([]string{"--inductive-invariant", ind.bounds.Invariant, "--invariants"}, names(ind.holds)...)
+	return ind.verify(ctx, s, tree, flags)
+}
+
+func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags []string) checker.Output {
 	release, out := s.holdSlots(ctx, 1, true)
 	if release == nil {
 		return out
@@ -226,8 +231,7 @@ func (ind *inductive) check(ctx context.Context, s *session, tree string) checke
 		return checker.Output{Code: -1, Problem: fmt.Sprintf("the Apalache server (pid %d, started with --port=0) reported no assigned port", proc.Pid())}
 	}
 	dir := filepath.Join(tree, ind.model.Dir)
-	args := append([]string{s.env["QUINT"], "verify", filepath.Join(dir, ind.file), "--main", ind.module,
-		"--inductive-invariant", ind.bounds.Invariant, "--invariants"}, names(ind.holds)...)
+	args := append([]string{s.env["QUINT"], "verify", filepath.Join(dir, ind.file), "--main", ind.module}, flags...)
 	args = append(args, "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=3")
 	out = s.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: s.env, Timeout: limit, Deadline: deadline})
 	if out.Problem == "" && out.Code != 0 && proc.Exited() {
@@ -270,4 +274,70 @@ func outputDir(report string) (string, error) {
 		dir = real
 	}
 	return dir, nil
+}
+
+// CI discharges the three obligations separately. The depth's unsplit verifier stays
+// responsible for ad-hoc and deep checks, including inductive checks of patched models.
+func (s *session) ciInductiveObligation(ctx context.Context, m selection.Model, d manifest.Depth) error {
+	ind, err := s.newInductive(ctx, m, d, m.Properties)
+	if err != nil {
+		return err
+	}
+	leg := m.Leg
+	init, step, steps := "init", "init", "0"
+	properties := []string{ind.bounds.Invariant}
+	detail := ind.bounds.Invariant + " holds initially"
+	switch leg.Obligation {
+	case "false-init":
+		properties = []string{"false"}
+	case "preserve":
+		init, step, steps = "proofAssume", leg.Step, "1"
+		detail = leg.Step + " preserves " + ind.bounds.Invariant
+	case "implies":
+		init, properties = "proofAssume", names(ind.holds)
+		detail = "implication from " + ind.bounds.Invariant + " to " + leg.Name + "'s holds"
+	}
+	ind.limits += fmt.Sprintf(" part=%s init=%s step=%s steps=%s", leg.Name, init, step, steps)
+	var v verdict.Verdict
+	var elapsed *time.Duration
+	if !s.java {
+		v = ind.javaRequired(s)
+	} else {
+		tree, err := s.quintTree(ctx, m.Model, treeOptions{})
+		if err != nil {
+			return err
+		}
+		defer s.removeTree(tree)
+		flags := append([]string{"--init", init, "--step", step, "--max-steps", steps, "--invariants"}, properties...)
+		out, used := measure(ctx, func(ctx context.Context) checker.Output { return ind.verify(ctx, s, tree, flags) })
+		elapsed = out.Elapsed
+		s.time(m.ID, "inductive", ind.limits, elapsed, used)
+		saved := ind.save(s, leg.Name, out)
+		v = verdict.InductiveObligation(out)
+		if leg.Obligation == "false-init" {
+			switch {
+			case v.Counterexample:
+				v = verdict.Verdict{Status: verdict.Pass, Detail: "caught: false fails in an initial state"}
+			case v.Status == verdict.Pass:
+				v = verdict.Verdict{Status: verdict.Fail, Detail: "false-init control found no initial counterexample" + saved}
+			}
+		} else if v.Status == verdict.Pass {
+			v.Detail = "proved: " + detail
+		} else if v.Counterexample {
+			v.Detail = "refuted: " + detail + saved
+		}
+	}
+	if leg.Obligation != "implies" || v.Status != verdict.Pass {
+		row := ind.row("", "", v)
+		row.Elapsed = elapsed
+		s.record(row)
+	} else {
+		for _, p := range ind.holds {
+			row := ind.row(p.Name, "", v)
+			row.Verdict.Detail = "proved: " + ind.bounds.Invariant + " implies " + p.Name
+			row.Elapsed = elapsed
+			s.record(row)
+		}
+	}
+	return interruptErr(ctx)
 }

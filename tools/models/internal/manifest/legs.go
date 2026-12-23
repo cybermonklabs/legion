@@ -280,9 +280,11 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 	}
 	assigned := map[Part]set{PartInductive: {}, PartWitness: {}, PartFaults: {}}
 	names, count := make(set), make(map[Part]int)
+	proofs := make(map[string]int)
+	steps := make(set)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", field, i)
-		leg, err := v.fields(item, where, "name part", "members")
+		leg, err := v.fields(item, where, "name part", "members obligation step")
 		if err != nil {
 			return err
 		}
@@ -294,6 +296,34 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			return v.error(where+".part", "no CI checks for part "+string(part))
 		}
 		count[part]++
+		if part == PartInductive {
+			obligation := leg.text("obligation")
+			proofs[obligation]++
+			if leg.has("step") != (obligation == "preserve") {
+				return v.error(where+".step", "only a preservation obligation requires a step name")
+			}
+			switch obligation {
+			case "", "init", "false-init":
+				if leg.has("members") || proofs[obligation] > 1 {
+					return v.error(where, "the full proof, initiation and false-init control each run once without members")
+				}
+				continue
+			case "preserve":
+				if leg.has("members") {
+					return v.error(where, "a preservation obligation checks the invariant, not individual holds")
+				}
+				if err := v.unique(leg.get("step"), steps, where+".step", identPattern); err != nil {
+					return err
+				}
+				continue
+			case "implies":
+				// The member census below assigns each implication once.
+			default:
+				return v.error(where+".obligation", "expected init, false-init, preserve or implies")
+			}
+		} else if leg.has("obligation") || leg.has("step") {
+			return v.error(where, "only an inductive part can name a proof obligation")
+		}
 		if part == PartScripted && count[part] != 1 {
 			return v.error(where+".part", string(part)+" must run exactly once")
 		}
@@ -321,8 +351,15 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 			assigned[part][name] = true
 		}
 	}
+	if proofs[""] > 0 && count[PartInductive] != 1 {
+		return v.error(field, "cannot combine full and separate inductive obligations")
+	}
+	if count[PartInductive] > 0 && proofs[""] == 0 &&
+		(proofs["init"] != 1 || proofs["false-init"] != 1 || proofs["preserve"] == 0) {
+		return v.error(field, "inductive obligations require one initiation, one false-init control and at least one preservation part")
+	}
 	for _, p := range facts.props {
-		if want[PartInductive][p.name] && !assigned[PartInductive][p.name] {
+		if proofs[""] == 0 && want[PartInductive][p.name] && !assigned[PartInductive][p.name] {
 			return v.error(field, "no inductive part proves "+p.name)
 		}
 		if want[PartWitness][p.name] && !assigned[PartWitness][p.name] {

@@ -60,6 +60,13 @@ step_test(
 
 _AGENTSESSION_PARTS = {
     "scripted": ["cpu:16", "exclusive-if-local"],
+    "inductive-init": ["cpu:16", "exclusive-if-local"],
+    "inductive-false-init": ["cpu:16", "exclusive-if-local"],
+    "inductive-gateway": ["cpu:16", "exclusive-if-local"],
+    "inductive-driver": ["cpu:16", "exclusive-if-local"],
+    "inductive-executor": ["cpu:16", "exclusive-if-local"],
+    "inductive-faults": ["cpu:16", "exclusive-if-local"],
+    "inductive-crash": ["cpu:16", "exclusive-if-local"],
     "inductive-log": ["cpu:16", "exclusive-if-local"],
     "inductive-start": ["cpu:16", "exclusive-if-local"],
     "hold-one": [],
@@ -165,16 +172,21 @@ step_test(
     for part in _AGENTSESSION_PARTS
 ]
 
-# The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
-# fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
-# not, and when it cannot read a list.
+# The proved and sampled steps take the same branches. The preservation selectors cover each
+# branch of the proved step exactly once.
 deadline_test(
     name = "agentsession_steps",
     size = "small",
     src = "agentsession/steps-agree.sh",
-    args = ["$(rootpath agentsession/protocol.qnt)"],
+    args = [
+        "$(rootpath agentsession/protocol.qnt)",
+        "$(rootpath agentsession/agentsession.qnt)",
+        "$(rootpath manifest.json)",
+    ],
     data = [
+        "agentsession/agentsession.qnt",
         "agentsession/protocol.qnt",
+        "manifest.json",
         "//:bazel_pins",
     ],
 )

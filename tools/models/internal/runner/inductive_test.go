@@ -513,3 +513,62 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestCIPartsProofObligations(t *testing.T) {
+	const refuted = "[violation] Found an issue (10ms).\nerror: found a counterexample\n"
+	for _, tc := range []struct {
+		name, obligation, init, step, steps, inv string
+		output                                   checker.Output
+		exit                                     int
+	}{
+		{"init", "init", "init", "init", "0", "strong", checker.Output{Text: simOK}, 0},
+		{"bad initiation", "init", "init", "init", "0", "strong", checker.Output{Code: 1, Text: refuted}, 1},
+		{"control", "false-init", "init", "init", "0", "false", checker.Output{Code: 1, Text: refuted}, 0},
+		{"escaped control", "false-init", "init", "init", "0", "false", checker.Output{Text: simOK}, 1},
+		{"checker error is not a refutation", "false-init", "init", "init", "0", "false", checker.Output{Code: 1, Text: "parse error"}, 1},
+		{"preservation", "preserve", "proofAssume", "proofGroup", "1", "strong", checker.Output{Text: simOK}, 0},
+		{"bad preservation", "preserve", "proofAssume", "proofGroup", "1", "strong", checker.Output{Code: 1, Text: refuted}, 1},
+		{"implication", "implies", "proofAssume", "init", "0", "proved", checker.Output{Text: simOK}, 0},
+		{"bad implication", "implies", "proofAssume", "init", "0", "proved", checker.Output{Code: 1, Text: refuted}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := inductiveFixture(t)
+			leg := manifest.Leg{Name: "obligation", Part: manifest.PartInductive, Obligation: tc.obligation, Stages: []string{"inductive"}}
+			if tc.obligation == "preserve" {
+				leg.Step = tc.step
+			}
+			if tc.obligation == "implies" {
+				leg.Members = []string{"proved"}
+			}
+			depth := m.Depths["ci"]
+			depth.Legs = []manifest.Leg{leg}
+			m.Depths["ci"] = depth
+			chosen, err := selection.Select(t.Context(), s.Root, []manifest.Model{*m}, selection.Options{
+				Models: []string{m.ID}, Depth: "ci", Leg: leg.Name, Jobs: 1,
+			}, nil, io.Discard)
+			if err != nil || len(chosen) != 1 || !chosen[0].NeedsJava("ci") {
+				t.Fatalf("part must select one model with Java: %v (%v)", chosen, err)
+			}
+			calls := 0
+			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
+				calls++
+				want := []string{"--init", tc.init, "--step", tc.step, "--max-steps", tc.steps, "--invariants", tc.inv}
+				i := slices.Index(c.Args, "--init")
+				if !isVerify(c) || slices.Contains(c.Args, "--inductive-invariant") || i < 0 || len(c.Args) < i+len(want) || !slices.Equal(c.Args[i:i+len(want)], want) {
+					t.Fatalf("checker args %v, want one obligation %v", c.Args, want)
+				}
+				out := tc.output
+				out.Elapsed = new(time.Second)
+				return out
+			}
+			s.options.Report = filepath.Join(t.TempDir(), "report.jsonl")
+			s.model(t.Context(), chosen[0], nil)
+			if exit := s.results.ExitCode(); calls != 1 || exit != tc.exit {
+				t.Fatalf("checker ran %d times and exited %d; want 1 run and exit %d: %v", calls, exit, tc.exit, rowsOf(s.results.Rows))
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(s.options.Report), "inductive-fixture-obligation.out")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

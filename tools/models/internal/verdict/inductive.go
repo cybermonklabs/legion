@@ -18,6 +18,22 @@ var (
 	inductiveOK    = regexp.MustCompile(`(?m)^\[ok\] No violation found\b`)
 )
 
+// InductiveObligation reads a bounded Apalache check, not Quint's three-phase output.
+func InductiveObligation(out checker.Output) Verdict {
+	if v := quintProblem(out); v.Status != "" {
+		return v
+	}
+	text := manifest.NormalizeLines(out.Text)
+	if out.Code == 0 && inductiveOK.MatchString(text) {
+		return Verdict{Status: Pass}
+	}
+	if out.Code == 1 && simViolation.MatchString(text) &&
+		strings.Contains(text+"\n"+manifest.NormalizeLines(out.Stderr), "error: found a counterexample") {
+		return Verdict{Status: Fail, Trace: out.Text, Counterexample: true}
+	}
+	return Unavailable(out, fmt.Sprintf("no inductive obligation result (exit %d)", out.Code))
+}
+
 // Inductive reads one `quint verify --inductive-invariant invariant --invariants holds...`, and
 // gives a verdict for each of holds. A violation names the phase it broke: the initial states and
 // the step fail every hold, and the implication fails each hold it names, which leaves the others

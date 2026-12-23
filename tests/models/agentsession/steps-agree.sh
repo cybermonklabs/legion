@@ -53,3 +53,39 @@ same_set "fault and faultWeighted" "$fault" "$weighted"
 same_set "stepOnce and {progress, fault}" "$once" $'progress\nfault'
 same_set "stepWeighted and {progress, faultWeighted}" "$sampled" $'progress\nfaultWeighted'
 echo "steps-agree.sh: stepOnce and stepWeighted take the same branches"
+
+# The manifest chooses the preservation selectors. Each is a disjunction of unmodified named
+# actions in the same protocol instance; sorted lists retain duplicates, so overcoverage fails.
+if (( $# != 1 )); then
+  model=${2:?expected inductive model file}
+  manifest=${3:?expected model manifest}
+  entry=$(jq -ce '.models[] | select(.id == "agentsession") | .depths.ci' "$manifest")
+  module=$(jq -er '.inductive.module' <<<"$entry")
+  inv=$(jq -er '.inductive.invariant' <<<"$entry")
+  proof=$(awk -v module="$module" '$0 == "module " module " {" { inside=1 } inside { print } inside && /^}$/ { exit }' "$model")
+  grep -Fxq '  action step = P::stepOnce' <<<"$proof"
+  grep -Fxq "  action proofAssume = $inv" <<<"$proof"
+  selectors=$(jq -er '[.legs[] | select(.part == "inductive" and .obligation == "preserve") | .step] | select(length > 0)[]' <<<"$entry")
+  covered=()
+  while IFS= read -r name; do
+    [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]
+    line=$(grep -E "^  action $name = any \{.*\}$" <<<"$proof") || {
+      echo "steps-agree.sh: missing preservation selector $name in $module" >&2
+      exit 2
+    }
+    line=${line#*\{}
+    line=${line%\}}
+    read -r -a branches_for_part <<<"${line//,/ }"
+    [[ ${#branches_for_part[@]} -gt 0 ]]
+    for action in "${branches_for_part[@]}"; do
+      [[ $action =~ ^P::[A-Za-z_][A-Za-z0-9_]*$ ]]
+      covered+=("${action#P::}")
+    done
+  done <<<"$selectors"
+  progress=$(read_list progress) || exit 2
+  diff -u <(printf '%s\n' "$progress" "$fault" | sort) <(printf '%s\n' "${covered[@]}" | sort) || {
+    echo "steps-agree.sh: preservation selectors must cover every stepOnce branch exactly once" >&2
+    exit 1
+  }
+  echo "steps-agree.sh: preservation selectors cover every stepOnce branch exactly once"
+fi

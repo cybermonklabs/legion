@@ -1043,4 +1043,13 @@ module agentsessionInd {
   }
 
   val IndInv = TypeOK and Bounds and P::Inv
+
+  // CI checks preservation on these disjoint disjunctions. steps-agree.sh checks that
+  // their union is exactly stepOnce; the unsplit proof and TLC still take step.
+  action proofAssume = IndInv
+  action proofGateway = any { P::gatewayStep, P::expireOrphan }
+  action proofDriver = any { P::driverStep }
+  action proofExecutor = any { P::executorStep }
+  action proofFaults = any { P::gwCrash, P::driverFault, P::machineLost, P::toolwrapFault }
+  action proofCrash = any { P::exCrash, P::runCrash }
 }

@@ -208,14 +208,15 @@ func (p Part) sharded() bool { return p == PartHold || p == PartWitness }
 
 // Leg is a depth's stage selection or one separately required part of its CI checks.
 type Leg struct {
-	Name          string
-	Stages        []string
-	Properties    []string
-	Part          Part
-	Members       []string
-	Shard, Shards uint64
-	Seed          string
-	Samples       uint64
+	Name             string
+	Stages           []string
+	Properties       []string
+	Part             Part
+	Members          []string
+	Obligation, Step string
+	Shard, Shards    uint64
+	Seed             string
+	Samples          uint64
 }
 
 // Select returns the properties and patches this leg executes or needs to attribute its faults.
@@ -233,7 +234,9 @@ func (l Leg) Select(m Model) Model {
 		}
 		return m
 	case PartInductive:
-		keepProperty = func(p Property) bool { return p.ChecksStage("inductive") && slices.Contains(l.Members, p.Name) }
+		keepProperty = func(p Property) bool {
+			return p.ChecksStage("inductive") && (l.Obligation == "" || slices.Contains(l.Members, p.Name))
+		}
 	case PartHold:
 		keepProperty = func(p Property) bool { return p.Kind == "hold" && p.ChecksStage("simulate") }
 	case PartWitness:
@@ -414,6 +417,7 @@ func runnerDepth(o object) Depth {
 		legs = array(o, "legs", func(l object) Leg {
 			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
 			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
+			leg.Obligation, leg.Step = l.text("obligation"), l.text("step")
 			if leg.Part != "" {
 				leg.Stages = leg.Part.stages()
 			}

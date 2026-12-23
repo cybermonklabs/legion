@@ -291,7 +291,7 @@ func (m Model) RunsInductive(depth string) bool {
 	d := m.Depths[depth]
 	return m.Kind == "quint" && d.Inductive != nil &&
 		(slices.Contains(m.Stages, "inductive") || d.Exhaustive != nil && slices.Contains(m.Stages, "exhaustive")) &&
-		slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("inductive") })
+		(m.Leg.Obligation != "" || slices.ContainsFunc(m.Properties, func(p manifest.Property) bool { return p.ChecksAt(depth) && p.ChecksStage("inductive") }))
 }
 
 func (m Model) RunsFamilies(depth string) bool {
