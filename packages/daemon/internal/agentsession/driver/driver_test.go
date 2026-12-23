@@ -2821,6 +2821,69 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	}
 }
 
+func TestWindowDefinitionRechecksWorkspaceWhenActivated(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return say("answered"), nil
+	}
+	dst := t.TempDir()
+	var armed atomic.Bool
+	loading, moved := make(chan struct{}), make(chan struct{})
+	var pause sync.Once
+	r.start("driver", func(c *Config) {
+		load := c.Agents
+		c.Agents = func(name string) (agentdef.Definition, error) {
+			def, err := load(name)
+			if armed.Load() {
+				pause.Do(func() {
+					close(loading)
+					select {
+					case <-moved:
+					case <-t.Context().Done():
+					}
+				})
+				def.Path = filepath.Join(dst, "coder.md")
+			}
+			return def, err
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	armed.Store(true)
+	ctx := testwait.Context(t)
+	request := mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "compact", Method: event.MethodShake})
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, request, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the candidate definition load", loading)
+	epoch := r.head(sid).Epoch
+	change := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "move", Reason: event.WorkspacePause,
+		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: dst},
+	})
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, change, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.send(sid, "d2", "second")
+	close(moved)
+	checkpoint := r.await(sid, "the replacement checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+	})
+	if cp := decode[event.Checkpoint](t, checkpoint); checkpoint.Epoch != epoch ||
+		cp.Definition == nil || cp.Definition.Origin != filepath.Join(dst, "coder.md") {
+		t.Fatalf("workspace move lost or changed the replacement checkpoint: epoch=%d want=%d, definition=%+v",
+			checkpoint.Epoch, epoch, cp.Definition)
+	}
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	if seen := r.model.seen(); len(seen) != 1 {
+		t.Fatalf("turn 2 called the model with a definition inside the workspace: %d requests, want 1", len(seen))
+	}
+}
+
 func TestCompiledInToolExecutionErrorsDoNotCountAsRefusals(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{})

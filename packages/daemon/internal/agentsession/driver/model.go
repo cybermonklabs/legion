@@ -262,7 +262,8 @@ func (s *session) compact(e core.Compact) error {
 	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
 		at = window
 	}
-	head := s.newWindowHead()
+	next := s.replacementWindow()
+	head := next.newWindowHead()
 	sizing := s.imageEstimate()
 	base := windowHeadTokens(&head)
 	// Metering after CoversTo describes the old request, not the new checkpoint.
@@ -317,7 +318,7 @@ func (s *session) compact(e core.Compact) error {
 		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
 			return err
 		}
-		return s.writeEvent(ev)
+		return s.commitWindow(ev, next)
 	}
 	if order == nil {
 		order = []event.Method{}

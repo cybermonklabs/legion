@@ -318,13 +318,34 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		return seq, false, nil
 	case event.KindCheckpoint:
 		var b struct {
-			CoversToSeq int64 `json:"covers_to_seq"`
+			CoversToSeq int64                   `json:"covers_to_seq"`
+			Definition  *event.WindowDefinition `json:"definition"`
 		}
 		if err := json.Unmarshal(ev.Body, &b); err != nil {
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 		}
 		if b.CoversToSeq < 0 || b.CoversToSeq > h.seq {
 			return 0, false, fmt.Errorf("%w: checkpoint covers seq %d of a log at seq %d", ErrWriter, b.CoversToSeq, h.seq)
+		}
+		if b.Definition != nil {
+			rev := b.Definition
+			if !strings.HasPrefix(rev.Origin, "/") || rev.Digest == "" {
+				return 0, false, fmt.Errorf("%w: invalid deployment window definition", ErrWriter)
+			}
+			// The lease door already holds the fenced row lock. A checkpoint cannot replace
+			// a client-supplied or child-pinned body, even if the driver requests it.
+			tag, err := tx.Exec(ctx, pg.Write(`update sessions
+				set definition_origin = $2, definition_digest = $3
+				where id = $1 and agent_digest = ''
+				and definition_origin not like 'embedded:%'
+				and exists (select 1 from agent_definitions where digest = $3)`,
+				h.sid, rev.Origin, rev.Digest))
+			if err != nil {
+				return 0, false, err
+			}
+			if tag.RowsAffected() != 1 {
+				return 0, false, fmt.Errorf("%w: replacement window needs stored deployment bytes and an unpinned session", ErrWriter)
+			}
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {

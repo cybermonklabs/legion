@@ -2,7 +2,10 @@ package e2e
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -341,6 +344,360 @@ func TestMCPToolListAtWindowBoundary(t *testing.T) {
 		_, names = modelTools(t, requests[len(requests)-1])
 		if !slices.Contains(names, "mcp__stdio__extra") {
 			t.Fatal("next request does not offer extra")
+		}
+	})
+}
+
+func TestDefinitionReloadPublishesItsOwnAuthority(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		testDefinitionReload(t, m)
+	})
+}
+
+func TestDefinitionReloadRecoveryKeepsHookHistory(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.driverArgs = append(r.driverArgs, "--compact-at", "3000")
+		server := binary(t, "mcptestserver")
+		first := filepath.Join(r.workDir, "blocked-mcp.jsonl")
+		second := filepath.Join(r.workDir, "restarted-mcp.jsonl")
+		definition := func(label, record, tools string) string {
+			return fmt.Sprintf(`---
+model: mock/mock-model
+compaction: [shake]
+tools: %s
+hooks: {PostToolUse: [{hooks: [{type: command, command: %q, args: ["context", %q]}]}]}
+mcpServers: {stdio: {command: %q, args: ["--record", %q, "--tools", "block,echo"]}}
+---
+Use the configured tool.
+`, tools, binary(t, "hookfixture"), label, server, record)
+		}
+		path := r.file("agents/worker.md", definition("first-authority", first, `["bash", "mcp__stdio__*"]`))
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		c.prompt(sid, "e2e-mcp-block-stdio", "")
+		start := waitForBlockedMCP(t, first)
+		epoch := r.auditHead(sid).Epoch
+		revision := definition("second-authority", second, `["read", "mcp__stdio__*"]`)
+		if err := os.WriteFile(path, []byte(revision), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Keep the joined input unanswered. The automatic checkpoint needs to
+		// leave the pre-switch result and its hook fact in the replay tail.
+		c.prompt(sid, "e2e-mcp-stdio joined-input "+strings.Repeat("added input ", 2000), "")
+		r.waitEvent(sid, "the large joined input to commit", event.KindInput, func(ev event.Event) bool {
+			return bytes.Contains(ev.Body, []byte("joined-input"))
+		})
+		wait, release := r.holdAuditEvent(sid, event.KindCheckpoint, "")
+		releaseMCP(t, start)
+		wait()
+		r.kill9(r.driverRole())
+		release()
+		checkpoint := r.waitEvent(sid, "the automatic switch to commit before recovery", event.KindCheckpoint, func(e event.Event) bool {
+			return decode[event.Checkpoint](t, e).Definition != nil && decode[event.Checkpoint](t, e).Method != event.MethodOpen
+		})
+		result := r.waitEvent(sid, "the pre-switch tool result", event.KindToolResult, nil)
+		if checkpoint.Epoch != epoch || decode[event.Checkpoint](t, checkpoint).CoversToSeq >= result.Seq || result.Seq >= checkpoint.Seq {
+			t.Fatalf("the killed lease did not leave the earlier result in the replay tail: checkpoint=%+v result=%d", checkpoint, result.Seq)
+		}
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(revision)))
+		if cp := decode[event.Checkpoint](t, checkpoint); cp.Definition.Digest != digest || r.auditHead(sid).DefinitionDigest != digest {
+			t.Fatalf("recovery checkpoint did not publish revision %s: %+v", digest, cp.Definition)
+		}
+		for _, ev := range r.events(sid) {
+			if ev.Seq > checkpoint.Seq && (ev.Kind == event.KindModelReply || ev.Kind == event.KindTurnEnded) {
+				t.Fatalf("a newer replay boundary committed before the restart: %+v", ev)
+			}
+		}
+		r.start(r.driverRole())
+		r.waitTurnEnd(sid, 1)
+		facts := ofKind(r.events(sid), event.KindHookRan)
+		callID := decode[event.ToolResult](t, result).CallID
+		if len(facts) == 0 {
+			t.Fatal("the old tool result has no hook fact")
+		}
+		old := decode[event.HookRan](t, facts[0])
+		if facts[0].Seq <= result.Seq || facts[0].Seq >= checkpoint.Seq ||
+			old.CallID != callID || old.Event != "PostToolUse" || old.Context != "first-authority" {
+			t.Fatalf("the tool result has the wrong pre-switch hook fact: %+v", old)
+		}
+		for _, ev := range facts[1:] {
+			if replay := decode[event.HookRan](t, ev); replay.CallID == callID && replay.Event == "PostToolUse" {
+				t.Fatalf("recovery replayed a settled hook in %s: %+v", t.Name(), replay)
+			}
+		}
+		if len(facts) != 2 || facts[1].Seq <= checkpoint.Seq || facts[1].Epoch <= checkpoint.Epoch {
+			t.Fatalf("expected one new hook fact from the recovered driver, got %+v", facts[1:])
+		}
+		if next := decode[event.HookRan](t, facts[1]); next.Subject != "mcp__stdio__echo" || next.Context != "second-authority" {
+			t.Fatalf("the recovered driver used the wrong hook authority: %+v", next)
+		}
+		_, names := modelTools(t, mcpRequests(t, r, "mcp-stdio", 1)[0])
+		if slices.Contains(names, "bash") || !slices.Contains(names, "read") || !slices.Contains(names, "mcp__stdio__echo") {
+			t.Errorf("recovered window did not narrow its tools: %v", names)
+		}
+		if old, new := len(mcpLines(t, first, testserver.KindCall)), len(mcpLines(t, second, testserver.KindCall)); old != 1 || new != 1 {
+			t.Errorf("first MCP server got %d calls; second got %d; want one each", old, new)
+		}
+	})
+}
+
+func testDefinitionReload(t *testing.T, m mode) {
+	t.Helper()
+	r := newRig(t, m)
+	r.noAutoCompaction = true
+	first := filepath.Join(r.workDir, "first-mcp.jsonl")
+	second := filepath.Join(r.workDir, "second-mcp.jsonl")
+	server := binary(t, "mcptestserver")
+	enable := filepath.Join(r.workDir, "gate-enable")
+	ready := filepath.Join(r.workDir, "gate-ready")
+	release := filepath.Join(r.workDir, "gate-release")
+	standIn := r.file("work/mcp-discovery-gate.sh", fmt.Sprintf(`#!/bin/sh
+if [ -f %q ]; then
+  : > %q
+  while [ ! -f %q ]; do sleep .02; done
+fi
+exec %q "$@"
+`, enable, ready, release, server))
+	if err := os.Chmod(standIn, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	define := func(context, command, record, tools string) []byte {
+		return fmt.Appendf(nil, `---
+model: mock/mock-model
+tools: %s
+hooks: {PostToolUse: [{hooks: [{type: command, command: %q, args: ["context", %q]}]}]}
+mcpServers: {stdio: {command: %q, args: ["--record", %q, "--tools", "block,echo"]}}
+---
+Use the configured tool.
+`, tools, binary(t, "hookfixture"), context, command, record)
+	}
+	path := r.file("agents/worker.md", string(define("first-authority", server, first, `["bash", "mcp__stdio__*"]`)))
+	r.startAll()
+	c := r.dial()
+	sid := r.session(c)
+	pending := c.prompt(sid, "e2e-mcp-block-stdio", "")
+	start := waitForBlockedMCP(t, first)
+	before := r.auditHead(sid)
+	revision := define("second-authority", standIn, second, `["read", "mcp__stdio__*"]`)
+	if err := os.WriteFile(path, revision, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+	busy := r.waitEvent(sid, "the checkpoint with a tool still blocked", event.KindCheckpoint, func(e event.Event) bool {
+		return decode[event.Checkpoint](t, e).Method != event.MethodOpen
+	})
+	if busy.Epoch != before.Epoch || decode[event.Checkpoint](t, busy).Definition != nil ||
+		r.auditHead(sid).DefinitionDigest != before.DefinitionDigest {
+		t.Fatalf("busy checkpoint switched deployment authority in %s before its tool completed", t.Name())
+	}
+	releaseMCP(t, start)
+	pending.wait(t, 15*time.Second)
+	priorHook := r.waitEvent(sid, "the prior definition's PostToolUse fact", event.KindHookRan, nil)
+	if h := decode[event.HookRan](t, priorHook); h.Event != "PostToolUse" || h.Context != "first-authority" {
+		t.Fatalf("the blocked call used the wrong hook authority: %+v", h)
+	}
+	if err := os.WriteFile(enable, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+	testwait.Eventually(t, "the quiescent window to probe its new server", func() bool {
+		_, err := os.Stat(ready)
+		return err == nil
+	})
+	switchEpoch := r.auditHead(sid).Epoch
+	nextPrompt := c.prompt(sid, "e2e-mcp-stdio", "")
+	r.waitEvent(sid, "the next prompt to commit while discovery holds the lease", event.KindInput, func(ev event.Event) bool {
+		return bytes.Contains(ev.Body, []byte("e2e-mcp-stdio"))
+	})
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := r.waitEvent(sid, "the replacement checkpoint", event.KindCheckpoint, func(e event.Event) bool {
+		return e.Seq > busy.Seq && decode[event.Checkpoint](t, e).Method != event.MethodOpen
+	})
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(revision))
+	if cp := decode[event.Checkpoint](t, checkpoint); cp.Definition == nil || cp.Definition.Digest != digest ||
+		r.auditHead(sid).DefinitionDigest != digest || priorHook.Seq >= checkpoint.Seq {
+		t.Fatalf("replacement checkpoint did not record digest %q after the prior hook: %+v", digest, cp.Definition)
+	}
+	if checkpoint.Epoch != switchEpoch {
+		t.Fatalf("replacement checkpoint changed lease: epoch %d, want %d", checkpoint.Epoch, switchEpoch)
+	}
+	nextPrompt.wait(t, 15*time.Second)
+	_, names := modelTools(t, mcpRequests(t, r, "mcp-stdio", 1)[0])
+	if slices.Contains(names, "bash") || !slices.Contains(names, "read") || !slices.Contains(names, "mcp__stdio__echo") {
+		t.Errorf("replacement window did not narrow its tools: %v", names)
+	}
+	if !slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
+		return ev.Seq > checkpoint.Seq && ev.Epoch == checkpoint.Epoch && ev.Kind == event.KindHookRan &&
+			decode[event.HookRan](t, ev).Context == "second-authority"
+	}) {
+		t.Errorf("replacement window used stale hook authority in %s for %s", t.Name(), digest)
+	}
+	if got := mcpLines(t, first, testserver.KindCall); len(got) != 1 {
+		t.Errorf("replacement window used stale MCP authority: first server got %d calls, want 1", len(got))
+	}
+	if got := mcpLines(t, second, testserver.KindCall); len(got) != 1 {
+		t.Errorf("replacement window did not call the new MCP server: got %d calls, want 1", len(got))
+	}
+}
+
+func waitForBlockedMCP(t *testing.T, record string) testserver.Line {
+	t.Helper()
+	return testwait.Until(t, "the first server to block its tool call", func() (testserver.Line, bool) {
+		if len(mcpLines(t, record, testserver.KindCall)) == 0 {
+			return testserver.Line{}, false
+		}
+		return mcpLines(t, record, testserver.KindStarted)[0], true
+	})
+}
+
+func releaseMCP(t *testing.T, server testserver.Line) {
+	t.Helper()
+	if err := syscall.Kill(server.PID, syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBusyLegacyWindowDoesNotRecordDefinition(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		record := filepath.Join(r.workDir, "legacy-mcp.jsonl")
+		writeMCPDefinition(r, "worker", binary(t, "mcptestserver"), record, "block")
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second)
+		testwait.Eventually(t, "the warm-up lease to release", func() bool { return r.auditHead(sid).LeaseOwner == "" })
+		db, err := pgxConnect(r.ctx, r.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close(context.WithoutCancel(r.ctx))
+		if _, err := db.Exec(r.ctx, `update sessions set definition_origin = '', definition_digest = '' where id = $1`, sid); err != nil {
+			t.Fatal(err)
+		}
+		pending := c.prompt(sid, "e2e-mcp-block-stdio", "")
+		start := waitForBlockedMCP(t, record)
+		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+		checkpoint := r.waitEvent(sid, "the busy legacy checkpoint", event.KindCheckpoint, func(e event.Event) bool {
+			return decode[event.Checkpoint](t, e).Method != event.MethodOpen
+		})
+		if decode[event.Checkpoint](t, checkpoint).Definition != nil || r.auditHead(sid).DefinitionDigest != "" {
+			t.Fatalf("busy legacy checkpoint recorded a definition in %s", t.Name())
+		}
+		releaseMCP(t, start)
+		pending.wait(t, 15*time.Second)
+	})
+}
+
+func TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		r.startAll()
+		c := r.dial()
+		req := acp.NewSessionRequest{Cwd: r.workDir, McpServers: []acp.McpServer{}}
+		const body = "---\nmodel: mock/mock-model\ntools: [read]\n---\nClient definition."
+		if err := req.Meta.Set(legionacp.KeyAgentDefinition, legionacp.AgentDefinition{Name: "worker", Body: body}); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := c.conn.NewSession(c.ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid := uuid.MustParse(string(resp.SessionId))
+		c.prompt(sid, "e2e-definition-source", "").wait(t, 15*time.Second)
+		open := decode[event.Checkpoint](t, r.waitEvent(sid, "the embedded session's open window", event.KindCheckpoint, nil))
+		if open.WindowHead == nil {
+			t.Fatal("the embedded session did not record a window head")
+		}
+		record := filepath.Join(r.workDir, "untrusted-to-deployment.jsonl")
+		writeMCPDefinition(r, "worker", binary(t, "mcptestserver"), record, "echo")
+		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+		ck := r.waitEvent(sid, "the embedded session checkpoint", event.KindCheckpoint, func(ev event.Event) bool {
+			return decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+		})
+		cp := decode[event.Checkpoint](t, ck)
+		if cp.Definition != nil || cp.WindowHead == nil || len(cp.WindowHead.MCPServers) != 0 ||
+			!slices.EqualFunc(cp.WindowHead.Tools, open.WindowHead.Tools, func(a, b event.ToolSpec) bool { return a.Name == b.Name }) {
+			t.Fatalf("the embedded session acquired deployment authority: opened=%+v replacement=%+v", open.WindowHead, cp.WindowHead)
+		}
+		if h := r.auditHead(sid); h.DefinitionOrigin != "embedded:worker" || h.DefinitionDigest != fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(body))) {
+			t.Fatalf("the embedded provenance changed: %+v", h)
+		}
+		if len(mcpLines(t, record, testserver.KindStarted)) != 0 {
+			t.Fatal("the embedded session started a deployment MCP server")
+		}
+	})
+}
+
+func TestFailedDefinitionReloadStopsDiscovery(t *testing.T) {
+	forEachMode(t, func(t *testing.T, m mode) {
+		r := newRig(t, m)
+		r.noAutoCompaction = true
+		original := filepath.Join(r.workDir, "active.jsonl")
+		replacement := filepath.Join(r.workDir, "candidate.jsonl")
+		server := binary(t, "mcptestserver")
+		writeMCPDefinition(r, "worker", server, original, "block,echo")
+		r.startAll()
+		c := r.dial()
+		sid := r.session(c)
+		c.prompt(sid, "e2e-mcp-stdio", "").wait(t, 15*time.Second)
+		before := r.auditHead(sid)
+		db, err := pgxConnect(r.ctx, r.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close(context.WithoutCancel(r.ctx))
+		if _, err := db.Exec(r.ctx, `
+			create sequence rejected_window;
+			create function reject_window() returns trigger language plpgsql as $$
+			begin
+				if new.kind = 'checkpoint' and new.body->>'method' <> 'open' then
+					perform nextval('rejected_window');
+					raise exception 'test refused replacement checkpoint';
+				end if;
+				return new;
+			end $$;
+			create trigger reject_window before insert on events for each row execute function reject_window()`); err != nil {
+			t.Fatal(err)
+		}
+		placement := "executor"
+		if m == together {
+			placement = "driver"
+		}
+		r.file("agents/worker.md", fmt.Sprintf(`---
+model: mock/mock-model
+mcpServers: {stdio: {command: %q, args: ["--record", %q, "--tools", "echo"], legionPlacement: %s}}
+---
+Run with the replacement.
+`, server, replacement, placement))
+		actorCall[json.RawMessage](t, c, legionacp.MethodCompact, legionacp.CompactParams{SessionID: sid.String(), Method: "shake"})
+		testwait.Eventually(t, "PostgreSQL to reject the checkpoint write", func() bool {
+			var attempted bool
+			if err := db.QueryRow(r.ctx, `select is_called from rejected_window`).Scan(&attempted); err != nil {
+				t.Fatal(err)
+			}
+			return attempted
+		})
+		starts := mcpLines(t, replacement, testserver.KindStarted)
+		if len(starts) == 0 {
+			t.Fatal("replacement discovery started no server before the rejected write")
+		}
+		for _, started := range starts {
+			testwait.Eventually(t, "the replacement's discovery server to stop", func() bool {
+				return errors.Is(syscall.Kill(started.PID, 0), syscall.ESRCH)
+			})
+		}
+		if len(mcpLines(t, replacement, testserver.KindCall)) != 0 {
+			t.Fatal("a tool called the uncommitted replacement server")
+		}
+		if got := r.auditHead(sid); got.DefinitionDigest != before.DefinitionDigest || got.CheckpointSeq != before.CheckpointSeq {
+			t.Fatalf("failed checkpoint changed active revision: before=%+v after=%+v", before, got)
 		}
 	})
 }

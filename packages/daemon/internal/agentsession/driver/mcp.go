@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -78,7 +79,17 @@ func (s *session) listMCP() []mcpclient.ServerTools {
 			continue
 		}
 		spec.Placement = hooks.PlacementDriver
-		out = append(out, s.d.mcpManager.List(s.ctx(), s.mcpKey(spec), spec))
+		key := s.mcpKey(spec)
+		if s.probeMCP {
+			key.Discovery = uuid.New()
+		}
+		listed := s.d.mcpManager.List(s.ctx(), key, spec)
+		if s.probeMCP {
+			if err := s.d.mcpManager.Close(key); err != nil {
+				s.d.cfg.Logger.Warn("driver: close MCP discovery", "server", spec.Name, "error", err)
+			}
+		}
+		out = append(out, listed)
 	}
 	if len(remote) == 0 {
 		return out
@@ -86,7 +97,8 @@ func (s *session) listMCP() []mcpclient.ServerTools {
 	ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 	if err == nil {
 		var listed []mcpclient.ServerTools
-		listed, err = ex.ListTools(s.ctx(), executor.ListTools{Session: s.id, Epoch: s.lease.epoch, Workspace: s.workspace.Dir, Servers: remote})
+		listed, err = ex.ListTools(s.ctx(), executor.ListTools{Session: s.id, Epoch: s.lease.epoch,
+			Workspace: s.workspace.Dir, Servers: remote, Probe: s.probeMCP})
 		if err == nil {
 			return append(out, listed...)
 		}

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -296,7 +296,7 @@
+ 				if err := json.Unmarshal(ev.Body, &cp); err != nil {
+ 					return err
+ 				}
+-				if cp.Definition != nil {
++				if cp.Definition != nil && false {
+ 					frontier = ev.Seq
+ 					break
+ 				}

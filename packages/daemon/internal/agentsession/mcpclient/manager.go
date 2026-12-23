@@ -70,6 +70,7 @@ type ServerTools struct {
 type ConnKey struct {
 	Server, Workspace string
 	Session           uuid.UUID
+	Discovery         uuid.UUID // Nonzero only for a disposable, isolated tools/list connection.
 }
 
 // SessionAuth gives a session's own credential to the servers of Auth session, by wrapping the

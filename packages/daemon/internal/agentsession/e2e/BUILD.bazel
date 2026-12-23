@@ -489,6 +489,30 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_window_keeps_old_authority",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/window-keeps-old-authority.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_window_switches_while_busy",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/window-switches-while-busy.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_window_replays_old_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/window-replays-old-hooks.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_treat_all_images_as_wide",
     size = "small",
     driver = "controls.sh",
