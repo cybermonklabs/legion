@@ -23,6 +23,10 @@ deadline_test(
         "report_test",
         "live_test",
         "page_data_test",
+        "review_unseen_test",
+        "unseen_gateway_test",
+        "unseen_sessions_test",
+        "unseen_windows_test",
     ],
     data = _TEST_DATA,
 )

@@ -103,7 +103,7 @@ Supply these inputs in the run environment:
 | `ANALYSIS_ADJUDICATOR_MODEL`, `ANALYSIS_AUDIT_MODEL` | Two distinct `provider/model` names. Neither may be a discovery reader. |
 | `TYPESAFE_API_KEY` (or `TYPESAFE_API_KEY_FILE`) | The Jev credential from the broker, needed only on the worker that calls Jev. |
 | `ANALYSIS_LINK_BASE` | HTTPS URL of the published private result directory. Omit for local links. |
-| `ANALYSIS_PAGE_LABELS`, `ANALYSIS_LABEL_IDENTITY` | Optional label store and the signed-in reviewer whose labels count. Other reviewers do not count as the owner. |
+| `ANALYSIS_PAGE_LABELS`, `ANALYSIS_LABEL_IDENTITY`, `ANALYSIS_REVIEW_BATCHES` | Optional label store, the signed-in reviewer whose labels count, and the review-batch receipts (required with a label store). Other reviewers do not count as the owner. |
 
 Where only a separate worker can use the Jev credential, run `--phase prepare` in the data pod.
 Stage its protected output for the Jev worker, run `--phase jev` there with the same window and output directory, then return `jev-results.jsonl` and `jev-calls.jsonl` to the data pod.
@@ -171,17 +171,79 @@ Run `export` with the finished diagnosis directory, a UTC Monday and the batch's
 
 ```sh
 python3 tools/instruction-analysis/instruction_analysis.py export \
-  --input "$ANALYSIS_OUTPUT" --output "$REVIEW_PACKET" \
+  --input "$ANALYSIS_OUTPUT" --output "$REVIEW_PACKET" --receipt "$REVIEW_RECEIPT" \
   --dataset review-week --week-start 2026-01-05 --seed 42
 ```
 
 The output is a new `.eval` file. Publish it to the review page's log prefix.
+The receipt, a new `.json` file, names the dataset, the week, the seed and each exported case with its revision.
+Publish it to the deployment's review-batch receipt prefix, which `--review-batches` reads.
 The sample covers up to 20 distinct classified episodes; an episode can have more than one proposed kind.
 Each review case keeps the classifier's case ID and proposal revision.
 Each exported turn shows its source line, so reviewers can find the evidence cited by the classifier.
 Export fails rather than silently withholding evidence that the credential filter cannot scan.
 
-Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER"` to apply signed reviews.
+Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER" --review-batches "$RECEIPTS"` to apply signed reviews.
 A disagreement removes the matching proposal from the reported counts; it does not overwrite classifier evidence.
-Reviews of older revisions and other identities do not change the counts.
+A label counts only on a case its own dataset's receipts list, with that revision; reviews of older revisions and other identities do not change the counts.
+Labels in any dataset no receipt lists, such as the page's `planted-check` self-check, count only in their own exclusion row.
 Two disagreements on distinct cases of the same kind in a UTC week mark its definition for reopening in the report and run receipt.
+
+## Review a frozen session sample
+
+The model review supplements `claims`. Give it the daily session censuses for the full
+study window. Record the seed before reading any outcomes. Keep the run directory private:
+it holds the fixed sample, original citation rows, decisions, and request receipts.
+
+```sh
+python3 instruction_analysis.py review-unseen sample --directory "$RUN" \
+  --start "$START" --end "$END" --seed "$SEED" --census "$CENSUS"/census-*.jsonl
+python3 instruction_analysis.py review-unseen prepare --directory "$RUN" --limit 20
+python3 instruction_analysis.py review-unseen run --directory "$RUN" --mode live --limit 20
+python3 instruction_analysis.py review-unseen report --directory "$RUN" --limit 20
+```
+
+Set the transcript-store configuration and the analysis gateway URL and identity before
+running the review. The source reader makes consecutive overlapping windows. The default
+200,000-byte limit bounds the encoded source rows in a request, not the model's context.
+The windows keep the original row coordinates, including those of embedded subagent
+messages. They group a call, its result, and the assistant's response when they fit.
+A field withheld by the credential filter leaves the session unknown. The review can
+miss evidence that does not fit together.
+
+The quote check requires literal text outside redacted spans. A separate serving model
+must confirm the contradiction. A rejected quote or unresolved decision leaves that kind
+unknown unless distinct evidence confirms it. A session contributes only after all windows
+finish. An identical citation for a kind, row, fragment, and quote counts once across
+windows. The report gives window coverage, per-kind assessed-session rates, 95% intervals,
+and bounds for unknowns. It does not estimate missed contradictions. `report --refusal-details`
+writes original session identifiers to a private file.
+
+Live mode sends one request at a time. A model refusal or invalid output gets one identical
+retry. If the retry fails, the affected kinds stay unknown. A gateway refusal, overload,
+or more than 2% of the last 200 windows in recorded completion order with a refusal or invalid
+output stops the run. A malformed live JSON response saves a redacted body and the envelope parse status
+in the private run directory.
+
+### Switch to Message Batches
+
+The batch route uses the Anthropic Python software development kit (SDK). The dependency
+lock is for Python 3.12 on Linux x86-64. Install into a private environment:
+
+```sh
+uv venv --python 3.12 "$BATCH_ENV"
+uv pip sync --python "$BATCH_ENV/bin/python" --require-hashes requirements-batch.txt
+"$BATCH_ENV/bin/python" -B -m unittest -v testdata.batch_sdk_smoke
+```
+
+First verify that the deployed gateway can submit and return an owned batch for both
+review models. Then reserve the live slot without canceling a request:
+
+```sh
+"$BATCH_ENV/bin/python" -B instruction_analysis.py review-unseen pause-for-batch --directory "$RUN"
+```
+
+If a request or its retry is in progress, the pause makes no change. Wait for that stage to finish.
+After the live process exits, run in the same directory with `--mode batch` and the SDK
+environment. The first call submits the remaining stages. Later calls retrieve and collect
+that batch. The run will not submit another batch while a request is unresolved.
