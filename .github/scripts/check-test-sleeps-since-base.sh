@@ -61,7 +61,6 @@ envoy_packages=(
   internal/testnats/hooktest
   internal/testnats/hooktest/skiponly
   internal/topology
-  internal/topology/realhub
   internal/weborigin
   listenerwire
   listenfd
@@ -98,6 +97,7 @@ infra_packages=(
   routes
   seed
   topology
+  topology/realhub
 )
 
 # go list -e reads a package with no Go file as an empty package, so a listed package that a move

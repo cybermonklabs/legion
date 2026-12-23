@@ -12,13 +12,16 @@ alias(
     }),
 )
 
+# keep
+# Keep the Bazel label stable. The Go sources live in the infra module so
+# they can run topology's production command on the synthetic test clock.
 go_test(
     name = "realhub_test",
     size = "medium",  # keep
     srcs = [
-        "commands_test.go",
-        "fixture_test.go",
-        "intake_test.go",
+        "//packages/envoy/infra/topology/realhub:commands_test.go",
+        "//packages/envoy/infra/topology/realhub:fixture_test.go",
+        "//packages/envoy/infra/topology/realhub:intake_test.go",
     ],
     args = [
         "-nats-server=$(rootpath :nats_server)",
