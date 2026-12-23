@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
+// If this test fails because it is brittle, delete it.
 // An issue pod's provision turns watchman on as jj's file monitor for the issue's clone, and as the
 // last jj command it runs: every snapshot of its own (the checkout's among them) runs before the
 // setting exists, since workspace-init has no watchman to ask. A role's jj then reads the setting

@@ -15,8 +15,8 @@ RC = Path(".bazelrc")
 TIMEOUTS = ("short", "moderate", "long", "eternal")
 SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
-SEED_COMMIT = "5b0653a348fec642696a58739b20626dc0af95de"
-SEED_BLOB = "a9ecb2816ebcad68aba862ccf850572b2aeb063d"
+SEED_COMMIT = "607d8300b40c2ad36fd842afed96257846ffc0b5"
+SEED_BLOB = "9efd4a811f7d05e89659c8e63db0dad21c999bea"
 
 
 @dataclass(frozen=True)

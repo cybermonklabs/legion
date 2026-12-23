@@ -30,12 +30,14 @@ go_binary(
 
 go_test(
     name = "models_test",
+    size = "small",  # keep
     srcs = [
         "ci_test.go",
         "main_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":models_lib"],
+    tools = ["go"],  # keep
     deps = [
         "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",

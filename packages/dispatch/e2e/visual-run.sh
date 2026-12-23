@@ -5,9 +5,8 @@
 #   e2e/visual-run.sh                      # compare every baseline
 #   e2e/visual-run.sh --update-snapshots   # take them again
 #
-# Every argument it is given is passed on to Playwright, so the update path is the same command
-# with one more flag: a baseline a person takes and a baseline CI compares come out of the same
-# run of the same binaries in the same image, which is the whole point of the layer.
+# Every argument except the internal --bazel selector is passed on to Playwright.
+# Bazel supplies Chromium and its runtime; the manual command uses the pinned image.
 #
 # Bazel keeps the visual target's comparison results, new baselines and logs in its test outputs
 # (e2e/visual-sandbox.sh). The actual image for a failed row is under test-results/; a baseline
@@ -20,50 +19,19 @@
 # the shot set writes before any row runs (`seedReviewRoutes`, e2e/review-seed.ts), and every
 # other write a row's page tries is stopped and fails that row by name (e2e/visual-guard.ts).
 #
-# WHY THE SEED RUNS ON THE HOST AND THE SHOTS IN THE CONTAINER. `e2e/psql.ts` spawns the `psql`
-# binary, and both `resetDatabase()` (e2e/reset.ts) and the delivery fixtures
-# (e2e/delivery-seed.ts) reach it; the pinned Playwright image carries no `psql`. The stack this
-# script starts below also binds 127.0.0.1, and a page in a bridge-networked container would
-# reach it over some other address and so be no secure context - a different configuration of
-# this application from the one the rest of the suite tests, with no `navigator.locks` and no
-# `crypto.randomUUID`. So the stack and the seed stay on the host, `e2e/visual-seed.ts` writes
-# the corpus's ids to a JSON file, and the container runs the Playwright command alone, on the
-# host's own network, reading that file.
+# Start and seed one stack before Playwright. Every row uses that seed, so Playwright must not
+# provision another stack. `e2e/harness-up.ts` prints the connection settings and ends with
+# DISPATCH_E2E_REUSE_SERVERS=1. `e2e/visual-seed.ts` writes the corpus IDs to a JSON file.
 #
-# WHY THE STACK IS STARTED HERE AND NOT BY PLAYWRIGHT. Every other run of this suite starts its
-# stacks from Playwright's own `globalSetup` (e2e/global-setup.ts), which builds the server with
-# Go and seeds through `psql`. The image below has node and neither, so the run inside it can
-# start nothing: this script starts the one stack on the host through `e2e/harness-up.ts`,
-# applies the variables that script prints, and the run inside the container reads
-# `DISPATCH_E2E_REUSE_SERVERS=1` among them and starts none of its own.
+# For a manual image run, the stack and seeder stay outside the container because they need
+# PostgreSQL's psql. The container shares their loopback so the page has a secure context.
+# Mount the workspace root so the package's node_modules links reach the Bun store. Mount
+# a store or web build outside the root at its own path. Use TEST_TMPDIR for the shared files
+# when set, since the Docker daemon might not see the script's /tmp.
 #
-# WHY THE REPOSITORY ROOT IS THE MOUNT. The workspace's packages are reached through bun's
-# symlinks, and those point at the REPOSITORY ROOT's `node_modules/.bun/...`
-# (packages/dispatch/node_modules/@playwright/test is one). A mount of packages/dispatch alone
-# would be a directory of dangling links, so the root is mounted at its own absolute path - the
-# paths are then the same inside the container and out, which is also what makes a stack trace
-# and a baseline's path readable - and the work directory is that root's packages/dispatch. Under
-# Bazel (//packages/dispatch:e2e_visual) the root is the target's copy of its declared files, whose
-# node_modules/.bun is one link to the declared install outside the copy (bazel/bun/runner.sh), so
-# that store is mounted read-only at its own path as well.
-#
-# WHY THE MOUNTED FILES ARE NOT UNDER /tmp UNDER BAZEL. Docker resolves a mount's source on the
-# daemon's own host, and Bazel's sandbox gives the test a /tmp of its own, which that host's /tmp
-# is not. TEST_TMPDIR, where Bazel sets it, is a directory of the host's at the same path on both
-# sides, so the files this script makes for the container go there; elsewhere they go under
-# TMPDIR.
-#
-# WHY `node` AND NOT `bun`. The image has node and no bun. Node runs this suite: it resolves
-# @playwright/test through the symlinks above, lists the same 1036 tests and reports the same
-# 1.64.1 the host does. The one command below is therefore Playwright's own CLI entry point
-# under node, not `bunx playwright`.
-#
-# Assign the pinned CI digest directly to the variable `docker run` reads, so
-# .github/scripts/check-ci-images.sh can match the pull to its registry row. Under Bazel
-# the test's Docker holds that image under the tag its loader gives it (bazel/images/tags.bzl),
-# which LEGION_TEST_PLAYWRIGHT_IMAGE names: a loaded image records no registry digest, so the digest
-# would make that Docker pull, which it cannot. A tag that does not end in the first eight hex of
-# the digest below names another image, and the run refuses it.
+# The digest must be literal so .github/scripts/check-ci-images.sh can match it to the registry.
+# A manual run may use a loaded copy via LEGION_TEST_PLAYWRIGHT_IMAGE. The tag must end in the
+# first eight hex digits of that digest.
 set -eu
 
 # CDPATH is emptied for each `cd` so a value in the caller's environment cannot land this
@@ -72,6 +40,13 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 package=$(CDPATH='' cd -- "$here/.." && pwd)
 root=$(CDPATH='' cd -- "$package/../.." && pwd)
 cd "$package"
+
+bazel=false
+if [ "${1:-}" = --bazel ]; then
+  bazel=true
+  shift
+  : "${PLAYWRIGHT_BROWSERS_PATH:?Bazel must supply Chromium}"
+fi
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 if [ -n "${LEGION_TEST_PLAYWRIGHT_IMAGE:-}" ]; then
@@ -85,8 +60,10 @@ if [ -n "${LEGION_TEST_PLAYWRIGHT_IMAGE:-}" ]; then
   esac
 fi
 
-# Where the files the container mounts go (the header says why), and the install's store where it
-# is outside the root.
+if [ "$bazel" = true ]; then
+  mounts=${TMPDIR:-/tmp}
+else
+# Find the Bun store if it lives outside the mounted workspace.
 mounts=${TEST_TMPDIR:-${TMPDIR:-/tmp}}
 store=
 if store_path=$(realpath -e -- "$root/node_modules/.bun" 2>/dev/null); then
@@ -96,8 +73,7 @@ if store_path=$(realpath -e -- "$root/node_modules/.bun" 2>/dev/null); then
   esac
 fi
 
-# Bazel's web directory can be outside the checkout mount. Resolve its runfile link on the host
-# and mount the real directory at the same path, so the browser process can read the same dist.
+# Mount a supplied web build at its resolved path if it lives outside the workspace.
 dist_mount=$root
 dist_mode=
 if [ -n "${DISPATCH_E2E_WEB_DIST:-}" ]; then
@@ -113,17 +89,10 @@ if [ -n "${DISPATCH_E2E_WEB_DIST:-}" ]; then
   export DISPATCH_E2E_WEB_DIST="$dist_mount"
   dist_mode=:ro
 fi
+fi
 
-# WHY ONE STACK IS ENOUGH, AND WHY NO SECOND ONE CAN ARISE. The seed below runs on the host,
-# outside any Playwright worker, so `TEST_PARALLEL_INDEX` is unset and `e2e/visual-seed.ts`
-# writes the corpus into stack 0's database alone (e2e/harness-ports.ts), and the container's
-# Playwright runs one project at a time, each of the two with a single worker of its own
-# (e2e/playwright.config.ts). A second stack would be a database nothing seeded, and a row that
-# opened it would fail nothing - a readiness locator such as the Inbox's heading is drawn by an
-# empty page too - but would compare, or with `--update-snapshots` WRITE, a baseline of an empty
-# corpus. That is what a one-stack guard stood here to refuse. It is now impossible rather than
-# refused: this script starts exactly one stack, `e2e/harness-up.ts` starts no more than the one
-# it is written for, and the run inside the container starts none at all.
+# The seed runs outside any Playwright worker and writes only to stack 0. Each project has one
+# worker, and both use this stack; a second stack would have an empty database.
 
 # The host's copy of the seed, under the directory of the run's mounted files, and the path the
 # container sees it at: /tmp is the container's own and is writable there whatever the host's
@@ -197,6 +166,13 @@ done
 
 bun e2e/visual-seed.ts "$seed_json"
 
+status=0
+if [ "$bazel" = true ]; then
+  DISPATCH_E2E_VISUAL_SEED=$seed_json \
+    node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
+    --project=visual --project=visual-phone "$@" || status=$?
+else
+
 # The library every Chromium of the suite preloads so no change of the host's network fails its
 # requests (e2e/chromium-network.ts): the container runs on the host's network, so its Chromium
 # needs it as much as any, and the image has no C compiler to build it. So it is built here, on
@@ -246,7 +222,6 @@ fi
 # a new baseline, a diff, a trace - owned by the person who ran it, and `HOME=/tmp` gives that
 # uid, which the image has no home for, a writable one. The store's mount is there only where the
 # store is outside the root (above).
-status=0
 # shellcheck disable=SC2086
 docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   --cpus 2 --memory 4g \
@@ -262,6 +237,7 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   "$image" \
   node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" || status=$?
+fi
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the
 # script cannot tell that a row ran.
@@ -287,7 +263,6 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
 # After any other letter, a rest that begins with a dash is read again as a word of its own,
 # `-<rest>`, as Playwright's parser does: `-x-output DIR` is `-x --output DIR`, and `-x-` ends
 # the options as `--` does.
-# e2e/__tests__/visual-run.test.ts reads both lists against that help and fails when they differ.
 # The status stays the container's however the lines go: a write to a closed stderr fails and is
 # ignored, and a write to a pipe whose reader has gone would raise SIGPIPE and end this shell
 # before the EXIT trap stopped the stack, so the signal is ignored from here on - after `docker`

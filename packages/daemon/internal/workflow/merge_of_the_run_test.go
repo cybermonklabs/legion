@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// mergedDeployRead is the daemon's read of acme/deploy#6990, which key links, as GitHub answers it
-// once it merged the pull request at mergedAt and last changed it at updatedAt: the fact the read
-// comes to (intake.LinkRead, as the daemon's link read builds it from GitHub's answer).
 func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequestLinkReadDone {
 	var pull githubrest.PullRequest
 	pull.Number, pull.State, pull.HTMLURL = deployLink.Number, "closed", "https://github.com/acme/deploy/pull/6990"
@@ -46,10 +43,8 @@ func TestTheCheckIsOfTheMergeGitHubMadeLastWhateverOrderItsEventsArrive(t *testi
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	ten := nine.Add(time.Hour)
 	for _, tc := range []struct {
-		name string
-		// link brings #6990 into the set of key before #42 merges.
-		link func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string)
-		// merged is the fact that brings #6990's merge at 09:00 to the daemon, after #42's.
+		name   string
+		link   func(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result, key string)
 		merged func(key string) intake.Fact
 	}{
 		{
@@ -211,10 +206,6 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 			st, pool, pending := storeBeforeTheStepRuns(t)
 			const key = "LEGION-208"
 			legacyRoot(t, pool, key, phase.Merging, nil, "in_progress")
-			// Each pull request is written in the release before's columns, as
-			// TestTheStepRunMigrationDrivesEachRunningStepOn writes them: this release's write of one
-			// names the run's columns of step_starts (record.Store.PutPullRequest), which that
-			// release has not.
 			legacyPullRequest := func(number int, branch, head, base string) {
 				execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
 					fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
@@ -287,10 +278,7 @@ func TestEveryPathThatOpensACheckTakesTheMergeGitHubMadeLast(t *testing.T) {
 		apply  func(string, intake.Fact) intake.Result
 	}
 	for _, tc := range []struct {
-		name string
-		// key is the issue whose checks the row reads, number the pull request of the merge GitHub
-		// made last, its merge snapshot, and merges the pull request of each merge of its run, each
-		// of which has its check: sjawhar/legion's own, or acme/deploy#6990.
+		name   string
 		key    string
 		number int
 		merges []int

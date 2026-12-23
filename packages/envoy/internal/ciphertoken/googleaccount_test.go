@@ -10,12 +10,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -23,11 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// metadataAudience is the broker audience these reads ask the metadata server to mint for.
 const metadataAudience = "https://broker.test"
 
-// stubMetadata stands up a metadata server at the host GCE_METADATA_HOST names, answering
-// handler, and returns how many requests it was asked.
 func stubMetadata(t *testing.T, handler http.HandlerFunc) *atomic.Int64 {
 	t.Helper()
 	var asked atomic.Int64
@@ -40,9 +39,6 @@ func stubMetadata(t *testing.T, handler http.HandlerFunc) *atomic.Int64 {
 	return &asked
 }
 
-// TestGoogleAccountReadsAgainOnceItsCacheLapses: a token read once is answered to every later
-// reader without reaching the metadata server while it is younger than TTL, and a reader past the
-// TTL reads afresh.
 func TestGoogleAccountReadsAgainOnceItsCacheLapses(t *testing.T) {
 	var minted atomic.Int64
 	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -70,73 +66,59 @@ func TestGoogleAccountReadsAgainOnceItsCacheLapses(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountSharesOneMetadataReadBetweenConcurrentReaders: readers that arrive while a read
-// is in flight take that read's answer rather than each asking the metadata server in turn. The
-// metadata server here refuses, which is the case the rule is for: nothing is cached on a failure,
-// so before this each queued reader paid internal/googleidentity's whole timeout after the one
-// before it, while the lock was held across the read. Every reader is answered the one refusal,
-// which names the audience and no token, and the next read asks again because no failure is kept.
 func TestGoogleAccountSharesOneMetadataReadBetweenConcurrentReaders(t *testing.T) {
-	const readers = 8
-	release := make(chan struct{})
-	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
-		<-release
-		w.WriteHeader(http.StatusServiceUnavailable)
-	})
-	account := ciphertoken.NewGoogleAccount(metadataAudience)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const readers = 8
+		release := make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo()
+		refused := errors.New("metadata read refused")
+		var asked atomic.Int64
+		account := ciphertoken.NewGoogleAccount(metadataAudience)
+		ciphertoken.SetMetadataReadForTest(account, func(_ context.Context, audience string) (string, error) {
+			asked.Add(1)
+			if audience != metadataAudience {
+				t.Errorf("metadata read for %q; want %q", audience, metadataAudience)
+			}
+			<-release
+			return "", refused
+		})
 
-	var started, done sync.WaitGroup
-	started.Add(readers)
-	done.Add(readers)
-	errs := make([]error, readers)
-	for i := range readers {
-		go func() {
-			defer done.Done()
-			started.Done()
-			_, errs[i] = account.Read()
-		}()
-	}
-	// The whole point is what the readers behind the first one do, so the stub is held until
-	// every reader has been scheduled and given a moment to reach the read; nothing a reader
-	// blocked inside the shared read is observable from here.
-	started.Wait()
-	time.Sleep(50 * time.Millisecond)
-	close(release)
-	done.Wait()
-
-	for i := range readers {
-		if errs[i] == nil || !strings.Contains(errs[i].Error(), metadataAudience) {
-			t.Fatalf("reader %d = %v, want a refusal naming the audience", i, errs[i])
+		var done sync.WaitGroup
+		for range readers {
+			done.Go(func() {
+				token, err := account.Read()
+				if token != "" || !errors.Is(err, refused) || !strings.Contains(err.Error(), metadataAudience) {
+					t.Errorf("Read = %q, %v; want the metadata refusal naming the audience", token, err)
+				}
+			})
 		}
-	}
-	if got := asked.Load(); got != 1 {
-		t.Errorf("the metadata server was asked %d times for %d readers of a cold cache, want the one read they share", got, readers)
-	}
-	if _, err := account.Read(); err == nil {
-		t.Fatal("the read after the shared one succeeded; a failure is never cached, so it asks again")
-	}
-	if got := asked.Load(); got != 2 {
-		t.Errorf("the metadata server was asked %d times over the later read, want 2: no failure is cached", got)
-	}
+		synctest.Wait()
+		if got := asked.Load(); got != 1 {
+			t.Errorf("metadata reads in flight = %d for %d readers; want one shared read", got, readers)
+		}
+		letGo()
+		done.Wait()
+		if got := asked.Load(); got != 1 {
+			t.Errorf("metadata reads after all readers return = %d; want one", got)
+		}
+		if token, err := account.Read(); token != "" || !errors.Is(err, refused) || asked.Load() != 2 {
+			t.Errorf("the next Read = %q, %v after %d total metadata reads; want a new read, not a cached failure", token, err, asked.Load())
+		}
+	})
 }
 
-// judgeAccount is the service account the mint tests name, a placeholder of the form
-// secrets.ValidServiceAccountEmail takes, and gatewayAudience the audience its token is minted
-// for, as the broker's judge mints one for its model gateway.
 const (
 	judgeAccount    = "judge-model@example-project.iam.gserviceaccount.com"
 	gatewayAudience = "https://gateway.example"
 )
 
-// mintPath is the generateIdToken route a mint of judgeAccount's token calls, and mintPrefix how
-// every failed one opens: the account and the audience first, since the judge writes the error
-// into the audit row a person reads.
 const (
 	mintPath   = "/v1/projects/-/serviceAccounts/" + judgeAccount + ":generateIdToken"
 	mintPrefix = "brokertoken: mint the Google identity token of " + judgeAccount + " for " + gatewayAudience + " at IAM Service Account Credentials: "
 )
 
-// mintingAccount is a reader of judgeAccount's identity token for gatewayAudience, minted at iam.
 func mintingAccount(iam *ciphertokentest.IAMStand) *ciphertoken.GoogleAccount {
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.ServiceAccount = judgeAccount
@@ -144,10 +126,6 @@ func mintingAccount(iam *ciphertokentest.IAMStand) *ciphertoken.GoogleAccount {
 	return account
 }
 
-// TestGoogleAccountWithNoServiceAccountReadsTheMetadataIdentityAndAsksIAMNothing: a reader with no
-// service account is the one every listener runs, and every judge with BROKER_JUDGE_MODEL_ACCOUNT
-// unset, and it reads as it always has, the metadata server's identity token, even with an IAM
-// stand-in named for it to reach: it asks generateIdToken nothing and reads no access token.
 func TestGoogleAccountWithNoServiceAccountReadsTheMetadataIdentityAndAsksIAMNothing(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -165,11 +143,6 @@ func TestGoogleAccountWithNoServiceAccountReadsTheMetadataIdentityAndAsksIAMNoth
 	}
 }
 
-// TestGoogleAccountWithAServiceAccountMintsItsIdentityTokenAtGenerateIdToken: a reader with a
-// service account answers the token generateIdToken mints, from one call of the shape Google's
-// reference gives — a POST for that account, includeEmail set, the reader's audience — carrying
-// the pod's own access token as its bearer, and it never asks the metadata server's identity
-// path. The minted token is cached as a read one is: a second Read inside the TTL asks nothing.
 func TestGoogleAccountWithAServiceAccountMintsItsIdentityTokenAtGenerateIdToken(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -207,60 +180,62 @@ func TestGoogleAccountWithAServiceAccountMintsItsIdentityTokenAtGenerateIdToken(
 	}
 }
 
-// TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders: readers that arrive
-// while a mint is in flight take its token, as they take a metadata read's, rather than each
-// minting in turn. The stand-in holds its answer until the first mint has reached it and the
-// other readers have had a moment to queue behind it.
 func TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders(t *testing.T) {
-	const readers = 8
-	ciphertokentest.NewMetadataStand(t)
-	iam := ciphertokentest.NewIAMStand(t)
-	release := iam.Hold(time.Minute)
-	defer release()
-	account := mintingAccount(iam)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const readers = 8
+		release := make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo()
+		var asked atomic.Int64
+		account := mintingAccountOn(testRoundTrip(func(r *http.Request) (*http.Response, error) {
+			defer r.Body.Close()
+			asked.Add(1)
+			<-release
+			return mintedGoogleToken(r), nil
+		}))
+		account.TTL = 0
 
-	var started, done sync.WaitGroup
-	started.Add(readers)
-	done.Add(readers)
-	tokens := make([]string, readers)
-	errs := make([]error, readers)
-	for i := range readers {
-		go func() {
-			defer done.Done()
-			started.Done()
-			tokens[i], errs[i] = account.Read()
-		}()
-	}
-	started.Wait()
-	for deadline := time.Now().Add(5 * time.Second); len(iam.Requests()) == 0; time.Sleep(2 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no mint reached IAM Service Account Credentials within 5s")
+		var done sync.WaitGroup
+		for range readers {
+			done.Go(func() {
+				if token, err := account.Read(); err != nil || token != ciphertokentest.IAMIdentityToken {
+					t.Errorf("Read = %q, %v; want the shared mint's token", token, err)
+				}
+			})
 		}
-	}
-	time.Sleep(50 * time.Millisecond)
-	release()
-	done.Wait()
+		synctest.Wait()
+		if got := asked.Load(); got != 1 {
+			t.Errorf("mints in flight = %d for %d readers; want one shared mint", got, readers)
+		}
+		letGo()
+		done.Wait()
+		if got := asked.Load(); got != 1 {
+			t.Errorf("mints after all readers return = %d; want one", got)
+		}
+	})
+}
 
-	for i := range readers {
-		if errs[i] != nil || tokens[i] != ciphertokentest.IAMIdentityToken {
-			t.Errorf("reader %d = %q, %v; want the one minted token", i, tokens[i], errs[i])
-		}
-	}
-	if got := len(iam.Requests()); got != 1 {
-		t.Errorf("IAM Service Account Credentials got %d requests from %d readers of a cold cache; want the one mint they share", got, readers)
+func mintingAccountOn(transport http.RoundTripper) *ciphertoken.GoogleAccount {
+	account := ciphertoken.NewGoogleAccount(gatewayAudience)
+	account.ServiceAccount = judgeAccount
+	account.IAMCredentialsURL = "https://iamcredentials.test"
+	account.HTTP = &http.Client{Transport: transport}
+	ciphertoken.SetMintBearerForTest(account, ciphertokentest.MetadataAccessBearer)
+	return account
+}
+
+func mintedGoogleToken(r *http.Request) *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{"token":"` + ciphertokentest.IAMIdentityToken + `"}`)),
+		Request:    r,
 	}
 }
 
-// TestGoogleAccountWithARefusedMintIsAnErrorAndNoFallback: a mint Google refuses is an error that
-// names the account and the audience before what failed, carries Google's reason cut to 512
-// bytes, and holds neither the pod's access token nor any identity token. The metadata server
-// here would still hand out an identity token, so a reader that fell back would answer a bearer
-// for the pod's own identity; it answers none, and the identity path is never asked.
 func TestGoogleAccountWithARefusedMintIsAnErrorAndNoFallback(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
-	// Google's refusal of a caller without roles/iam.serviceAccountOpenIdTokenCreator, and a
-	// marker that only a body read past the cut would carry.
 	const refusal = `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getOpenIdToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED"}}`
 	iam.AnswersStatus(http.StatusForbidden, refusal+strings.Repeat(" ", 512)+"past-the-cut")
 	account := mintingAccount(iam)
@@ -291,9 +266,6 @@ func TestGoogleAccountWithARefusedMintIsAnErrorAndNoFallback(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountWithAServiceAccountFollowsNoRedirect: the mint carries the pod's own access
-// token, so a 3xx is an error and never a second call: the host a Location names gets nothing,
-// even one that would answer a token.
 func TestGoogleAccountWithAServiceAccountFollowsNoRedirect(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -310,24 +282,30 @@ func TestGoogleAccountWithAServiceAccountFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestGoogleAccountMintIsBounded: a generateIdToken that holds its answer costs a reader
-// MintTimeout and not the whole hold, and the error names the account, the audience and the
-// deadline.
 func TestGoogleAccountMintIsBounded(t *testing.T) {
-	ciphertokentest.NewMetadataStand(t)
-	iam := ciphertokentest.NewIAMStand(t)
-	release := iam.Hold(5 * time.Second)
-	defer release()
-	account := mintingAccount(iam)
-	account.MintTimeout = 300 * time.Millisecond
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 300 * time.Millisecond
+		asked := 0
+		account := mintingAccountOn(testRoundTrip(func(r *http.Request) (*http.Response, error) {
+			defer r.Body.Close()
+			asked++
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(5 * time.Second):
+				return mintedGoogleToken(r), nil
+			}
+		}))
+		account.MintTimeout = bound
 
-	began := time.Now()
-	token, err := account.Read()
-	took := time.Since(began)
-	if token != "" || err == nil || !strings.HasPrefix(err.Error(), mintPrefix) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Read = %q, %v; want no token and the deadline, naming the account and the audience", token, err)
-	}
-	if took > 2*time.Second {
-		t.Errorf("Read took %s against a mint held 5s; want it ended near its 300ms bound", took)
-	}
+		began := time.Now()
+		token, err := account.Read()
+		if token != "" || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), mintPrefix) {
+			t.Fatalf("Read = %q, %v; want no token and the deadline, naming the account and the audience", token, err)
+		}
+		if took := time.Since(began); took != bound || asked != 1 {
+			t.Fatalf("Read took %s after %d IAM requests; want %s and one request", took, asked, bound)
+		}
+	})
 }

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// keptReviewHolds fails the opened of acme/widgets#42 as a review kept for it whose read failed
-// fails its recording (intake.KeptReviewHold), ahead of the workflow in the fact's transaction.
 type keptReviewHolds struct{}
 
 func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -35,6 +33,7 @@ func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 // Control: answer the old sentence ("could not apply the open pull request read from GitHub") for
 // every failure, and the refusal names neither the review nor the error.
 func TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...) })
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)

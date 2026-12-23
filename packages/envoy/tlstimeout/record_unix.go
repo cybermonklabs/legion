@@ -1,11 +1,5 @@
 //go:build unix
 
-// A record is made on a unix system alone: its rate limit keeps its stamp under flock, opened with
-// O_NOFOLLOW and held to its owner's uid (claim), and the process's CPU is getrusage's (selfCPU),
-// none of which windows has. On any other system RecordContext writes nothing (record_other.go).
-// The calls are golang.org/x/sys/unix's, as cmd/cipher's unix files make theirs, since the
-// standard library's syscall has no flock for solaris and illumos.
-
 package tlstimeout
 
 import (
@@ -67,6 +61,10 @@ import (
 // same, with what the probes saw by then: the Go probe's error is the context's end, and a curl
 // stopped before it exited of its own has no exit status.
 func (r *Recorder) RecordContext(ctx context.Context, host string, event Event) {
+	r.recordContext(ctx, host, event, context.WithTimeout)
+}
+
+func (r *Recorder) recordContext(ctx context.Context, host string, event Event, withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)) {
 	defer func() { _ = recover() }()
 	if r == nil || r.Stderr == nil || !clientWord(r.Client) {
 		return
@@ -84,12 +82,16 @@ func (r *Recorder) RecordContext(ctx context.Context, host string, event Event) 
 		started := time.Now()
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			ctx, cancel := context.WithTimeout(ctx, seen.bound)
+			ctx, cancel := withTimeout(ctx, seen.bound)
 			defer cancel()
 			seen.goProbe = probeGo(ctx, host, started)
 		})
 		if r.Start != nil {
-			wg.Go(func() { seen.curl = probeCurl(ctx, r.Start, r.curl(), host, seen.bound) })
+			wg.Go(func() {
+				ctx, cancel := withTimeout(ctx, seen.bound+curlMargin)
+				defer cancel()
+				seen.curl = probeCurl(ctx, r.Start, r.curl(), host, seen.bound)
+			})
 		}
 		wg.Wait()
 	} else {
@@ -98,19 +100,6 @@ func (r *Recorder) RecordContext(ctx context.Context, host string, event Event) 
 	_, _ = io.WriteString(r.Stderr, recordLine(r.Client, printedHost(host), event, seen))
 }
 
-// claim is the rate limit (RecordContext): whether a record of r.Client may be made at now, having
-// set its stamp's time to now where it may. A stamp made now is this record's: of records made at
-// once the O_EXCL create lets one alone make it, and every other reads its time as recent. An
-// existing stamp is read and set under an exclusive flock that waits for nothing: where another
-// holder has it, another record is in its claim at that moment, in this process or in another, and
-// of records made at once only one goes on, so this one writes nothing, as for a stamp within the
-// minute. A lock that waited would wait with no bound, and every role of an issue pod shares the
-// stamp (its $TMPDIR is on the issue's volume and every role is one user), so a holder stopped or
-// stuck would hold each other role's record, and the call or the push that runs it. The directory
-// is checked by its path (a directory, no link, this user's, made mode 0700), and the stamp by
-// what was opened and by its path, as cmd/legion's ghOpenedAs checks its keeps: under gVisor an
-// O_NOFOLLOW open is not trusted alone to refuse a link. In a shared temporary directory, the
-// sticky bit keeps another user from putting anything in place of a directory this user made.
 func (r *Recorder) claim(now time.Time) bool {
 	dir := r.stampDir()
 	uid := os.Getuid()
@@ -164,14 +153,11 @@ func (r *Recorder) claim(now time.Time) bool {
 	return unix.Futimes(fd, []unix.Timeval{stampAt, stampAt}) == nil
 }
 
-// ownedBy says whether uid owns info: os answers a file's own facts as the standard library's
-// syscall.Stat_t.
 func ownedBy(info fs.FileInfo, uid int) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(stat.Uid) == uid
 }
 
-// selfCPU is this process's own user and system CPU so far (getrusage RUSAGE_SELF).
 func selfCPU() cpuFigures {
 	var usage unix.Rusage
 	if err := unix.Getrusage(unix.RUSAGE_SELF, &usage); err != nil {

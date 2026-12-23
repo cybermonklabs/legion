@@ -99,8 +99,6 @@ const (
 	reloadInterval = 5 * time.Minute
 )
 
-// --- harness ---
-
 // e2eServer is a live broker HTTP server (real handlers, real Postgres) wired exactly like
 // cmd/cipherd/main.go: a real policy.Loader over Secrets, reloading on a real ticker. Log holds
 // everything the broker logged.
@@ -177,8 +175,6 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	local := memory.New(o.secrets...)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	// The group reader as main.go's newGroupReader builds it, started on the serving context.
-	// The pod's own credential is a fixed one, which only the IAM stand-in reads.
 	reader := &groups.Reader{
 		BaseURL: o.directoryURL, Now: o.now,
 		Source: groups.NewTokenSource(groups.TokenOptions{
@@ -217,9 +213,6 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	reqMachine.Chain.Groups = reader
-	// The caller of the routes Dispatch's server calls presents its own projected ServiceAccount
-	// token, verified against a local OIDC issuer standing in for the cluster's, as the broker
-	// verifies one in production.
 	issuer := oidctest.New(t)
 	issuerKey := issuer.PublishKey(t, "signing-key")
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
@@ -240,11 +233,9 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix,
-		// People sign in to the page at the same local issuer, which stands in for every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), srv.URL, st, reqMachine),
 	})
 
-	// The caller's token lives well inside the hour one may, as a projected token does.
 	callerClaims := issuer.Claims(dispatchAccount, dispatchAudience)
 	callerClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	return &e2eServer{
@@ -267,13 +258,9 @@ var e2eSecrets = []memory.Secret{
 	policytest.Secret("NOTION_API_KEY", testApprover, policy.TierHuman, "notion-v1"),
 	policytest.Secret("LINEAR_API_KEY", testApprover, policy.TierHuman, "linear-v1"),
 	policytest.Secret("SHARED_DEPLOY_KEY", policy.OwnerShared, policy.TierHuman, "shared-deploy-v1"),
-	// PAGERDUTY_API_KEY is owned by one person who is neither the step-1 session's operator nor
-	// policy.OwnerShared: step 11's card is on that one owner's page and nobody else's.
 	policytest.Secret("PAGERDUTY_API_KEY", otherPerson, policy.TierHuman, "pagerduty-v1"),
 	policytest.Secret("AUTO_READ_TOKEN", testApprover, policy.TierAgent, "read-v1"),
 }
-
-// --- HTTP helpers ---
 
 func (s *e2eServer) req(t *testing.T, method, path string, headers map[string]string, body any) (int, []byte) {
 	t.Helper()
@@ -387,8 +374,6 @@ func decode[T any](t *testing.T, body []byte) T {
 	return v
 }
 
-// --- wire-shape mirrors of the shared broker contract, the fields this test actually reads ---
-
 type wireError struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
@@ -420,8 +405,6 @@ type wirePendingEntry struct {
 	Identifiers []string `json:"identifiers"`
 	ApproveURL  string   `json:"approve_url"`
 }
-
-// --- signing helpers ---
 
 func signAgentSecretRequest(t *testing.T, key *ecdsa.PrivateKey, audience, reason string, names ...string) string {
 	t.Helper()
@@ -506,24 +489,16 @@ func deviceToken(ctx context.Context, t *testing.T, config *oauth2.Config, da *o
 	return tok
 }
 
-// --- the test ---
-
+// If this test fails because it is brittle, delete it.
 func TestEndToEnd(t *testing.T) {
 	ts := newE2EServer(t)
 
-	// Shared across steps: the box enrollment and its session key (step 1), and the step-3 grant
-	// later revoked in step 5.
 	var (
 		enrollmentID string
 		sessionKey   *ecdsa.PrivateKey
 		grantID      string
 	)
 
-	// Step 1: machine login through the device grant (device authorization -> user code -> UI
-	// lookup by code -> approve by the operator's login with the code -> credential id -> the
-	// machine's device-code token request and a refresh, each naming that credential), then prove
-	// the enrollment routes accept a launcher proof ("lid") signed by the machine's own key by
-	// creating the box enrollment the later steps reuse.
 	t.Run("1_MachineLoginMintsCredentialAcceptedByEnrollmentRoutes", func(t *testing.T) {
 		machineKey := ciphertest.NewSigningKey(t)
 		da := ts.deviceLogin(t, machineKey, testApprover, "e2e-agents")
@@ -589,8 +564,6 @@ func TestEndToEnd(t *testing.T) {
 
 	var pendingRequestID, pendingRecordID string
 
-	// Step 2: box enrollment (from step 1), session request with a request object -> pending
-	// record listed in GET /v1/pending?approver=sjawhar, linking the record's page on the broker.
 	t.Run("2_SessionRequestGoesPendingAndListsForApprover", func(t *testing.T) {
 		pendingRequestID, pendingRecordID = ts.createPending(t, sessionKey, enrollmentID, "e2e needs it for the demo", "DEEL_API_KEY")
 
@@ -615,9 +588,6 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Step 3: the record's approver opens its page on the broker, signs in to the broker, and
-	// approves it there -> grant -> the session's own POST .../values releases the fake secret's
-	// exact configured value.
 	t.Run("3_ApproverApprovesOnTheBrokersPageAndValuesRelease", func(t *testing.T) {
 		b := ts.signedIn(t, testApprover, pendingRecordID)
 		page := b.Page(t, pendingRecordID)
@@ -639,8 +609,6 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Step 4: deny path on a second request — a fresh request from the same enrollment, denied by
-	// its approver, ends denied with no grant.
 	t.Run("4_SecondRequestDeniedHasNoGrant", func(t *testing.T) {
 		requestID, recordID := ts.createPending(t, sessionKey, enrollmentID, "e2e second ask", "SLACK_MCP_XOXP_TOKEN")
 
@@ -656,7 +624,6 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Step 5: revoke-by-approver kills the step-3 grant — a subsequent values call refuses it.
 	t.Run("5_RevokeByApproverKillsTheGrant", func(t *testing.T) {
 		status, body := ts.ui(t, http.MethodPost, "/v1/grants/"+grantID+"/revoke-by-approver",
 			map[string]any{"approver": testApprover})
@@ -674,10 +641,6 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Step 6: a forged grant row — inserted straight into Postgres, bypassing every handler,
-	// pointing at a request whose record was never decided (no approved event exists at all) —
-	// releases nothing: VerifyChain's re-verification finds no approval event and refuses with
-	// GRANT_CHAIN_INVALID.
 	t.Run("6_ForgedGrantRowReleasesNothing", func(t *testing.T) {
 		requestID, _ := ts.createPending(t, sessionKey, enrollmentID, "e2e forged-grant target", "GITHUB_TOKEN")
 
@@ -698,12 +661,6 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Step 7: a secret request is decided only on the broker's own page, by its approver signed in
-	// to the broker: the account route answers a caller with no ServiceAccount token 401 before it
-	// reads the record, naming nothing of it, and answers 403 DECIDE_ON_BROKER_PAGE naming that page
-	// to a listed caller giving the approver's own login; another person signed in to the page is
-	// offered no decision; the request is still pending, and its approver's approval on the page
-	// then releases the value.
 	t.Run("7_TheAccountRoutesOrAnotherPersonDecideNothing", func(t *testing.T) {
 		requestID, recordID := ts.createPending(t, sessionKey, enrollmentID, "e2e wrong login", "NOTION_API_KEY")
 
@@ -732,11 +689,6 @@ func TestEndToEnd(t *testing.T) {
 		ts.awaitValue(t, sessionKey, enrollmentID, ts.grantOf(t, sessionKey, enrollmentID, requestID), "NOTION_API_KEY", "notion-v1")
 	})
 
-	// Step 8: an owner edits LINEAR_API_KEY's owner tag to a GitHub login, which names no person.
-	// The live reload refuses that one secret, writing its name, why and the owner it lacks in one
-	// line for the change however many reloads find it refused, and a fresh request for it answers
-	// 400 UNKNOWN_SECRET while every other secret is still served; once the tag names a person
-	// again the next reload serves it again, writing the one line that says it is servable.
 	t.Run("8_MalformedOwnerTagIsRefusedByTheLiveReload", func(t *testing.T) {
 		linear := policytest.Secret("LINEAR_API_KEY", "sjawhar", policy.TierHuman, "linear-v1")
 		ts.Secrets.Put(linear)
@@ -746,8 +698,6 @@ func TestEndToEnd(t *testing.T) {
 
 		ts.Secrets.Put(policytest.Secret("LINEAR_API_KEY", testApprover, policy.TierHuman, "linear-v1"))
 		ts.awaitStatus(t, "LINEAR_API_KEY", http.StatusOK, "")
-		// Every reload since the edit, a reloadInterval apart, found the secret as the one before
-		// did, but the two that changed its state.
 		servable := "INFO " + policy.ServableMessage + " name=" + policytest.ID("LINEAR_API_KEY") + " reason=owner-tag-malformed owner=\"\" now=servable\n"
 		if log := ts.Log.String(); strings.Count(log, refused) != 1 || strings.Count(log, servable) != 1 || strings.Index(log, refused) > strings.Index(log, servable) {
 			t.Fatalf("broker log holds %d of the line %q and %d of %q, want one of each in that order:\n%s",
@@ -755,10 +705,6 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	// Step 9: a shared human-tier secret's request names "anyone" as its approver and is listed for
-	// the person responsible for the session that asked, its operator, and for nobody else; a
-	// person who is neither its requester's operator nor anyone the policy names still approves it
-	// on the broker's page, and that approval releases its value.
 	t.Run("9_AnyoneSignedInApprovesASharedHumanTierSecret", func(t *testing.T) {
 		requestID, recordID := ts.createPending(t, sessionKey, enrollmentID, "e2e shared deploy", "SHARED_DEPLOY_KEY")
 		if read := ts.status(t, sessionKey, enrollmentID, requestID); read.Approver == nil || *read.Approver != record.AnyoneApprover {
@@ -771,10 +717,6 @@ func TestEndToEnd(t *testing.T) {
 		ts.awaitValue(t, sessionKey, enrollmentID, ts.grantOf(t, sessionKey, enrollmentID, requestID), "SHARED_DEPLOY_KEY", "shared-deploy-v1")
 	})
 
-	// Step 10: otherPerson logs their own machine in and its session asks for testApprover's
-	// agent-tier AUTO_READ_TOKEN, which testApprover's own session gets at once: the request is an
-	// approval request to testApprover, the owner, never to otherPerson, and the owner's approval
-	// releases it.
 	t.Run("10_AnotherPersonsSessionAsksTheOwnerOfAnAgentTierSecret", func(t *testing.T) {
 		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": signAgentSecretRequest(t, sessionKey, ts.URL, "mine", "AUTO_READ_TOKEN"), "session_id": nil})
@@ -795,22 +737,12 @@ func TestEndToEnd(t *testing.T) {
 		ts.awaitValue(t, otherKey, otherEnrollment, ts.grantOf(t, otherKey, otherEnrollment, requestID), "AUTO_READ_TOKEN", "read-v1")
 	})
 
-	// Step 11: a human-tier secret owned by one identity that is neither the asking session's
-	// operator nor policy.OwnerShared. Step 9 is this step's control: there a shared-owner
-	// human-tier secret's card waits on record.AnyoneApprover, so a person whose page does not
-	// list it may still release it. Here the card is on exactly one
-	// person's page — the owner's — and on nobody else's: not the requesting session's own
-	// operator's, and not the shared approver's pending list. Only that one owner, signed in to
-	// the broker, decides it on the broker's own page, as step 3's approver does, and only then
-	// does the value reach the asking session.
 	t.Run("11_OnlyTheSoleOwnerOfAHumanTierSecretApprovesIt", func(t *testing.T) {
 		requestID, recordID := ts.createPending(t, sessionKey, enrollmentID, "e2e needs the pager", "PAGERDUTY_API_KEY")
 		if read := ts.status(t, sessionKey, enrollmentID, requestID); read.State != "pending" || read.Approver == nil || *read.Approver != otherPerson {
 			t.Fatalf("request for the sole owner's secret = %+v, want pending with approver %s", read, otherPerson)
 		}
 		ts.awaitPendingFor(t, otherPerson, recordID)
-		// Nobody else has a pending row for it: neither the requesting session's own operator,
-		// who owns every other human-tier secret here, nor the shared approver step 9 relies on.
 		ts.refutePendingFor(t, testApprover, recordID)
 		ts.refutePendingFor(t, record.AnyoneApprover, recordID)
 		var approver string
@@ -850,7 +782,6 @@ func (s *e2eServer) awaitStatus(t *testing.T, name string, status int, code stri
 	t.Helper()
 	enrollmentID, key := s.loginAndEnroll(t, testApprover, "e2e-reload-"+uuid.NewString()[:8])
 	tick := s.reloads.AwaitArmed(t, "the policy's next reload tick", 1)
-	// The loop waits on the tick, so it arms nothing between this reading and the move.
 	armed := s.reloads.Arms()
 	s.reloads.Set(tick[0].Add(time.Second))
 	testwait.Until(t, fmt.Sprintf("POST /v1/requests (%s) to answer %d %s once the reload has run", name, status, code), func() (string, bool) {

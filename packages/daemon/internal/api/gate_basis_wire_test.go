@@ -19,16 +19,15 @@ import (
 // document with no basis, and its `approvedVersion` is the person's approval it kept, never the
 // version the basis opened.
 func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
+	t.Parallel()
 	approvedAt := time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
 	approved := record.GateBasis{Issue: "LEGION-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 3,
 		Approval: record.EventMark{Seq: 40, At: approvedAt}, Approver: "user:alice", RegisteredAt: approvedAt.Add(time.Hour)}
-	// LEGION-208's spec at version 4, which a person approved at version 2 before the basis.
 	personal, registered := 2, 4
 	spec := gateRow(record.DesignStepSpec, "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093", registered)
 	spec.ApprovedVersion, spec.ApprovedMark = &personal, record.EventMark{Seq: 12, At: approvedAt.Add(-time.Hour)}
 	open := record.OpenOnBasis(spec, approved)
 	pending := record.PendOnBasis(spec, approved, "c81e5d3a-7f42-4b96-a0d8-3e6f9b1c2a75")
-	// The basis that stood is closed by version 5 of the root's own document.
 	closed := record.CloseBasis(open)
 	closed.LatestVersion = 5
 
@@ -81,6 +80,7 @@ func TestGatedStepsAnswerAStepOnAnAncestorsBasisInItsOwnWords(t *testing.T) {
 // basis, whether it states the contract or asks from a pod whose claims record it, which no pod
 // reading counts.
 func TestACallerBelowTheGateBasisContractIsServedNoTreeRunsAndNoStepOnABasis(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	onBasis := map[string]GatedStepStatus{"LEGION-207": GatedStepOpenOnBasis, "LEGION-214": GatedStepPendingOnBasis}
 	const operator = "192.0.2.1:41000"

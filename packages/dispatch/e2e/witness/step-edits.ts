@@ -12,8 +12,7 @@
  *  A tree is compared by its shape: each node's type, a list item's box state, and each run of
  *  text with its marks. No other attribute counts, so a block id the editor minted or a heading id
  *  it derived is no change, except where a check names the block it reads by its id
- *  (`apiEditShown`, `draggedTableShape`). Everything here is pure over its arguments, so the unit
- *  rows of `e2e/__tests__/witness-step-edits.test.ts` read it with no browser. */
+ *  (`apiEditShown`, `draggedTableShape`). Everything here is pure over its arguments. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 

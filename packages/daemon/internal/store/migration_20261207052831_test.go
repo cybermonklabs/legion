@@ -38,11 +38,13 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
 // either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
-// plan version the step runs add; the tree fence, which protects sign-offs and selections;
-// 20261222161205_shared_return_reports_fence and 20261222161319_blocker_merge_reads, whose triggers
-// call the fence's function. A test of main's order migrates every other embedded migration first,
-// then applies these.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion}
+// plan version the step runs add; 20261222161400_attestation_block_identity, whose backfill of each
+// verdict's step record reads step_starts.generation too; the tree fence, which protects sign-offs
+// and selections; 20261222161205_shared_return_reports_fence, 20261222161319_blocker_merge_reads and
+// 20261223023410_worker_events_fence, whose triggers call the fence's function. A test of main's
+// order migrates every other embedded migration first, then applies these.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

@@ -11,59 +11,22 @@ import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
 
-/**
- * Each colour the web app draws comes from a `@theme` token of `styles.css`:
- * a token carries its light value, and its dark value in the dark scheme's `:root`, so no source
- * writes a `dark:` variant or a literal colour. This guard reads the web app's source as text and
- * refuses four things:
- *
- * - a `dark:` variant (`not-dark:` too) in a non-test `.ts` or `.tsx` file of `web/src`;
- * - a literal colour value (a hex colour, an `rgb()`-family function, a `%23`-escaped hex) in one,
- *   outside `theme/palette.ts`, which defines the swatches, and `theme/css-colors.ts`, which
- *   parses them;
- * - a literal colour on a declaration of `styles.css` other than a `--color-*` token declared
- *   directly inside a top-level `@theme` or `@theme static` block, or inside the `:root` of a
- *   top-level `@media (prefers-color-scheme: dark)` block;
- * - a Tailwind palette or literal colour utility in `theme/classes.ts` or
- *   `theme/shell-classes.ts`, which compose their classes from token utilities. `transparent`,
- *   a system colour such as `CanvasText` and `currentColor` name no colour of the palette.
- *
- * Every offence of `theme/classes.ts` and `theme/shell-classes.ts` is named by its top-level
- * declaration, the export a reader looks for, or the declaration marked `(not exported)`. Each row
- * prints its counts before it asserts, so a passing run states them as well as a failing one.
- *
- * Comments are taken out first (`stripComments`), so prose may name what the guard refuses, and so
- * is the text of every regular expression, whose `#` and `rgba?\(` describe colours rather than
- * draw them.
- */
-
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
 const STYLES_CSS_PATH = join(WEB_SRC_ROOT, "styles.css");
 
-/** The two modules of classes, whose offences are named by the declaration holding them. */
 const THEME_FILES: ReadonlySet<string> = new Set(["theme/classes.ts", "theme/shell-classes.ts"]);
-/** The swatches and the stylesheet colour parser, which write colours by definition. */
 const LITERAL_EXEMPT_FILES: ReadonlySet<string> = new Set([
   "theme/palette.ts",
   "theme/css-colors.ts",
 ]);
 
-/** A `dark:` variant: not part of a longer word (`not-dark:` is a variant too) or of a CSS custom
- *  property (`--code-dark:`), and not a TypeScript key or parameter (`dark: Swatch`), which a
- *  space follows. */
 const DARK_VARIANT = /(?<!\w|--[\w-]*)dark:(?!\s)/g;
 
-/** A literal colour value: a 3-, 4-, 6- or 8-digit hex colour that no word, `#`, `&`, `.`, `$` or
- *  backslash goes before (an issue reference `legion#2519`, a private field `this.#x`, an entity)
- *  and no word or `-` goes on from (an anchor `#b-shared-ui`); a colour function's opening; or a
- *  `%23`-escaped hex colour of a data URI. */
 const LITERAL_COLOUR =
   /(?<![a-z\d#&.$\\])#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\da-z(-])|(?<![a-z\d.$])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(|%23(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3,4})(?![\da-z(-])/gi;
 
 const PALETTE_UTILITY = new RegExp(RAW_COLOR_PATTERN.source, `${RAW_COLOR_PATTERN.flags}g`);
 
-/** CSS Color 4's system colours, and `currentColor`: a bracketed one names the colour the
- *  browser or the element already has, never a colour of the palette. */
 const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
   "accentcolor",
   "accentcolortext",
@@ -89,8 +52,6 @@ const SYSTEM_COLOURS: ReadonlySet<string> = new Set([
 
 type Kind = "dark" | "literal" | "palette";
 
-/** One offence: the file it is in (relative to `web/src`), its line, the class or the colour,
- *  and, in a module of classes, the top-level declaration that holds it. */
 interface Hit {
   readonly declaration?: string;
   readonly file: string;
@@ -110,7 +71,6 @@ function counted(count: number, [singular, plural]: readonly [string, string]): 
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-/** The offset of the first character of each line of `text`. */
 function lineStarts(text: string): number[] {
   const starts = [0];
   for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
@@ -119,7 +79,6 @@ function lineStarts(text: string): number[] {
   return starts;
 }
 
-/** The 1-based line that `offset` is on, given the line starts of its text. */
 function lineOf(starts: readonly number[], offset: number): number {
   let low = 0;
   let high = starts.length - 1;
@@ -131,10 +90,6 @@ function lineOf(starts: readonly number[], offset: number): number {
   return low + 1;
 }
 
-/**
- * `source` with its comments and the text of its regular expressions blanked to spaces, every
- * line break kept so a line read off it is the line of the file, and the syntax tree of that text.
- */
 function codeOf(source: string, fileName: string): { code: string; file: ts.SourceFile } {
   const stripped = stripComments(source, fileName);
   const file = ts.createSourceFile(fileName, stripped, ts.ScriptTarget.Latest, true);
@@ -163,8 +118,6 @@ function isExported(statement: ts.Statement): boolean {
   );
 }
 
-/** The name of the top-level declaration of `file` that holds `offset`, marked `(not exported)`
- *  where no export holds it: a private table that an export reads is still where the class is. */
 function declarationAt(file: ts.SourceFile, offset: number): string {
   for (const statement of file.statements) {
     if (offset < statement.getStart(file) || offset >= statement.end) continue;
@@ -194,7 +147,6 @@ function declarationAt(file: ts.SourceFile, offset: number): string {
   return "no declaration (not exported)";
 }
 
-/** The class token around `index`: the run of characters no white space, quote or brace ends. */
 function tokenAround(code: string, index: number): string {
   const boundary = /[\s"'`{}]/;
   let start = index;
@@ -204,7 +156,6 @@ function tokenAround(code: string, index: number): string {
   return code.slice(start, end);
 }
 
-/** A literal colour as written: a colour function up to its closing parenthesis. */
 function literalAt(code: string, match: RegExpExecArray): string {
   const { index } = match;
   const text = match[0];
@@ -218,8 +169,6 @@ function literalAt(code: string, match: RegExpExecArray): string {
   return text;
 }
 
-/** Each palette or literal colour utility `RAW_COLOR_PATTERN` reads in `code`, less those that
- *  name `transparent` or a system colour. */
 function* paletteUtilities(code: string): Iterable<RegExpExecArray> {
   for (const match of code.matchAll(PALETTE_UTILITY)) {
     if (!isColorUtilityMatch(match)) continue;
@@ -232,10 +181,6 @@ function* paletteUtilities(code: string): Iterable<RegExpExecArray> {
   }
 }
 
-/**
- * The offences of one source file, read as `file` (its path under `web/src`, which decides
- * whether it is a module of classes and whether it may write literal colours).
- */
 function scanSource(file: string, source: string): Scan {
   const { code, file: tree } = codeOf(source, file);
   const starts = lineStarts(code);
@@ -272,11 +217,6 @@ function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string
   return groups;
 }
 
-/**
- * One line per file that holds an offence of `kind`, with its count, and in a module of classes
- * one line more per declaration that holds one, with its count and each class and its line.
- * Elsewhere the file's line lists each offence and its line.
- */
 function report(kind: Kind, hits: readonly Hit[]): string[] {
   const lines: string[] = [];
   for (const [file, inFile] of groupBy(hits, ({ file }) => file)) {
@@ -294,8 +234,6 @@ function report(kind: Kind, hits: readonly Hit[]): string[] {
   return lines;
 }
 
-/** Each non-test `.ts` and `.tsx` file under `dir`: a name with no `.test.` in it, outside every
- *  `__tests__` directory. */
 function sourceFiles(dir: string): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -319,7 +257,6 @@ const ALL_HITS: Scan = {
   palette: SCANS.flatMap(({ palette }) => palette),
 };
 
-/** Prints the count of `kind` and each file's, which a passing run prints as 0. */
 function printCount(kind: Kind, scope: string, hits: readonly Hit[]): void {
   const files = [...groupBy(hits, ({ file }) => file)].map(
     ([file, inFile]) => `\n  ${file}: ${inFile.length}`
@@ -327,15 +264,9 @@ function printCount(kind: Kind, scope: string, hits: readonly Hit[]): void {
   console.log(`${KIND_WORDS[kind][1]} ${scope}: ${hits.length}${files.join("")}`);
 }
 
-// ------------------------------------------------------------------------------------------
-// `styles.css`: a colour belongs to a token declaration.
-// ------------------------------------------------------------------------------------------
-
 const THEME_PRELUDE = /^@theme(?:\s+static)?$/;
 const DARK_SCHEME_PRELUDE = /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/;
 
-/** A literal colour of `styles.css` outside a token: the rule that holds it (its selector, and
- *  the at-rules around it), its line, its property and the colour. */
 interface CssHit {
   readonly line: number;
   readonly literal: string;
@@ -347,8 +278,6 @@ function collapsed(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-/** The top-level blocks of `css`, each with the offset of its body in the whole sheet, which
- *  starts `offset` characters before `css`. */
 function locatedBlocks(css: string, offset: number) {
   let cursor = 0;
   return topLevelBlocks(css).map((block) => {
@@ -358,12 +287,6 @@ function locatedBlocks(css: string, offset: number) {
   });
 }
 
-/**
- * Each literal colour of the style sheet `css` that is not on a `--color-*` declaration directly
- * inside a top-level `@theme` or `@theme static` block, or directly inside the `:root` of a
- * top-level `@media (prefers-color-scheme: dark)` block. `findColors` reads each colour, so a data
- * URI under `mask` or `mask-image`, which paints alpha, is no colour here either.
- */
 function cssColourHits(css: string): CssHit[] {
   const starts = lineStarts(css);
   const hits: CssHit[] = [];
@@ -410,14 +333,9 @@ function cssReport(hits: readonly CssHit[]): string[] {
   );
 }
 
-// ------------------------------------------------------------------------------------------
-// The inventory rows.
-// ------------------------------------------------------------------------------------------
-
 describe("the web app's source holds no dark: variant and no literal colour", () => {
   test("scans every non-test .ts and .tsx file under web/src", () => {
     console.log(`non-test .ts and .tsx files scanned under web/src: ${SCANNED_FILES.length}`);
-    // A collapsed scan would let every row below pass while covering nothing.
     expect(SCANNED_FILES.length).toBeGreaterThan(500);
     expect(SCANNED_FILES.map((path) => path.slice(WEB_SRC_ROOT.length + 1))).toContain(
       "theme/classes.ts"
@@ -455,11 +373,6 @@ describe("the web app's source holds no dark: variant and no literal colour", ()
   });
 });
 
-// ------------------------------------------------------------------------------------------
-// What each matcher reads, on sources of the shapes the web app writes.
-// ------------------------------------------------------------------------------------------
-
-/** The texts of the hits of `kind` in `source`, read as the file `file`. */
 function found(kind: Kind, source: string, file = "features/fixture.tsx"): string[] {
   return scanSource(file, source)[kind].map(({ text }) => text);
 }
@@ -622,10 +535,6 @@ describe("the styles.css token guard", () => {
     expect(cssReport(cssColourHits(css))).toEqual(["styles.css:6 .planted-rule: color #0f172b"]);
   });
 });
-
-// ------------------------------------------------------------------------------------------
-// Each offence of a module of classes is named by the declaration that holds it.
-// ------------------------------------------------------------------------------------------
 
 function kindCounts(scan: Scan): Readonly<Record<Kind, number>> {
   return { dark: scan.dark.length, literal: scan.literal.length, palette: scan.palette.length };

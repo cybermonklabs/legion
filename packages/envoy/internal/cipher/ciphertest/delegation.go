@@ -97,7 +97,6 @@ func NewDelegationRig(t *testing.T, opts ...Option) *DelegationRig {
 	f := &DelegationRig{Broker: r}
 	f.Daemon = r.DelegationDaemon(t, DelegationDaemonAccount)
 	f.Subject = f.RegisterSubject(t, "acme-agent", DelegationAccount)
-	// Callers must see the real refusal on a broker that predates this grant.
 	f.Response = f.Trade(t, f.Subject.Session)
 	return f
 }

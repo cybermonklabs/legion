@@ -62,7 +62,7 @@ go_library(
 
 go_test(
     name = "proxy_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "anthropic_kind_test.go",
         "aws_test.go",
@@ -111,12 +111,11 @@ go_test(
         "upgrade_test.go",
         "zone_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]),
+    data = [],  # keep
     embed = [":proxy"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/alonetest",

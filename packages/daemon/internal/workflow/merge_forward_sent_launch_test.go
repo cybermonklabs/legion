@@ -1,11 +1,5 @@
 package workflow
 
-// The record's ask names the launch a row of it was last delivered to
-// (record.MergeForward.SentLaunch), which every send of the ask again reads: a launch it names is
-// told already. So it names a launch only once a row reached it, at the row's delivered end
-// (MergeForwardAskEnded), never at the queue: a row that then ends undelivered leaves nothing to
-// take back, and the launch it was sent at is told again.
-
 import (
 	"context"
 	"encoding/json"
@@ -23,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// askRowEnds is the daemon's executor ending LEGION-208's queued ask row, whatever role it asks:
-// under the fact lock (the project barrier) the row leaves the outbox, and the workflow settles
-// its end (MergeForwardAskEnded) with the claim the row reached, the worker on its role's step,
-// delivered and told, the launch the delivery reached (0 for an undelivered row), and launch, the
-// claim's launch as the executor reads it at the end.
 func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool, told, launch uint64) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -52,11 +41,6 @@ func askRowEnds(t *testing.T, pool *pgxpool.Pool, engine *Engine, delivered bool
 	})
 }
 
-// sentAgainAtLaunch2 is LEGION-208 on the default steps in testing with the implementer asked and
-// the tester held by a daemon before this one (testerHeldWhileTheImplementerMerges), the ask
-// delivered to the implementer's launch 1, and the ready of its launch 2 sending the ask again: one
-// ask row queued for launch 2, and the record's ask still told launch 1, since no row has reached
-// launch 2 yet.
 func sentAgainAtLaunch2(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := testerHeldWhileTheImplementerMerges(t)

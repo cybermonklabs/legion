@@ -1002,9 +1002,8 @@ func TestProjectNamesWhatEveryBlockedRootAndChildWaitsOn(t *testing.T) {
 	}
 }
 
-// lineIssue is one record of the waiting line's fixture, carrying the fields the line reads and
-// the repository fields every projected issue has. It is internal/admit's own lineIssue
-// (line_order_test.go) written for this package, so the two fixtures are read side by side.
+// lineIssue carries the fields the waiting line reads and the repository fields every
+// projected issue has.
 func lineIssue(key, tree, status string, stands phase.Phase, rank string) record.Issue {
 	return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: rank, HandedOver: true,
@@ -1015,12 +1014,9 @@ func lineIssue(key, tree, status string, stands phase.Phase, rank string) record
 // the line in the line's own order, so a reader of GET /legion/v1/state — the controller, the
 // Legion view — sees what admission will promote next and in what order.
 //
-// The fixture is the one internal/admit's TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank
-// proves over record.Waiting, so the two say the same thing about the same facts: the issues
-// whose work came back first, oldest first on the one time axis an owed start and a gate's
-// approval share, and then the issues whose first phase has never started, by the Dispatch rank
-// of their tree's root. A root a person moved back to todo while its own tree runs is in no part
-// of it: it holds no slot, and it is no root that never ran.
+// Returned issues come first, oldest first: owed starts and gate approvals share one
+// time axis. Never-started issues follow in the order Dispatch gives them. A root in
+// acceptance that a person moved back to todo is already running and is not in the line.
 func TestProjectShowsTheWaitingLineInTheLinesOwnOrder(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
 	approved := 1

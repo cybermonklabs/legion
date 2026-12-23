@@ -45,6 +45,7 @@ func edgeLogin(t *testing.T, rig *ciphertest.Rig, client, person string, mismatc
 //
 // The named reverts: key the person's bucket on the person alone, and B is refused 429; spend it
 // before Deps.DeviceLogin, and C's last login is refused 429.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeKeysAPersonsBucketOnTheCallersAddress(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -80,6 +81,7 @@ func TestTheEdgeKeysAPersonsBucketOnTheCallersAddress(t *testing.T) {
 //
 // The named revert: key an IPv6 caller on its own address, and every address of the /64 is
 // served.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeKeysAnIPv6CallerOnItsSlash64(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -217,6 +219,7 @@ func TestTheEdgeSpendsItsSharedBucketOnlyOnALoginItCanOpen(t *testing.T) {
 //
 // The named revert: spend the shared bucket only on the pre-check's word, and the login the
 // pre-check refused is served with the bucket empty.
+// If this test fails because it is brittle, delete it.
 func TestEveryLoginTheEdgeOpensSpendsItsSharedBucket(t *testing.T) {
 	t.Parallel()
 	var rig *ciphertest.Rig

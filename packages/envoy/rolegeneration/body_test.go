@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/rolegeneration"
 )
 
-// validPairs is a readable body as key, raw JSON value pairs, in the stored order.
 var validPairs = []string{
 	"generation", "3",
 	"recovery_id", `"A"`,
@@ -19,7 +18,6 @@ var validPairs = []string{
 	"stamp", "null",
 }
 
-// bodyOf writes key, raw JSON value pairs as one JSON object, in the order given.
 func bodyOf(pairs ...string) string {
 	var b strings.Builder
 	b.WriteByte('{')
@@ -33,7 +31,6 @@ func bodyOf(pairs ...string) string {
 	return b.String()
 }
 
-// with is the readable body with key's value replaced by value.
 func with(key, value string) string {
 	pairs := append([]string(nil), validPairs...)
 	for i := 0; i < len(pairs); i += 2 {
@@ -44,7 +41,6 @@ func with(key, value string) string {
 	return bodyOf(pairs...)
 }
 
-// without is the readable body with no key.
 func without(key string) string {
 	var pairs []string
 	for i := 0; i < len(validPairs); i += 2 {
@@ -185,6 +181,7 @@ func TestGenerationBounds(t *testing.T) {
 // Encode writes the five keys in their stored order, compact, nil From and Stamp as null, which
 // Decode reads back to the same body; it refuses a body Decode would refuse as a refused write,
 // never as an unreadable stored body.
+// If this test fails because it is brittle, delete it.
 func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 	t.Parallel()
 	from, stamp := int64(0), "serving:2:t:n"
@@ -235,8 +232,6 @@ func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 // upload, leaving the object as it was, for a creation and for an advance.
 func TestBodiesOverTheReadLimitAreNeverWritten(t *testing.T) {
 	t.Parallel()
-	// Generations 1 and 2 are one digit each, so one recovery id makes either body exactly
-	// MaxBodyBytes long.
 	fits := strings.Repeat("x", rolegeneration.MaxBodyBytes-len(encode(t, moving(1, "x")))+1)
 	over := fits + "x"
 	for _, c := range []struct {

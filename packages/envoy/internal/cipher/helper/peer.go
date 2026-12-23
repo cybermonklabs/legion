@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/peer.go
 //go:build linux
 
 package helper

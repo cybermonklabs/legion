@@ -17,17 +17,6 @@ func RewriteLinks(markdown string, link func(out *strings.Builder, written, word
 	return rewriteMarkdown(markdown, link, writeText)
 }
 
-// rewriteMarkdown is markdown with each of its links outside code written by link, as
-// RewriteLinks writes them, and each run of its plain text written by text. Plain text is what
-// stands outside code blocks, code spans, escaped characters, pictures and links, so a writer of
-// text changes no code, no link and no address. The code and the links are read once over the
-// whole of markdown (readCode), so a block in a quote or a list item, a span in a paragraph after
-// one, and a backtick in a link's address read as they do in the page; each code range is then
-// read once, in order, the spans between two code blocks written as the code of the text between
-// them and each block as written. text is given the markdown the run stands in, the text between
-// two code blocks, and the run's bounds in it, so it can read what stands either side of the run,
-// and writes what stands in its place to out. Code blocks, code spans, escaped characters and
-// pictures stay as written.
 func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) string {
 	ranges, links := readCode(markdown)
 	var out strings.Builder
@@ -47,20 +36,11 @@ func rewriteMarkdown(markdown string, link func(out *strings.Builder, written, w
 	return out.String()
 }
 
-// inlineLink is one inline link of markdown (readCode): where the ']' that closes its words
-// stands, where its tail - the address and title in parentheses after that ']' (linkTail) - ends,
-// and its href.
 type inlineLink struct {
 	closer, end int
 	href        string
 }
 
-// readCode is the code of markdown as text reads it beside markdown's inline links
-// (text.CodeRangesBesideLinks), so a backtick in a link's address or title opens no code span,
-// and those links, by where the '[' that opens each one's words stands. Brackets nest, and one in
-// a code span, an escaped one, one in an autolink or in inline raw HTML and one in a link's tail
-// count for nothing, so the code and the links are one reading of markdown, and both scans of
-// rewriteInline read it.
 func readCode(markdown string) ([]dispatchtext.CodeRange, map[int]inlineLink) {
 	links := map[int]inlineLink{}
 	ranges := dispatchtext.CodeRangesBesideLinks(markdown, func(opener, closer, end int) int {
@@ -78,13 +58,8 @@ func writeText(out *strings.Builder, markdown string, start, end int) {
 	out.WriteString(markdown[start:end])
 }
 
-// fenceLine is a line that opens or closes a fenced code block: up to three spaces, then three
-// backticks or tildes or more.
 var fenceLine = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
 
-// codeFence is the fence line opens a fenced code block with, "" for a line that opens none, and
-// its info string, the words after the fence: a backtick fence whose info string holds a backtick
-// is no fence.
 func codeFence(line string) (string, string) {
 	match := fenceLine.FindStringSubmatch(line)
 	if match == nil || (match[1][0] == '`' && strings.Contains(line[len(match[0]):], "`")) {
@@ -93,23 +68,16 @@ func codeFence(line string) (string, string) {
 	return match[1], strings.TrimSpace(line[len(match[0]):])
 }
 
-// closesFence reports whether line closes the code block fence opened: a fence of the same mark,
-// as long or longer, with nothing but spaces after it.
 func closesFence(line, fence string) bool {
 	match := fenceLine.FindStringSubmatch(line)
 	return match != nil && match[1][0] == fence[0] && len(match[1]) >= len(fence) && strings.TrimSpace(line[len(match[0]):]) == ""
 }
 
-// fencedBlock is one fenced code block of markdown (fencedBlocks): where the line that opens it
-// starts, where its body, the lines between its fences, starts and ends, where it ends, after the
-// line that closes it, and its info string (codeFence).
 type fencedBlock struct {
 	start, body, bodyEnd, end int
 	info                      string
 }
 
-// fencedBlocks yields each fenced code block of markdown in order. A block whose fence closes
-// nowhere runs to the end of markdown, its body too, as CommonMark reads one.
 func fencedBlocks(markdown string) iter.Seq[fencedBlock] {
 	return func(yield func(fencedBlock) bool) {
 		var block fencedBlock
@@ -162,16 +130,8 @@ func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
 	return out.String()
 }
 
-// rewriteInline writes the text of markdown from from, which holds no code block, each link in it
-// (links) as link writes it and each run of plain text between them as text writes it, given the
-// text from from as the markdown the run stands in: code spans (spans, in order) and escaped
-// characters as written, and a picture whole.
 func rewriteInline(out *strings.Builder, markdown string, from int, spans []dispatchtext.CodeRange, links map[int]inlineLink, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) {
-	// plain is where the run of plain text that the next code span, escaped character, picture or
-	// link ends starts.
 	plain := from
-	// endText writes the run of plain text that ends at at with text, before what stands from at,
-	// and starts the next run at end, after it.
 	endText := func(at, end int) {
 		if plain < at {
 			text(out, markdown[from:], plain-from, at-from)
@@ -185,7 +145,6 @@ func rewriteInline(out *strings.Builder, markdown string, from int, spans []disp
 			out.WriteString(markdown[at : at+2])
 			at += 2
 		case c == '`':
-			// The spans before at stand inside a link or a picture the scan wrote whole.
 			for len(spans) > 0 && spans[0].Start < at {
 				spans = spans[1:]
 			}
@@ -230,12 +189,8 @@ func rewriteInline(out *strings.Builder, markdown string, from int, spans []disp
 	endText(len(markdown), len(markdown))
 }
 
-// autolink is the inside of a markdown autolink: a scheme, a colon and no space or angle bracket.
 var autolink = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20<>]*$`)
 
-// linkTail reads the tail of an inline link after its words' closing ']' at at: '(', the href (in
-// angle brackets or bare, its parentheses balanced), an optional title, and ')'. It answers where
-// the tail ends and the href, and false where no tail follows at.
 func linkTail(markdown string, at int) (int, string, bool) {
 	if at+1 >= len(markdown) || markdown[at+1] != '(' {
 		return 0, "", false
@@ -293,7 +248,6 @@ func skipSpace(markdown string, at int) int {
 	return at
 }
 
-// asciiPunct reports whether b is an ASCII punctuation mark, as [[:punct:]] reads one.
 func asciiPunct(b byte) bool {
 	return '!' <= b && b <= '/' || ':' <= b && b <= '@' || '[' <= b && b <= '`' || '{' <= b && b <= '~'
 }

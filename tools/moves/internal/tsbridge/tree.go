@@ -41,7 +41,6 @@ type Tree struct {
 // tree that was moved or removed.
 func (t *Tree) Root() string { return t.root }
 
-// newRoot is a path under the bridge's temporary directory that nothing of the bridge used before.
 func (b *Bridge) newRoot() string {
 	return filepath.Join(b.dir, "tree-"+strconv.FormatUint(b.trees.Add(1), 10))
 }
@@ -62,7 +61,6 @@ func (b *Bridge) WriteTree(files []TreeFile) (*Tree, error) {
 	if err := os.Mkdir(t.root, 0o755); err != nil {
 		return nil, err
 	}
-	// A directory's path sorts before every path under it, so each parent is made first.
 	for _, d := range slices.Sorted(maps.Keys(dirs)) {
 		if err := os.Mkdir(t.path(d), 0o755); err != nil {
 			return nil, errors.Join(err, t.Remove())
@@ -113,15 +111,12 @@ func (t *Tree) Move(moved map[string]string, contents map[string][]byte) (*Tree,
 	return out, nil
 }
 
-// move renames the paths of moved in t in two passes, through a staging directory beside the
-// tree, and then writes each content of contents at its file's path in the moved tree.
 func (t *Tree) move(moved map[string]string, contents map[string][]byte) (err error) {
 	olds := slices.Sorted(maps.Keys(moved))
 	staging := t.bridge.newRoot()
 	if err := os.Mkdir(staging, 0o755); err != nil {
 		return err
 	}
-	// What is left in staging at the end is each moved path that was left out.
 	defer func() { err = errors.Join(err, os.RemoveAll(staging)) }()
 	staged := func(i int) string { return filepath.Join(staging, strconv.Itoa(i)) }
 	for i, old := range olds {
@@ -140,7 +135,6 @@ func (t *Tree) move(moved map[string]string, contents map[string][]byte) (err er
 		case statErr == nil && info.IsDir():
 			return fmt.Errorf("tsbridge: Move of %q to %q, where the tree holds a directory", old, moved[old])
 		case statErr == nil:
-			// A file holds the new place: it stays, and the moved path is left out.
 			continue
 		case errors.Is(statErr, syscall.ENOTDIR):
 			return fmt.Errorf("tsbridge: Move of %q to %q, which lies under a file of the tree", old, moved[old])
@@ -172,8 +166,6 @@ func (t *Tree) move(moved map[string]string, contents map[string][]byte) (err er
 	return nil
 }
 
-// removeEmptied removes each directory above a path of olds that holds nothing now, deepest
-// first, so a directory whose only content was directories the moves emptied goes too.
 func (t *Tree) removeEmptied(olds []string) error {
 	dirs := map[string]bool{}
 	for _, old := range olds {
@@ -202,5 +194,4 @@ func (t *Tree) Remove() error {
 	return err
 }
 
-// path is the absolute path of the tree-relative slash path p.
 func (t *Tree) path(p string) string { return filepath.Join(t.root, filepath.FromSlash(p)) }
