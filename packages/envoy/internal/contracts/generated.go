@@ -118,6 +118,9 @@ const IssueClaimUnresponsiveGrace = 1200000 * time.Millisecond
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = "^(?:envoy\\.role\\.forward\\.)?(?:publish|agent\\.[^.]+)\\.(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
 
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = "forced"
+
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
 // and the string the dashboard keys its retry wording on cannot drift apart.
@@ -564,6 +567,13 @@ var CheckCICasesNotEnded = []string{
 var DispatchSignInScopes = []string{
 	"person",
 	"p0",
+	"issue-create",
+}
+
+// DispatchExplicitOnlyScopes are granted only when the mint explicitly names them.
+var DispatchExplicitOnlyScopes = []string{
+	"p0",
+	"settings",
 	"issue-create",
 }
 
@@ -1145,6 +1155,12 @@ const LegionStateSuffix = ".state"
 
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
+}
+
+const LegionWorkerSuffix = ".worker"
+
+func LegionWorkerSubject(token string) string {
+	return "notifications.legion." + token + ".worker"
 }
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose

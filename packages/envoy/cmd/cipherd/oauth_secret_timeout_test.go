@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -11,32 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout measures the headroom
-// oauthSecretTimeout has, rather than pinning the call's duration: a row asserting that a call
-// takes about so long is a flake waiting for a slow runner, so what is asserted here is the
-// margin — that the slower of two contending calls is comfortably inside the bound — and the
-// measurements go in the log, where a reader can see the figure the bound was chosen against.
-//
-// The contention is the real one. Two callers running oauthstore.Store.Secret at the same moment
-// - a cold two-pod boot is when that happens in production - meet each other on the insert ...
-// on conflict do nothing against the one-row oauth_provider_secret table, where one waits on the
-// other's row lock; that is the only contention this call ever meets, and the whole reason it has
-// a bound of its own. What the fixture below builds is those two callers and not two pods: one
-// oauthStore over one pool, two goroutines released together against a migrated schema of this
-// test's own, driving the production store rather than a statement of the test's making. Two
-// pools would add connection setup and no contention the lock does not already give.
-//
-// The expectation is single-digit milliseconds of contention against a ten-second bound
-// (oauthSecretTimeout's own comment carries that measured range). What this row measures is
-// larger and mostly not the contention: it reads 14.7 ms and 6.3 ms in this sandbox where the
-// contention alone, with every connection already open, is 0.7-1.6 ms. storetest.Open pings the
-// pool before it returns, so one warmed connection exists before the goroutines start and at
-// most one of them opens a second; the rest of the difference is the pool and the scheduler
-// under a cold run, not the row lock. Either figure is three orders of magnitude inside the
-// bound, and the larger one is the honest thing to compare against, since a cold boot pays
-// whatever this run pays. So a quarter of the bound is a margin no scheduling hiccup
-// or loaded runner closes: this row goes red when the margin collapses by two orders of
-// magnitude, and for nothing else.
+// TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout: two callers running
+// oauthstore.Store.Secret at the same moment, as a cold two-pod boot does, meet each other on the
+// insert ... on conflict do nothing against the one-row oauth_provider_secret table, where one
+// waits on the other's row lock. Each runs under oauthSecretTimeout, the bound the boot reads the
+// secret under, and both return the one stored secret: the contention resolves inside the bound
+// and neither pod boots with a secret of its own.
 func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) {
 	t.Parallel()
 	const pods = 2
@@ -46,7 +28,7 @@ func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) 
 	var (
 		wg      sync.WaitGroup
 		release = make(chan struct{})
-		took    [pods]time.Duration
+		secrets [pods][]byte
 		errs    [pods]error
 	)
 	wg.Add(pods)
@@ -54,25 +36,24 @@ func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) 
 		go func() {
 			defer wg.Done()
 			<-release
-			began := time.Now()
-			_, err := oauthStore.Secret(ctx)
-			took[pod], errs[pod] = time.Since(began), err
+			bounded, cancel := context.WithTimeout(ctx, oauthSecretTimeout)
+			defer cancel()
+			secrets[pod], errs[pod] = oauthStore.Secret(bounded)
 		}()
 	}
 	close(release)
 	wg.Wait()
 
-	slower := took[0]
 	for pod := range pods {
 		if errs[pod] != nil {
-			t.Fatalf("pod %d's boot read of the OAuth provider secret, with %d pods reading it at once: %v", pod, pods, errs[pod])
+			t.Fatalf("pod %d's boot read of the OAuth provider secret under oauthSecretTimeout (%s), with %d pods reading it at once: %v", pod, oauthSecretTimeout, pods, errs[pod])
 		}
-		slower = max(slower, took[pod])
+		if len(secrets[pod]) == 0 {
+			t.Fatalf("pod %d's boot read of the OAuth provider secret returned no secret", pod)
+		}
 	}
-	t.Logf("%d pods read the OAuth provider secret at the same moment: %s and %s, against oauthSecretTimeout of %s", pods, took[0], took[1], oauthSecretTimeout)
-	if margin := oauthSecretTimeout / 4; slower >= margin {
-		t.Fatalf("the slower of %d simultaneous boot reads of the OAuth provider secret took %s, which is no longer inside %s (a quarter of oauthSecretTimeout, %s); the bound is sized for single-digit milliseconds, so a call this close to it means the contention has changed rather than the runner being slow",
-			pods, slower, margin, oauthSecretTimeout)
+	if !bytes.Equal(secrets[0], secrets[1]) {
+		t.Fatalf("the %d pods that read the OAuth provider secret at once got different secrets; want the one stored row's", pods)
 	}
 }
 

@@ -146,8 +146,9 @@ func checkJoins(t *testing.T, source map[string][]byte, paths []string, err erro
 	}
 }
 
-// A deployment-defined step reads pod guidance, its prompt file, then common guidance.
-func TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
+// A step of a role the issue's plan defines reads pod guidance, its prompt file, then common
+// guidance.
+func TestAPlanRolesStepIsThePodPartItsPromptFileThenTheCommonPart(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	promptFile := filepath.Join(t.TempDir(), "checker.md")
