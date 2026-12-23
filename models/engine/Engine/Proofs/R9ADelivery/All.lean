@@ -8,3 +8,5 @@ import Engine.Proofs.R9ADelivery.SourceBirth
 import Engine.Proofs.R9ADelivery.DivergentWait
 import Engine.Proofs.R9ADelivery.DrainOrigin
 import Engine.Proofs.R9ADelivery.ExecutionHistory
+import Engine.Proofs.R9ADelivery.ProposalOrigin
+import Engine.Proofs.R9ADelivery.InitialDrain

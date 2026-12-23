@@ -63,6 +63,44 @@ private theorem attachedDrainWritesDutyLedger {rules : Rules} {s t : RuleRunner.
   subst_vars
   rfl
 
+/-- The native source is the same debt and clock as the open delivery duty. -/
+theorem dutyOpenHasSource {before : RuleRunner.State} {key : EscalationKey} {duty : DutyId}
+    (owed : DutyOpen before key duty) :
+    ∃ debt, debt.key = key ∧ DutyClock before duty = some (debt.since, debt.deadline) ∧
+      NativeDutyDrain.source (timed before) duty.native = some debt := by
+  cases duty with
+  | work id =>
+    obtain ⟨d, found, exactKey, _⟩ := owed
+    refine ⟨⟨key, d.since, d.deadline, (world before).daemon.nudged id⟩, rfl, ?_, ?_⟩
+    · change ((world before).dispatch.obligations id).map _ = _
+      rw [found]
+      rfl
+    · change ((world before).dispatch.obligations id).map _ = _
+      rw [found]
+      change some (⟨d.key, d.since, d.deadline, (world before).daemon.nudged id⟩ : NativeDutyDrain.Debt) = _
+      rw [exactKey]
+  | refusal id =>
+    obtain ⟨d, found, exactKey, _⟩ := owed
+    refine ⟨⟨key, 0, d.nextBy, none⟩, rfl, ?_, ?_⟩
+    · change (before.fleet.refusalDuties id).map _ = _
+      rw [found]
+      rfl
+    · change (before.fleet.refusalDuties id).map _ = _
+      rw [found]
+      change some (⟨d.key, 0, d.nextBy, none⟩ : NativeDutyDrain.Debt) = _
+      rw [exactKey]
+  | parent parent =>
+    obtain ⟨exactKey, _, ⟨d, found⟩, _, _⟩ := owed
+    refine ⟨⟨key, d.owedSince, d.deadline, none⟩, rfl, ?_, ?_⟩
+    · change ((fleet before).engine.owed parent).map _ = _
+      rw [found]
+      rfl
+    · change ((fleet before).engine.owed parent).map _ = _
+      rw [found, exactKey]
+      rfl
+
+#print axioms dutyOpenHasSource
+
 /-- An A2 fence takes its exact open debt from the old source table.
 This is the old typed-duty arm, not a late-source handoff. -/
 theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
@@ -74,39 +112,7 @@ theorem nativeFenceSnapshotsExactDuty (r : Runner Original) {fence old : Nat}
     ∃ debt, debt.key = key ∧ DutyClock (r.state fence) duty = some (debt.since, debt.deadline) ∧
       (r.state (fence + 1)).native.dutyDrain.snapshots (key.issue, old, duty.native) = some debt := by
   let before := r.state fence
-  obtain ⟨debt, keyEq, clock, stored⟩ :
-      ∃ debt, debt.key = key ∧ DutyClock before duty = some (debt.since, debt.deadline) ∧
-        NativeDutyDrain.source (timed before) duty.native = some debt := by
-    cases duty with
-    | work id =>
-      obtain ⟨d, found, exactKey, _⟩ := owed
-      refine ⟨⟨key, d.since, d.deadline, (world before).daemon.nudged id⟩, rfl, ?_, ?_⟩
-      · change ((world before).dispatch.obligations id).map _ = _
-        rw [found]
-        rfl
-      · change ((world before).dispatch.obligations id).map _ = _
-        rw [found]
-        change some (⟨d.key, d.since, d.deadline, (world before).daemon.nudged id⟩ : NativeDutyDrain.Debt) = _
-        rw [exactKey]
-    | refusal id =>
-      obtain ⟨d, found, exactKey, _⟩ := owed
-      refine ⟨⟨key, 0, d.nextBy, none⟩, rfl, ?_, ?_⟩
-      · change (before.fleet.refusalDuties id).map _ = _
-        rw [found]
-        rfl
-      · change (before.fleet.refusalDuties id).map _ = _
-        rw [found]
-        change some (⟨d.key, 0, d.nextBy, none⟩ : NativeDutyDrain.Debt) = _
-        rw [exactKey]
-    | parent parent =>
-      obtain ⟨exactKey, _, ⟨d, found⟩, _, _⟩ := owed
-      refine ⟨⟨key, d.owedSince, d.deadline, none⟩, rfl, ?_, ?_⟩
-      · change ((fleet before).engine.owed parent).map _ = _
-        rw [found]
-        rfl
-      · change ((fleet before).engine.owed parent).map _ = _
-        rw [found, exactKey]
-        rfl
+  obtain ⟨debt, keyEq, clock, stored⟩ := dutyOpenHasSource owed
   have nativeOwed : NativeDuties.Open before.fleet debt.key duty.native := by
     rw [keyEq]
     cases duty <;> exact owed

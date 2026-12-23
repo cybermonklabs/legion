@@ -146,4 +146,133 @@ theorem activeEntersDrainAt (r : Runner Original) {limits : Limits} (configured 
 
 #print axioms activeEntersDrainAt
 
+private theorem sameControlKeepsDraining {s t : NativeDrain.State} {f g : TimedFleet.State}
+    {i : Nat} {old target : Mode} (same : t.control i = s.control i)
+    (phase : (s.ledger f i).phase = .draining old target) :
+    (t.ledger g i).phase = .draining old target ∧ (t.ledger g i).epoch = (s.ledger f i).epoch := by
+  unfold NativeDrain.State.ledger at phase ⊢
+  rw [same]
+  cases present : s.control i with
+  | none => cases row : (NativeDrain.world f).dispatch.issues i <;> simp [present, row] at phase
+  | some c => exact ⟨phase, rfl⟩
+
+private theorem nativeKeepsDraining {s t : NativeDrain.State} {f g : TimedFleet.State} {p event}
+    (step : NativeDrain.Step s f p event t g) (issue : Nat) {old target : Mode}
+    (phase : (s.ledger f issue).phase = .draining old target)
+    (inactive : ∀ owner, (t.ledger g issue).phase ≠ .active owner) :
+    (t.ledger g issue).phase = .draining old target ∧
+      (t.ledger g issue).epoch = (s.ledger f issue).epoch := by
+  cases step <;> try exact sameControlKeepsDraining rfl phase
+  all_goals
+    expose_names
+    by_cases same : issue = i
+    · subst issue
+      first
+      | (have impossible := phase.symm.trans ‹(s.ledger f i).phase = .active _›; cases impossible)
+      | (have stopped := inactive _ (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])
+         exact stopped.elim)
+      | exact ⟨by simpa [NativeDrain.State.ledger, NativeDrain.State.setControl, put] using phase,
+          by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]⟩
+    · exact sameControlKeepsDraining (by
+        simp [NativeDrain.State.setControl, NativeDrain.State.handoverGrantsKeepsControl, put, same] <;> rfl) phase
+
+private theorem opaqueKeepsDraining {v s t p e old target}
+    (step : OpaqueModeDrain.Step v s p e t) (phase : s.phase = .draining old target)
+    (inactive : ∀ owner, t.phase ≠ .active owner) :
+    t.phase = .draining old target ∧ t.epoch = s.epoch := by
+  cases step <;> try exact ⟨phase, rfl⟩
+  case fence => cases phase.symm.trans ‹s.phase = .active _›
+  case finishSwitch => exact (inactive _ rfl).elim
+  case abortSwitch => exact (inactive _ rfl).elim
+
+private theorem attachedKeepsDraining {s t : RuleRunner.State} {p e limits}
+    (step : RuleRunner.Step Original s p (.mode e) t) (configured : s.native.limits = some limits)
+    (issue : Nat) {old target : Mode}
+    (phase : (s.native.drain.ledger s.fleet issue).phase = .draining old target)
+    (inactive : ∀ owner, (t.native.drain.ledger t.fleet issue).phase ≠ .active owner) :
+    (t.native.drain.ledger t.fleet issue).phase = .draining old target ∧
+      (t.native.drain.ledger t.fleet issue).epoch = (s.native.drain.ledger s.fleet issue).epoch := by
+  by_cases mirror : NativeDrain.mirrorsControl e = true
+  · by_cases attach : s.modeIssue = some issue
+    · have agrees := step.attachedControlAgreesAtPhaseEdge configured attach mirror
+      cases step
+      expose_names
+      have same := Option.some.inj (bound.symm.trans attach)
+      subst issue
+      have priorMode := agrees.1.symm.trans phase
+      have postPhase : ∀ owner, t.phase ≠ .active owner := by
+        intro owner after
+        apply inactive owner
+        simpa [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached,
+          NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrantsKeepsControl,
+          NativeDrain.State.ledger, mirror, configured, put] using after
+      obtain ⟨newPhase, newEpoch⟩ := opaqueKeepsDraining move priorMode postPhase
+      constructor
+      · simpa [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached,
+          NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrantsKeepsControl,
+          NativeDrain.State.ledger, mirror, configured, put] using newPhase
+      · have observed := newEpoch.trans agrees.2.1.symm
+        simpa [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached,
+          NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrantsKeepsControl,
+          NativeDrain.State.ledger, mirror, configured, put] using observed
+    · cases step
+      expose_names
+      have apart : issue ≠ issue_1 := fun eq => attach (eq.symm ▸ bound)
+      exact sameControlKeepsDraining (by
+        simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, configured, mirror,
+          NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrantsKeepsControl, put, apart]) phase
+  · have excluded : NativeDrain.mirrorsControl e = false := by
+      cases h : NativeDrain.mirrorsControl e
+      · rfl
+      · exact (mirror h).elim
+    cases step
+    exact sameControlKeepsDraining (by
+      simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, configured, excluded,
+        NativeDrain.State.switchAttachedGrantsKeepsControl]) phase
+
+private theorem edgeKeepsDraining {s t : RuleRunner.State} {p e limits}
+    (step : RuleRunner.Step Original s p e t) (config : s.native.limits = some limits)
+    (issue : Nat) {old target : Mode}
+    (phase : (s.native.drain.ledger s.fleet issue).phase = .draining old target)
+    (inactive : ∀ owner, (t.native.drain.ledger t.fleet issue).phase ≠ .active owner) :
+    (t.native.drain.ledger t.fleet issue).phase = .draining old target ∧
+      (t.native.drain.ledger t.fleet issue).epoch = (s.native.drain.ledger s.fleet issue).epoch := by
+  by_cases route : ∃ event, e = .mode event
+  · obtain ⟨event, rfl⟩ := route
+    exact attachedKeepsDraining step config issue phase inactive
+  cases step <;> try exact sameControlKeepsDraining rfl phase
+  case drain => exact nativeKeepsDraining (by assumption) issue phase inactive
+  case mode => exact (route ⟨_, rfl⟩).elim
+  case gap => exact sameControlKeepsDraining (congrFun (gapCaptureKeepsControl _ _ _ _) issue) phase
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact sameControlKeepsDraining rfl phase
+  case releaseEndInput =>
+    expose_names
+    have same : (s.native.recordReleaseEnd s.fleet.fleet.release episode).drain.control issue =
+        s.native.drain.control issue := by
+      unfold RuleRunner.NativeState.recordReleaseEnd
+      split <;> rfl
+    exact sameControlKeepsDraining same phase
+  all_goals exact sameControlKeepsDraining (congrFun (fleetCaptureKeepsControl _ _ _ _) issue) phase
+
+/-- A non-active poststate cannot install an owner. The existing drain
+therefore keeps its exact owner, target and epoch on this edge. -/
+theorem nonactiveEdgeKeepsDraining (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (n issue : Nat) {old target : Mode}
+    (phase : IssueDrainPhase (r.state n) issue old target)
+    (inactive : ∀ owner, ((r.state (n + 1)).native.drain.ledger (timed (r.state (n + 1))) issue).phase ≠ .active owner) :
+    IssueDrainPhase (r.state (n + 1)) issue old target ∧
+      ((r.state (n + 1)).native.drain.ledger (timed (r.state (n + 1))) issue).epoch =
+        ((r.state n).native.drain.ledger (timed (r.state n)) issue).epoch := by
+  have valid := r.valid n
+  cases sender : r.senderEvent n with
+  | some action =>
+    rw [((r.senderMoveAt n action).mp sender).2.1]
+    exact ⟨phase, rfl⟩
+  | none =>
+    rw [sender] at valid
+    exact edgeKeepsDraining (by simpa only [Runner.policy, ite_self] using valid.1)
+      ((r.configurationIsImmutable n).trans configured) issue phase inactive
+
+#print axioms nonactiveEdgeKeepsDraining
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
