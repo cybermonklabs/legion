@@ -28,8 +28,9 @@ const advancesFormsCapture = "issue-list-advances-forms.txt"
 // without advances names no form. The list of one priority is the lines that name one, so a
 // reader of the log counts it apart from the keyword reads and the unions, though no line holds
 // the id.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheRequestLineNamesTheAdvancesFormAndNoID(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, _ := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "PA")
 	first := createTestPriority(t, handler, map[string]any{"id": "request-line-first", "title": "The first priority"}, "alice").ID

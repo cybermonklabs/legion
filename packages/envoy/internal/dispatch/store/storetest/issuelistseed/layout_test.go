@@ -78,6 +78,7 @@ func indexOf(l *layout, key string) int {
 // parent of 20, the tree 6 levels deep and a leaf, and no subtree of 869 or 525 issues, and its walk
 // reader, LargestProjectReader, whom Seed lists on P01 alone.
 func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
+	t.Parallel()
 	production, tenfold := productionLayout(), tenfoldLayout()
 	production.count()
 	tenfold.count()
@@ -170,6 +171,7 @@ func TestTheTenfoldProfileHoldsProductionsShapeAtTenTimes(t *testing.T) {
 }
 
 func TestTheCorpusWritesTheServersVocabulary(t *testing.T) {
+	t.Parallel()
 	if !slices.Equal(inFlightStatuses, model.IssueStatusesInFlight) {
 		t.Errorf("the corpus's in-flight statuses are %v, the server's %v", inFlightStatuses, model.IssueStatusesInFlight)
 	}

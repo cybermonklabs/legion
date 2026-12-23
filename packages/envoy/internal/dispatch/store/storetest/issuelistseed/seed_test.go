@@ -196,9 +196,8 @@ func checkCorpusReads(t *testing.T, database *store.Store, corpus Corpus, projec
 // tree 6 levels deep and none deeper, the priorities' lists and 11,106 issues advancing one, and
 // each issue's fields in production's shares, every issue's kept event columns as the broker's
 // append leaves them.
-//
-// Not parallel: it logs how long the seed took, which a seed beside it would stretch.
 func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
+	t.Parallel()
 	database, corpus := seeded(t, Production)
 	ctx := context.Background()
 	projects := corpus.ProjectKeys()
@@ -356,9 +355,8 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 // and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
 // links and no deeper, the two roots blocked across into the private project, a leaf and an issue
 // with no event, and its private project's access as the access package stores it.
-//
-// Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
+	t.Parallel()
 	database, corpus := seeded(t, AccessTree)
 	projects := corpus.ProjectKeys()
 	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
@@ -514,6 +512,7 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 // rows are as it writes them without the reader. Over AccessTree's layout given the reader, whose
 // largest project is the public PA, beside PB, private, whose list names the tree's member alone.
 func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
+	t.Parallel()
 	if got := productionLayout().corpus.LargestProjectReader; got != "" {
 		t.Fatalf("Production's layout names the largest project's reader %q, want none", got)
 	}
@@ -554,9 +553,8 @@ func TestTheLargestProjectsReaderSeesThatProjectAlone(t *testing.T) {
 // them. Scale(75580) is written by the same body; the api package's stream tests over it run in
 // the Job's check-stream mode alone, which sets DISPATCH_ISSUE_LIST_SCALE_TESTS=1, and CI skips
 // them (scripts/database-skips.sh), as the issue pod never runs them.
-//
-// Not parallel: its time is logged as Production's is.
 func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
+	t.Parallel()
 	database, corpus := seeded(t, Scale(7558))
 	projects := corpus.ProjectKeys()
 	if len(projects) != 1 || corpus.LargestProject != projects[0] {
@@ -586,9 +584,8 @@ func TestTheScaleProfileHoldsOneProjectOfItsSize(t *testing.T) {
 // of the corpus's issues, as on a deployment that has booted once. With the three columns left
 // null, or with no stamp of issue_task_progress_rules beside them, every issue drifted, and every
 // boot of a fresh copy of the corpus wrote every issue again.
-//
-// Not parallel: seeded logs how long the seed took, as for each profile's test.
 func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
+	t.Parallel()
 	database, corpus := seeded(t, AccessTree)
 	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
 		t.Fatalf("the database holds %d issues, the corpus says %d, so the count below decides nothing", issues, corpus.Issues)
@@ -600,13 +597,20 @@ func TestTheSeedLeavesNoTaskProgressForTheBootToWrite(t *testing.T) {
 
 // The load harness seeds with the head's seed beside a server built at the base, whose schema can
 // predate issue_task_progress_rules (20261209152803), as c-v2-tenfold's control at aefc0ed5 does.
-// There the seed writes no stamp, and the issues land as on the schema that holds the table.
-//
-// Not parallel: it seeds as seeded does.
+// There the seed writes no stamp, and the issues land as on the schema that holds the table. Such a
+// schema has none of what reads the table either: task_progress_owe (20261222175306) and its
+// deferred triggers on artifact_versions and issues (20261222175307, 20261222175308), which the
+// test drops with it, as those migrations' down files do, since an insert of an issue runs the
+// trigger at commit.
 func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop the stamp table: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `
+		drop trigger task_progress_owe_issues on issues;
+		drop trigger task_progress_owe_versions on artifact_versions;
+		drop function task_progress_owe();
+		drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop the stamp table and what reads it: %v", err)
 	}
 	corpus, err := Seed(context.Background(), database.Pool, AccessTree)
 	if err != nil {

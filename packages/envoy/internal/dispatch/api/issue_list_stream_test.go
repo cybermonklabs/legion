@@ -337,7 +337,7 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (the base buffers the whole listing and sends no cursor).
 func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
-	// Not parallel: measures and holds the process with one large listing at a time.
+	t.Parallel()
 	requireIssueListScaleTests(t)
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
@@ -504,7 +504,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (base sends no cursor DECLARE/FETCH).
 func TestAStreamedListingReadsTheListOnce(t *testing.T) {
-	// Not parallel: measures shared buffer counts on large seeded corpora one listing at a time.
+	t.Parallel()
 	requireIssueListScaleTests(t)
 	for _, n := range []int{7558, 75580} {
 		t.Run(fmt.Sprintf("scale-%d", n), func(t *testing.T) {
@@ -621,8 +621,9 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it.
 // Base verdict: fails at the base commit (base buffers the whole listing so heap grows ~10x).
+//
+//nolint:paralleltest // it measures the process's heap objects (runtime.GC, metrics.Read of /memory/classes/heap/objects:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
-	// Not parallel: measures process-wide heap bytes with one listing running at a time.
 	requireIssueListScaleTests(t)
 	readHeapObjects := func() uint64 {
 		samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
@@ -736,8 +737,9 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 // Scale test: the Job's check-stream mode runs it with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set; CI
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (no stream bound, no write deadline, no stream_end=timeout).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
-	// Not parallel: swaps the default slog logger and holds a real socket buffer full.
 	requireIssueListScaleTests(t)
 	db, corpus := openScaleCorpus(t, 7558)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
@@ -829,8 +831,9 @@ func TestAStalledReaderEndsAtTheStreamsBound(t *testing.T) {
 // skips it (requireIssueListScaleTests), and the pod compiles it and never runs it.
 // Base verdict: fails at the base commit (the base buffers the whole listing and runs no hook
 // before a fetch, so no fault ends its body early).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestABrokenScaleStreamEndsBeforeItsLastByte(t *testing.T) {
-	// Not parallel: swaps the default slog logger and holds one large listing at a time.
 	requireIssueListScaleTests(t)
 	// Set through the seam, so that the fetches of a listing of n issues are known here.
 	const block = 500
@@ -1001,9 +1004,9 @@ func requireCutListing(t *testing.T, body []byte, n, block int) {
 //
 // Base verdict: fails at the base commit (the base buffers the listing, answers 500 on late
 // refused rows, ignores gzip trailer errors and final flush errors, and writes no stream fields).
+//
+//nolint:paralleltest // its rows swap the default logger (captureLog, logtest.SetDefault).
 func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
-	// Not parallel: swaps the default slog logger and holds one listing at a time.
-
 	// Row 1: before the first write — a database error answers as today (writeHandlerError), no aborted.
 	t.Run("before first write: database error", func(t *testing.T) {
 		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -1701,7 +1704,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 // Base verdict: passes at the base commit (the base reads the whole list before its first write);
 // at the head it proves the multi-fetch cursor stays on its repeatable-read snapshot across commits.
 func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
-	// Not parallel: holds one listing open across concurrent writes.
+	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	keys := seedSmallStreamIssues(t, database, "SNAP", 6)
 	setIssueStreamBlockSize(served, 2)
@@ -1771,7 +1774,7 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 // Base verdict: fails at the base commit (the base reads the listing before refreshing the roster
 // and opens no stream cursor transaction).
 func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
-	// Not parallel: restricts its pool to one connection and inspects exact statement ordering.
+	t.Parallel()
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	// A 1-connection pool wrapped in SentStore.
@@ -1785,7 +1788,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 		envoyURL: listenerURL,
 		identity: headerIdentity(sentDB),
 	})
-	served.rosters.ttl = pastTheRun
+	served.rosters.ttl, served.rosters.timeout = pastTheRun, pastTheRun
 
 	keys := seedSmallStreamIssues(t, rawDB, "ROST", 4)
 	for _, k := range keys {
@@ -1895,8 +1898,9 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 //
 // Base verdict: fails at the base commit (the base releases its connection before writing and
 // writes no stream_hold_ms).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
-	// Not parallel: swaps the default slog logger and observes exact pool acquisition counts.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	seedSmallStreamIssues(t, database, "HOLD", 6)
 	setIssueStreamBlockSize(served, 2)
@@ -1966,8 +1970,9 @@ func TestTwoStreamsHoldOneConnectionEachAndGiveItBack(t *testing.T) {
 // (priorityPageSource, after the fills of priority_members) stay buffered.
 //
 // Base verdict: fails at the base commit (no unpaged form streams at the base).
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryUnpagedListingFormStreams(t *testing.T) {
-	// Not parallel: swaps the default slog logger and traces statements one request at a time.
 	rawDB := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	sentDB := storetest.SentStore(t, rawDB, sent)
@@ -2190,8 +2195,9 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 //
 // Base verdict: passes at the base commit (both sides run the buffered path when the buffered
 // seam is absent); at the head it proves the streamed path is byte-identical to the buffered path.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
-	// Not parallel: toggles server.issueStreamBuffered and reads the seeded corpus one request at a time.
 	corpus := seedListCorpus(t)
 	attachStreamCorpusComponents(t, corpus)
 

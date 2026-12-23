@@ -1087,6 +1087,8 @@ func valueOf(t *testing.T, line, key string) (string, bool) {
 // sorted and comma-joined, and never a value. The names are the caller's own text, so the field
 // is clipped as every such field is (Clip). A request with no query, or an empty one, carries no
 // field.
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestTheRequestLineNamesItsQueryKeysAndNoValue(t *testing.T) {
 	var long []string
 	for index := range 40 {
@@ -1225,6 +1227,8 @@ func serveStream(t *testing.T, logged *lockedBuffer, fake *clocktest.Fake, targe
 // cancel before it is the client's close, 499 with no aborted and no stream_end. An answer that
 // does not stream, and a stream noted on a context Detached masks or one no request made, carry
 // no stream field.
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1445,6 +1449,8 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 // write, and timeout at the deadline the stream recorded); a stream its client closed, which
 // ClosedByClient marks 499; and a line with query_keys. Each line is timed on a fake clock, so its
 // milliseconds are those the handler reports; its host, caller and address are placeholders.
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestTheRequestLineShapesForTheJudge(t *testing.T) {
 	type shape struct {
 		name, target string
@@ -1573,6 +1579,8 @@ func (w *flushFailing) FlushError() error {
 // answer whole, and the flush that succeeds changes nothing of the line. An answer that fits the
 // buffer, which no layer flushed, is not flushed at all: net/http sends it with its
 // Content-Length once the handler returns (TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked).
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
 	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
 	for _, row := range []struct {
@@ -1690,6 +1698,8 @@ func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
 // answer of at most net/http's buffer (bufferBeforeChunkingSize bytes) arrives with a
 // Content-Length equal to its body and no chunked Transfer-Encoding, as it did before the line
 // read a flush, and one over the buffer, or one a handler flushed itself, is chunked, as it was.
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1741,6 +1751,8 @@ func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T)
 // http.ErrNotSupported and sends nothing, so the status the handler writes after it is the
 // answer's and the line's. Through one that can, unwrapped or not, the flush sends the 200 and a
 // later status changes neither.
+//
+//nolint:paralleltest // its rows swap the default logger (capture, logtest.SetDefault).
 func TestAFlushStartsTheAnswerOnlyWhereTheWriterCanFlush(t *testing.T) {
 	for _, row := range []struct {
 		name        string

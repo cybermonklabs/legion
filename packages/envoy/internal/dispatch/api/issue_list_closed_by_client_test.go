@@ -85,8 +85,9 @@ func requireListenerUnavailable(t *testing.T, who string, response *httptest.Res
 // read ends in readRouteRoster's wait rather than before it. The bound is armed on the server's
 // clock, a fake that stands still until the test moves it to the bound once the leaving client
 // has been answered, as TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound does.
+//
+//nolint:paralleltest // its rows swap the default logger (captureDebugLog, logtest.SetDefault).
 func TestAJudgedRouteStatusListingWhoseClientLeftWhileItWaitedIsLoggedClosed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	for _, listing := range judgedRouteStatusListings {
 		t.Run(listing.name, func(t *testing.T) {
 			fake := clocktest.New(rosterTestStart)

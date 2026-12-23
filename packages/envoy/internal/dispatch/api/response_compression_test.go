@@ -483,8 +483,9 @@ func (w *failAfterArmedWriter) Write(p []byte) (int, error) {
 //
 // Base verdict: fails at the base commit (compressingWriter.finish keeps the error in w.err and
 // returns normally, so both subtests log status=200 with no aborted and no stream_end).
+//
+//nolint:paralleltest // its rows swap the default logger (captureLog, logtest.SetDefault).
 func TestAGzippedAnswerWhoseTrailerFailsIsAnEarlyEnd(t *testing.T) {
-	// Not parallel: swaps the default slog logger (captureLog, logtest.SetDefault).
 	payload := []byte(`{"text":"` + strings.Repeat("compressible-body-", 128) + `"}` + "\n")
 	if len(payload) < compressibleMinimum {
 		t.Fatalf("test payload is %d bytes, want at least %d", len(payload), compressibleMinimum)
