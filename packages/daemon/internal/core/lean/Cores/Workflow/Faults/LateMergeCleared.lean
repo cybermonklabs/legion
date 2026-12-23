@@ -25,7 +25,7 @@ hold it: the late merge is red on main, the timely merge is green.
 namespace Workflow.Faults.LateMergeCleared
 
 open Workflow Workflow.OwnPullChange
-open Workflow.Faults.LateCloseCleared (handleToday atRest xPull mImplementing mergeTask pr45)
+open Workflow.Faults.LateCloseCleared (handleToday atRest xPull mImplementing pr45)
 open Workflow.Progress (ReportOwed closeFact)
 
 /-- GitHub merged #45 into the issue's base at 100, before the run's start at 150; the engine reads it the own pull
@@ -46,7 +46,8 @@ nothing, `m` runs at its merge with no wait and no report owed (`Progress.Report
 pull request. -/
 theorem route_today :
     handleToday atRest lateMerge = (cleared atRest, []) ∧
-      closeFact step (cleared atRest) 300 [] [] = cleared atRest ∧ ¬ ReportOwed (cleared atRest) mergeTask := by
+      closeFact step (cleared atRest) 300 [] [] = cleared atRest ∧
+      ¬ ReportOwed (cleared atRest) LateCloseCleared.mergeTask := by
   refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **The route under the rule**: #45 kept, merged into the issue's base, and `m`'s merge taken at its merge place. -/

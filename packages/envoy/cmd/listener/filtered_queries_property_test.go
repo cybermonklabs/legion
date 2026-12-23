@@ -107,8 +107,8 @@ func checkFilteredQueryWalk(t *testing.T, walkNumber uint64) {
 	// the runner disk, whose sync latency is not part of either route contract.
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	d, sessionClock := stalledSessionsRigOn(t, uri)
-	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{})
-	sessions := sessionsHandler(d.registry, d.sessions, nil)
+	interests := adminInterestsHandler(clock.Real(), d.registry, d.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)
+	sessions := sessionsHandler(d.registry, d.sessions, nil, nil)
 	const seed = 8474
 	stream := 11 + walkNumber
 	t.Logf("filtered query seed: PCG(%d, %d)", seed, stream)
