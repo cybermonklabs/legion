@@ -139,7 +139,11 @@ for (const place of ["count action", "notice", "phone leading", "pending state"]
       label: "Review the selected deploys",
       onPress: () => presses.push(place),
     };
-    const notice: NoticeValue = { words: "One deploy could not be snoozed.", tone: "danger", action };
+    const notice: NoticeValue = {
+      words: "One deploy could not be snoozed.",
+      tone: "danger",
+      action,
+    };
     const button = (
       <Button key={action.label} onClick={action.onPress} variant="ghost">
         {action.label}
@@ -149,11 +153,13 @@ for (const place of ["count action", "notice", "phone leading", "pending state"]
     const bar = (typed: boolean) => (
       <SelectionBar
         count={place === "pending state" ? 0 : 2}
-        countAction={place === "count action" ? typed ? action : button : undefined}
+        countAction={place === "count action" ? (typed ? action : button) : undefined}
         label="Selected deploys"
         marked={tickedRows}
         notice={
-          place !== "notice" ? undefined : typed ? notice : (
+          place !== "notice" ? undefined : typed ? (
+            notice
+          ) : (
             <>
               <span className="text-xs text-danger">{notice.words}</span>
               {button}
@@ -162,7 +168,9 @@ for (const place of ["count action", "notice", "phone leading", "pending state"]
         }
         phone={place === "phone leading" ? { leading: typed ? [action] : [button] } : undefined}
         state={
-          place !== "pending state" ? undefined : typed ? { words, pending: true } : (
+          place !== "pending state" ? undefined : typed ? (
+            { words, pending: true }
+          ) : (
             <span className="text-xs text-progress" role="status">
               {words}
             </span>

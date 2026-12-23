@@ -1455,7 +1455,7 @@ function DrawnBar({
     typedState && state.pending ? (
       <PlaceStatusMessage message={{ word: state.words, tone: "progress", role: "status" }} />
     ) : (
-      stateWords ?? `${count} selected`
+      (stateWords ?? `${count} selected`)
     );
   return (
     <div

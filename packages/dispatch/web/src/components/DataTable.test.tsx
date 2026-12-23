@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { EmptyValue } from "@legion/design/compositions";
-import { Link, Priority, Status } from "@legion/design/forms";
+import { Link, Priority as DesignPriority, Status } from "@legion/design/forms";
 import { Button, Count } from "@legion/design/ui";
 import type {
   ColumnDef,
@@ -403,7 +403,7 @@ function TablePlaces({
           const heading = (
             <>
               <Status value={value.status} />
-              <Priority value={value.priority} />
+              <DesignPriority value={value.priority} />
               {value.words}
               <Count value={value.count} />
             </>
@@ -440,7 +440,9 @@ function TablePlaces({
             {...(typed && place === "children" ? { children: drawRow } : { renderRow: drawRow })}
             {...(typed && place === "group" ? { group: groupValue } : { renderGroup: drawGroup })}
             empty={
-              place !== "empty" ? null : typed ? empty : (
+              place !== "empty" ? null : typed ? (
+                empty
+              ) : (
                 <>
                   <span>{empty.message}</span>
                   {drawAction}
@@ -510,7 +512,9 @@ for (const place of ["children", "empty", "group", "heading", "trailing"] as con
         const cell = within(row).getAllByRole("cell").at(-1);
         if (cell === undefined) throw new Error("No trailing cell");
         await user.click(within(cell).getByRole("button", { name: "Inspect deploys" }));
-        expect(table.querySelector('[data-deploy-row="d2"]')?.lastElementChild?.textContent).toBe("");
+        expect(table.querySelector('[data-deploy-row="d2"]')?.lastElementChild?.textContent).toBe(
+          ""
+        );
       }
       return row.outerHTML;
     };

@@ -1081,7 +1081,9 @@ export function DataTableGroupRow({
               <Count value={count} />
             </span>
           ))}
-          {value?.link === undefined ? null : <Link href={value.link.href}>{value.link.words}</Link>}
+          {value?.link === undefined ? null : (
+            <Link href={value.link.href}>{value.link.words}</Link>
+          )}
           {value?.actions === undefined ? null : <PlaceActions actions={value.actions} />}
         </div>
       </td>
