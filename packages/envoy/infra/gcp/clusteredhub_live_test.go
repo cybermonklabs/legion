@@ -42,32 +42,36 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each puts the tools it runs, at pinned versions,
-// into its own temporary directory, and a tool it cannot put there fails the test. helm is the one
-// on PATH where it answers helmTool's version, which under Bazel is the declared helm
-// (gcp_natslive_test's tools, bazel/tools/defs.bzl); elsewhere it, like the exporter, is the
-// release .github/ci-tools.yaml pins, which the checkout's .github/scripts/fetch-ci-tool.sh fetches
-// and holds to their rows' sha256. nats-server is built from packages/envoy's module, whose go.mod
-// pins it, and the config reloader, of which nack publishes no release binary, from
-// tools/pinned/nats-server-config-reloader: each build reads its module's go.mod and go.sum and no
-// list of versions from the module proxy, where `go install <package>@<version>` loads the newest
-// release's go.mod and fails while a release is on the proxy and not yet in the checksum database.
+// natslive tag. They need no container runtime. Under Bazel each runs the programs of
+// bazel/tools/defs.bzl's clustered_hub tool, which //packages/envoy/infra/gcp:gcp_natslive_test
+// declares and whose variables (liveTool's variable) name each one's runfile, so they build and
+// fetch nothing, and a variable that names no executable fails the test. Run by hand with go test,
+// each puts the tools it runs, at pinned versions, into its own temporary directory, and a tool it
+// cannot put there fails the test: helm is the one on PATH where it answers helmTool's version, and
+// elsewhere it, like the exporter, is the release .github/ci-tools.yaml pins, which the checkout's
+// .github/scripts/fetch-ci-tool.sh fetches and holds to their rows' sha256. nats-server is built
+// from packages/envoy's module, whose go.mod pins it, and the config reloader, of which nack
+// publishes no release binary, from tools/pinned/nats-server-config-reloader: each build reads its
+// module's go.mod and go.sum and no list of versions from the module proxy, where `go install
+// <package>@<version>` loads the newest release's go.mod and fails while a release is on the proxy
+// and not yet in the checksum database. The clustered_hub tool takes each from the same pin.
 // The chart is the vendored archive, so no test reaches the chart repository.
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
 // provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
-// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the version
 // the clustered hub's natsImage pins in place of the chart's default (container.image.tag
-// 2.15.1-alpine) and packages/envoy/go.mod links. The core natslive tests run the rendered
-// authorization on the hub's own image (testnats.HubImage) as well.
+// 2.15.1-alpine), built from the module packages/envoy/go.mod links for it. The core natslive
+// tests run the rendered authorization on the hub's own image (testnats.HubImage) as well.
 var (
-	helmTool       = liveTool{binary: "helm", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
-	natsServerTool = liveTool{binary: "nats-server", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
-	reloaderTool   = liveTool{binary: "nats-server-config-reloader", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
-	exporterTool   = liveTool{binary: "prometheus-nats-exporter", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
+	helmTool       = liveTool{binary: "helm", variable: "CLUSTERED_HUB_HELM", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
+	natsServerTool = liveTool{binary: "nats-server", variable: "CLUSTERED_HUB_NATS_SERVER", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
+	reloaderTool   = liveTool{binary: "nats-server-config-reloader", variable: "CLUSTERED_HUB_RELOADER", version: "v0.24.0", module: "tools/pinned/nats-server-config-reloader", path: "github.com/nats-io/nack", pkg: "github.com/nats-io/nack/cmd/nats-server-config-reloader"}
+	exporterTool   = liveTool{binary: "prometheus-nats-exporter", variable: "CLUSTERED_HUB_EXPORTER", version: "v0.20.2", fetch: "prometheus-nats-exporter"}
 )
 
 const (
@@ -76,13 +80,14 @@ const (
 	clusteredHubChartSHA256 = "b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1"
 )
 
-// liveTool is a binary a test runs, at version, and where installTool takes it from: the tool
-// fetch-ci-tool.sh fetches by the name fetch, or else the main package pkg, built in the module
-// directory module of the checkout, whose go.mod requires the module path at version. A tool with
-// versionArgs is first taken from PATH where it prints version for them.
+// liveTool is a binary a test runs, at version, and where installTool takes it from: under Bazel
+// the runfile the clustered_hub tool's variable names; else the tool fetch-ci-tool.sh fetches by
+// the name fetch, or the main package pkg, built in the module directory module of the checkout,
+// whose go.mod requires the module path at version. Outside Bazel a tool with versionArgs is first
+// taken from PATH where it prints version for them.
 type liveTool struct {
-	binary, version, fetch, module, path, pkg string
-	versionArgs                               []string
+	binary, variable, version, fetch, module, path, pkg string
+	versionArgs                                         []string
 }
 
 // fetchedVersion reads the version fetch-ci-tool.sh says it fetched: its line
@@ -91,8 +96,23 @@ var fetchedVersion = regexp.MustCompile(`(?m)^fetch-ci-tool\.sh: \S+ (\S+), the 
 
 // installTool puts tool into dir, and returns the path of its binary or why it is not there: it
 // refuses a row or a module of another version than tool's. ctx bounds the fetch or the build:
-// untilTheTestDeadline, since a build on an empty build cache takes minutes.
+// untilTheTestDeadline, since a build on an empty build cache takes minutes. Under Bazel it takes
+// the program tool.variable names and fetches or builds nothing: gcp_natslive_test runs in the
+// sandbox, with no network and no go of the runner.
 func installTool(ctx context.Context, dir string, tool liveTool) (string, error) {
+	if path := os.Getenv(tool.variable); path != "" {
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", fmt.Errorf("%s names %s: %w", tool.variable, path, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return "", fmt.Errorf("%s names %s, which is no executable file", tool.variable, path)
+		}
+		return path, nil
+	}
+	if os.Getenv("TEST_SRCDIR") != "" {
+		return "", fmt.Errorf("%s names no program; under Bazel run these tests as //packages/envoy/infra/gcp:gcp_natslive_test, whose clustered_hub tool sets it", tool.variable)
+	}
 	if tool.versionArgs != nil {
 		if onPath, err := exec.LookPath(tool.binary); err == nil {
 			if out, err := exec.CommandContext(ctx, onPath, tool.versionArgs...).Output(); err == nil && strings.TrimSpace(string(out)) == tool.version {
@@ -121,7 +141,7 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	module := filepath.Join(root, filepath.FromSlash(tool.module))
 	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", tool.path)
 	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	pinned, err := list.Output()
+	pinned, err := testgo.Output(list)
 	if err != nil {
 		return "", fmt.Errorf("go list -m %s in %s: %v", tool.path, tool.module, err)
 	}
@@ -130,8 +150,8 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	}
 	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %v\n%s", tool.pkg, tool.module, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
 	}
 	return path, nil
 }

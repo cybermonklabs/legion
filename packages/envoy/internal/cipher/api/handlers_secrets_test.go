@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -113,18 +115,14 @@ func TestSettingsAnswersTheGCPStore(t *testing.T) {
 	}
 }
 
-// TestSettingsNameTheGoogleExchangeAudienceOnEitherStore pins the exchange audience GET
-// /v1/settings answers beside the store, on each store the registry holds: the audience a
-// machine's Google identity token must carry (BROKER_GOOGLE_OIDC_AUDIENCE, the google identity
-// provider's settings field), so a machine's `agent-secrets` finds the identity it can trade with
-// no setting of its own, beside that store's own key field. A broker that accepts no machine
-// identity names no audience at all, and none ever names a Kubernetes one.
+// A machine learns the audience for its identity token from the broker's settings,
+// alongside the configured secret store's own fields.
 func TestSettingsNameTheGoogleExchangeAudienceOnEitherStore(t *testing.T) {
 	t.Parallel()
 	for _, b := range backends.All() {
 		t.Run(b.ID(), func(t *testing.T) {
 			store := storeEnvs[b.ID()]
-			read := func(t *testing.T, google string) (map[string]any, string) {
+			read := func(t *testing.T, env map[string]string) map[string]any {
 				t.Helper()
 				cur, err := policy.NewCurrent(t.Context(), policytest.Loader(memory.New()), time.Hour)
 				if err != nil {
@@ -133,40 +131,60 @@ func TestSettingsNameTheGoogleExchangeAudienceOnEitherStore(t *testing.T) {
 				mux := http.NewServeMux()
 				deps := storeDeps(t, b.ID())
 				deps.Policy = cur
-				// The google identity provider's own field, merged beside the store's as
-				// cmd/cipherd merges identity/boot's Boot.SettingsFields.
-				if google != "" {
-					if err := settingsfields.Merge(deps.SettingsFields, map[string]string{"google_exchange_audience": google}); err != nil {
-						t.Fatal(err)
-					}
+				config, err := boot.Load(func(key string) string { return env[key] })
+				if err != nil {
+					t.Fatal(err)
+				}
+				identities, err := boot.Open(t.Context(), config, func(context.Context, string) (*oidc.Keys, error) {
+					return &oidc.Keys{}, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := settingsfields.Merge(deps.SettingsFields, identities.SettingsFields); err != nil {
+					t.Fatal(err)
 				}
 				api.Register(mux, deps)
 				srv := httptest.NewServer(mux)
-				t.Cleanup(srv.Close)
-				resp, err := http.Get(srv.URL + "/v1/settings")
+				defer srv.Close()
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/settings", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := srv.Client().Do(req)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer resp.Body.Close()
-				body, _ := io.ReadAll(resp.Body)
+				body, err := io.ReadAll(resp.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if resp.StatusCode != http.StatusOK {
 					t.Fatalf("status %d: %s", resp.StatusCode, body)
 				}
-				return decode[map[string]any](t, body), string(body)
+				return decode[map[string]any](t, body)
 			}
 
-			got, body := read(t, "agent-secrets-vm")
+			got := read(t, map[string]string{
+				"BROKER_GOOGLE_OIDC_ISSUER":   "https://accounts.google.com",
+				"BROKER_GOOGLE_OIDC_AUDIENCE": "agent-secrets-vm",
+				"BROKER_VM_SERVICES":          "example-fleet=example-fleet@example-project.iam.gserviceaccount.com",
+			})
 			if got["google_exchange_audience"] != "agent-secrets-vm" {
-				t.Fatalf("settings = %s; want google_exchange_audience agent-secrets-vm", body)
+				t.Fatalf("google_exchange_audience = %v, want agent-secrets-vm", got["google_exchange_audience"])
 			}
-			if got["store"] != b.Name() || got[store.keyField] != store.key {
-				t.Fatalf("settings = %s; want the store %s and its %s beside the audience", body, b.Name(), store.keyField)
+			if got["store"] != b.Name() || got["secrets_prefix"] != store.prefix || got[store.keyField] != store.key {
+				t.Fatalf("settings = %v, want store %s, prefix %s and %s = %s", got, b.Name(), store.prefix, store.keyField, store.key)
+			}
+			if _, ok := got["kubernetes_exchange_audience"]; ok {
+				t.Fatal("settings advertised a Kubernetes exchange audience")
 			}
 
-			_, body = read(t, "")
+			withoutIdentity := read(t, nil)
 			for _, field := range []string{"google_exchange_audience", "kubernetes_exchange_audience"} {
-				if strings.Contains(body, field) {
-					t.Fatalf("a broker that accepts no machine identity names %s: %s", field, body)
+				if value, ok := withoutIdentity[field]; ok {
+					t.Errorf("settings with no machine identity advertised %s = %v", field, value)
 				}
 			}
 		})
@@ -512,18 +530,6 @@ func postReread(t *testing.T, ts *testServer, name string, headers map[string]st
 	return resp.StatusCode, resp.Header, body
 }
 
-func TestRereadIsRateLimitedPerAddress(t *testing.T) {
-	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) { d.RereadLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
-	if status, body := ts.req(t, http.MethodPost, "/v1/secrets/WORKER_TOKEN/reread", nil, nil); status != http.StatusAccepted {
-		t.Fatalf("first reread: %d %s", status, body)
-	}
-	status, headers, body := postReread(t, ts, "WORKER_TOKEN", nil)
-	if status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" || decode[wireError](t, body).Code != "RATE_LIMITED" {
-		t.Fatalf("second reread: %d Retry-After=%q %s, want 429 RATE_LIMITED with Retry-After 3600", status, headers.Get("Retry-After"), body)
-	}
-}
-
 // TestOneAddressNeverOutlastsTheSharedRereadBucket pins the ordering the whole fan-out leans on,
 // as a relation between the two buckets rather than as two numbers.
 //
@@ -617,8 +623,8 @@ func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 		t.Fatalf("flooder's first reread: %d %s", status, body)
 	}
 	for i := range 5 {
-		if status, headers, body := postReread(t, ts, "WORKER_TOKEN", flooder); status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" {
-			t.Fatalf("flooder's reread %d: %d Retry-After=%q %s, want 429 from its own bucket", i+2, status, headers.Get("Retry-After"), body)
+		if status, headers, body := postReread(t, ts, "WORKER_TOKEN", flooder); status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" || decode[wireError](t, body).Code != "RATE_LIMITED" {
+			t.Fatalf("flooder's reread %d: %d Retry-After=%q %s, want 429 RATE_LIMITED from its own bucket", i+2, status, headers.Get("Retry-After"), body)
 		}
 	}
 	if status, _, body := postReread(t, ts, "WORKER_TOKEN", map[string]string{"X-Forwarded-For": "198.51.100.2"}); status != http.StatusAccepted {
