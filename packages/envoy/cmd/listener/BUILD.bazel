@@ -234,8 +234,30 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy/scripts:__pkg__"],
     x_defs = {
+        "main.selfHealthIntervalBuild": "1h",
         "main.sessionRereadDelayBuild": "500ms",
         "main.sessionScanIdleBuild": "2s",
+    },
+)
+
+# keep
+go_binary(
+    name = "listener_test_refill",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+    x_defs = {"main.selfHealthIntervalBuild": "1h"},
+)
+
+# keep
+go_binary(
+    name = "listener_test_refill_short_stale",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+    x_defs = {
+        "main.listStaleBoundBuild": "10s",
+        "main.selfHealthIntervalBuild": "1h",
     },
 )
 

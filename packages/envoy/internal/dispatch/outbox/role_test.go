@@ -588,30 +588,6 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	}
 }
 
-// A role nobody claims has no holder: its route counts as reached, the event is published, and
-// nothing is sent to any session - the copy kept for the role's next holder goes to that role's
-// kept lane, which is no session's subject (TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder).
-func TestARoleRouteWithNoClaimIsPublishedWithNothingSentToASession(t *testing.T) {
-	t.Parallel()
-	rig := newRoleRig(t)
-	const role = "unclaimed"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	rig.silent(t, contracts.AgentTopicPrefix+">")
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
-
-	if publishedAt(t, rig.database, event.ID) == nil {
-		t.Fatal("the event of an unclaimed role was not published")
-	}
-	if _, _, destinations := eventState(t, rig.database, event.ID); !strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix+role) {
-		t.Fatalf("published_destinations %v, want the role route counted as reached", destinations)
-	}
-	if copies := storedCopies(t, rig.client, contracts.AgentTopicPrefix+">"); copies != 0 {
-		t.Fatalf("the stream holds %d agent-subject messages, want none", copies)
-	}
-}
-
 // The event's first batch, with no role reader, reaches both issue subjects and leaves the role
 // route pending; once the event is due again, the role, which nobody claims, is its only
 // unreached destination, and the batch that publishes it keeps the copy for the role's next
@@ -1678,7 +1654,7 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 	commentID := seedComment(t, rig.database, key, alice, body, nil)
 	// The route is the role itself and no mention of it, so the comment suppresses nothing and
 	// the role route is published: each mentioned session's own copy is left to the mention
-	// that delivered it (destinations.leftTo), and the role no session holds is kept for.
+	// that delivered it (destinations.leftToMention), and the role no session holds is kept for.
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(key), Type: "comment.created", Actor: alice,
 		Payload: model.CommentEventPayload{
@@ -2082,7 +2058,7 @@ func TestAForwardToALiveHolderWaitsForThatHoldersOwnMention(t *testing.T) {
 // that session: the event's role forward waits for that mention (roleCopyWaitsForAMention),
 // and the claimant copy of the same event, bound for the key that forward holds, is left to
 // that same mention, both reading the one comment's attempt rows (destinations.addSession,
-// destinations.leftTo). The holder is sent nothing of the comment in that pass; the
+// destinations.leftToMention). The holder is sent nothing of the comment in that pass; the
 // mention delivers it.
 //
 // No copy of the event may read that wait. Held by a blocker carrying its own event, the event
@@ -2282,7 +2258,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 // claimed - beside the mention its host had taken under
 // agent.<session>.<comment>:role:<role>:steer. The attempt rows name it either way, and they are
 // what the keying of those copies is read from already, so every copy of a new comment bound for
-// a session's own topic asks them (destinations.addSession, destinations.leftTo).
+// a session's own topic asks them (destinations.addSession, destinations.leftToMention).
 //
 // The rule is the whole of leftTo and not the attempt row's existence: a mention that failed
 // leaves the session its copy, under that mention's own key, which is the second case here. The

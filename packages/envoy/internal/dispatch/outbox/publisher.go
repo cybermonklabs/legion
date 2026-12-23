@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347,dispatch://INFRA-7349
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347,dispatch://INFRA-7349
 package outbox
 
 import (
@@ -38,7 +40,7 @@ const (
 	documentTopicPrefix = dispatchTopicPrefix + "document."
 	// mentionPendingDelay is how long an event waits when a copy of it was held back for a
 	// mention whose send is still undecided - a session route's own copy
-	// (destinations.leftTo), or a role route's copy, which waits on every mention of the
+	// (destinations.leftToMention), or a role route's copy, which waits on every mention of the
 	// comment when it would be kept for a role nobody holds and on the holder's own mention when
 	// it would be forwarded (resolveRoleHolders): long enough for
 	// the handler that holds the send to settle it, short enough that the copy follows a failed
@@ -374,7 +376,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	result := batchResult{}
 	events := make([]*batchEvent, len(pending))
 	for index := range pending {
-		// A retry skips each subject the event reached or the outbox recorded as permanently refused.
+		// What the event sends nothing to again: each subject it reached, and each NATS refused
+		// for good, so a retry of an event that also has a failed destination sends neither.
 		delivered := publishedDestinationSet(pending[index].destinations)
 		for subject := range pending[index].refused {
 			delivered[subject] = struct{}{}
@@ -680,7 +683,7 @@ const (
 	backedOff outcomeState = "backed_off"
 	// blocked: the event reached what it could, and a destination of it waits on an earlier event
 	// of its owner that has not reached it, or a copy of it was held back for a mention still
-	// being sent - a mentioned session's own (destinations.leftTo), or a role route's,
+	// being sent - a mentioned session's own (destinations.leftToMention), or a role route's,
 	// which waits for the mention its own key comes from (resolveRoleHolders) - or both. It
 	// falls due when the earliest of its blockers does, and mentionPendingDelay after the record
 	// at the latest when a copy waits on a mention, with no attempt counted, and its sends then
@@ -708,7 +711,7 @@ type outcome struct {
 	id    int64
 	state outcomeState
 	// reached is every destination the batch reached, in the order of the event's destinations,
-	// and refused every permanent refusal, including invalid direct addresses, with its reason.
+	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
 	refused []refusedDestination
 	// attempts and failure are the backed-off event's attempt count and why it failed.
@@ -737,7 +740,7 @@ type outcome struct {
 // for the two roads a mention's copy takes outside the chains (model.MentionCopyHolderSQL): the key
 // of every destination of its list that neither an earlier batch (batchEvent.delivered) nor this
 // one (reached) reached, by destination.key, the owner's topic family spelled
-// model.OwedTopicFamily. A permanently refused destination is not owed either: one an earlier
+// model.OwedTopicFamily. A destination NATS refused for good is not owed either: one an earlier
 // batch recorded refused is in batchEvent.delivered, and one this batch refused is in refused. The
 // outbox never sends it again, and planChains lets the owner's later events go past it. A role
 // route is the exception: it is recorded as its role topic, not as
@@ -809,11 +812,14 @@ type refusedDestination struct {
 // mentioned session's own, or a role route's copy waiting for the mention its key comes from
 // (batchEvent.mentionPending) - is blocked: on its blockers (holdBack), and for
 // mentionPendingDelay at most when a copy of it waits on a mention; and one with neither is
-// published. A permanent refusal is neither a failure nor a hold. The outcome carries it
-// and its reason into refused_destinations, so no retry sends there again. A copy skipped
-// because its mention intent delivered the comment (sendState skipped) is recorded in neither
-// destination list; a copy waiting for a live intent (sendState waiting) blocks the event
-// without counting an attempt.
+// published. A destination NATS refused for good (sendState refused) is neither a failure nor a
+// hold: the outcome carries it, with its error, for refused_destinations, so an event whose sends
+// all reached their destinations or were refused is published and never sent again. A copy the
+// batch made no send to at all is neither of the two either: one D4 skipped, the comment its
+// mention's intent having delivered it (sendState skipped), is recorded nowhere and the event is
+// published with that subject in neither list; one waiting for a mention still being sent
+// (sendState waiting) blocks the event exactly as a copy the base holds back for a mention does,
+// with no attempt counted and nothing logged as a failure.
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
@@ -1029,7 +1035,7 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // recordBatch writes what each event of a batch came to, in one statement and so all of it or
 // none, and reports whether holder still held the publisher hold when it did. What is true whoever
 // holds the hold is written regardless: the destinations an event reached are added to its
-// published_destinations, those refused permanently are merged into its refused_destinations
+// published_destinations, those NATS refused for good are merged into its refused_destinations
 // with their errors and kept out of published_destinations, and an event that reached or was
 // refused at every destination is marked published, its publish_error cleared. A back-off
 // (next_attempt_at on the database's clock, the attempt count and publish_error), a hold-back
@@ -1126,8 +1132,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recordedWarnings []int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
-		/* dispatch outbox event record */
-		with hold as (
+		with event_record_hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
@@ -1147,8 +1152,6 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
 		), first_direct_refusal as (
-			-- A former holder can still record its refusals. Recheck the reason on the
-			-- locked row so only the first committed refusal produces a warning.
 			select e.id
 			from refused f join events e on e.id = f.id
 			where f.direct and e.published_at is null
@@ -1187,7 +1190,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				owed_keys = case when o.owed_known and h.mine then coalesce(w.keys, '{}') else e.owed_keys end,
 				owed_seq = case when o.owed_known and h.mine then o.owed_seq else e.owed_seq end
 			from outcome o
-			cross join hold h
+			cross join event_record_hold h
 			left join reached r on r.id = o.id
 			left join owed w on w.id = o.id
 			left join refused f on f.id = o.id
@@ -1197,7 +1200,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning d.id as warning_id
 		)`+arms+`
-		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from hold
+		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold
 	`, args...).Scan(&holds, &recordedWarnings)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1323,7 +1326,7 @@ func (d *destinations) addDestination(dest destination) {
 }
 
 // addSession adds sessionID's own subject, named by label and id, unless the comment's mention
-// attempts leave that session's copy to the mention (destinations.leftTo). This is where
+// attempts leave that session's copy to the mention (destinations.leftToMention). This is where
 // every copy of a new comment bound for a session's own topic asks that one rule - the session
 // route, the claimant, a primary document's or a thread's author, a follower - so a session the
 // attempts name is left to its mention whatever the payload's mentions say, which an unanswered
@@ -1347,7 +1350,7 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
 // route names and the session that claims it - as addSession does, except that its copy reads
 // whether an attempt of the comment that names no session yet, and whose role this read could
-// name no holder for, is live, beside its own attempts (destinations.leftTo,
+// name no holder for, is live, beside its own attempts (destinations.workingSessionHold,
 // unpinnedRoleMentions.liveUnnamed).
 //
 // While such an attempt is live their copies wait, in the event's list and marked, so that none
@@ -1377,7 +1380,6 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 const invalidDirectSubject = "session ID is not one literal NATS subject token"
 
 func (d *destinations) addDirectSession(sessionID, label, id string, waitForLiveUnnamedMention bool) {
-	// A dot would put part of the ID in the subject's project slot.
 	if !native.ValidSubjectToken(sessionID) {
 		if d.directRefusals == nil {
 			d.directRefusals = make(map[string]struct{})
@@ -1387,7 +1389,6 @@ func (d *destinations) addDirectSession(sessionID, label, id string, waitForLive
 	}
 	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id}
 	if d.hasIntents && d.commentID != "" {
-		// A copy behind a mention intent decides its skip and dedupe key on the chain.
 		d.markPostIntentCopy(&dest)
 		d.addDestination(dest)
 		return

@@ -22,17 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What one event carries of an item is bounded in UTF-16 units and sent in bytes, so every
-// bound here is proved against the server's own maximum payload rather than counted on paper.
-// These tests run a real NATS server.
-
-// widestText is text of exactly units UTF-16 units at its worst case in bytes: a character
-// outside ASCII but inside the Basic Multilingual Plane is one unit and three bytes, so a bound
-// in units buys three times as many bytes as units, more than any other shape of text can. The
-// markers at its ends make a truncation at either end visible in a failure.
 func widestText(t *testing.T, units int) string {
 	t.Helper()
-	// ASCII, so each marker's bytes are its UTF-16 units.
 	const head, tail = "HEAD:", ":TAIL"
 	text := head + strings.Repeat("あ", units-len(head)-len(tail)) + tail
 	if got := len(utf16.Encode([]rune(text))); got != units {
@@ -41,14 +32,11 @@ func widestText(t *testing.T, units int) string {
 	return text
 }
 
-// capBody is the longest body an event carries whole, at its worst case in bytes.
 func capBody(t *testing.T) string {
 	t.Helper()
 	return widestText(t, contracts.DispatchEventBodyMax)
 }
 
-// eventPayload is the payload of the one event that arrived on topic, decoded out of its
-// envelope. It fails the test when nothing arrives before the test binary's deadline.
 func eventPayload(t *testing.T, received <-chan *natsgo.Msg, topic string) (contracts.Envelope, map[string]any) {
 	t.Helper()
 	message := testwait.Receive(t, "an event on "+topic, received)
@@ -65,12 +53,6 @@ func eventPayload(t *testing.T, received <-chan *natsgo.Msg, topic string) (cont
 	return envelope, delivered.Payload
 }
 
-// A comment body of exactly the share an event carries reaches a subscriber through a real NATS
-// server, byte for byte. Dispatch stores a body the API accepted whether or not the bus can
-// carry it, and the outbox marks an event published once NATS took its envelope: a body too
-// large for the server's maximum payload would be recorded as delivered and reach no agent
-// session at all, silently. The share is counted in UTF-16 units and the payload in bytes, so
-// this holds the widest body the share allows (capBody) against the server's 1 MiB default.
 func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -104,10 +86,6 @@ func TestRunDeliversACommentBodyAtTheEventShareThroughNATS(t *testing.T) {
 	}
 }
 
-// The largest event Dispatch publishes is an ask.answered: it carries the ask's whole wording,
-// the labels the human chose and the answer's text at once, each bounded in UTF-16 units
-// (asks.go's validateAskWording, ask_transitions.go's text). At their worst case in bytes they
-// still reach a subscriber whole.
 func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -116,7 +94,6 @@ func TestRunDeliversTheWidestAnsweredAskThroughNATS(t *testing.T) {
 	received := subscribe(t, subscriber, issueTopic)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	// The question and the option labels share one bound, and the answer's text has its own.
 	label := widestText(t, 1_000)
 	question := widestText(t, contracts.DispatchEventBodyMax-1_000)
 	answer := capBody(t)
@@ -160,7 +137,6 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	for _, invalid := range []string{"TT.victim", "a*sterisk", "an>gle", "has space"} {
 		seedFollower(t, database, askID, invalid)
 	}
-	// Use SQL to model an older row without applying the follower writer's text cleanup.
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into ask_followers (ask_id, session_id) values ($1, 'has' || chr(1) || 'control')
 	`, askID); err != nil {
@@ -253,11 +229,6 @@ func readSessionAnswer(t *testing.T, received <-chan *natsgo.Msg, topic, askID s
 	return envelope
 }
 
-// An event NATS refuses - here a comment whose body is 1,200,000 characters, past the server's
-// maximum payload - used to be logged, counted and marked published, so it reached nobody. Now
-// a stand-in goes out in its place: the same topic, the same event id and the same
-// payload_summary, with the payload's short top-level fields kept, its long one gone, and
-// payload_omitted saying so. A reader then knows which comment to read.
 func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -312,13 +283,6 @@ func TestRunPublishesAStandInForAnEventNATSRefuses(t *testing.T) {
 	}
 }
 
-// A plan.recorded past the server's maximum payload, here a plan of 25,000 tasks, goes out as
-// a stand-in too, on its record subject, which is what lets a reader of the stream (a reader of
-// the event store) tell that it holds the plan's event and not the plan: the payload keeps
-// the plan's id, issue, generation and source, says payload_omitted, and leaves the tasks out,
-// and the event keeps its id, its issue and project, and seq 0. The reader reads the whole event
-// by that id from GET /api/v1/events/log, which serves every row whatever owns it: a record is a
-// row no issue owns, so the issue's events list does not hold it.
 func TestRunPublishesAStandInForAPlanNATSRefuses(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -396,11 +360,6 @@ func TestRunPublishesAStandInForAPlanNATSRefuses(t *testing.T) {
 	}
 }
 
-// A person's reply in an ask's thread whose event NATS refuses still tells each reader whether
-// the ask is its own: the stand-in keeps ask_sessions whole, here seven session ids that encode
-// past the standInPayloadFieldBytes it keeps of any other field, in the order the event carried
-// them. Without them each owner's card, the asker's among them, would read the reply as a comment
-// on an issue, with no command that answers the ask and no turn.
 func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -461,12 +420,6 @@ func TestRunStandInKeepsAnAsksSessionsWholeThroughNATS(t *testing.T) {
 	}
 }
 
-// A person's reply in the thread of a project document's ask names that document only in
-// project_key and artifact_slug: an owner reads the reply on its own topic, which names no
-// document, and its card's command that answers the ask posts into the document those two name.
-// A slug grows with the document's name, here past the standInPayloadFieldBytes a stand-in keeps
-// of any other field, so the stand-in NATS carries in place of the refused event keeps both whole,
-// beside ask_sessions. Without them the owner's card would carry no command that answers the ask.
 func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -525,14 +478,6 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	}
 }
 
-// An answer whose text names many parties records each of them in named_targets, and the outbox
-// sends the answer to each (addAnswerParties): a named session on its own topic. A named Legion
-// controller's plugin reads named_targets to know the answer is addressed to it, and takes the
-// answer only then. Here the answer's text is past the server's maximum payload, so NATS refuses
-// the event and a stand-in goes to each named party in its place, and named_targets encodes past
-// the standInPayloadFieldBytes a stand-in keeps of any other field. The stand-in a named session
-// receives keeps named_targets whole and in order, with the session among them, and leaves out
-// the answer. A session the answer does not name receives nothing.
 func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -594,8 +539,6 @@ func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 		t.Fatalf("the stand-in's named_targets is %v, want the answer's %d parties whole and in order: %v",
 			payload["named_targets"], len(named), named)
 	}
-	// Everything the outbox published was answered before the event was marked published, so the
-	// server has queued it to the subscriber ahead of the PONG this flush waits for.
 	flushSubscriber(t, subscriber)
 	select {
 	case message := <-unaddressed:

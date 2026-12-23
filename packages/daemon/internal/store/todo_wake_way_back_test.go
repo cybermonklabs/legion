@@ -15,9 +15,6 @@ import (
 
 const todoWakeWayBackSQL = "todo_wake_way_back.sql"
 
-// With the project's daemon stopped, the way back releases only that project's held controller
-// todo notices. It keeps each event's issue, payload and original due time; other projects,
-// notice kinds and already-released rows remain byte-for-byte unchanged. Repeating it is a no-op.
 func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -56,8 +53,6 @@ func TestTheTodoWakeWayBackReleasesOnlyItsProjectsHeldTodosAtTheirOriginalDue(t 
 		}
 		return got
 	}
-	// Capture jsonb's stored representation before the SQL, rather than compare its key order
-	// with the encoder's input bytes.
 	for i, row := range unchanged {
 		unchanged[i] = read(row)
 	}

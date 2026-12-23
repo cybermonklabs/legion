@@ -15,21 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The fixtures' documents: the issue's close-wait.md and its Verification document.
 const (
 	closeWaitID    = "doc-close-wait"
 	verificationID = "doc-verification"
 )
 
-// The fixtures' change: the controller's request, the generation it started, and the pull request
-// that merged it.
 const (
 	requestID   int64  = 17
 	changeGen   uint64 = 2
 	pullRequest        = 51
 )
 
-// requested is the moment of the controller's accepted todo in every fixture.
 var requested = time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 
 var (
@@ -38,18 +34,10 @@ var (
 	person     = dispatch.Actor{Kind: "user", ID: "operator@example.com"}
 )
 
-// daemonOf is the actor the daemon of key's project writes Dispatch as.
 func daemonOf(key string) dispatch.Actor {
 	return dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}
 }
 
-// fakeDispatch is Dispatch as the report reads one issue of it: the issue's two documents, its
-// event log, the markdown of each version of close-wait.md, what each version of the Verification
-// document changed from the one before it, and the blocks of that document's first version.
-// eventsErr is a page of the log that could not be read, which fails the whole read of the log, as
-// dispatch.HTTPClient.EventsAfter fails it. todo is the sequence of the accepted todo the schedule
-// wrote, which the row's interval starts at, and done the sequence of the move to done that ended
-// the change, which the row's end names (End.Seq), 0 where close-wait.md says the end.
 type fakeDispatch struct {
 	events    []json.RawMessage
 	eventsErr error
@@ -100,8 +88,6 @@ func (f *fakeDispatch) PlanDocument(_ context.Context, id string, version int) (
 	return dispatch.DocumentVersion{ArtifactID: id, Version: 1, Blocks: f.first}, nil
 }
 
-// schedule writes one issue's Dispatch log in order, each event at the next sequence, and the
-// versions of its two documents beside it.
 type schedule struct {
 	t     *testing.T
 	key   string
@@ -110,7 +96,6 @@ type schedule struct {
 	fake  *fakeDispatch
 }
 
-// event appends one event of typ by actor at at, carrying payload, as Dispatch's log serves it.
 func (s *schedule) event(typ string, actor dispatch.Actor, at time.Time, payload map[string]any) int64 {
 	s.t.Helper()
 	s.seq++
@@ -126,13 +111,10 @@ func (s *schedule) event(typ string, actor dispatch.Actor, at time.Time, payload
 	return s.seq
 }
 
-// status appends an issue event that leaves the issue at status.
 func (s *schedule) status(typ string, actor dispatch.Actor, at time.Time, status string) int64 {
 	return s.event(typ, actor, at, map[string]any{"key": s.key, "status": status, "changed": []string{"status"}})
 }
 
-// wait appends the daemon's next version of close-wait.md, which renders stored as the daemon
-// renders it (record.CloseWaitDocument): its first version is the document's creation.
 func (s *schedule) wait(at time.Time, stored record.StoredWait) {
 	s.t.Helper()
 	encoded, err := json.Marshal(stored)
@@ -149,8 +131,6 @@ func (s *schedule) wait(at time.Time, stored record.StoredWait) {
 	s.versionEvent(daemonOf(s.key), at, closeWaitID, s.waits)
 }
 
-// versionEvent appends the event of version number of document by actor: artifact.created for
-// the first, artifact.version for each later one.
 func (s *schedule) versionEvent(actor dispatch.Actor, at time.Time, document string, number int) {
 	if number == 1 {
 		s.event("artifact.created", actor, at, map[string]any{"artifact": map[string]any{
@@ -160,20 +140,16 @@ func (s *schedule) versionEvent(actor dispatch.Actor, at time.Time, document str
 	s.event("artifact.version", actor, at, map[string]any{"artifact_id": document, "version": map[string]any{"number": number}})
 }
 
-// verification appends version number of the Verification document by actor, which changed what
-// changes says from the version before it.
 func (s *schedule) verification(actor dispatch.Actor, at time.Time, number int, changes dispatch.ArtifactChanges) {
 	changes.ArtifactID, changes.From, changes.To = verificationID, number-1, number
 	s.fake.changes[number] = changes
 	s.versionEvent(actor, at, verificationID, number)
 }
 
-// checkAdded is a version's change that adds the check block id.
 func checkAdded(id string) dispatch.ArtifactChanges {
 	return dispatch.ArtifactChanges{Blocks: []dispatch.BlockChange{{ID: id, Type: "check", Change: dispatch.ChangeAdded}}}
 }
 
-// unrelated is a version's change of a section's prose and of a requirement block, and of no check.
 func unrelated() dispatch.ArtifactChanges {
 	return dispatch.ArtifactChanges{
 		Sections: []dispatch.SectionChange{{Heading: "Notes", Change: dispatch.ChangeChanged}},
@@ -181,8 +157,6 @@ func unrelated() dispatch.ArtifactChanges {
 	}
 }
 
-// openWait is the stored wait of change changeGen while it is open, carrying the controller's
-// request.
 func openWait(since time.Time) record.StoredWait {
 	return record.StoredWait{Entered: requested.Add(-72 * time.Hour), NextChange: &record.WaitChange{
 		Generation: changeGen, Since: since, Reasons: []record.WaitReason{{ID: requestID, Kind: record.DefectKindRequest,
@@ -190,11 +164,6 @@ func openWait(since time.Time) record.StoredWait {
 	}}
 }
 
-// reopened is an issue whose first work merged and closed, then the controller's request: its
-// comment, and its todo, which the daemon wrote through set_status. In the same admission pass
-// the change opens (close-wait.md's version naming it) and its first phase starts (the daemon's
-// in_progress), which is the schedule of D17's first case. Before the request, the owner's own
-// version 3 of the Verification document added the issue's first checks.
 func reopened(t *testing.T, key string) *schedule {
 	t.Helper()
 	s := &schedule{t: t, key: key, fake: &fakeDispatch{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
@@ -211,21 +180,10 @@ func reopened(t *testing.T, key string) *schedule {
 	return s
 }
 
-// merged appends the daemon's version of close-wait.md that says the change merged at at.
 func (s *schedule) merged(at time.Time) {
 	s.wait(at.Add(5*time.Second), record.StoredWait{Entered: at, Ended: &record.WaitChangeEnd{Generation: changeGen, PullRequest: pullRequest, At: at}})
 }
 
-// The five cases of D17's measurement, each classified by what the program alone can tell, with
-// the interval from the accepted todo to the change's end: its merge, or its end with no pull
-// request, as close-wait.md says it, or the issue's move to done after the change's last open
-// version, which ends the change and which no version says. Beside them: a Verification document
-// first written in the interval, a done that the daemon set back, which ends nothing, and three
-// ways a row cannot be read that only the report names, the change's end that no version says, a
-// version in the same second as the end, and a section the renderer does not write. Every version
-// of close-wait.md is rendered by record.CloseWaitDocument and read by
-// record.ParseCloseWaitDocument, which record's own test proves against each other
-// (TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites).
 func TestReopenInstructionCountUsesTheChangeEnd(t *testing.T) {
 	t.Parallel()
 	mergedAt := requested.Add(3 * time.Hour)

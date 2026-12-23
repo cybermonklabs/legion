@@ -18,8 +18,6 @@ const (
 	contractsPath = report.ModulePath + "/internal/contracts"
 )
 
-// Analyzer reports agent subject construction outside the guarded builder and the paths
-// that compare subjects, parse routes or forward to a registered holder.
 var Analyzer = &analysis.Analyzer{
 	Name: "sessiontopics",
 	Doc:  "reports direct agent subject construction outside the outbox's guarded builder",
@@ -81,7 +79,6 @@ func allowedArguments(file, function string) [2]string {
 	case "role.go:forward":
 		return [2]string{"f.holder"}
 	case "intents.go:intentKey":
-		// These keys order intent relays; neither is used as a publish subject.
 		return [2]string{"roleHolder", "intent.Addressee"}
 	}
 	return [2]string{}

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// countingPublisher records every topic it is asked to publish, answering each with its entry in
-// failTopics, or else with fail (nil publishes).
 type countingPublisher struct {
 	publishOnly
 	mu         sync.Mutex
@@ -48,7 +46,6 @@ func (p *countingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// Request takes a role forward by its envelope's topic, the role's, as Publish takes a publish.
 func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
@@ -59,8 +56,6 @@ func (p *countingPublisher) attempted() []string {
 	return append([]string(nil), p.topics...)
 }
 
-// seedRoutedCommentReply appends a human reply to a session's comment on an issue routed to a
-// role. It goes to both issue subjects, the role route and the comment author's subject.
 func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.Broker) model.Event {
 	t.Helper()
 	route := "role:reviewer"
@@ -74,10 +69,6 @@ func seedRoutedCommentReply(t *testing.T, database *store.Store, broker *events.
 	})
 }
 
-// A send that finds NATS unreachable (bus.ErrUnavailable) stops the batch: the sends already made
-// are answered, nothing further is sent - not the next event of a chain, nor any later one - and
-// the event is released with no attempt counted, to be sent again when a wake comes (a reconnect),
-// rather than sent again and again while NATS stays unreachable.
 func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -95,7 +86,6 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	defer stop()
 
 	waitFor(t, "the first event's three chain heads tried", func() bool { return len(publisher.attempted()) >= 3 })
-	// Read after both the hold's scan and the LISTEN connection's catch-up scan have returned.
 	atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 	if armed := timers.Armed(); len(armed) != 0 {
 		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
@@ -116,9 +106,6 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	}
 }
 
-// A batch whose record write fails is left as it was read: nothing about it is recorded, no
-// attempt is counted, and once the store records again the event is published with every
-// destination it reached.
 func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -226,8 +213,6 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
-// publishOnce runs one publish of event, routed to role:reviewer, as the scan would: with its
-// payload decoded from JSON, as the scan decodes it from the row.
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)
@@ -246,8 +231,6 @@ func denial(subject string) error {
 	return fmt.Errorf("bus: %w to %q", bus.ErrPublishDenied, subject)
 }
 
-// An attempt that goes on past a denial and then ends at a connection failure returns both: the
-// denial is not lost behind the error that ended the attempt.
 func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -265,11 +248,6 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	}
 }
 
-// Each denial names the destination it was for - the route, an author, a follower, the previous
-// claimant - since the subject alone does not say which, and it is still a bus.ErrPublishDenied.
-// One event cannot have all four: a reply to a session's comment reaches its author, a reply in an
-// ask's thread reaches the ask's followers, and a claim reaches the previous claimant, each besides
-// the issue's route.
 func TestEveryDenialNamesItsDestination(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

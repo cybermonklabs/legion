@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -642,7 +643,7 @@ func (u *unpinnedRoleMentions) keyFor(sessionID string) string {
 // mention ask of one session: the states that session's own attempts came to
 // (mentionDeliveries.sessions), and the hold of the comment's attempts that name no session yet
 // (unpinnedRoleMentions). The copies bound for a session's own topic read it through
-// destinations.leftTo, and the role forward that resolves a role
+// destinations.leftTo (destinations.leftToMention), and the role forward that resolves a role
 // topic to its holder's agent subject reads it through live (roleCopyWaitsForAMention), so that
 // the two agree about an attempt whose session is not written yet: it leaves the session keying
 // empty for the very holder it is on its way to, and a road that read that keying alone would
@@ -873,7 +874,7 @@ type mentionAction struct {
 // attempt failed has given the host the comment already, and the host drops the copy.
 //
 // unnamed is asked by the copies of a session the owner's own work names and by no other
-// (destinations.addWorkingSession): a live attempt whose role this read could name no holder
+// (destinations.workingSessionHold): a live attempt whose role this read could name no holder
 // for may yet be pinned to that session, and the copy waits in the event's list for it rather
 // than being left out of the list, since nothing here says that mention delivers the comment to
 // this very session. Past that attempt's lease it decides no copy by itself: its state is then
@@ -950,7 +951,7 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 // topic and forwarded from there, so addSession never sees it and the mention rule it applies to
 // a session's own topic cannot hold it back. A session route needs no suppression of its own -
 // addWorkingSession leaves that session's copy to its mention by the comment's attempts, whatever
-// the payload records (destinations.leftTo) - and this one is read for it all the same,
+// the payload records (destinations.leftToMention) - and this one is read for it all the same,
 // since the attempts of a target no session is pinned to are keyed by that target alone.
 //
 // What a role no holder could be named for holds back is not read here: the suppression says the
@@ -1016,7 +1017,7 @@ func payloadSuppressedRouteTarget(payload any) string {
 // all, so a comment with none is read for none (eventDestinations). Which session each mention
 // counts under the payload does not say - an unanswered @role: mention names none there, and its
 // sender pins one on the attempt row after the commit - so the attempts decide every copy left to
-// a mention (destinations.leftTo).
+// a mention (destinations.leftToMention).
 func payloadHasMentions(payload any) bool {
 	values, _ := payload.(map[string]any)
 	mentions, _ := values["mentions"].([]any)
@@ -1176,10 +1177,9 @@ type fallbackEvent struct {
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
 // published the copy. A copy NATS refused for good (bus.ErrRefused) is settled unpublished: no
-// pass could ever send it, and no host has it. An invalid direct fallback address also settles
-// unpublished; the refusal is logged, not added to the original event's refused_destinations.
-// A failed decision or publish counts an attempt on the row and backs it off, logged at the
-// dead-letter threshold (failedAttempt). A record neither settled nor failed releases its claim,
+// pass could ever send it, and no host has it. failed is a decision or a publish that failed,
+// which counts an attempt on the row and backs it off, logged at the dead-letter threshold
+// (failedAttempt). A record neither settled nor failed releases the row's claim for a later pass,
 // counting no attempt, and delay is how long the row waits before it is due again:
 // mentionPendingDelay while its mention is still being sent, retry.BaseDelay while NATS is
 // unreachable, and none at all when the publisher hold's deadline fenced the send or the process

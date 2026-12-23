@@ -143,8 +143,6 @@ var ErrNoSessionConsumerName = errors.New("bus: a session id no consumer can be 
 // ErrNoStreamID is returned for a stream that carries no StreamIDMetadataKey metadata (StreamID).
 var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamIDMetadataKey)
 
-// SessionConsumerName returns s-<sessionID> when sessionID can name a consumer.
-// The ID must be non-empty valid UTF-8 with no '.', '*', '>', '/', '\', whitespace, or control characters.
 func SessionConsumerName(sessionID string) (string, bool) {
 	if !consumerNameToken(sessionID) {
 		return "", false
