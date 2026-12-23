@@ -35,9 +35,12 @@ import {
   envoyNativeFamilies,
   isLegacySessionId,
   isNativeSessionId,
+  type MergeStateCopy,
   mailboxFenceSubject,
+  mergeStateSubject,
   noticeSubject,
   parseAgentInputSubject,
+  parseMergeStateSubject,
   projectWakeSubject,
   readNativeOrigin,
   repositoryAuthoritySubject,
@@ -137,6 +140,7 @@ const builders: Record<string, (args: Args) => string> = {
   deadLetterSubject: (a) => deadLetterSubject(text(a, 0), text(a, 1)),
   roleDeadLetterSubject: (a) => roleDeadLetterSubject(text(a, 0), text(a, 1)),
   transferKeySubject: (a) => transferKeySubject(text(a, 0)),
+  mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
   daemonReadSubject: (a) => daemonReadSubject(text(a, 0)),
   daemonReplyPrefix: (a) => daemonReplyPrefix(text(a, 0)),
   agentSubject: (a) => agentSubject(text(a, 0), text(a, 1)),
@@ -385,6 +389,7 @@ const SESSION_ID_BUILDERS = [
   "sessionServiceSubject",
   "roleCatchupSubject",
   "transferKeySubject",
+  "mergeStateSubject",
   "presenceKeySubject",
   "nativePositionKeySubject",
   "nativePositionDirectGetSubject",
@@ -625,6 +630,41 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
         got: row.want,
       });
     }
+  }
+});
+
+// The merge-state parser reads back the tokens mergeStateSubject writes, for a session named ci,
+// stream or pr too, and refuses every other GitHub subject: a token short or over, a number or
+// session not of its form, the superseded spelling, and a subject whose owner and name tokens are _
+// and that is no merge-state copy.
+test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
+  const cases: [string, MergeStateCopy | undefined][] = [
+    [
+      "notifications.github._._.merge_state.ses_a.Acme.site_io.120",
+      { owner: "Acme", repo: "site_io", pullRequest: "120", sid: "ses_a" },
+    ],
+    [
+      "notifications.github._._.merge_state.ci.acme.widget.7",
+      { owner: "acme", repo: "widget", pullRequest: "7", sid: "ci" },
+    ],
+    [
+      "notifications.github._._.merge_state.stream.acme.widget.7",
+      { owner: "acme", repo: "widget", pullRequest: "7", sid: "stream" },
+    ],
+    [
+      "notifications.github._._.merge_state.pr.acme.widget.7",
+      { owner: "acme", repo: "widget", pullRequest: "7", sid: "pr" },
+    ],
+    ["notifications.github._._.merge_state.ses_a.acme.widget.07", undefined],
+    ["notifications.github._._.merge_state.ses_a.acme.widget", undefined],
+    ["notifications.github._._.merge_state.ses_a.acme.widget.7.x", undefined],
+    ["notifications.github._._.merge_state.ses*a.acme.widget.7", undefined],
+    ["notifications.github._._.merge_state.ses_a.*.widget.7", undefined],
+    ["notifications.github.acme.widget.pr.7.merge_state.ses_a", undefined],
+    ["notifications.github._._.push", undefined],
+  ];
+  for (const [subject, want] of cases) {
+    expect({ subject, got: parseMergeStateSubject(subject) }).toEqual({ subject, got: want });
   }
 });
 

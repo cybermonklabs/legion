@@ -52,6 +52,7 @@ go_test(
         "frames_vectors_test.go",
         "lane_message_id_vectors_test.go",
         "mailbox_predecessor_vectors_test.go",
+        "merge_state_subject_test.go",
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",

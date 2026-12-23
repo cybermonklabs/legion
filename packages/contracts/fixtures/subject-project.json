@@ -201,6 +201,55 @@
       "repo": "acme/site_io",
       "ok": true
     },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.site_io.7",
+      "project": "",
+      "repo": "acme/site_io",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.pr.acme.widgets.7",
+      "project": "",
+      "repo": "acme/widgets",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses+a.acme.widgets.7",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.*.widgets.7",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7.x",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.github._._.push", "project": "", "repo": "", "ok": true },
     { "subject": "notifications.slack.T1.C1.message", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.ghostwispr.rec1.ended", "project": "_", "repo": "", "ok": true },
     {
