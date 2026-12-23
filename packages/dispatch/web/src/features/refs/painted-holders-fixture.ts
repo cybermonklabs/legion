@@ -315,7 +315,13 @@ export function timedInboxOpens(main: HTMLElement) {
         type: "click",
       });
       if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed.");
-      const stop = drawInboxOpenResult(press, TIMED_RESULT, () => true, false, prefix);
+      const stop = drawInboxOpenResult(
+        press,
+        TIMED_RESULT,
+        () => true,
+        () => false,
+        prefix
+      );
       if (stop === undefined) throw new Error("The open's result is not watched.");
       stops.push(stop);
     },

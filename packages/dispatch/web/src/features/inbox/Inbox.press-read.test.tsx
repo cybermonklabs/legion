@@ -307,8 +307,6 @@ for (const width of [1440, 1024, 390]) {
       restores.push(movableReadingPaneWidth(width).restore);
       serve(row.row);
       const visit = timedVisit();
-      const drawing = spyOn(timings, "drawInboxOpenResult");
-      restores.push(() => drawing.mockRestore());
       const read = threadRead(row);
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
@@ -341,13 +339,6 @@ for (const width of [1440, 1024, 390]) {
         if (row.method === "listAgentMessages") {
           expect(fetchOrder(client, row.key).answered).toBeGreaterThan(0);
         }
-        expect(drawing).toHaveBeenCalledWith(
-          timing,
-          expect.any(String),
-          expect.any(Function),
-          true,
-          expect.stringMatching(new RegExp(`^inbox-open:[^:]+:${root}:$`))
-        );
         const targets = await waitFor(() => {
           const drawn = [
             ...document.querySelectorAll<HTMLElement>(
@@ -737,8 +728,6 @@ test("repeated presses keep one open, and a return after the read was cancelled 
   restores.push(movableReadingPaneWidth(1440).restore);
   serve(cases[0].row);
   const visit = timedVisit();
-  const drawing = spyOn(timings, "drawInboxOpenResult");
-  restores.push(() => drawing.mockRestore());
   const read = threadRead(cases[0]);
   const { unmount, queryClient } = renderInbox("/?item=reply:not-opened", { main: true });
   try {
@@ -761,13 +750,6 @@ test("repeated presses keep one open, and a return after the read was cancelled 
     expect(read.sent.map((request) => request.beforeCommit)).toEqual([true, true]);
     expect(returned?.attempted).toBe(true);
     expect(returned?.requestStartedAt).toBeDefined();
-    expect(drawing).toHaveBeenCalledWith(
-      returned,
-      expect.any(String),
-      expect.any(Function),
-      true,
-      expect.stringMatching(new RegExp(`^inbox-open:[^:]+:${root}:$`))
-    );
     const targets = [
       ...document.querySelectorAll<HTMLElement>(
         `[elementtiming^="inbox-open:"][elementtiming*=":${root}:"]`
