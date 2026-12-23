@@ -67,9 +67,6 @@ func Refusal(h string) string {
 }
 
 func refusal(h string) (text, form string) {
-	// A scheme's refusal and an IP address's carry their own advice. proxyrules.HostShapeOK accepts
-	// neither, as it takes no ':' and no last label of digits alone, so reading them first
-	// changes no host it accepts.
 	if strings.Contains(h, "://") {
 		return "holds a scheme, and a host is a name alone, so it binds nothing; write the service's host name with no scheme, path or port", ""
 	}
@@ -111,8 +108,6 @@ func shapeReason(h string) string {
 	case strings.HasSuffix(h, "."):
 		return dotReason(h)
 	}
-	// A port is digits: in https:/slack.com, user:pw@slack.com or mailto:ops@slack.com what
-	// follows the colon is no port, and the colon is no DNS name's.
 	if _, port, err := net.SplitHostPort(h); err == nil && port != "" && strings.Trim(port, "0123456789") == "" {
 		return "holds a port, and the proxy compares a CONNECT's host without its port, so the host binds nothing"
 	}

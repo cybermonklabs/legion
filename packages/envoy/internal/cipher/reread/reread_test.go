@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two notifications that must NOT reach the reread function are proved dropped by order
-// rather than by any wait: each is sent before a good one, and Postgres delivers to one
-// listening session in the order the sends committed, so the good one arriving proves the
-// listener was alive, the channel delivering and the earlier notification already handled — and
-// the reread function having heard only the good one's name proves the earlier one was dropped.
-
 // listener opens a store on a database of its own and runs a reread listener against it under
 // sender, returning that store and the channel its reread function reports each name on. The
 // database is deliberately unmigrated: the fan-out reads no table.

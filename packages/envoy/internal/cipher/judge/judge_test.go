@@ -670,7 +670,6 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	t.Parallel()
 	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
 	fake, opts := onFake(t, dispatch, model, machine)
-	// Where each wait of the run ends, in the order the run comes to them.
 	start := fake.Now()
 	var (
 		projectRead = start.Add(dispatchBound / 3)
@@ -687,16 +686,12 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 		}
 		return specRead
 	}
-	// The ask read, under a bound of its own, takes a third of it.
 	dispatch.delay = dispatchBound / 3
-	// The model never answers, so the call ends on modelBound.
 	model.delay = runBudget
-	// The row's own transaction, which has to commit inside what is left of the budget.
 	machine.writeTakes = 2 * time.Second
 	New(t.Context(), opts).Consider(citedPending())
 
 	fake.AwaitArmedAt(t, "the project read's answer", projectRead)
-	// The phase's first read, the policy check's, came before the project read armed its answer.
 	phase := []time.Time{start.Add(dispatchBound), start.Add(runBudget)}
 	if read := machine.phaseRead(); !read.now.Equal(start) || !slices.EqualFunc(read.armed, phase, time.Time.Equal) {
 		t.Fatalf("the phase's first read saw the fake at %s with %v armed; want the run's start, %s, with only the phase's dispatchBound and the run's runBudget from then armed, %v", read.now, read.armed, start, phase)
@@ -727,8 +722,6 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	if row["asked"] != true {
 		t.Errorf("the row reads asked %v; want the model asked", row["asked"])
 	}
-	// The row's record of what ended the model call: agentloop's own time fault, naming the bound
-	// it went past, so the call ran out its whole modelBound after the phase had spent its own.
 	if fault := fmt.Sprintf("the model run ended in %s: the run went past %s", agentloop.FaultTime, modelBound); !strings.Contains(fmt.Sprint(row["error"]), fault) {
 		t.Errorf("the row carries error %v; want the model call's own timeout, %q", row["error"], fault)
 	}

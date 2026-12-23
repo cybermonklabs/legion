@@ -57,8 +57,6 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 		"daemon-token":   {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"operator-token": {account: operatorAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
-	// The clients each row connects, each by the credential it presents: a session's token and
-	// proof, a service's platform token, and the operator's.
 	clients := map[string]func(t *testing.T, url string, s *session) (*nats.Conn, error){
 		"session": func(t *testing.T, url string, s *session) (*nats.Conn, error) { return connectSession(t, url, s, nil) },
 		"service": func(t *testing.T, url string, _ *session) (*nats.Conn, error) {

@@ -33,7 +33,6 @@ go_test(
     deps = ["//packages/envoy/internal/fold"],
 )
 
-# Sources the model runner's Go comparison compiles, including its transitive Go imports.
 # keep
 go_srcs(
     name = "formal_model_go_srcs",
@@ -41,15 +40,6 @@ go_srcs(
     deps = [":proxyrules_test"],
 )
 
-# Job test-arm64: the airlock model's build, proofs and axioms, and its Go comparison rows, run
-# by the models command. The tool wrapper supplies the pinned Lean and Go toolchains and a
-# writable copy of the declared sources; the runner makes its own scratch trees.
-# Of this directory it reads this package's files alone (all_files: airlock.go, the Lean project
-# and testdata), never proxyrulestest's, which proxyrules_test does not import.
-# The models command validates the whole manifest, so the copy also holds every other model's code
-# paths: the stall-notice-envoy model's packages (internal/mergestate, internal/webhook,
-# internal/dispatch/githubapp, cmd/listener and cmd/dispatch) and the delivery-promise models'
-# listenerwire/native with its replay package, modelreplay/deliverypromise.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -97,8 +87,6 @@ with_tools_test(
     ],
 )
 
-# The nested models command validates the airlock model's directory, patch targets and fuzz
-# corpus before it selects the fixture model.
 # keep
 filegroup(
     name = "manifest_paths",

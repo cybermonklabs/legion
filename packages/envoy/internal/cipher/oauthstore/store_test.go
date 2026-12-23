@@ -450,9 +450,6 @@ func TestSweepDeletesOnlySpentState(t *testing.T) {
 			('access-expired', 'r', '{}', now() - interval '1 second'), ('access-live', 'r', '{}', now() + interval '1 hour')`,
 		`insert into oauth_narrowed_access_tokens (signature, request_id, request, expires_at, jwk_thumbprint) values
 			('narrowed-expired', 'n', '{}', now() - interval '1 second', 'k'), ('narrowed-live', 'n', '{}', now() + interval '1 hour', 'k')`,
-		// rotated: its old token's grace passed, its newest is live, so all of it stays.
-		// revoked: every row inactive. lapsed: every row past its expiry. spent: its only token's
-		// grace passed with no successor. retrying: its only token is inside its grace.
 		`insert into oauth_refresh_tokens (signature, request_id, request, active, grace_until, expires_at) values
 			('rotated-old', 'rotated', '{}', true, now() - interval '1 second', now() + interval '1 day'),
 			('rotated-new', 'rotated', '{}', true, null, now() + interval '1 day'),
@@ -569,7 +566,6 @@ func TestSweepExaminesALiveFamilyOncePerPass(t *testing.T) {
 	if err := s.Sweep(ctx); err != nil {
 		t.Fatalf("Sweep 1: %v", err)
 	}
-	// Sweep 1 examined live-1 to live-3 and kept them; the family dies now.
 	if _, err := pool.Exec(ctx, `update oauth_refresh_tokens set active = false where request_id = 'live'`); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
@@ -617,8 +613,6 @@ func TestAuthorizeCodeSessionsAreRefused(t *testing.T) {
 func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
-	// What the provider sets from its identity registry (identity.Registry.TokenTypeNames), as
-	// oauth.New does before the exchange serves.
 	s.ExchangeTypes([]string{
 		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,

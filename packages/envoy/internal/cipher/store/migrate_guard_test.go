@@ -61,9 +61,6 @@ func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	if err == nil {
 		t.Fatal("migrate applied a migration whose lock another transaction held")
 	}
-	// Postgres's own lock_timeout cancelled it, the one Exec sets to the Store's Locking's Timeout
-	// before every migration: a wait that ended any other way — the holder letting go, a
-	// statement timeout, this test's context — is not the bound this row is about.
 	var lockTimeout *pgmigrate.LockTimeoutError
 	if !errors.As(err, &lockTimeout) {
 		t.Fatalf("migrate gave up with %v; want a *pgmigrate.LockTimeoutError, Postgres cancelling it at the %s lock_timeout Exec sets", err, s.locking.Timeout)
@@ -109,11 +106,7 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 		attempts int
 		release  bool
 	}{
-		"an earlier runner's table": {table: earlier, timeout: 100 * time.Millisecond, attempts: 3},
-		// The row reads when its statement began waiting from pg_stat_activity, polled at
-		// testwait's pace of 10 ms, and that read must land inside the wait, since no row names the
-		// holder once Postgres has cancelled the statement: 500 ms gives the poll about fifty
-		// readings, where 100 ms would give about ten.
+		"an earlier runner's table":                  {table: earlier, timeout: 100 * time.Millisecond, attempts: 3},
 		"this runner's table":                        {table: "create table broker_schema_migrations (version integer primary key, applied_at timestamptz not null default now(), " + pgmigrate.IdentityColumns + ")", timeout: 500 * time.Millisecond},
 		"a holder that ends after the first attempt": {table: earlier, timeout: 100 * time.Millisecond, release: true},
 	} {
@@ -161,7 +154,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				}
 				fake.Set(pause)
 			}
-			// A holder that stays makes every attempt but the last end in a pause.
 			for n := 1; n < tc.attempts; n++ {
 				fake.Set(pauseAfter(n, migrated))
 			}
@@ -192,10 +184,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				}
 				return
 			}
-			// Postgres's own lock_timeout cancelled it, the one Pin sets to the Store's Locking's
-			// Timeout right after the runner's advisory lock (lockAndPin): a wait that ended any
-			// other way — the holder letting go, a statement timeout, this test's context — is not
-			// the bound this row is about.
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
 				t.Fatalf("migrate returned %v; want a lock-timeout error (SQLSTATE 55P03), Postgres cancelling it at the %s lock_timeout Pin sets", err, s.locking.Timeout)
@@ -204,9 +192,6 @@ func TestMigrateBoundsTheWaitOfItsFirstVersionTableStatement(t *testing.T) {
 				t.Errorf("migrate armed %d retry pauses, want %d", got, want)
 			}
 			if tc.attempts == 0 {
-				// On the database's clock, the wait lasted at least the Store's Timeout. It is a
-				// lower bound, which no load on the runner or the database can fail, and a runner
-				// that waits under a shorter lock_timeout than its Locking's fails it.
 				var ended time.Time
 				if err := s.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&ended); err != nil {
 					t.Fatalf("read the database's clock: %v", err)
@@ -474,8 +459,6 @@ func TestMigrateResetsTheSessionSettingsAMigrationLeftOnItsConnection(t *testing
 	}
 	const read = "select current_setting('statement_timeout'), current_setting('search_path')"
 
-	// A new connection reads the values that the reset gives, which every pooled connection must
-	// read after migrate.
 	fresh, err := pgx.ConnectConfig(ctx, s.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect a new connection: %v", err)
@@ -552,10 +535,6 @@ func emptySchemaStore(t *testing.T, params ...string) *Store {
 		t.Fatalf("open the test schema: %v", err)
 	}
 	t.Cleanup(s.Pool.Close)
-	// Postgres takes a search_path naming a schema that does not exist yet, and finds the schema
-	// once it is made, so the schema is made over the store's own pool. A connection of its own
-	// (adminExec) would send params' pool settings, such as pool_max_conns, which only a pool reads,
-	// to the server as settings, and the server refuses them.
 	if _, err := s.Pool.Exec(ctx, "create schema "+schema); err != nil {
 		t.Fatalf("create schema %s: %v", schema, err)
 	}

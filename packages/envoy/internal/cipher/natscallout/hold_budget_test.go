@@ -50,8 +50,6 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	served, held := newSession(t, "ses_kept_served", 15*time.Minute), newSession(t, "ses_kept_held", 15*time.Minute)
 	served.answer.Person, held.answer.Person = "ada@example.com", "bob@example.com"
 
-	// The broker keeps an answer for each person from a Dispatch that answered them: ada not held,
-	// bob held, each read back from person_standing as hold's own budget test reads it.
 	now := time.Now()
 	fake := clocktest.New(now)
 	asOf := now.UTC().Add(-time.Minute).Truncate(time.Microsecond)
@@ -88,10 +86,6 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	t.Cleanup(func() { close(release) })
 	gate := hold.New(hold.Config{Access: keptBy(st, hanging.URL), Clock: fake})
 	base := introspector(served, held)
-	// introspect is base with the gate's verdict mapped onto it by oauth.HoldAnswer, the mapping
-	// oauth.Provider's withHold makes: withHold itself is reached only through Provider.IntrospectAs
-	// for a token the broker's own exchange stored, and the sessions here are this package's test
-	// sessions (introspector), which no broker store holds.
 	introspect := func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		answer, err := base(ctx, token)
 		if err != nil {

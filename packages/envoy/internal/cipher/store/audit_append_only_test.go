@@ -25,9 +25,6 @@ func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
 	schema := pgx.Identifier{tablesSchema(t, st)}.Sanitize()
-	// One transaction, rolled back at the end, holds the role and every write, so nothing the test
-	// makes outlives it: CREATE ROLE is transactional, and the role is the server's, not the
-	// database's.
 	tx, err := st.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -57,8 +54,6 @@ func TestTheAuditTableRefusesEveryChangeToItsRows(t *testing.T) {
 		`update audit set actor = 'changed' where false`,
 		`delete from audit where false`,
 	}
-	// attempt runs statement as role ("none" is the broker's own login) in a savepoint it rolls
-	// back, and answers the statement's error; SET LOCAL ROLE goes with the savepoint.
 	attempt := func(role, statement string) error {
 		t.Helper()
 		sp, err := tx.Begin(ctx)

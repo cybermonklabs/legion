@@ -313,11 +313,6 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 				require.NoError(t, err, "the service did not admit the session")
 			} else {
 				require.ErrorIs(t, err, nats.ErrAuthorization, "the service admitted a session whose request reached it in the clear")
-				// Close waits for the requests in flight, which count their refusals, and then for
-				// the reporter's last report, which writes whatever is counted (close, in
-				// callout.go; reportWhileRunning, in report.go). So the refusal's line, at error,
-				// is in the log once Close returns, with no wait for the reporter's 1 s tick, and
-				// one read finds it.
 				service.Close()
 				logged := log.String()
 				lines := log.Lines(labelUnsealed + "=1")
@@ -474,7 +469,6 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		require.NotContains(t, err.Error(), credential[i:i+10], "the connect error quotes the hub URL's credential")
 	}
 	require.NotContains(t, err.Error(), "hub-b", "the connect error quotes the hub URL")
-	// One hub is named in the singular.
 	_, err = start(t.Context(), Settings{
 		URLs:           []string{"nats://hub-b:4222/%zz"},
 		SeedFile:       write("service.seed", keys.ServiceSeed),

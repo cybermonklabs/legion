@@ -63,7 +63,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 	flushDispatch := func(t *testing.T, nc *nats.Conn, errs <-chan error) {
 		t.Helper()
 		flush(t, nc)
-		// The client reads a permission error before the flush's PONG, but runs its handler asynchronously.
 		if nc.LastError() != nil {
 			t.Fatalf("Dispatch received an asynchronous error: %v", testwait.Receive(t, "Dispatch's connection error", errs))
 		}
@@ -139,7 +138,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				requireViolation := func(want string) {
 					t.Helper()
 					flush(t, nc)
-					// Fail promptly if the PONG arrived without the expected refusal, then read the callback.
 					require.ErrorContains(t, nc.LastError(), want)
 					require.ErrorContains(t, testwait.Receive(t, want, errs), want)
 				}
@@ -149,8 +147,6 @@ func TestOnlyDispatchsUserMayUseTheRoomSubjects(t *testing.T) {
 				require.NoError(t, err)
 				requireViolation(`Permissions Violation for Subscription to "dispatch.rooms.>"`)
 
-				// The server processed the refused publish before the flush returned. If it
-				// delivered the message anyway, the Dispatch subscriber sees it before this marker.
 				require.NoError(t, a.Publish("dispatch.rooms.doc-1.relay", []byte("marker")))
 				flushDispatch(t, a, aErrs)
 				msg := next(t, rooms)

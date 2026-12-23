@@ -75,8 +75,6 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 
 	t.Run("one call runs past the model's bound", func(t *testing.T) {
 		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run")), newRequests()
-		// The call for shortJudgeSecret never answers: its stand-in waits past modelBound, on the
-		// fake, until its request ends.
 		model.delays = map[string]time.Duration{shortJudgeSecret: modelBound + 5*time.Second}
 		fake, opts := onFake(t, dispatch, model, machine)
 		bound := fake.Now().Add(modelBound)
@@ -85,9 +83,6 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 			defer close(done)
 			New(t.Context(), opts).consider(t.Context(), request())
 		}()
-		// Both calls arm their modelBound at one moment, before each reaches the model, so the
-		// fake moves only once the granting call has returned and stopped its own: the model
-		// has both calls, and one bound is left armed there, the unanswered call's.
 		testwait.Until(t, "both calls at the model, and only the unanswered call's modelBound still armed", func() (string, bool) {
 			asked, armed := model.asked(), fake.Armed()
 			return fmt.Sprintf("%d calls at the model; %v armed", asked, armed), asked == 2 && armedAt(armed, bound) == 1

@@ -149,10 +149,6 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 		}
 		<-r.Context().Done()
 	}))
-	// Close alone stops it (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP server whose client gives up on
-	// requests"): its handler reads no body and fails the test on nothing. Close waits for the
-	// handler, which returns once the read hangs up; the read runs under t.Context(), which ends
-	// before the cleanups run, so a test that failed before the read ended does not hold Close.
 	t.Cleanup(stalled.Close)
 	start := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)

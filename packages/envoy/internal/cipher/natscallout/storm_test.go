@@ -138,8 +138,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
 	read := introspector(a, &renewed)
-	// The callout reads the expiry on another goroutine. Publish it before dialing so
-	// the hub, callout, and publisher startup do not use up the short session life.
 	armed := make(chan struct{})
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		<-armed
@@ -167,9 +165,6 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	require.NoError(t, nc.Flush())
 	receives := func(payload string) {
 		t.Helper()
-		// A round trip on nc first: after a reconnect nats.go has written the subscription again,
-		// but the server reads nc's socket and pub's on goroutines of their own, so without it the
-		// publish can reach the server before the subscription does and go to no one.
 		require.NoError(t, nc.Flush())
 		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
 		require.NoError(t, pub.Flush())

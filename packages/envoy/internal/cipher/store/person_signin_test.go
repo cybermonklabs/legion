@@ -117,7 +117,6 @@ func TestAPersonSigningInOnASecondBoxGetsASignInOfItsOwn(t *testing.T) {
 			t.Errorf("the list carries %s's sign-in %+v", in.Person, in)
 		}
 	}
-	// Newest first, which is the order the person's own page reads.
 	if !mine[0].CreatedAt.After(mine[1].CreatedAt) && mine[0].Thumbprint != signInBoxTwo {
 		t.Errorf("PersonSignIns answered %+v, want the newest sign-in first", mine)
 	}
@@ -178,8 +177,6 @@ func TestASignInsBoxKeyPresentedFromAnotherMachineIsRefused(t *testing.T) {
 	if err := record(t, st, signInPerson, signInBoxOne, signInMachine); err != nil {
 		t.Fatalf("the machine the sign-in was made on trades again: %v, want it still working", err)
 	}
-	// A revoke outranks the machine in the wording, since it is the refusal that is final for
-	// the person rather than for the box.
 	revoked := signInFor(t, st, signInPerson, signInBoxOne)
 	if _, _, err := revokeSignIn(t, st, revoked.ID, signInPerson); err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
@@ -204,8 +201,6 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 			t.Fatalf("record(%s, %s): %v", c.person, c.thumbprint, err)
 		}
 	}
-	// Two tokens on the revoked box and one on each of the others, written as the exchange
-	// writes them: the person and the bound key live in the stored session's JSON.
 	for _, c := range []struct{ signature, person, thumbprint string }{
 		{"token-revoked-1", signInPerson, signInBoxOne},
 		{"token-revoked-2", signInPerson, signInBoxOne},
@@ -235,8 +230,6 @@ func TestRevokingASignInEndsTheTokensMintedUnderIt(t *testing.T) {
 			t.Errorf("%s is active=%t after the revoke, want %t", signature, got, want)
 		}
 	}
-	// A second revoke of the same sign-in ends nothing and refuses nothing, as revoking a
-	// machine login twice answers the same.
 	if thumbprint, ended, err := revokeSignIn(t, st, target.ID, signInPerson); err != nil || ended != 0 || thumbprint != "" {
 		t.Fatalf("revoking it again = %q, %d, %v; want no box key, no token ended and no error", thumbprint, ended, err)
 	}
@@ -563,8 +556,6 @@ func TestMigrationTwentyFiveHoldsOneSignInPerPersonAndBoxKey(t *testing.T) {
 	if rows != 1 {
 		t.Fatalf("the table holds %d rows, want the one revoked row and no other", rows)
 	}
-	// A revoked time before the row was made is refused: a revoke that could predate its own
-	// sign-in would read as a sign-in that never worked.
 	if _, err := st.Pool.Exec(ctx, `update person_signins set revoked_at = created_at - interval '1 hour' where revoked_at is not null`); err == nil {
 		t.Error("a revoke dated before its sign-in was accepted, want Postgres to refuse it")
 	}
@@ -609,8 +600,6 @@ func TestATradeRacingTheRevokeThatCommitsFirstIsRefused(t *testing.T) {
 		traded <- trading.Commit(ctx)
 	}()
 
-	// The trade is waiting on the row the revoke locked, which is the race: its snapshot was
-	// taken before the revoke committed.
 	storetest.AwaitLockWaiters(t, st.Pool, revoking, 1)
 	if err := revoking.Commit(ctx); err != nil {
 		t.Fatalf("commit the revoke: %v", err)
@@ -643,8 +632,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 	const grant = `update person_signins set approve = true` + boxOne
 	const revoke = `update person_signins set revoked_at = clock_timestamp()` + boxOne
 
-	// Each row has a committed fixture. Run the write once with guards and once without.
-	// The savepoint lets the test inspect the sign-in after a PostgreSQL error.
 	rows := []struct {
 		name    string
 		fixture []string
@@ -686,7 +673,6 @@ func TestTheDatabaseHoldsASignInsApproveToItsOwnDecision(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// A separate schema lets setup commit for rows that need to distinguish transactions.
 			st := storetest.Open(t)
 			mustExec := func(t *testing.T, db interface {
 				Exec(context.Context, string, ...any) (pgconn.CommandTag, error)

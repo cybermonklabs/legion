@@ -726,9 +726,6 @@ func startCalloutCluster(t *testing.T, keys testnats.CalloutKeys, adminKey strin
 		if !t.Failed() {
 			return
 		}
-		// A JetStream answer that names a stream missing which exists comes from a meta leader that
-		// has not applied the stream's assignment yet: each member's leader changes say whether one
-		// came during the test.
 		for i, server := range cluster.Servers {
 			for _, line := range strings.Split(server.Log(), "\n") {
 				if strings.Contains(line, "leader") {

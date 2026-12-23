@@ -207,7 +207,6 @@ func TestNewRefusesInvalidIssueCreateEntries(t *testing.T) {
 			}
 		})
 	}
-	// The control: a dotted pod name, dot-joined DNS labels, is taken.
 	if _, err := kubernetes.New(kubernetes.Config{Accounts: []kubernetes.AccountEntry{
 		with(controller, func(e *kubernetes.AccountEntry) { e.IssueCreatePod = "example.a-controller" })}}); err != nil {
 		t.Errorf("kubernetes.New with the dotted pod name example.a-controller = %v, want it taken", err)
@@ -433,8 +432,6 @@ func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 			want: exchange.ErrSessionInvalid, names: workerAccount},
 		{name: "no session at all", account: workerAccount, uid: podUID, session: "",
 			want: exchange.ErrSessionInvalid, names: workerAccount},
-		// A Legion daemon's session is only its own entry's fixed one (exchange.DaemonNamed), so a
-		// pod of an entry that fixes none is never registered for it, its own project's or another's.
 		{name: "the session of its project's Legion daemon", account: workerAccount, uid: podUID, session: fixedSession,
 			want: exchange.ErrSessionInvalid, names: exchange.DaemonSessionRule},
 		{name: "the session of another project's Legion daemon", account: workerAccount, uid: podUID, session: "legion-daemon:OTHER",
