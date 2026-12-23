@@ -94,6 +94,56 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	}
 }
 
+// A pass sends no request the worker cannot work on: the worker answers a request that reaches it
+// less than conflicts.DeadlineMargin before its deadline at once, with the deadline's error for
+// every question, so such a request would only mark its questions sent and move the next pass's
+// cursor past them unasked. The worker here answers the first request once the evaluator's clock
+// is 3 s before the pass's deadline: the pass, with 14 requests' worth of questions, sends no
+// request after the four already in flight.
+func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	var prs []mergewindow.PullRequest
+	for n := 1; n <= 30; n++ {
+		prs = append(prs, pull(n, issueAt("ACME", n), atHead(fmt.Sprintf("%040x", n))))
+	}
+	s := window(prs...)
+	s.Repo, s.BaseSHA = mergewindowtest.Repo, strings.Repeat("b", 40)
+	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+	if n := len(mergewindow.Needed(s)); n <= 5*64 {
+		t.Fatalf("a pass asks %d questions, want more than five requests' worth", n)
+	}
+	var mu sync.Mutex
+	requests := 0
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests++
+		if requests == 1 {
+			h.Clock.Advance(req.Deadline.Sub(h.Clock.Now()) - 3*time.Second)
+		}
+		mu.Unlock()
+		res := conflicts.Response{}
+		for _, q := range req.Questions {
+			res.Answers = append(res.Answers, conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion})
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	t.Cleanup(worker.Close)
+	h.Evaluator.Worker = conflicts.NewClient(worker.URL, worker.Client())
+	h.Pass()
+	mu.Lock()
+	defer mu.Unlock()
+	if requests == 0 || requests > 4 {
+		t.Fatalf("the pass sent %d requests, want at most the four in flight when its clock passed the deadline less the margin", requests)
+	}
+}
+
 // TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall is the merge window's pass of
 // cybermonklabs/legion at 2026-12-22T23:13:42Z, which ended at its 5-minute deadline with
 // answered=0 and admissions=[]: 1,026 open pull requests (read at 23:45Z), two of them members of a
@@ -161,6 +211,8 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	if err := conflicts.SetStallBound(worker, time.Second); err != nil {
 		t.Fatal(err)
 	}
+	// answered counts the answers of the evaluator's requests alone: the base mover sends its
+	// requests to a server of its own (mover), which counts nothing.
 	var answered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := httptest.NewRecorder()
@@ -178,8 +230,10 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		_, _ = w.Write(rec.Body.Bytes())
 	}))
 	t.Cleanup(server.Close)
-	client := conflicts.NewClient(server.URL, server.Client())
-	h.Evaluator.Worker = client
+	h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
+	moverServer := httptest.NewServer(worker)
+	t.Cleanup(moverServer.Close)
+	mover := conflicts.NewClient(moverServer.URL, moverServer.Client())
 
 	// The two members in flight rank highest, the holders next, from #top down, and then the pull
 	// requests that are not ready, by number.
@@ -227,10 +281,11 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}
 	// move sends a question of the base it moves to, about a holder, to the worker, as another of
 	// its callers does, on a goroutine of its own, and does not wait for the answer. It moves the
-	// worker's base and reads no file contents, so each fetch the origin holds is a pass's.
+	// worker's base and reads no file contents, so it starts no fetch the origin holds, and each
+	// held fetch is one an evaluator pass's question started.
 	move := func(at string) {
 		go func() {
-			_, _ = client.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: at,
+			_, _ = mover.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: at,
 				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top-1]}}})
 		}()
 	}
@@ -258,7 +313,9 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	}()
 
 	var unjudged [][]int
-	duringPass := 0
+	// duringPass counts the passes the base moved during, and heldAdmitting those during which the
+	// origin held a fetch, a pass's own, and which still admitted.
+	duringPass, heldAdmitting := 0, 0
 passes:
 	for pass := 1; ; pass++ {
 		// A pass waits for a move since the last one, and none comes once the mover is done.
@@ -315,7 +372,10 @@ passes:
 		if timedOut {
 			t.Fatalf("pass %d did not end by itself within %v", pass, passBound)
 		}
-		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests, left %d subjects not judged", pass, took, answered.Load()-before, len(admitted), len(missing))
+		if held > 0 {
+			heldAdmitting++
+		}
+		t.Logf("pass %d: took %v, answered %d questions, admitted %d pull requests while the origin held %d of its fetches, left %d subjects not judged", pass, took, answered.Load()-before, len(admitted), held, len(missing))
 		if pass >= 2 {
 			for _, n := range unjudged[pass-2] {
 				if slices.Contains(missing, n) {
@@ -328,8 +388,8 @@ passes:
 	if duringPass == 0 {
 		t.Fatal("the base moved during no pass: the test exercised no move in flight")
 	}
-	if origin.Held() == 0 {
-		t.Fatal("the origin held no fetch: no question shared a stalled merge")
+	if heldAdmitting == 0 {
+		t.Fatal("no pass admitted while the origin held one of its fetches: no pass's question shared a stalled merge")
 	}
 }
 

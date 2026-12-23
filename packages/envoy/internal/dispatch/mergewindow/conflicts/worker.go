@@ -47,9 +47,14 @@ const (
 // answer covers the keys, the commits and the punctuation between files.
 const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes)+4<<10) + 1<<10
 
-// deadlineMargin is how long before a forward-merge request's deadline the worker writes its
-// response: the time the response has to reach a caller whose call ends at that deadline.
+// deadlineMargin is how long before a request's deadline the worker writes its response: the time
+// the response has to reach a caller whose call ends at that deadline.
 const deadlineMargin = 5 * time.Second
+
+// DeadlineMargin is deadlineMargin, for a caller that sends a request with a deadline: a request
+// that reaches the worker less than DeadlineMargin before its deadline is answered at once, every
+// question or pair with the deadline's error, and none of it is worked on.
+const DeadlineMargin = deadlineMargin
 
 // Verdict is one question's answer.
 type Verdict string

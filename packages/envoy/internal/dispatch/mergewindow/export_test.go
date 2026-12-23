@@ -2,6 +2,7 @@ package mergewindow
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -43,9 +44,31 @@ func AskSequence(e *Evaluator, repo string, s Snapshot) []conflicts.Question {
 	return order
 }
 
-// ResumeAfter records answers, a pass's answers for s, for repo's next pass by e (resumeAfter), as
-// the pass that sent AskSequence's questions does, for those tests.
-func ResumeAfter(e *Evaluator, repo string, s Snapshot, answers Answers) {
+// ResumeAfter records answers, a pass's answers for s, and sent, the questions it sent, for repo's
+// next pass by e (resumeAfter), as the pass that sent AskSequence's questions does, for those tests.
+func ResumeAfter(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question) {
 	_, rotated := e.askSequence(repo, newWindow(s).neededBySubject())
-	e.resumeAfter(repo, s.BaseSHA, rotated, answers)
+	asked := map[conflicts.Question]bool{}
+	for _, q := range sent {
+		asked[q] = true
+	}
+	e.resumeAfter(repo, s.BaseSHA, rotated, answers, asked)
+}
+
+// QuestionsOf is every conflict question the verdict of pull request number reads in s
+// (window.questions), each once, for those tests.
+func QuestionsOf(s Snapshot, number int) []conflicts.Question {
+	w := newWindow(s)
+	var out []conflicts.Question
+	for i, p := range w.prs {
+		if p.Number != number {
+			continue
+		}
+		for _, q := range w.questions(i) {
+			if c := (conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}); !q.noHead && !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }

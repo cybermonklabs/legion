@@ -161,9 +161,9 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
-	// resume is, by repository, the number of the subject the repository's last pass left first
-	// without every answer in its rotated order (askSequence), absent where it left none; a base move
-	// keeps it, since it says how far the passes got, not what they answered.
+	// resume is, by repository, the number of the first subject in the repository's last pass's
+	// rotated order with a question that pass did not send (resumeAfter), absent where it sent
+	// every one; a base move keeps it, since it says how far the passes got, not what they answered.
 	resume map[string]int
 	// mintFailures bounds failed check-token mints, their installation lookup included, within
 	// this replica.
@@ -946,6 +946,9 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
+	// sent is each question of a request the pass sent: the questions it never sent are those
+	// its next pass resumes at (resumeAfter).
+	sent := map[conflicts.Question]bool{}
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
 		if e.Worker == nil || token == "" || ctx.Err() != nil {
 			break
@@ -954,8 +957,14 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		case slots <- struct{}{}:
 		case <-ctx.Done():
 		}
-		if ctx.Err() != nil {
+		// The worker answers a request that reaches it less than DeadlineMargin before its
+		// deadline at once, working on none of it, so the pass sends no such request: its
+		// questions stay unsent, where the next pass resumes.
+		if ctx.Err() != nil || !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
 			break
+		}
+		for _, q := range batch {
+			sent[q] = true
 		}
 		wg.Go(func() {
 			defer func() { <-slots }()
@@ -993,18 +1002,17 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 			cost.failed--
 		}
 	}
-	e.resumeAfter(repo, s.BaseSHA, rotated, answers)
+	e.resumeAfter(repo, s.BaseSHA, rotated, answers, sent)
 	return answers, cost.failed == 0
 }
 
 // askSequence is the questions of groups, each once, in the order a pass sends them: 64 at a time,
 // taken in turn from groups in the order the window may admit them (askOrder) and from the same
-// groups rotated to start at the subject repo's last pass left first without every answer in this
-// rotated order (resume). Half the requests a pass sends thus serve the subjects the merge bot
-// would take first, and half the subjects the passes before it got to last, so where bases move
-// faster than a pass can ask every question, each subject's questions are sent within about twice
-// as many passes as a pass that answered only the rotated half would take to go round. It answers
-// the rotated groups too, which resumeAfter reads.
+// groups rotated to start at the first subject with a question repo's last pass did not send
+// (resume). Half the requests a pass sends thus serve the subjects the merge bot would take first,
+// and half the subjects the passes before it got to last, so where bases move faster than a pass can
+// ask every question, each subject's questions are sent within about twice as many passes as the
+// rotated half takes to go round. It answers the rotated groups too, which resumeAfter reads.
 func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order []conflicts.Question, rotated []subjectQuestions) {
 	e.mu.Lock()
 	at := e.resume[repo]
@@ -1037,16 +1045,16 @@ func (e *Evaluator) askSequence(repo string, groups []subjectQuestions) (order [
 }
 
 // resumeAfter records, for repo's next pass (askSequence), the first subject of rotated with a
-// question the pass did not reach at base: one it got no answer to, a request that failed or was
-// never sent among them, or the worker's answer that it had not answered it by the deadline
-// (conflicts.LateAnswerPrefix); none where it reached every question. A question the worker
-// answered with another error was reached, and holds no cursor: it is asked again each pass that
-// sends it, and when the rotation comes round.
-func (e *Evaluator) resumeAfter(repo, base string, rotated []subjectQuestions, answers Answers) {
+// question the pass neither sent nor had an answer to at base, or none where it has no such
+// question. A question the pass sent counts as asked, whatever its answer: the worker answers with
+// the deadline's error both a question it never reached and one it was still working on, and a
+// question that fails every pass, answered so or with another error, would hold the cursor there.
+// Such a question is asked again by each pass that sends it, and when the rotation comes round.
+func (e *Evaluator) resumeAfter(repo, base string, rotated []subjectQuestions, answers Answers, sent map[conflicts.Question]bool) {
 	next := slices.IndexFunc(rotated, func(g subjectQuestions) bool {
 		return slices.ContainsFunc(g.questions, func(q conflicts.Question) bool {
-			a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
-			return !ok || a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix)
+			_, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+			return !ok && !sent[q]
 		})
 	})
 	e.mu.Lock()

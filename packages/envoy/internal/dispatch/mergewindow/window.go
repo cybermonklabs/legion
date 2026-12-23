@@ -1033,7 +1033,10 @@ func (w *window) judge(i int, a Answers) judgement {
 	switch {
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
-	case len(holders) > 0:
+	// A hold names every holder: with a conflict question unanswered, the holders found are not
+	// all of them, and a consumer reads a hold's holders as the whole list, so the subject is Not
+	// judged rather than held by fewer.
+	case len(holders) > 0 && !unanswered:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, unanswered: unanswered}
@@ -1148,6 +1151,9 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
 				judged[k] = judgement{kind: NotJudged, unread: unread, unanswered: unanswered}
+			// A member whose own comparison is unanswered takes no verdict from the tops: its own
+			// answers decide between a pass and a base conflict, so it is Not judged.
+			case own[k].unanswered:
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:

@@ -115,10 +115,6 @@ func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
-// DeadlineMargin is deadlineMargin: how long before a request's deadline the worker writes its
-// response.
-const DeadlineMargin = deadlineMargin
-
 // NewHandlerOn is NewHandler whose comparison and forward-merge requests read their arrival on c
 // and make the context of their work, which ends at the moment to answer by, on c too (answerBy):
 // a clocktest.Fake, which reaches that moment only where the test moves it. Where observe is not

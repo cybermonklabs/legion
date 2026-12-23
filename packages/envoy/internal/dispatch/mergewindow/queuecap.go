@@ -286,6 +286,21 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	length, limit := len(w.s.Queue), w.s.QueueCap
 	initialFree := limit - length - len(taken)
 	free := initialFree
+	// A head the cap may place once its answers come (pending) takes no place outside the cap's
+	// count: a whole pass gives each subject at it a place or a wait, so each free subject at it is
+	// Not judged, for the answers it waits on.
+	if limit > 0 {
+		for _, p := range pendings {
+			var f facts
+			for _, j := range heads[p.head].judged {
+				if j.kind == NotJudged && j.unanswered {
+					f.merge(j.unread)
+				}
+			}
+			w.judgeFree(heads[p.head], judgement{kind: NotJudged, unread: f})
+			admissions = w.admitted(admissions, heads[p.head], p, NotJudged, "not judged: the queue cap may give its head a place once "+strings.Join(f.names, "; ")+" is answered")
+		}
+	}
 	switch {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")

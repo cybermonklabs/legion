@@ -69,9 +69,8 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 	}
 
 	readyQuestions := slices.IndexFunc(needed, func(q conflicts.Question) bool { return q.Head == headOf(notReady) })
-	partialHolds := 0
 	for _, cut := range []int{0, 1, 10, readyQuestions, 64, readyQuestions + 7, 300, len(needed) - 1, len(needed)} {
-		cutEval := requireCutAgrees(t, fmt.Sprintf("cut at %d of %d questions", cut, len(needed)), s, whole, func(k int) bool { return k < cut }, &partialHolds)
+		cutEval := requireCutAgrees(t, fmt.Sprintf("cut at %d of %d questions", cut, len(needed)), s, whole, func(k int) bool { return k < cut })
 		if cut >= readyQuestions {
 			for n := notReady + 1; n <= ready+notReady; n++ {
 				if _, got := verdictOf(t, cutEval.Heads, n); got.Kind == mergewindow.NotJudged {
@@ -83,10 +82,86 @@ func TestAPassCutAtItsDeadlineJudgesItsFirstSubjectsAsAWholePassDoes(t *testing.
 	// The worker's errors fall anywhere, not only past a cut: a stalled fetch or a failed request
 	// leaves questions of a higher-ranked subject unanswered beside answered ones below it.
 	for _, every := range []int{2, 3, 7, 31} {
-		requireCutAgrees(t, fmt.Sprintf("every %dth question unanswered", every), s, whole, func(k int) bool { return k%every != 0 }, &partialHolds)
+		requireCutAgrees(t, fmt.Sprintf("every %dth question unanswered", every), s, whole, func(k int) bool { return k%every != 0 })
 	}
-	if partialHolds == 0 {
-		t.Fatal("no cut held a subject while a question of it was unanswered: the edges cover no partial hold")
+}
+
+// A subject a question of which is unanswered is not judged, never held by the holders its answered
+// questions name: with #3 held by #1 and #2 in a whole pass, a pass without #3's answer about #2
+// holds #3 by #1 alone in no verdict, since a consumer reads a hold's holders as the whole list.
+func TestASubjectWithAnUnansweredQuestionIsNotHeldByFewer(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 1)), pull(2, issueAt("ACME", 2)), pull(3, issueAt("ACME", 3)))
+	whole := answer(s, edge{headOf(3), headOf(1)}, edge{headOf(3), headOf(2)})
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 3); v.Kind != mergewindow.Held || !slices.Equal(holders(v), []int{1, 2}) {
+		t.Fatalf("#3 in the whole pass: %+v, want held by #1 and #2", v)
+	}
+	needed := mergewindow.Needed(s)
+	cutEval := requireCutAgrees(t, "#3's answer about #2 unanswered", s, whole, func(k int) bool {
+		return needed[k].Head != headOf(3) || needed[k].Protected != headOf(2)
+	})
+	if _, v := verdictOf(t, cutEval.Heads, 3); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#3 without its answer about #2: %+v, want not judged", v)
+	}
+}
+
+// A subject whose own comparison is unanswered takes no verdict from another subject at its head
+// (an alias): #31, the upper layer of stack 7, conflicts with the base through its stack, while #33,
+// at #31's head on main, is free, so a whole pass judges #31 a base conflict and #33 free. Where
+// only #31's own comparisons have the deadline's error, #31 is not judged, not freed by #33.
+func TestAnAliasSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testing.T) {
+	t.Parallel()
+	s := window(pull(20, issueAt("ACME", 5)),
+		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
+		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
+		pull(33, issueAt("ACME", 10), atHead(headOf(31))))
+	whole := answer(s)
+	own := func(q conflicts.Question) bool { return q.Head == headOf(31) && q.Below == headOf(30) }
+	var stacked []conflicts.Question
+	for _, q := range mergewindow.QuestionsOf(s, 31) {
+		if own(q) {
+			stacked = append(stacked, q)
+			key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			whole[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictChangeConflictsBase, Files: []string{"s.txt"}, Method: conflicts.MethodVersion}
+		}
+	}
+	if len(stacked) == 0 {
+		t.Fatalf("#31 asks no question on its stack's lower head: %+v", mergewindow.QuestionsOf(s, 31))
+	}
+	wholeEval := mergewindow.Evaluate(s, whole)
+	if _, v := verdictOf(t, wholeEval.Heads, 31); v.Kind != mergewindow.ConflictsWithBase {
+		t.Fatalf("#31 in the whole pass: %+v, want a base conflict", v)
+	}
+	if _, v := verdictOf(t, wholeEval.Heads, 33); v.Kind != mergewindow.Free {
+		t.Fatalf("#33 in the whole pass: %+v, want free", v)
+	}
+	needed := mergewindow.Needed(s)
+	cutEval := requireCutAgrees(t, "#31's own comparisons unanswered", s, whole, func(k int) bool { return !own(needed[k]) })
+	if _, v := verdictOf(t, cutEval.Heads, 31); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#31 without its own comparisons: %+v, want not judged", v)
+	}
+}
+
+// A head the queue cap may give a place once its answers come keeps every subject at it from a place
+// outside the cap's count: with one place free and #1 queued, #3, stacked on #2, shares its head with
+// #4, which outranks both, and a whole pass makes #4 wait for the cap. Where only #2's answer about
+// #1 is missing, #2 and #3 are not judged, and #4, at #3's head, is not judged rather than freed.
+func TestAMemberOfAHeadTheCapMayPlaceIsNotFreedOutsideTheCap(t *testing.T) {
+	t.Parallel()
+	s := capped(2, inQueue(1), append(queuedPulls(1),
+		pull(2, issueAt("ACME", 2), layerOf(5, "main")),
+		pull(3, issueAt("ACME", 3), layerOf(5, "b2")),
+		pull(4, issueAt("ACME", 1), atHead(headOf(3))))...)
+	whole := answer(s)
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 4); v.Kind != mergewindow.WaitsForCap {
+		t.Fatalf("#4 in the whole pass: %+v, want waiting for the cap", v)
+	}
+	needed := mergewindow.Needed(s)
+	cutEval := requireCutAgrees(t, "#2's answer about #1 missing", s, whole, func(k int) bool {
+		return needed[k].Head != headOf(2) || needed[k].Protected != headOf(1)
+	})
+	if _, v := verdictOf(t, cutEval.Heads, 4); v.Kind != mergewindow.NotJudged {
+		t.Fatalf("#4 while #2's answer about #1 is missing: %+v, want not judged", v)
 	}
 }
 
@@ -108,8 +183,7 @@ func TestAnUnansweredHigherSubjectKeepsTheQueueCapsPlace(t *testing.T) {
 		t.Fatalf("#10 in the whole pass: %v, want waiting for the cap", v.Kind)
 	}
 	needed := mergewindow.Needed(s)
-	var partialHolds int
-	cutEval := requireCutAgrees(t, "#11's questions unanswered", s, whole, func(k int) bool { return needed[k].Head != headOf(11) }, &partialHolds)
+	cutEval := requireCutAgrees(t, "#11's questions unanswered", s, whole, func(k int) bool { return needed[k].Head != headOf(11) })
 	if _, v := verdictOf(t, cutEval.Heads, 10); v.Kind != mergewindow.NotJudged {
 		t.Fatalf("#10 while #11's questions are unanswered: %v, want not judged", v.Kind)
 	}
@@ -143,8 +217,7 @@ func TestAnUnansweredLowerLayerKeepsItsStacksQueueCapPlaces(t *testing.T) {
 	if !slices.Contains(needed, alias) {
 		t.Fatalf("no pass asks %+v", alias)
 	}
-	var partialHolds int
-	cutEval := requireCutAgrees(t, "#32's comparison against #20 unanswered", s, whole, func(k int) bool { return needed[k] != alias }, &partialHolds)
+	cutEval := requireCutAgrees(t, "#32's comparison against #20 unanswered", s, whole, func(k int) bool { return needed[k] != alias })
 	if _, v := verdictOf(t, cutEval.Heads, 40); v.Kind == mergewindow.Free {
 		t.Fatalf("#40 while #32's comparison against #20 is unanswered: %v, want not judged", v.Kind)
 	}
@@ -167,8 +240,7 @@ func TestTheQueueCapFreesWhatEveryAnswerWouldFree(t *testing.T) {
 		}
 	}
 	needed := mergewindow.Needed(s)
-	var partialHolds int
-	cutEval := requireCutAgrees(t, "#11's questions unanswered", s, whole, func(k int) bool { return needed[k].Head != headOf(11) }, &partialHolds)
+	cutEval := requireCutAgrees(t, "#11's questions unanswered", s, whole, func(k int) bool { return needed[k].Head != headOf(11) })
 	for n, want := range map[int]mergewindow.VerdictKind{10: mergewindow.Free, 12: mergewindow.Free, 13: mergewindow.NotJudged} {
 		if _, v := verdictOf(t, cutEval.Heads, n); v.Kind != want {
 			t.Fatalf("#%d while #11's questions are unanswered: %v, want %v", n, v.Kind, want)
@@ -216,33 +288,34 @@ func TestAPassMissingAnswersNeverChangesAVerdictOverRandomWindows(t *testing.T) 
 			}
 		}
 		whole := answer(s, edges...)
-		var partialHolds int
 		for d := range 4 {
 			missing := map[int]bool{}
 			for k := range mergewindow.Needed(s) {
 				missing[k] = rng.IntN(3+d) == 0
 			}
-			requireCutAgrees(t, fmt.Sprintf("window %d, cut %d", c, d), s, whole, func(k int) bool { return !missing[k] }, &partialHolds)
+			requireCutAgrees(t, fmt.Sprintf("window %d, cut %d", c, d), s, whole, func(k int) bool { return !missing[k] })
 		}
 	}
 }
 
 // requireCutAgrees evaluates s with whole's answer to each question of Needed(s) whose place k
 // answered reports, and the deadline's error for each other one, and fails t unless the cut pass
-// judges fewer subjects and never gives another verdict: each subject is not judged or has the whole
-// pass's verdict, a hold excepted, which may name fewer holders, each a holder the whole pass names,
-// since each hold it names was read from an answer at this base; and each admission is not judged
-// or the whole pass's. It counts each such partial hold in partialHolds, and answers the cut pass's
-// evaluation.
-func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole mergewindow.Answers, answered func(k int) bool, partialHolds *int) mergewindow.Evaluation {
+// judges fewer subjects and never gives another verdict: each subject is not judged or has exactly
+// the whole pass's verdict, a hold with every holder the whole pass names included; a subject one
+// of whose own questions is unanswered (mergewindow.QuestionsOf) is neither free nor a base
+// conflict, a verdict only its own answers can give; and each admission is not judged or the whole
+// pass's. It answers the cut pass's evaluation.
+func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole mergewindow.Answers, answered func(k int) bool) mergewindow.Evaluation {
 	t.Helper()
 	wholeEval := mergewindow.Evaluate(s, whole)
 	cutAnswers := mergewindow.Answers{}
+	unanswered := map[conflicts.Question]bool{}
 	for k, q := range mergewindow.Needed(s) {
 		key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
 		a := whole[key]
 		if !answered(k) {
 			a = deadlineError(q)
+			unanswered[q] = true
 		}
 		cutAnswers[key] = a
 	}
@@ -251,12 +324,12 @@ func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole m
 		n := p.Number
 		_, got := verdictOf(t, cutEval.Heads, n)
 		_, full := verdictOf(t, wholeEval.Heads, n)
+		ownUnanswered := slices.ContainsFunc(mergewindow.QuestionsOf(s, n), func(q conflicts.Question) bool { return unanswered[q] })
 		switch {
-		case got.Kind == mergewindow.NotJudged || reflect.DeepEqual(got, full):
-		case got.Kind == mergewindow.Held && full.Kind == mergewindow.Held &&
-			!slices.ContainsFunc(holders(got), func(h int) bool { return !slices.Contains(holders(full), h) }):
-			*partialHolds++
-		default:
+		case got.Kind == mergewindow.NotJudged:
+		case ownUnanswered && (got.Kind == mergewindow.Free || got.Kind == mergewindow.ConflictsWithBase):
+			t.Fatalf("%s: #%d, a question of which has the deadline's error, is %v, a verdict only its own answers give", name, n, got.Kind)
+		case !reflect.DeepEqual(got, full):
 			t.Fatalf("%s: #%d is %+v, want not judged or the whole pass's %+v", name, n, got, full)
 		}
 	}
@@ -269,13 +342,15 @@ func requireCutAgrees(t *testing.T, name string, s mergewindow.Snapshot, whole m
 }
 
 // Bases that move faster than a pass can answer every question still judge every subject within a
-// bounded number of passes. Each pass is at a new base, so no answer outlives it, and its worker
-// answers only the first 128 questions the pass sends, 2 of its 7 requests' worth. A pass sends
-// half its requests in the order the window may admit, and half rotated to start where the last
-// pass stopped (mergewindow.AskSequence), so every one of the 30 subjects is judged within 10
-// passes. A question the worker answers with an error at every base holds no cursor: with #2's
-// question about #1 so answered, every other subject is still judged within the bound. A pass that
-// sent the admission order alone (mergewindow.Needed) never judges the last.
+// bounded number of passes. Each pass is at a new base, so no answer outlives it, and it sends only
+// the first 128 questions of its order, 2 of its 7 requests' worth, which the worker answers. A pass
+// sends half its requests in the order the window may admit, and half rotated to start at the first
+// subject with a question the last pass did not send (mergewindow.AskSequence), so every one of the
+// 30 subjects is judged within 10 passes. A question the pass sent holds no cursor, whatever its
+// answer: with #2's question about #1 answered, every pass, with the deadline's error, as the worker
+// answers work still in progress at the deadline, or with another error, every other subject is
+// still judged within the bound. A pass that sent the admission order alone (mergewindow.Needed)
+// never judges the last.
 func TestEverySubjectIsJudgedWithinBoundedPassesWhileTheBaseMoves(t *testing.T) {
 	t.Parallel()
 	const subjects, capacity, bound = 30, 128, 10
@@ -284,7 +359,18 @@ func TestEverySubjectIsJudgedWithinBoundedPassesWhileTheBaseMoves(t *testing.T) 
 		prs = append(prs, pull(n, issueAt("ACME", n)))
 	}
 	broken := conflicts.Question{Head: headOf(2), Protected: headOf(1)}
-	judgedWithin := func(fails bool, order func(e *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question) map[int]bool {
+	type failure struct {
+		name string
+		fail func(q conflicts.Question) conflicts.Answer
+	}
+	failures := []failure{
+		{"none", nil},
+		{"the deadline's error", deadlineError},
+		{"a git error", func(q conflicts.Question) conflicts.Answer {
+			return conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion, Error: "git: fatal: could not read the merge"}
+		}},
+	}
+	judgedWithin := func(f failure, order func(e *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question) map[int]bool {
 		e := &mergewindow.Evaluator{}
 		judged := map[int]bool{}
 		for pass := 1; pass <= bound; pass++ {
@@ -292,17 +378,16 @@ func TestEverySubjectIsJudgedWithinBoundedPassesWhileTheBaseMoves(t *testing.T) 
 			s.BaseSHA = fmt.Sprintf("base %d", pass)
 			whole := answer(s)
 			answers := mergewindow.Answers{}
-			for k, q := range order(e, s) {
+			sent := order(e, s)
+			sent = sent[:min(capacity, len(sent))]
+			for _, q := range sent {
 				key := mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
 				answers[key] = whole[key]
-				switch {
-				case k >= capacity:
-					answers[key] = deadlineError(q)
-				case fails && q == broken:
-					answers[key] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Method: conflicts.MethodVersion, Error: "git: fatal: could not read the merge"}
+				if f.fail != nil && q == broken {
+					answers[key] = f.fail(q)
 				}
 			}
-			mergewindow.ResumeAfter(e, s.Repo, s, answers)
+			mergewindow.ResumeAfter(e, s.Repo, s, answers, sent)
 			for _, h := range mergewindow.Evaluate(s, answers).Heads {
 				for _, p := range h.PullRequests {
 					if p.Kind != mergewindow.NotJudged {
@@ -319,15 +404,15 @@ func TestEverySubjectIsJudgedWithinBoundedPassesWhileTheBaseMoves(t *testing.T) 
 	rotate := func(e *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question {
 		return mergewindow.AskSequence(e, s.Repo, s)
 	}
-	for _, fails := range []bool{false, true} {
-		judged := judgedWithin(fails, rotate)
+	for _, f := range failures {
+		judged := judgedWithin(f, rotate)
 		for n := 1; n <= subjects; n++ {
-			if !judged[n] && !(fails && n == 2) {
-				t.Fatalf("#%d was not judged within %d passes at moving bases (a question answered with an error at every base: %t)", n, bound, fails)
+			if !judged[n] && !(f.fail != nil && n == 2) {
+				t.Fatalf("#%d was not judged within %d passes at moving bases (#2's question about #1 answered every pass with %s)", n, bound, f.name)
 			}
 		}
 	}
-	fixed := judgedWithin(false, func(_ *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question {
+	fixed := judgedWithin(failures[0], func(_ *mergewindow.Evaluator, s mergewindow.Snapshot) []conflicts.Question {
 		return mergewindow.Needed(s)
 	})
 	if fixed[subjects] {
