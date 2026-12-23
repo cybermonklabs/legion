@@ -222,8 +222,9 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 // control is that correction (correctListenerDurable) applied to each such candidate and bound,
 // over which the listener receives nothing whole.
 //
-//nolint:paralleltest // it requires the adopted candidate's message within 3 s of the bind, and holds a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it requires the adopted candidate's message within 3 s of the bind, and holds a 3 s quiet window in which the control's corrected candidate must deliver nothing whole.
 func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
 	dayAhead := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	for _, tc := range []struct {

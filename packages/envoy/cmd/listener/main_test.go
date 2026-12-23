@@ -424,8 +424,9 @@ func setupSessionConsumers(t *testing.T, client *bus.Client) *sessionDelivery {
 // Before team topics were stored the route published them over core NATS, which hands a message
 // only to whoever holds the subject at that moment, so this message would have reached nobody.
 //
-//nolint:paralleltest // it requires the publish to a team topic to answer within 1 s of its start.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it requires the publish to a team topic to answer within 1 s of its start.
 func TestPublishHandlerStoresATeamTopicNoSessionIsConnectedFor(t *testing.T) {
 	const topic = "notifications.team.deploy-squad"
 	harness := newListenerDeliveryHarness(t)

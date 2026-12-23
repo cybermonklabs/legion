@@ -222,8 +222,9 @@ const refusalWindow = 4 * time.Second
 // in every run measured, at 5-minute loads of 500 to 950 on a 288-CPU box, so the bound stands ten
 // times over the slowest. Every other wait of the row is bounded by the test's deadline alone.
 //
-//nolint:paralleltest // the first registration must answer 200 within 2.5 s of the admit.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the first registration must answer 200 within 2.5 s of the admit.
 func TestARegistrationAfterARefusalWindowAnswersWithinAReconnectWaitOfTheAdmit(t *testing.T) {
 	url := testnats.URL(t)
 	proxy := testnats.StartProxy(t, url)

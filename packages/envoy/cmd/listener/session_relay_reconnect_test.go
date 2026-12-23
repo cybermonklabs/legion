@@ -84,8 +84,9 @@ const interestsUnread = "session relay could not read the session's interests"
 // reconnects while the cut holds. Only once the restart is under way and the session-consumer
 // connection answers is the main one let back.
 //
-//nolint:paralleltest // the message must reach the session within 500 ms of the reconnect.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the message must reach the session within 500 ms of the reconnect.
 func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *testing.T) {
 	url := testnats.URL(t)
 	hub := testnats.StartProxy(t, url)
@@ -211,8 +212,9 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 // consumer-names mode, since the fresh mode restarts at the floor through a path of its own
 // (freshRestartAtFloor).
 //
-//nolint:paralleltest // a run whose restart keeps the consumer with the old pull request waiting (bus.SessionConsumers.RestartAtFloor) waits out bus.SessionConsumerAckWait (60 s) for each consumer-names mode, and the old pull request must still stand at the server, inside the 30 s a pull request lasts (bus's sessionPullExpires), when the test stores its message.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // a run whose restart keeps the consumer with the old pull request waiting (bus.SessionConsumers.RestartAtFloor) waits out bus.SessionConsumerAckWait (60 s) for each consumer-names mode, and the old pull request must still stand at the server, inside the 30 s a pull request lasts (bus's sessionPullExpires), when the test stores its message.
 func TestAMessageStoredAfterAnInPlaceReconnectReachesTheSessionAtOnce(t *testing.T) {
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
 		t.Run(string(mode), func(t *testing.T) {

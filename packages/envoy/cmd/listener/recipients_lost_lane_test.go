@@ -368,8 +368,9 @@ func TestATakeoverNarrowsTheFormerHoldersFilterAtOnce(t *testing.T) {
 // failed narrowing said nothing that named the role or the lane. Control: with the lock free the
 // same takeover narrows the filter and logs no such line.
 //
-//nolint:paralleltest // it requires the claim to answer within 1 s past sendRequestBudget (3.5 s), the budget its narrowing waits out on the former holder's lock.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it requires the claim to answer within 1 s past sendRequestBudget (3.5 s), the budget its narrowing waits out on the former holder's lock.
 func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
 	const message = "listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart"
 	for _, held := range []bool{false, true} {
