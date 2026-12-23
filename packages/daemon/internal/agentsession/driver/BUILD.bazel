@@ -1,5 +1,18 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+_COMPACTION_TESTS = [
+    "TestBuildErrorAfterCheckpointEndsTheTurn",
+    "TestCheckpointFactsPreserveModelAndSpend",
+    "TestCompactCountsTheUnansweredInputInBothSizes",
+    "TestCompactFailedIdle",
+    "TestCompactHeadroomUsesTheStricterThreshold",
+    "TestCompactWritesOneCheckpoint",
+    "TestNewWindowKeepsUnreadInputs",
+    "TestOpenAILowDetailItemCountsTheImageSent",
+    "TestRemoteCheckpointFitsWithoutCompactingAgain",
+]
 
 go_library(
     name = "driver",
@@ -45,11 +58,16 @@ go_test(
         "newwindow_test.go",
         "rig_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_COMPACTION_TESTS),
+    ],  # keep
     # The tools of every test run under the legion-toolwrap binary the executor starts.
     data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
     embed = [":driver"],
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
     services = ["postgres"],
+    shared_inner = True,  # keep
     visibility = [
         "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
         "//packages/daemon/internal/agentsession/e2e:__pkg__",
@@ -73,6 +91,20 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# keep
+go_test_part(
+    name = "driver_compaction_test",
+    size = "small",
+    of = "driver_test",
+    args = [
+        "-test.run",
+        anchored(_COMPACTION_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
 )
 
 # TestSimulation's controls act-before-saving and rerun-in-doubt (internal/agentsession/sim/controls),

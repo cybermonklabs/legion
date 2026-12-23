@@ -21,7 +21,7 @@ _TESTS = {
     "compact": struct(label = _HARNESS + "compact:compact_test", attrs = {"size": "small", "env": {"LEGION_HARNESS_E2E_MOCKMODEL": _E2E_ENV["LEGION_HARNESS_E2E_MOCKMODEL"]}}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_compaction": struct(label = _HARNESS + "e2e:e2e_compaction_test", attrs = {"size": "medium", "deadline": 300, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_compaction": struct(label = _HARNESS + "e2e:e2e_compaction_run_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_run": struct(label = _HARNESS + "e2e:e2e_memory_turns_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_split": struct(label = _HARNESS + "e2e:e2e_memory_turns_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
@@ -42,6 +42,7 @@ _TESTS = {
     "executor_core": struct(label = _HARNESS + "executor:executor_core_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
+    "gateway_frame": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
@@ -63,6 +64,8 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
     # take 307/336 seconds; other service-backed witnesses use medium.
     if test.startswith("e2e_memory_turns_"):
         attrs.update(size = "large", deadline = 540)
+    elif test in ("e2e_compaction", "gateway_frame"):
+        attrs.update(size = "small", deadline = 60)
     elif attrs.get("services") or getattr(target, "images", []):
         attrs.update(size = "medium", deadline = 300)
     else:

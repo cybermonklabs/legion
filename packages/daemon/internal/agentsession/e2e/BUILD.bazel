@@ -181,20 +181,27 @@ go_test_part(
     ]
 ]
 
-# The uncached worker took 52.713 seconds; the local real-binary run took 133.815 seconds.
+# Keep each driver mode in its own invocation so the small deadline does not
+# depend on two fixture matrices sharing one PostgreSQL service.
 # keep
-go_test_part(
-    name = "e2e_compaction_test",
-    size = "medium",
-    of = "e2e_test",
-    args = [
-        "-test.run",
-        anchored(COMPACTION_TESTS),
-    ],
-    deadline = 300,
-    services = ["postgres"],
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
-)
+[
+    go_test_part(
+        name = "e2e_compaction_" + mode + "_test",
+        size = "small",
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            anchored(COMPACTION_TESTS) + "/^" + mode + "$$",
+        ],
+        deadline = 60,
+        services = ["postgres"],
+        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+    )
+    for mode in [
+        "run",
+        "split",
+    ]
+]
 
 # keep
 go_control_test(

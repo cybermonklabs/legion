@@ -413,7 +413,7 @@ audit_control(
         (
             "accept-client-frame-uri",
             _HARNESS + "gateway",
-            "gateway",
+            "gateway_frame",
             "TestClientCannotSubmitAnInternalFrameURI",
             "refused frame URIs committed",
         ),
