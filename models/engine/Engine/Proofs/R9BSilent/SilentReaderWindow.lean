@@ -79,8 +79,8 @@ theorem exactSilentReaderWindow (r : Runner Original) (boot : Boots r) {limits :
     obtain ⟨m, lower, _, stopped, first⟩ := firstReaderBreakWithin r n key reader last
       ⟨last, since, Nat.le_refl _, cut⟩
     have before : ∀ j, n ≤ j → j ≤ m → (timed (r.state j)).current key ∧ NativeSilentArchitect (r.state j) key reader := by
-      intro j after until
-      have whole := fun k a b => first k a (Nat.lt_of_lt_of_le b until)
+      intro j after beforeBreak
+      have whole := fun k a b => first k a (Nat.lt_of_lt_of_le b beforeBreak)
       exact ⟨(currentAndReaderThrough r n j key reader current running.1 after whole).1,
         readerKeepsInstalledStamp r config n j key reader current running after whole⟩
     refine Or.inr ⟨m, lower, before, ?_⟩
