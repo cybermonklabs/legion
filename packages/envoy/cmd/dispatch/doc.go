@@ -40,7 +40,7 @@
 // does not make the server unready.
 //
 // signin and service_tokens report discovery of their respective issuers. Each is false before
-// discovery and null if its issuer is not configured.
+// discovery, and null if its issuer is not configured or the process does not run `api`.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
 // store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
@@ -58,7 +58,8 @@
 // reads it. It is null when db is false.
 //
 // outbox_publisher is true while this process holds the publisher lease and its deadline has not
-// passed. It is false while on standby, after lease loss or when NATS is disabled.
+// passed. It is false while on standby, after lease loss, when NATS is disabled, or where the
+// process does not run `worker`.
 //
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
@@ -79,9 +80,9 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, or where the process does not run `worker`, github is null.
+// Otherwise it lists webhook_redelivery, architecture_import, delivery_reconcile and ci_reconcile
+// in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
@@ -399,18 +400,20 @@
 //
 // # Connection budget
 //
-// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check the
-// deployment's connection ceiling before the process opens any connection. The budget is the most
-// connections that all server processes of the deployment may hold together. The processes value
-// is the most of those processes that hold connections at one time: while a release rolls, the new
+// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check a role
+// entry's connection ceiling before the process opens any connection. The budget is the most
+// connections that the processes of one role entry may hold together. The processes value is the
+// most of those processes that hold connections at one time: while a release rolls, the new
 // replicas, the surge pods and the old pods still in their grace period.
 //
-// The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections (see the [Operating limits]
-// reference for their values). It refuses to start when the product is above the budget, and names
-// the budget, the processes, the connections of one process, the product and how to fix it. It
-// checks the configured worst case, not the connections open now, because the worst case is what
-// reaches the database's max_connections while a release rolls.
+// The server multiplies the processes by store.ConnectionsFor, the connection demand of this
+// process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
+// their listener and fixed connections (see the [Operating limits] reference for their values).
+// store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to start
+// when the product is above the budget, and names the budget, the processes, the connections of
+// one process, the product and how to fix it. It checks the configured worst case, not the
+// connections open now, because the worst case is what reaches the database's max_connections
+// while a release rolls.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -418,9 +421,10 @@
 // names the setting. With neither set, nothing is checked and the server logs
 // msg="dispatch: no connection budget is set" once.
 //
-// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/README.md,
-// "gcp:Dispatch"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
+// each Deployment, counting the processes from that Deployment's replica count and update rule
+// (packages/envoy/infra/README.md, "gcp:Dispatch"). The dispatch_db_pool_* series (Prometheus
+// metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //
@@ -645,10 +649,11 @@
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: a
 //     process's registration and renewal (lockRegistry). In embedqueue: the coverage counts' lock,
 //     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
-//     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
-//     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
-//     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
-//     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).
+//     (QueueLockObservations) and the whole read's hold row, read for share (wholeReadHold.lock).
+//     In legionfacts: the cursors' table lock (lockCursors). In textversions: the keyword restore's
+//     cursor row lock, under the restore transaction's own 10 s statement_timeout and 1 s
+//     lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release before's term statistics row
+//     lock (lockSearchTermTotalsBeforeSnapshots).
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no

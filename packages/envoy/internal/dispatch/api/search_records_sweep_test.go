@@ -111,7 +111,7 @@ func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"}, seededSearchRecord{callerID: "alice"})
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
-	maintenancePass(context.Background(), database.Pool, nil)
+	maintenancePass(context.Background(), database.Pool)
 	if left := searchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
 		t.Fatalf("after a maintenance pass the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
 	}

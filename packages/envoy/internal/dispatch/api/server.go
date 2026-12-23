@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -104,6 +105,10 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 
 // Deps are the API's application dependencies.
 type Deps struct {
+	// ProcessRoles decides which HTTP surfaces this server mounts. Zero means all
+	// roles for callers that register a complete API without the process router.
+	ProcessRoles roles.Set
+
 	Store       *store.Store
 	Identity    identity.Identity
 	AgentTokens *auth.SharedAgentTokens
@@ -233,11 +238,11 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
-	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
-	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
-	// its commit. Where it is false, as for every server a test builds, a search of the present
-	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
-	// write committed before it.
+	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, every second), this process or another of the same database, so a
+	// write reaches search_items within about a second of its commit. Where it is false, as for
+	// every server a test builds, a search of the present drains search_items_queue before it
+	// reads (drainSearchItemsBeforeSearch), so it reads every write committed before it.
 	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
@@ -860,7 +865,7 @@ type RouteMux interface {
 	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
 
-// Register mounts every native-workspace route on mux, at /api/v1 and at /api/v2. Each route is
+// Register mounts the routes of Deps.ProcessRoles on mux. Each native-workspace route is
 // declared in a file of its own, route_<path>+<method>.go (routeDecl in routes_table.go for
 // /api/v1, and routeRow via declareRow for /api/v2, routes_versions.go); the same table answers
 // GET /api/v1 and GET /api/v2, each with the routes of its own version.
@@ -952,8 +957,8 @@ type Background struct {
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
 	// ResumeDeliveries is one pass of the delivery sweep (resumeOwedDeliveries): every delivery a
-	// process that died left owed is sent, once, under its own attempt number. The maintenance loop
-	// runs it (RunMaintenanceSweep).
+	// process that died left owed is sent, once, under its own attempt number. RunDeliveryResume
+	// runs it under a lease of its own.
 	ResumeDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.
@@ -1197,6 +1202,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
+	set := deps.ProcessRoles
+	if set == 0 {
+		set = roles.All
+	}
 	memory := memorybudget.Limit()
 	s := &server{
 		deps: deps, lifetime: lifetime,
@@ -1224,7 +1233,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		liveAgentView:  {start: s.startAgentView},
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
-	s.takeBootMark()
+	if set.Has(roles.API) {
+		s.takeBootMark()
+	}
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
@@ -1238,6 +1249,19 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
 	}
+	if set.Has(roles.API) {
+		s.mountRouteTable(mux)
+	}
+	if set.Has(roles.Rooms) {
+		s.mountDocumentSocket(mux)
+	}
+	if set.Has(roles.API) {
+		liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
+	}
+	return s
+}
+
+func (s *server) mountRouteTable(mux RouteMux) {
 	routes := s.routes()
 	if undecidable := s.undecidableWrites(routes); len(undecidable) > 0 {
 		// A mutating row the project check cannot decide would serve a project-scoped caller a
@@ -1302,7 +1326,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	for _, route := range routes {
 		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
-	if websocket, ok := deps.Docs.(documentSocket); ok {
+}
+
+func (s *server) mountDocumentSocket(mux RouteMux) {
+	if websocket, ok := s.deps.Docs.(documentSocket); ok {
 		// The chain that admits a document socket, a sign-in or a broker-issued token, is
 		// documentSocketHandler's (document_socket.go). Its heartbeat re-checks the credential that
 		// admitted the socket and nothing the request carries beside it, with that credential's read
@@ -1310,8 +1337,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// project at the upgrade reads that same credential (seenDocumentSocket).
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
-	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
-	return s
 }
 
 // routeHandler is the chain register mounts one route of the table behind: the route's own

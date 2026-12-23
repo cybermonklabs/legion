@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -95,6 +96,26 @@ func orderedSettings(groups []settingGroup) []setting {
 		rows = append(rows, group.Settings...)
 	}
 	return rows
+}
+
+// readPoolSizes reads each pool-size setting the environment sets as a whole number, 0 included:
+// PoolSizes.Check refuses a size below its pool's floor, and the lease pool's floor is 0 for roles
+// that declare no lease caller.
+func readPoolSizes(env settingValues) (store.PoolSizes, error) {
+	var sizes store.PoolSizes
+	for _, pool := range sizes.Settings() {
+		value, set := env.lookup(pool.Setting)
+		if !set {
+			continue
+		}
+		raw := strings.TrimSpace(value)
+		n, err := strconv.Atoi(raw)
+		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
+			return store.PoolSizes{}, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value)
+		}
+		*pool.Size = new(n)
+	}
+	return sizes, nil
 }
 
 // removedSettings are the variables a release stopped reading, each with what replaced it. None is

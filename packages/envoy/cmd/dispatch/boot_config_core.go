@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/envconf"
@@ -58,6 +59,17 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 		LegionStateTokenDir:   strings.TrimSpace(env.get(legion.StateTokenDirVariable)),
 	}
+	set, err := dispatchroles.Parse(env.get("DISPATCH_ROLES"))
+	if err != nil {
+		return bootConfig{}, fmt.Errorf("DISPATCH_ROLES: %w", err)
+	}
+	boot.Roles = set
+	if boot.PoolSizes, err = readPoolSizes(env); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.ExtraLeaseCaller = env.get("DISPATCH_TEST_EXTRA_LEASE_CALLER"); boot.ExtraLeaseCaller != "" && !boot.TestHooksEnabled {
+		return bootConfig{}, errors.New("DISPATCH_TEST_EXTRA_LEASE_CALLER requires DISPATCH_TEST_HOOKS=1")
+	}
 	if boot.DatabaseURL == "" {
 		return bootConfig{}, errors.New("DATABASE_URL required")
 	}
@@ -68,7 +80,7 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	}
 	// Before anything connects: main opens no pool, listener or migration until resolveBootConfig
 	// has answered, so a budget the processes pass refuses the boot with no connection opened.
-	budget, err := resolveConnectionBudget(env)
+	budget, err := resolveConnectionBudget(env, boot.Roles, boot.PoolSizes)
 	if err != nil {
 		return bootConfig{}, err
 	}

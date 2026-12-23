@@ -47,7 +47,14 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
 | NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. Dispatch starts if it cannot reach NATS, but refuses to start if NATS confirms that the notification stream is missing. Set `DISPATCH_NATS_DISABLED=1` to run without NATS. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
+| Process roles | `DISPATCH_ROLES` | Comma-separated list of distinct roles, with `all` as the default. |
+| Postgres pool sizes | `DISPATCH_POOL_SIZE_SHARED`, `DISPATCH_POOL_SIZE_ROOMS`, `DISPATCH_POOL_SIZE_ROOM_APPENDS`, `DISPATCH_POOL_SIZE_COMPACTION`, `DISPATCH_POOL_SIZE_EVENT_HORIZON`, `DISPATCH_POOL_SIZE_OUTBOX`, `DISPATCH_POOL_SIZE_TEXT_TREES`, `DISPATCH_POOL_SIZE_LEASES` | Optional, and only for pools the process's roles open; [Roles](#roles) lists each pool's default and floor. |
 | Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
+
+The `api` role serves the dashboard, API and live dashboard socket; `rooms` serves the document socket; and `worker` runs background jobs without application routes.
+Every role serves `/healthz`, `/livez` and `/metrics`.
+The `worker` role runs both the merge window reconcile and the evaluator when `DISPATCH_MERGE_WINDOW_REPOS` names repositories and the GitHub App's private key is configured.
+[Roles](#roles), under Running more than one copy, says what each role runs and which pools it opens.
 
 These are the settings most deployments need, not all of them. The full list, generated from the
 server, is in [Configuration](/legion/dispatch/reference/configuration/).
@@ -496,9 +503,11 @@ balancer's or Kubernetes' readiness probe at it.
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
   downloads and nothing else.
 - `signin` and `service_tokens` are whether the sign-in issuer and the service-account token issuer
-  have been reached, or `null` when that issuer is not set. Neither decides `ok` or the status.
+  have been reached, or `null` when the issuer is not set or the process has no `api` role.
+  Neither decides `ok` or the status.
 - `github` names each GitHub read the server makes in the background, with how its newest attempt
-  went, or is `null` when no GitHub App is configured. It never decides `ok` or the status.
+  went, or is `null` when no GitHub App is configured or the process has no `worker` role.
+  It never decides `ok` or the status.
   [GitHub reads](#github-reads), below, says what it holds.
 - `commit` is the source commit this server's image was built from, or `null` in a build that was
   not stamped.
@@ -506,9 +515,9 @@ balancer's or Kubernetes' readiness probe at it.
   build, or `null` before any was found. It is read from the database, so it is reported while NATS
   is down too. It can trail by a few seconds.
 - `schema_version` is the newest database migration applied.
-- `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
-  server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
-  turned off. It never decides `ok` or the status.
+- `outbox_publisher` is whether this server is the one publishing notifications to NATS now.
+  One server publishes at a time, so a healthy server can say `false`, and it always does when NATS is turned off or the process has no `worker` role.
+  It never decides `ok` or the status.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -543,10 +552,8 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
   cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
 
-`github` never decides `ok` or the status: a server serves everything but these reads while
-GitHub fails. Each server keeps a copy of the record of attempts in memory, reads it again each
-time any server records an attempt, and answers from that copy, so `github` sends the database
-nothing and waits on nothing.
+`github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
+Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
 A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
 needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
@@ -725,9 +732,9 @@ Both labels take a fixed set of values, though anyone who reaches the route writ
 
 ## GitHub rate reading
 
-Each server with the GitHub App's private key reads the App's rate counters: at start, every 10
-minutes, and in the last minute before each counter reset of any installation. A reading is due 45
-seconds before a reset, or at once when the reading before it ended inside that last minute. Each
+A server with `api` or `worker` and the GitHub App's private key reads the App's rate counters: at
+start, every 10 minutes, and in the last minute before each counter reset of any installation.
+A reading is due 45 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
@@ -937,10 +944,10 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Fifteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing) and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
-Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
+Together with three leased woken loops, they make eighteen leased loops among twenty-eight leased names.
+Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
 
 A second server also costs connections, and Postgres counts them per server.
@@ -957,12 +964,13 @@ The other servers on the same database find each server by the name of that shar
 A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
 It opens the first time the server has one to send.
 A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
-The HNSW freeze uses one lease reservation and those direct work connections.
+A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
@@ -972,13 +980,9 @@ What a reader sees while two servers are serving:
 - Nothing they write is lost, whichever server takes it. Every edit of a document is appended
   under that document's lock, edits made at the same time merge rather than overwrite, and the
   stored history holds all of them.
-- Notifications are published by one server at a time, so a second server does not reorder an
-  issue's notifications. When the publishing server stops, is killed or loses its connection to
-  NATS, the other takes over within ten seconds; the health check's `outbox_publisher` says which
-  server publishes. A publishing server whose NATS goes silent without the connection dropping,
-  while it has nothing to send, is found out only by its next send, which waits five seconds for
-  NATS to answer and then two for a probe of the connection: the other server then takes over
-  within ten seconds of the next notification, not of the moment NATS went silent.
+- Notifications are published by one worker at a time, so a second worker does not reorder an issue's notifications.
+  When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
+  A publishing worker whose NATS goes silent without the connection dropping, while it has nothing to send, is found out only by its next send, which waits five seconds for NATS to answer and then two for a probe of the connection: another worker then takes over within ten seconds of the next notification, not of the moment NATS went silent.
 - Two people on one document see each other's typing, cursors and presence, whichever server each
   one is on. Each server tells the others through Postgres, so this works while the message bus
   is down. A read never returns text older than what is stored. An agent's edit sees what a
@@ -1046,6 +1050,62 @@ not as each one starts: a rollout announces once its last old server has stopped
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
 
+### Roles
+
+`DISPATCH_ROLES` splits a server's work among processes of one build: `api`, `rooms`, `worker`, or a comma-separated list of distinct roles, such as `api,rooms`.
+An unset or empty value, or `all` on its own, selects all three, so a deployment that sets nothing runs every role in every process.
+Names are case-sensitive, and whitespace is not ignored.
+Dispatch refuses to start with any other word, naming it, with a pool size below that pool's floor, or with a size for a pool its roles do not open.
+On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for each entry, with its roles and pool sizes (`packages/envoy/infra/README.md`, "Dispatch role Deployments").
+
+| Role | HTTP routes | Jobs, by the names `dispatch: jobs` logs |
+| --- | --- | --- |
+| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
+| `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
+| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `embedding project-key fill`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `search items fill`, `search index build`, `index retirement`, `priority members fill`, `priority members fields fill`, `priority members order fill`, `merge window journal prune`, `issue_resolved fill`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune` and `event store migrations`. |
+
+Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts` and `caller shares` jobs.
+Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
+The keyword fill runs in `api` because it pauses on the answer latency that its own process's routes record.
+The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
+At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
+Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
+
+A process counts each pool and listener once if any of its roles opens it.
+The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
+
+| Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
+| --- | --- | ---: | ---: | --- | --- |
+| Shared | Every role | 64 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Health | Every role | 1 | — | — | `dispatch-health` |
+| Registry | Every role | 1 | — | — | `dispatch-registry` |
+| Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
+| Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
+| Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
+| Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
+| Lease | Every role | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
+| Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
+| HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
+| Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
+| Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
+| Event relay listener | `api` | 1 | — | — | `dispatch-relay` |
+| Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
+| Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
+
+The shared pool keeps the `application_name` that `DATABASE_URL` gives.
+Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+
+| Role set | Connections at the default sizes | Lease callers |
+| --- | ---: | ---: |
+| `api` or `api,rooms` | 88 | 2 |
+| `rooms` | 82 | 0 |
+| `worker` or `rooms,worker` | 124 | 34 |
+| `api,worker` or `all` | 128 | 36 |
+
+The lease callers are two with `api`, the keyword fill's and its hold renewal's, and thirty-four with `worker`, among them separate callers for the merge window reconcile and the merge window's evaluator.
+
 ### Delivery-rank cutover
 
 The release that ranks the issues of every project by one board order across projects reads no
@@ -1100,7 +1160,7 @@ project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
 The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
 
-Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
+Its fixed hourly ticker starts at boot in a process with `worker`, under the normal `hnsw-freeze` duty lease.
 Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
 A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.

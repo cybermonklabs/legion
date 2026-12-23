@@ -11,13 +11,12 @@ import (
 func (state *startupState) startLateBackgroundLoops() {
 	ctx, database, boot := state.ctx, state.database, state.boot
 	background := state.background
-	wakes, leases := state.wakes, state.leases
+	wakes, leases, runner := state.wakes, state.leases, &state.runner
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
-	legionFactsLeases, maintenanceSweepLeases, checkStatesLeases := leases.legionFacts, leases.maintenanceSweep, leases.checkStates
 	if wakes.gitHubAuthority != nil {
 		// Woken loop.
-		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
+		runner.startJob(jobGitHubSnippetEvictions, func() { background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority) })
 	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
@@ -26,9 +25,13 @@ func (state *startupState) startLateBackgroundLoops() {
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
 	// Woken loop.
-	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	runner.startJob(jobSuggestionOutcomeSweep, func() {
+		api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	})
 	// Woken loop.
-	go background.RunCheckStates(ctx, checkStatesLeases, checkStatesWake)
+	runner.startJob(jobCheckStates, func() {
+		background.RunCheckStates(ctx, leases.jobs[jobCheckStates], checkStatesWake)
+	})
 	// dispatch://INFRA-2915: the per-issue Legion facts, computed once and stored as rows of
 	// issue_facts, so the board reads rows and computes nothing but the close of each open part
 	// at its own clock. The consumer recomputes an issue when one of its five inputs moves - the
@@ -40,32 +43,38 @@ func (state *startupState) startLateBackgroundLoops() {
 	// event log up to the safe horizon of the same events.Horizon the suggestion sweep above
 	// reads, for the same reason.
 	// Woken loop.
-	go legionfacts.Run(ctx, legionfacts.Deps{
-		Pool:         database.Pool,
-		Build:        processBuild(),
-		Horizon:      background.EventHorizon(),
-		Leases:       legionFactsLeases,
-		Events:       factsEventsWake,
-		Observations: factsStateWake,
-		Deliveries:   factsChangesWake,
-		Workflow:     factsWorkflow,
+	runner.startJob(jobLegionFacts, func() {
+		legionfacts.Run(ctx, legionfacts.Deps{
+			Pool:         database.Pool,
+			Build:        processBuild(),
+			Horizon:      background.EventHorizon(),
+			Leases:       leases.jobs[jobLegionFacts],
+			LeaseRetry:   boot.LeaseInterval,
+			Events:       factsEventsWake,
+			Observations: factsStateWake,
+			Deliveries:   factsChangesWake,
+			Workflow:     factsWorkflow,
+		})
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server prepareServer builds (routes.New) just
-	// before this stage.
+	// Both timers tick at the same interval, but neither waits for the other's lease.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	// Timer that stays.
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
-	// The ask's kept inbound count: each process counts again the asks a write marked, and fills
-	// the asks with no count, at most half a connection's time (refs.KeptCounts), woken at each
-	// commit that marked one. Every process runs it: a count from a snapshot older than another
-	// process's count of the same ask is refused, so none leaves an older count standing.
-	go (&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	runner.startJob(jobMaintenanceSweep, func() {
+		api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+	})
+	// Timer that stays.
+	runner.startJob(jobDeliveryResume, func() {
+		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.ResumeDeliveries)
+	})
+	// The ask's kept inbound count (refs.KeptCounts): it counts again the asks a write marked and
+	// fills the asks with no count, at most half a connection's time, woken at each commit that
+	// marked one.
+	runner.startJob(jobKeptCounts, func() {
+		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)
+	})
 	// The event store's ClickHouse migrations, where the deployment configures ClickHouse: in the
 	// background and on a key of their own (store.WithClickHouseMigrationKey), so a ClickHouse
 	// that is down or refuses a statement holds neither the boot nor the Postgres migrations, and
@@ -74,8 +83,14 @@ func (state *startupState) startLateBackgroundLoops() {
 	// beside them, so the store's views read every project, not only those a change has named
 	// since the store began reading the bus.
 	if boot.ClickHouse.Enabled() {
-		go telemetry.Run(ctx, boot.ClickHouse, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
+		// Boot pass with retries.
+		runner.startJob(jobEventStoreMigrations, func() {
+			telemetry.Run(ctx, boot.ClickHouse, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), telemetry.RetryInterval)
+		})
 	}
-	// Shutdown joins the warm-up before closing the pool it reads.
-	background.WarmCommentLists()
+	// WarmCommentLists starts its own goroutine; shutdown joins the warm-up before closing the
+	// pool it reads.
+	if runner.recordJob(jobCommentListWarm) {
+		background.WarmCommentLists()
+	}
 }

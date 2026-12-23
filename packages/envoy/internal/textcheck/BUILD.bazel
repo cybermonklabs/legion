@@ -108,15 +108,3 @@ tree_files(
     name_suffixes = [".go"],
     names = ["go.mod"],
 )
-
-# The envoy module's files that textcheck_test's walks read (bazel/tree_files.bzl): each *.go file
-# under packages/envoy, the infra module's among them, testdata's too, and each go.mod, which a
-# walk reads to find its module's path and stats to pass over a module nested below its root. The
-# walks read no other file of the tree, so an edit to one leaves textcheck_test cached.
-# keep
-tree_files(
-    name = "envoy_go_files",
-    srcs = ["//packages/envoy:tree"],
-    name_suffixes = [".go"],
-    names = ["go.mod"],
-)

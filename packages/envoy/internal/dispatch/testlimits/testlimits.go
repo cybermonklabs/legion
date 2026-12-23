@@ -45,9 +45,9 @@ const MaxProcessesAtOnce = 8
 // is free, is refused by name (processSlots.poolSlot).
 const FewestProcesses = MaxProcessesAtOnce
 
-// RequiredConnections is what MaxProcessesAtOnce Dispatch processes would open together at
-// production's pool sizes as a deployment runs them, store.ConnectionsPerProcess each: without the
-// test hooks' listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
+// RequiredConnections is what MaxProcessesAtOnce Dispatch processes running all roles would open
+// together at the default pool sizes, store.ConnectionsPerProcess each: without the test hooks'
+// listener a process started with DISPATCH_TEST_HOOKS=1 holds besides
 // (store.ConnectionsPerTestProcess).
 const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 

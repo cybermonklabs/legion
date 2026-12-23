@@ -11,7 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -20,10 +22,12 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	Roles       dispatchroles.Set
+	PoolSizes   store.PoolSizes
 	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
-	// resolveConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
-	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
-	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	// resolveConnectionBudget read them: the budget holds the process count at this role set's
+	// pool sizes, or resolveBootConfig refuses before anything connects. The zero value is neither
+	// set: no budget. main logs it once (logConnectionBudget).
 	ConnectionBudget connectionBudget
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
@@ -127,6 +131,7 @@ type bootConfig struct {
 	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
 	TestHooksEnabled bool
+	ExtraLeaseCaller string
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
@@ -196,6 +201,8 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
+	// LeaseInterval overrides the pace of leased background loops without their own interval hook.
+	LeaseInterval time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only

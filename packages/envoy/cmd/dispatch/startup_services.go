@@ -27,17 +27,19 @@ import (
 )
 
 func (startup *startupState) prepareServices() {
-	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
+	boot, ctx, dataDir, runner := startup.boot, startup.ctx, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background from here, and
 	// until then what needs one answers 503 (SIGNIN_UNAVAILABLE, OIDC_ISSUER_UNAVAILABLE) while
 	// everything else serves; /healthz reports each as `signin` and `service_tokens`.
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	var issuerHealth issuers
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 		// Boot pass with retries.
-		go signIn.Run(ctx)
+		runner.startJob(jobSignIn, func() { signIn.Run(ctx) })
+		issuerHealth.signIn = signIn
 	}
 
 	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
@@ -64,6 +66,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
+	logProcessRoles(ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
 	// first, and sets its gate on the service, so no carry passes it (api.NewSpecForm). The form
@@ -80,6 +83,7 @@ func (startup *startupState) prepareServices() {
 	// kept for one release: decisions-step
 	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
+	startup.issuerHealth = issuerHealth
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions
@@ -155,8 +159,10 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Every role runs the stream: it writes the receipts of this process's own calls, which any
+	// role's GitHub client can make.
 	// Per-process worker.
-	go receipts.Run(ctx)
+	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -395,8 +401,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
-	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
+	// A process whose roles include worker runs the search items worker (startStoreLoops,
+	// api.RunSearchItemsWorker) for the whole database, so no search in any process, whatever its
+	// roles, drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
