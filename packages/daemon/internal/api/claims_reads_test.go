@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -61,9 +64,81 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 	return tokens
 }
 
+type claimsReadLog struct {
+	Supervisor
+	mu    sync.Mutex
+	reads []string
+}
+
+func (l *claimsReadLog) note(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reads = append(l.reads, fmt.Sprintf(format, args...))
+}
+
+func (l *claimsReadLog) taken() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	reads := l.reads
+	l.reads = nil
+	return reads
+}
+
+func (l *claimsReadLog) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	l.note("ShownClaims()")
+	return l.Supervisor.ShownClaims(ctx)
+}
+
+func (l *claimsReadLog) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	l.note("ShownClaimsPage(%s, %d)", after, limit)
+	return l.Supervisor.ShownClaimsPage(ctx, after, limit)
+}
+
+func (l *claimsReadLog) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	l.note("ClaimOfProject(%s)", token)
+	return l.Supervisor.ClaimOfProject(ctx, token)
+}
+
+func (l *claimsReadLog) IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error) {
+	l.note("IssueClaims(%s)", issue)
+	return l.Supervisor.IssueClaims(ctx, issue)
+}
+
+func (l *claimsReadLog) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
+	l.note("TreeLiveClaims(%s)", tree)
+	return l.Supervisor.TreeLiveClaims(ctx, tree)
+}
+
+func (l *claimsReadLog) GrantClaim(ctx context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	l.note("GrantClaim(%s, %s, %s)", issue, tree, session)
+	return l.Supervisor.GrantClaim(ctx, issue, tree, session)
+}
+
+func (l *claimsReadLog) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	l.note("ReadClaim(%s)", token)
+	return l.Supervisor.ReadClaim(ctx, token)
+}
+
+func operatorOptions(h *harness) Options {
+	return Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
+		Trees: h.store,
+	}
+}
+
+func readLogged(h *harness, options Options) *claimsReadLog {
+	reads := &claimsReadLog{Supervisor: h.supervisor}
+	options.Supervisor = reads
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
+	return reads
+}
+
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	reads := readLogged(h, operatorOptions(h))
 	seedClaims(t, h, pagedListSeed)
 	whole := operatorTokens(listClaims(t, h, ""))
 	if len(whole) != 2499 || !slices.IsSorted(whole) {
@@ -73,27 +148,28 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 		!slices.Contains(whole, "legion-legion-legion-2600-implementer") {
 		t.Fatal("unpaged list must omit the retired claim and show the failed claim")
 	}
+	reads.taken()
 
-	checkPages := func(t *testing.T, limit, start int, want []claim.Token) {
+	checkPages := func(t *testing.T, limit int) {
 		t.Helper()
 		after := ""
-		if start > 0 {
-			after = string(whole[start-1])
-		}
-		for offset := 0; offset < len(want); offset += limit {
+		for offset := 0; offset < len(whole); offset += limit {
 			query := fmt.Sprintf("?limit=%d", limit)
 			if after != "" {
 				query += "&after=" + after
 			}
-			end := min(offset+limit, len(want))
+			end := min(offset+limit, len(whole))
 			page := listClaims(t, h, query)
-			if got := operatorTokens(page); !slices.Equal(got, want[offset:end]) {
+			if got := reads.taken(); len(got) != 1 || !strings.HasPrefix(got[0], "ShownClaimsPage(") {
+				t.Fatalf("limit %d page %d made the claims reads %q, want one ShownClaimsPage", limit, offset/limit+1, got)
+			}
+			if got := operatorTokens(page); !slices.Equal(got, whole[offset:end]) {
 				t.Fatalf("limit %d after %q: got %d claims, want the ordered claims at positions %d through %d",
-					limit, after, len(got), start+offset, start+end-1)
+					limit, after, len(got), offset, end-1)
 			}
 			next := ""
-			if start+end < len(whole) {
-				next = string(want[end-1])
+			if end < len(whole) {
+				next = string(whole[end-1])
 			}
 			if page.Next != next {
 				t.Fatalf("limit %d after %q: next = %q, want %q", limit, after, page.Next, next)
@@ -102,24 +178,28 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 		}
 	}
 	t.Run("full traversal at the maximum limit", func(t *testing.T) {
-		checkPages(t, 1000, 0, whole)
+		checkPages(t, 1000)
 	})
 	t.Run("one claim per page", func(t *testing.T) {
-		checkPages(t, 1, 0, whole[:2])
-		checkPages(t, 1, len(whole)-2, whole[len(whole)-2:])
+		checkPages(t, 1)
 	})
 }
 
 func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
+	reads := readLogged(h, operatorOptions(h))
 	seedClaims(t, h, pgplan.ClaimsFixture, pgplan.PoisonClaims)
 	if got := operatorTokens(listClaims(t, h, "?token=legion-legion-legion-7-implementer")); !slices.Equal(got, []claim.Token{"legion-legion-legion-7-implementer"}) {
 		t.Errorf("token= answered %v, want that claim", got)
 	}
+	if got := reads.taken(); !slices.Equal(got, []string{"ClaimOfProject(legion-legion-legion-7-implementer)"}) {
+		t.Errorf("token= made the claims reads %q, want one ClaimOfProject", got)
+	}
 	if got := operatorTokens(listClaims(t, h, "?token=legion-other-other-1-implementer")); len(got) != 0 {
 		t.Errorf("token= of another project's claim answered %v, want none", got)
 	}
+	reads.taken()
 	issue := listClaims(t, h, "?issue=LEGION-2000")
 	wantIssue := []claim.Token{
 		"legion-legion-legion-2000-architect",
@@ -137,9 +217,15 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 				c.Token, c.Issue, c.State)
 		}
 	}
+	if got := reads.taken(); !slices.Equal(got, []string{"IssueClaims(LEGION-2000)"}) {
+		t.Errorf("issue= made the claims reads %q, want one IssueClaims", got)
+	}
 	page := listClaims(t, h, "?limit=5")
 	if len(page.Claims) != 5 || page.Next == "" {
 		t.Errorf("a page of 5 over the poisoned fixture answered %d claims, next %q", len(page.Claims), page.Next)
+	}
+	if got := reads.taken(); len(got) != 1 || !strings.HasPrefix(got[0], "ShownClaimsPage(") {
+		t.Errorf("a page made the claims reads %q, want one ShownClaimsPage", got)
 	}
 }
 
@@ -166,8 +252,12 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	for name, seeds := range map[string][]string{"2,500 claims": {pagedListSeed}, "the fixture": {pgplan.ClaimsFixture}} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
+			reads := readLogged(h, operatorOptions(h))
 			seedClaims(t, h, seeds...)
 			list := listClaims(t, h, "")
+			if got := reads.taken(); !slices.Equal(got, []string{"ShownClaims()"}) {
+				t.Errorf("the list with no parameter made the claims reads %q, want one ShownClaims", got)
+			}
 			want := 2499
 			if name == "the fixture" {
 				want = pgplan.FixtureLive
@@ -182,12 +272,9 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime,
-		Trees: h.store, Decisions: NewRouteDecisions(),
-	}).Handler
+	options := operatorOptions(h)
+	options.Decisions = NewRouteDecisions()
+	reads := readLogged(h, options)
 	seedClaims(t, h, pgplan.ClaimsFixture, pgplan.PoisonClaims)
 	for _, spawn := range []SpawnRequest{
 		spawnBody(),
@@ -198,8 +285,12 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 			t.Fatalf("spawn %s %s = %d; body %s", spawn.Issue, spawn.Role, recorder.Code, recorder.Body)
 		}
 	}
+	reads.taken()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("close = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if got := reads.taken(); !slices.Equal(got, []string{"TreeLiveClaims(LEGION-208)", "TreeLiveClaims(LEGION-208)"}) {
+		t.Errorf("the close made the claims reads %q, want the tree's live claims twice and nothing else", got)
 	}
 	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer"} {
 		if got := h.stored(token).State; got != supervise.StateRetired {
