@@ -484,6 +484,9 @@ func rootsQuery(view, issues, at string) string {
 	return fmt.Sprintf("SELECT project, issue_key, parent, root, depth FROM events.%s(issues = '%s', at = '%s') ORDER BY issue_key", view, issues, at)
 }
 
+// checkTreeFacts applies the tree facts migration and the migration that stores them to store, the
+// store of the release before them, and checks the trees and first starts the views give. The views
+// read the stored snapshot, so each check of a view first refreshes it (refreshTreeFacts).
 func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	const filed, moved, before, closed = "2026-12-15 09:00:00", "2026-12-17 10:00:00.125", "2026-12-17 10:00:00.124", "2026-12-19 09:00:00"
@@ -511,16 +514,11 @@ func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	exec(t, telemetrytest.Admin, `INSERT INTO events.issue_facts (event_id, type, project, issue_key, issued_at, payload, source_rank)
 SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dispatch_events_history WHERE event_id = 9500005`)
 
-	text, err := telemetry.SchemaFiles.ReadFile(treeFactsSchema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	migration, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// migration is the tree facts migration alone, whose live views the HistoryOnly control makes
+	// again; apply applies both migrations.
+	migration, migrations := treeFactsMigrations(t)
 	apply := func(t *testing.T) {
-		for _, sql := range migration {
+		for _, sql := range migrations {
 			exec(t, telemetrytest.Schema, sql)
 		}
 	}
@@ -533,6 +531,7 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 	}
 	checkRoots := func(t *testing.T, issues, at, want string) {
 		t.Helper()
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), want)
 	}
 
@@ -612,6 +611,7 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 		row(liveEvents, 9500030, "issue.updated", "TR", "TR-2", closed, "XR-1", "in_progress")
 		exec(t, telemetrytest.Admin, `INSERT INTO events.dispatch_events (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload)
 VALUES (9500031, 'issue.updated', 'TR', 'TR-2', 'session', 'later-id', '2026-12-17 10:00:00.125', '{"labels":[],"status":"in_progress","parent":"XR-1"}')`)
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, "SELECT project, issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'TR'",
 			"TR\tTR-2\t2026-12-17 10:00:00.125\tuser\tann@example.com")
 	})
@@ -630,6 +630,7 @@ VALUES (%d, 'issue.updated', 'FS', '%s', '', 'session', '%s', '%s', '%s', '', 'F
 		start(historyEvents, 9500072, "FS-2", "2026-12-16 07:00:00.250", "history-copy")
 		start(liveEvents, 9500072, "FS-2", "2026-12-16 09:00:00.250", "live-copy")
 		check(t, telemetrytest.DispatchReader, "SELECT actor_id FROM events.issue_facts WHERE project = 'FS' AND issue_key = 'FS-2' ORDER BY actor_id", "history-copy\nlive-copy")
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.DispatchReader, "SELECT issue_key, at, actor_kind, actor_id FROM events.first_starts WHERE project = 'FS' ORDER BY issue_key",
 			"FS-1\t2026-12-16 08:00:00.250\tsession\thistory-actor\nFS-2\t2026-12-16 09:00:00.250\tsession\tlive-copy")
 	})
@@ -649,6 +650,7 @@ FROM numbers(34)`)
 	})
 	t.Run("Public", func(t *testing.T) {
 		dispatchRow(t, store, liveEvents, 9500051, "project.created", "TR", "", filed, `{"visibility":"public"}`)
+		refreshTreeFacts(t, store)
 		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "TR-3", closed), "TR\tTR-3\tTR-2\tTR-2\t1")
 		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "TR-2", closed), "TR\tTR-2\t\tTR-2\t0")
 		check(t, telemetrytest.Reader, rootsQuery("issue_roots_public", "XR-%", closed), "")

@@ -165,6 +165,8 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
+        "TestTheStoredTreeFactsEqualTheLiveViews",
+        "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
         "TestTheTimelineOfAFarmRunIssue",
         "TestTheTimelineOfALegionRunIssue",
         "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
@@ -315,6 +317,7 @@ go_test(
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",
         "timeline_waits_test.go",
+        "tree_facts_stored_test.go",
         "versions_blockers_test.go",
         "visit_segments_test.go",
         "visit_versions_test.go",

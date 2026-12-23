@@ -1647,6 +1647,17 @@ It is done when no stored row is older than the insert: `SELECT count() FROM eve
 
 Migration `20261222030200_tree_facts` adds the `parent` column of `events.issue_facts` and makes `events.issue_roots` and `events.first_starts` and their `_public` views. `events.issue_roots(issues = 'ACME-%', at = '2026-12-19 00:00:00')` reads the tree as of a UTC timestamp, including issues already closed. `issues` is a `LIKE` pattern with a project prefix before its first hyphen. The pattern selects the issues to return, not the parents the view follows; a parent can be in another project.
 
+Migration `20261223065720_tree_facts_stored` stores both answers, and the views read the stored rows (INFRA-979 row 21).
+Every minute, the refresh `events.tree_fact_rows_refresh` reads `events.issue_facts FINAL` once and appends a snapshot to `events.tree_fact_rows`: for each issue, its tree as time intervals (the parent, root, depth and walk that the live view gives for any `at` in the interval) and its first start.
+`events.issue_root_paths` reads, for each matched issue, the row whose interval holds `at`, by the table's key, so every `at` reads stored rows; its public scope cuts the stored walk at the first issue of a project not marked public, as the live public walk stops there.
+`events.first_starts` reads the stored first starts.
+**A stored answer is the live view's answer over the facts as they were at the newest whole snapshot**: a fact written after it reaches the views with the next refresh, within a minute plus the time the refresh runs (about 2 s for 3 million facts over 25,000 issues on 2 CPUs).
+The views do not add the facts written after the snapshot, because every read would then need the live walk, which ClickHouse takes 90 to 200 ms to analyse, more than one issue's bound of 100 ms.
+On that store, as `legion_dispatch_reader`, one issue's tree takes about 60 ms (4.7 s live) and one project's about 61 ms; as `legion_reader`, the public tree of one project takes about 67 ms (830 ms live), and the first starts of all projects about 50 ms (131 ms live). `TestTheTimelineReadsOneIssueInUnderASecond` holds each reader login's tree and first starts on its store to 100 ms for one issue and 1 s for one project.
+A reader reads the newest snapshot that its replica holds whole (as many rows as the snapshot's header row gives, from the projection `snapshot_counts`), so a snapshot whose parts are still being written or replicated is never read.
+A snapshot is dropped about an hour after it is stored, so when the refresh fails the views read the last whole snapshot for an hour or more while `system.view_refreshes` shows the refresh's error; once no whole snapshot is left, each read fails, whatever it filters, with an error that names `events.tree_fact_rows`. The migration stores the first snapshot itself.
+Each read of `events.tree_fact_rows` also requires a snapshot stored within the last day (`snapshot_at > now64(3) - INTERVAL 1 DAY`; a snapshot is dropped well before that), which makes its condition non-deterministic, so ClickHouse 26.8 neither keeps it in the query condition cache nor skips a granule by it: a reader with the cache on, of no reader role and readonly, reads the views right (the migration's header gives the ClickHouse sources). The snapshot and the public projects are named by scalar subqueries of a `String` or a `DateTime64`, which ClickHouse puts in the condition by value.
+
 After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the `parent` column for events already stored. Run only the `INSERT INTO events.issue_facts` statement from the live fill below, then only the statements for `events.issue_facts` from the history repair's (a) and (b). Run the repair's check afterward. Until the fill, older facts have an empty parent because `issue_facts` did not keep their payload. Each re-insert supplies the payload again and writes a later row of the same sort key and source rank, so `FINAL` keeps the new row. A live row still outranks a history row, and the deleted rows in (b) still hide copies under superseded keys.
 
 `TestTheTimelineReadsOneIssueInUnderASecond` holds one issue's timeline (`events.issue_timeline`) to INFRA-979 R6's bound, 1 s for one issue, each live per-issue view to `legion_dispatch_reader`'s limits, and each window view over a whole project to those limits and R6's 10 s, on the store the test fills and names.
@@ -2461,7 +2472,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 
 ### events.issue_root_paths
 
-The shared tree query behind `events.issue_roots` and `events.issue_roots_public`. Only `legion_dispatch_reader` can read it directly. The public wrapper selects the public scope so a parent in a project not marked public neither appears nor contributes a link.
+The shared tree query behind `events.issue_roots` and `events.issue_roots_public`. Only `legion_dispatch_reader` can read it directly. The public wrapper selects the public scope so a parent in a project not marked public neither appears nor contributes a link. It reads the newest whole snapshot of `events.tree_fact_rows`, as of which it answers (see "Each issue's timeline").
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2497,7 +2508,7 @@ The tree of projects marked public. A public issue whose immediate parent is in 
 
 ### events.first_starts
 
-The first fact with status `in_progress` for each issue, ordered by `(issued_at, event_id)`. An issue with no such fact has no row.
+The first fact with status `in_progress` for each issue, ordered by `(issued_at, event_id)`. An issue with no such fact has no row. It reads the newest whole snapshot of `events.tree_fact_rows`, as of which it answers.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2542,6 +2553,28 @@ Each result recorded against a check (`result.recorded`, from `dispatch result`)
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
 | `source_rank` | `UInt8` | As `events.issue_facts`: 1 live, 0 history. |
 | `is_deleted` | `UInt8` | As `events.issue_facts`. |
+
+### events.tree_fact_rows
+
+The snapshots of the tree facts, which `events.tree_fact_rows_refresh` appends every minute, one snapshot a refresh, and which `events.issue_root_paths` and `events.first_starts` read. Sorted by the snapshot, then by project, issue and time. An issue that has a whole fact and whose project is the prefix of its key has one row for each interval of its tree; an issue that has a fact of status `in_progress` has one row more, with `started` true, its first start and an empty interval (`from_at` = `to_at` = 1970), which no `at` falls in. Each snapshot has one header row more, with the empty project and issue key. A snapshot is dropped about an hour after it is stored (TTL with `ttl_only_drop_parts`, one partition an hour). Only `legion_dispatch_reader` reads it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `snapshot_at` | `DateTime64(3, 'UTC')` | When the refresh that stored the snapshot started. |
+| `snapshot_id` | `LowCardinality(String)` | That refresh's query ID, the same in each row of the snapshot. |
+| `snapshot_rows` | `UInt64` | In the header row, the number of rows the snapshot holds, the header among them; 0 in every other row. A reader reads a snapshot only once it holds that many rows. |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `from_at` | `DateTime64(3, 'UTC')` | The start of the interval, included. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | The end of the interval, excluded; NULL for the issue's last interval, which has no end. |
+| `parent` | `String` | The issue's parent in the interval, as `events.issue_roots` gives it, or empty. |
+| `root` | `String` | The last issue of the walk in the interval, as `events.issue_roots` gives it. |
+| `depth` | `UInt8` | The links of that walk, as `events.issue_roots` gives them. |
+| `ancestors` | `Array(String)` | The issues the walk visits after the issue, in order, the last one the root; `events.issue_roots_public` cuts the walk at its first issue of a project not marked public. |
+| `started` | `Bool` | True in the row of the issue's first start, false in its tree's rows and in the header. |
+| `start_at` | `DateTime64(3, 'UTC')` | In the first start's row, as `events.first_starts.at`; 1970 otherwise. |
+| `start_actor_kind` | `LowCardinality(String)` | In the first start's row, as `events.first_starts.actor_kind`; empty otherwise. |
+| `start_actor_id` | `String` | In the first start's row, as `events.first_starts.actor_id`; empty otherwise. |
 
 ### events.pull_request_credit_events
 
