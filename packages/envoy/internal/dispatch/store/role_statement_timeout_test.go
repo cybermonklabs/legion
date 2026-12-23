@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-const roleStatementTimeoutVersion = 20261223010000
+const roleStatementTimeoutVersion = 20261223150000
 
 const roleSettingsQuery = `select coalesce((
 	select setconfig from pg_db_role_setting

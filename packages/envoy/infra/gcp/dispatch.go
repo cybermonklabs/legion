@@ -163,6 +163,8 @@ type DispatchArgs struct {
 	OidcAudience string `pulumi:"oidcAudience,optional"`
 	OidcIssuer   string `pulumi:"oidcIssuer,optional"`
 
+	SessionMoveConsumers []string `pulumi:"sessionMoveConsumers,optional"`
+
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
 	AppClientId                   string   `pulumi:"appClientId,optional"`
@@ -262,11 +264,7 @@ type DispatchArgs struct {
 	AzureFederationAudience *string            `pulumi:"azureFederationAudience,optional"`
 }
 
-// Annotate sets the schema description of sharedAgentToken: pulumi-go-provider's infer reads an
-// input's description from Annotate alone, never from the field's Go comment. It describes only
-// sharedAgentToken, sets no default (nil stays true in code, and a schema default would change what
-// the engine sends) and sets no token (DispatchArgs's inputs are inline in the component's schema,
-// not a named type).
+// Annotate supplies descriptions for the inline inputs; infer does not read field comments.
 func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.SharedAgentToken,
 		"Whether to give Dispatch a shared agent token. "+
@@ -281,6 +279,10 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 			"before the Dispatch release that makes the setting optional) refuses to start with "+
 			"false. "+
 			"clusterOnly refuses this input.")
+	an.Describe(&a.SessionMoveConsumers,
+		"Service accounts allowed to consume and assign session moves. "+
+			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
+			"Requires named oidcIssuer entries and oidcAudience. Unset or empty admits no session move consumers.")
 }
 
 // DispatchClusterArgs name the GKE cluster existingCluster runs Dispatch in, as the gcp provider's
@@ -427,6 +429,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeWindowRepos {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeWindowRepos[%d]", i), true
+		}
+	}
+	for _, entry := range args.SessionMoveConsumers {
+		if bus.HoldsSeed(entry) {
+			return "sessionMoveConsumers", true
 		}
 	}
 	for repo := range args.MergeWindowQueueCaps {
@@ -631,6 +638,7 @@ type dispatchSettings struct {
 	broker                                      dispatchBroker
 	natsAudience                                string
 	oidcAudience, oidcIssuer                    string
+	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
 	appClientID, appID, verdictAppID            string
 	appKeySecretName, appKeySecretKey           string
@@ -937,6 +945,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"brokerCaConfigMap", args.BrokerCaConfigMap != ""},
 		{"oidcAudience", args.OidcAudience != ""},
 		{"oidcIssuer", args.OidcIssuer != ""},
+		{"sessionMoveConsumers", len(args.SessionMoveConsumers) != 0},
 		{"projectOwnerFallback", args.ProjectOwnerFallback != ""},
 		{"appClientId", args.AppClientId != ""},
 		{"appId", args.AppId != ""},
@@ -1351,6 +1360,37 @@ func oidcIssuerRefusal(value string) error {
 	return nil
 }
 
+func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
+	if len(args.SessionMoveConsumers) == 0 {
+		return nil
+	}
+	const input = "sessionMoveConsumers"
+	if strings.TrimSpace(args.OidcAudience) == "" {
+		return core.InputErrorf(input, "sessionMoveConsumers requires oidcAudience")
+	}
+	issuers, err := oidc.ParseNamedIssuers("oidcIssuer", args.OidcIssuer)
+	if err != nil || len(issuers) == 0 || issuers[0].Name == "" {
+		return core.InputErrorf(input, "sessionMoveConsumers requires named oidcIssuer entries")
+	}
+	seen := make(map[string]struct{}, len(args.SessionMoveConsumers))
+	for i, entry := range args.SessionMoveConsumers {
+		subject, issuer, named := strings.Cut(entry, "=")
+		account, prefixed := strings.CutPrefix(subject, "system:serviceaccount:")
+		namespace, name, separated := strings.Cut(account, ":")
+		if !named || issuer == "" || !prefixed || !separated || !dnsLabel(namespace) || !dnsSubdomain(name) {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] must be system:serviceaccount:<namespace>:<name>=<issuer name>", i)
+		}
+		if !slices.ContainsFunc(issuers, func(held oidc.NamedIssuer) bool { return held.Name == issuer }) {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] refers to an issuer name not listed in oidcIssuer", i)
+		}
+		if _, duplicate := seen[entry]; duplicate {
+			return core.InputErrorf(input, "sessionMoveConsumers[%d] repeats a service account and issuer", i)
+		}
+		seen[entry] = struct{}{}
+	}
+	return nil
+}
+
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
 	if s.natsAudience == "" {
 		return nil
@@ -1722,6 +1762,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchSessionMoveConsumers(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	if args.OidcIssuer != "" && args.OidcAudience == "" {
 		return dispatchSettings{}, core.InputErrorf("oidcAudience", "oidcAudience is required when oidcIssuer is set")
 	}
@@ -1864,6 +1907,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
+	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
 	s.projectOwnerFallback = args.ProjectOwnerFallback
 	s.appClientID = args.AppClientId
 	s.appID = args.AppId
