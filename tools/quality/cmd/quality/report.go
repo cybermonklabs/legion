@@ -116,14 +116,10 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	// and spends none of the step's limit on it.
 	cleanup := &cleanups{skip: getenv("GITHUB_ACTIONS") == "true"}
 	var stop context.CancelFunc
-	var stopCancel func() bool
-	// Observe the final report/job context and keep it and its cancellation link live until
-	// worktree removal finishes. Early returns before jobLimits have neither stop function.
+	// Observe the final report/job context and keep it live until worktree removal finishes. Early
+	// returns before jobLimits have no stop function.
 	defer func() {
 		cleanup.run(ctx)
-		if stopCancel != nil {
-			stopCancel()
-		}
 		if stop != nil {
 			stop()
 		}
@@ -167,9 +163,9 @@ func runReport(ctx context.Context, f reportFlags, stdout io.Writer, getenv func
 	if slices.ContainsFunc(all, func(t run.Tool) bool { return selected[t.Name()] }) {
 		var notes []string
 		ctx, stop, skipped, notes = jobLimits(ctx, f.jobTimeout, getenv, client, all, selected)
-		// Env's memoized Git reads own the original report context. End it when the job's
-		// narrower context ends too; that context keeps its own deadline status and cause.
-		stopCancel = context.AfterFunc(ctx, cancel)
+		// From here Env's memoized Git reads take the job's narrower context, so none starts
+		// after the job's deadline.
+		env.Narrow(ctx)
 		r.Notes = append(r.Notes, notes...)
 		if note := baseTree(ctx, &env, all, selected, skipped, temp, cleanup); note != "" {
 			r.Notes = append(r.Notes, note)

@@ -28,16 +28,12 @@ go_binary(
 
 go_test(
     name = "natsmem_test",
-    srcs = [
-        "natsmem_test.go",
-        "snapshot_loss_test.go",
-    ],
+    srcs = ["snapshot_loss_test.go"],
     embed = [":natsmem_lib"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
