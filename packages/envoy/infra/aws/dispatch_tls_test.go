@@ -67,6 +67,19 @@ func TestDispatchDatabaseTlsRequireKeepsPostgresScripts(t *testing.T) {
 	}
 }
 
+func TestDispatchDatabaseTlsRequireDoesNotWaitForDatabaseToRenderScripts(t *testing.T) {
+	args := minimalDispatchArgs()
+	args.DatabaseTls = "require"
+	args.DatabaseMasterSecretProtection = "none"
+	children, err := runDefaultDispatch(t, args)
+	require.NoError(t, err)
+	for _, name := range []string{"dispatch-restore-task", "dispatch-backup-task"} {
+		for _, urn := range children[name].RPC.GetPropertyDependencies()["containerDefinitions"].GetUrns() {
+			require.NotContains(t, urn, "::dispatch-db", name)
+		}
+	}
+}
+
 func TestDispatchDatabaseTlsEveryReaderHasTheRoots(t *testing.T) {
 	children := dispatchTLSChildren(t, "db.cluster-abc123.eu-west-1.rds.amazonaws.com", "")
 	requireTLSReadersHaveRoots(t, children, "eu-west-1")

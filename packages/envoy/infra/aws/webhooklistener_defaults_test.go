@@ -364,6 +364,12 @@ func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) 
 	children := childrenOf(t, m)
 	requireOwnNetwork(t, children, "example-listener", map[string]any{"service": "example-listener"})
 	requireWaitsForNetwork(t, children, "example-listener-service", "example-listener")
+	task := inputsOf(t, children, "example-listener-task")
+	require.Equal(t, "256", task["cpu"])
+	require.Equal(t, "512", task["memory"])
+	require.Equal(t, map[string]any{"service": "example-listener"}, task["tags"])
+	require.Equal(t, float64(30), inputsOf(t, children, "example-listener-log-group")["retentionInDays"])
+	require.NotContains(t, inputsOf(t, children, "example-listener-service"), "platformVersion")
 	require.Equal(t, map[string]any{
 		"vpcId": "example-listener-vpc-id", "subnetIds": []string{"example-listener-private-0-id", "example-listener-private-1-id"},
 		"securityGroupId": "example-listener-sg-id", "clusterArn": "arn:example:example-listener-cluster",

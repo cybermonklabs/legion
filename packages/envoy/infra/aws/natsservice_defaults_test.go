@@ -433,6 +433,13 @@ func TestNatsServiceWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	children := childrenOf(t, m)
 	requireOwnNetwork(t, children, "example-nats", map[string]any{"service": "example-nats"})
 	requireWaitsForNetwork(t, children, "example-nats-service", "example-nats")
+	task := inputsOf(t, children, "example-nats-task")
+	require.Equal(t, "512", task["cpu"])
+	require.Equal(t, "1024", task["memory"])
+	require.Equal(t, map[string]any{"service": "example-nats"}, task["tags"])
+	require.Equal(t, map[string]any{"service": "example-nats-efs"}, inputsOf(t, children, "example-nats-efs-sg")["tags"])
+	require.Equal(t, "LATEST", inputsOf(t, children, "example-nats-service")["platformVersion"])
+	require.Equal(t, float64(30), inputsOf(t, children, "example-nats-log-group")["retentionInDays"])
 	for name, typ := range map[string]string{
 		"example-nats-sg": securityGroupType, "example-nats-cluster": clusterType, "example-nats-namespace": namespaceType,
 		"example-nats-execution-role": roleType, "example-nats-task-role": roleType,

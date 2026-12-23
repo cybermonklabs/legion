@@ -314,6 +314,9 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 	args.EcsExec = true
 	on, err := runDefaultDispatch(t, args)
 	require.NoError(t, err)
+	require.NotContains(t, on["dispatch-service"].Inputs, resource.PropertyKey("deploymentMaximumPercent"))
+	require.NotContains(t, on["dispatch-service"].Inputs, resource.PropertyKey("deploymentMinimumHealthyPercent"))
+	require.NotContains(t, on, "dispatch-tsnet-efs")
 	off := false
 	args.StartService = &off
 	held, err := runDefaultDispatch(t, args)

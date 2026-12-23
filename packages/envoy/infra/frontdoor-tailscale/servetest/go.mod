@@ -3,7 +3,7 @@ module servetest
 go 1.27.4
 
 require (
-	github.com/fsnotify/fsnotify v1.9.0
+	github.com/fsnotify/fsnotify v1.10.1
 	tailscale.com v1.104.7
 )
 

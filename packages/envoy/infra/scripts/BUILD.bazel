@@ -8,14 +8,13 @@ harness_test(
     name = "operator_token_minters_test",
     size = "small",
     src = "operator-token-minters.test.sh",
-    data = glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "*.test.sh",
-            "generation-release-check.sh",
-        ],
-    ),
+    data = [
+        "operator-token-minters.sh",
+        "testdata/operator-token-minters-report.json",
+    ] + glob([
+        "operator-token-minters/**",
+        "testdata/operator-token-minters-runs/**",
+    ]),
     deadline = 60,
     env = {"OPERATOR_MINTERS_TEST_SLOTS": "1"},
     parts = "--parts",
