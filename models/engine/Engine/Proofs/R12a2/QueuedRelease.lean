@@ -9,6 +9,7 @@ import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R12a2.ReleaseRetry
 import Engine.Proofs.R12a2.ReleaseSampling
 import Engine.Proofs.R12a2.SettledTail
+import Engine.Proofs.R12a2.ReleaseQuietServices
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -3306,21 +3307,77 @@ private theorem repeatedNoFinalizationPublish (merge : OpaqueMerge.State)
   cases ‹NativeFinalization.StepWith _ _ _ .dispatch _ _ _›
   exact vacantAt (congrArg (fun view => view.2.2.1.recorded key) (repeatNativeUnchanged merge n)) (by assumption)
 
+private theorem captureKeepsSavedReady (s : NativeState) (f t : TimedFleet.State) (e : TimedFleet.Event) :
+    (s.captureFleet f e t).savedReady = s.savedReady := by
+  unfold NativeState.captureFleet
+  split <;> rfl
+
+private theorem endedKeepsSavedReady (s : RuleRunner.State) (episode : Nat) :
+    (ended s episode).native.savedReady = s.native.savedReady := by
+  by_cases active : s.fleet.fleet.release = .active episode <;>
+    simp [ended, queueNext, NativeState.recordReleaseEnd, active]
+
+private theorem gapKeepsSavedReady (s : RuleRunner.State) (episode : Nat) :
+    (gapAfter s episode).native.savedReady = s.native.savedReady :=
+  (captureKeepsSavedReady _ _ _ _).trans (endedKeepsSavedReady s episode)
+
+private theorem repeatedSavedReady (merge : OpaqueMerge.State) (n : Nat) :
+    ((repeatedRun merge).state n).native.savedReady = (fun _ => none) := by
+  have tick (s : RuleRunner.State) : (elapsed s).native.savedReady = s.native.savedReady :=
+    captureKeepsSavedReady _ _ _ _
+  have round (q : Nat) : (repeats merge q).native.savedReady = (fun _ => none) := by
+    induction q with
+    | zero => rfl
+    | succ q ih =>
+      let s := repeats merge q
+      change (nextPause (elapsed s) (2 + q)).native.savedReady = _
+      unfold nextPause
+      exact (captureKeepsSavedReady _ _ _ _).trans
+        ((gapKeepsSavedReady _ _).trans ((tick s).trans ih))
+  apply everyRoundPhase merge n (P := fun s => s.native.savedReady = (fun _ => none))
+  intro q phase small
+  have which : phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 ∨ phase = 4 := by omega
+  rcases which with rfl | rfl | rfl | rfl | rfl
+  · exact round q
+  · exact (tick _).trans (round q)
+  · exact (tick _).trans (round q)
+  · exact (endedKeepsSavedReady _ _).trans ((tick _).trans (round q))
+  · exact (gapKeepsSavedReady _ _).trans ((tick _).trans (round q))
+
+private theorem repeatedDetached (merge : OpaqueMerge.State) (n : Nat) :
+    ((repeatedRun merge).state n).modeIssue = none := by
+  apply everyRoundPhase merge n (P := fun s => s.modeIssue = none)
+  intro q phase small
+  have frame := repeatsFrame merge q
+  have which : phase = 0 ∨ phase = 1 ∨ phase = 2 ∨ phase = 3 ∨ phase = 4 := by omega
+  rcases which with rfl | rfl | rfl | rfl | rfl <;> exact frame.unattached
+
+private theorem repeatedNoDecision (merge : OpaqueMerge.State) (n id : Nat) :
+    (world ((repeatedRun merge).state n)).agents.decisions id = none :=
+  congrArg (fun w => w.agents.decisions id) (repeatedWorld merge n)
+
 private theorem repeatedSuffixTemporal (merge : OpaqueMerge.State) : Temporal (repeatedRun merge) := by
   obtain ⟨timedDaemon, start, enqueue⟩ := repeatedTimedDaemonServices merge
   obtain ⟨timedDispatch, ask⟩ := repeatedTimedDispatchServices merge
   obtain ⟨duty, choice, silent, retire⟩ := repeatedReleaseReaderAndRetirementServices merge
+  have ready := ReleaseQuietServices.savedReady
+    (r := repeatedRun merge) (fun n id => congrArg (fun table => table id) (repeatedSavedReady merge n))
+  have quietDispatch := ReleaseQuietServices.dispatch (r := repeatedRun merge) (repeatedDetached merge 0)
+    (repeatedDetached merge) (fun n id => congrArg (fun table => table id) (recurringDrainControl merge n))
+    (repeatedNoDecision merge)
   refine ⟨?_, ?_, repeatedEnvoy merge, repeatedSuffixClock merge, repeatedOperator merge⟩
   · exact ⟨timedDaemon, start, fun id => repeatedNoGapService merge (.endObsolete id),
       fun id => repeatedNoRequestService merge (.retry id), repeatedNoSendRetry merge,
       repeatedNoExpiryOther merge, fun id since => repeatedNoWorkerService merge (.due id since),
       fun id => repeatedNoWorkerService merge (.exhaust id), silent,
       fun id => duty (.work id), fun id => duty (.refusal id), enqueue,
-      fun key => duty (.parent key), repeatedNoCancelStart merge, retire⟩
+      fun key => duty (.parent key), repeatedNoCancelStart merge, retire, ready.1, ready.2⟩
   · refine ⟨timedDispatch, ask, repeatedNoSessionSource merge, repeatedNoWorkerSource merge,
       repeatedNoFinalizedSource merge, repeatedNoFinalizationPublish merge, repeatedNoRecovery merge, ?_,
-      choice, repeatedNoAuthorizeStartCancel merge⟩
-    intro _ attached
+      choice, repeatedNoAuthorizeStartCancel merge, quietDispatch.1, quietDispatch.2.1, quietDispatch.2.2⟩
+    intro issue attached
+    have detached := repeatedDetached merge 0
+    rw [detached] at attached
     cases attached
 
 #print axioms repeatedSuffixTemporal
@@ -6062,19 +6119,71 @@ private theorem originalNoFinalizationPublish (merge : OpaqueMerge.State)
   cases ‹NativeFinalization.StepWith _ _ _ .dispatch _ _ _›
   exact vacantAt (congrArg (fun view => view.2.2.1.recorded key) (originalRoundNativeView merge n)) (by assumption)
 
+private theorem originalTailDetached (merge : OpaqueMerge.State) (n : Nat) :
+    ((originalReleaseTail merge).state n).modeIssue = none := by
+  let q := n / 16
+  let phase := n % 16
+  have bound : phase < 16 := Nat.mod_lt _ (by decide)
+  have detached := (originalRoundSeries merge q).pulse.detached
+  change (originalRoundState merge q phase).modeIssue = none
+  rcases phase with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | phase
+  all_goals first | exact detached | omega
+
+private theorem originalTailSavedReady (merge : OpaqueMerge.State) (n id : Nat) :
+    ((originalReleaseTail merge).state n).native.savedReady id = none := by
+  let q := n / 16
+  let phase := n % 16
+  let s := originalRounds merge q
+  let g := pulseGap s (3 + q) (4 + q)
+  let a := pulseAllocated s (3 + q) (4 + q)
+  let fired := pulseSent s (3 + q) (4 + q)
+  let failed := failedPulse s (4 + q)
+  let sample := lastPulseSample s (4 + q)
+  have starts := (originalRoundSeries merge q).pulse.noSavedReady id
+  have tick (x : RuleRunner.State) : (elapsed x).native.savedReady id = x.native.savedReady id :=
+    congrArg (fun table => table id) (captureKeepsSavedReady _ _ _ _)
+  have timeout : failed.native.savedReady id = (elapsed s).native.savedReady id :=
+    congrArg (fun table => table id) (captureKeepsSavedReady _ _ _ _)
+  have after : sample.native.savedReady id = none := (tick failed).trans (timeout.trans ((tick s).trans starts))
+  have endFrame : (ended sample (3 + q)).native.savedReady id = none :=
+    (congrArg (fun table => table id) (endedKeepsSavedReady sample (3 + q))).trans after
+  have gapFrame : g.native.savedReady id = none :=
+    (congrArg (fun table => table id) (gapKeepsSavedReady sample (3 + q))).trans after
+  have allocateFrame : a.native.savedReady id = none :=
+    (congrArg (fun table => table id) (captureKeepsSavedReady _ _ _ _)).trans gapFrame
+  have sendFrame : fired.native.savedReady id = none :=
+    (congrArg (fun table => table id) (captureKeepsSavedReady _ _ _ _)).trans allocateFrame
+  have bound : phase < 16 := Nat.mod_lt _ (by decide)
+  change (originalRoundState merge q phase).native.savedReady id = none
+  rcases phase with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | phase
+  all_goals first | exact starts | exact (tick s).trans starts | exact timeout.trans ((tick s).trans starts) |
+    exact after | exact endFrame | exact gapFrame | exact allocateFrame | exact sendFrame | omega
+
+private theorem originalTailNoDecision (merge : OpaqueMerge.State) (n id : Nat) :
+    (world ((originalReleaseTail merge).state n)).agents.decisions id = none :=
+  congrArg (fun f => f.engine.world.agents.decisions id) (originalFixedFleet merge n)
+
 private theorem originalReleaseTailTemporal (merge : OpaqueMerge.State) : Temporal (originalReleaseTail merge) := by
+  have ready := ReleaseQuietServices.savedReady (r := originalReleaseTail merge) (originalTailSavedReady merge)
+  have quietDispatch := ReleaseQuietServices.dispatch (r := originalReleaseTail merge) (originalTailDetached merge 0)
+    (originalTailDetached merge)
+    (fun n id => congrArg (fun view => view.2.2.2 id) (originalRoundNativeView merge n))
+    (originalTailNoDecision merge)
   refine ⟨?_, ?_, originalRoundEnvoy merge, originalRoundClockRuns merge, originalRoundOperator merge⟩
   · exact ⟨originalTimedDaemon merge, originalStartsForExactKey merge, originalNoGapSelected merge,
       originalNoRequestRetry merge, originalRoundRetrySender merge, originalNoExpiry merge,
       fun id since => originalNoWorker merge (.due id since), fun id => originalNoWorker merge (.exhaust id),
       originalNoSilentReplace merge, fun id => originalRoundDutyService merge (.work id),
       fun id => originalRoundDutyService merge (.refusal id), originalTimedEnqueue merge,
-      fun k => originalRoundDutyService merge (.parent k), originalNoDrainCancel merge, originalNoOldRetire merge⟩
+      fun k => originalRoundDutyService merge (.parent k), originalNoDrainCancel merge, originalNoOldRetire merge,
+      ready.1, ready.2⟩
   · refine ⟨fun e h => originalTimedDispatch merge e (.inl h), fun id => originalTimedDispatch merge _ (.inr trivial),
       originalNoSessionSource merge, originalNoWorkerSource merge, originalNoFinalizedSource merge,
       originalNoFinalizationPublish merge, originalNoDrainBoot merge, ?_, originalNoRoundChoice merge,
-      originalNoDrainAuthorize merge⟩
-    intro _ attached
+      originalNoDrainAuthorize merge, quietDispatch.1, quietDispatch.2.1, quietDispatch.2.2⟩
+    intro issue attached
+    have detached := originalTailDetached merge 0
+    rw [detached] at attached
     cases attached
 
 private theorem originalRepeatedTemporal (merge : OpaqueMerge.State) : Temporal (originalRepeatedRun merge) :=
