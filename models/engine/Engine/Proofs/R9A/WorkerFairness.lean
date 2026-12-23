@@ -279,7 +279,7 @@ private theorem cycleRepairNative (merge : OpaqueMerge.State) (k p : Nat) {e}
     let s := cycleState merge k p
     s.native.captureGap s.fleet e s.fleet = s.native := by
   let s := cycleState merge k p
-  have cfg := cycleLimits merge k p
+  have cfg : s.native.limits = some {} := cycleLimits merge k p
   have base : s.native.afterFleet s.fleet s.fleet = s.native :=
     stableAfterFleet (congrArg Option.isSome cfg) (cycleNoPendingRelease merge k p) (cycleMeterStill merge k p _)
   rcases repair with rfl | ⟨_, rfl⟩ <;>
@@ -304,17 +304,22 @@ private theorem overrideDrainProcess (s : NativeDrain.State) (f t : TimedFleet.S
     by_cases root : i = 0 <;> simp [put, root]
   exact congrArg (fun rows => { s with control := rows }) shadow
 
+private theorem restoredNativeAfterCrash (s : RuleRunner.State) (f : TimedFleet.State)
+    (gap : Option GapControls.Cursor) (stable : (putProcess s .recovered).native.drain = s.native.drain) :
+    (putProcess { s with fleet := f, gap, native := (putProcess s .crashed).native } .recovered).native = s.native := by
+  let d := (putProcess { s with fleet := f, gap, native := (putProcess s .crashed).native } .recovered).native.drain
+  have drain : d = (putProcess s .recovered).native.drain :=
+    overrideDrainProcess s.native.drain s.fleet f .crashed .recovered
+  change { s.native with drain := d } = s.native
+  rw [drain, stable]
+
 private theorem recoveredCycleNative (merge : OpaqueMerge.State) (k : Nat) :
     (putProcess (cycleState merge k 4) .recovered).native = (cycleBase merge).native := by
   let s := cycleBase merge
-  have drain : (putProcess (cycleState merge k 4) .recovered).native.drain =
-      (putProcess s .recovered).native.drain :=
-    overrideDrainProcess s.native.drain s.fleet (cycleState merge k 4).fleet .crashed .recovered
   let d := putProcess (departedOffline merge) .crashed
   have stable : (putProcess s .recovered).native.drain = s.native.drain :=
     overrideDrainProcess d.native.drain d.fleet s.fleet .recovered .recovered
-  change { s.native with drain := (putProcess (cycleState merge k 4) .recovered).native.drain } = s.native
-  rw [drain, stable]
+  exact restoredNativeAfterCrash s (cycleState merge k 4).fleet (cycleState merge k 4).gap stable
 
 private theorem cycleBootUpdate (merge : OpaqueMerge.State) (k : Nat) :
     putProcess (cycleState merge k 4) .recovered = cycleState merge (k+1) 0 := by
@@ -336,7 +341,7 @@ private theorem cycleValid (merge : OpaqueMerge.State) (k p : Nat) (within : p <
   · exact cycleCrash (cycleState merge k 0) rfl
       (show OpaqueModeDrain.Process.recovered ≠ .crashed by decide)
   · have step := reconnectForCycle (s := cycleState merge k 1) (cursor := cycleCursor merge k 1) rfl rfl rfl
-    have native := cycleRepairNative merge k 1 (Or.inr ⟨_, rfl⟩)
+    have native := cycleRepairNative merge k 1 (e := .reconnect (cycleCursor merge k 1).published) (Or.inr ⟨_, rfl⟩)
     simpa only [cycleEvent, cycleOwner, Nat.reduceAdd, Nat.reduceEqDiff, ite_false,
       repairState, GapControls.State.reconcile, GapControls.State.cursor, native] using step
   · let s := cycleState merge k 2
