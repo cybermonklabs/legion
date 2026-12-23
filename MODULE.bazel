@@ -42,9 +42,15 @@ single_version_override(
 )
 
 bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.4.0")
+bazel_dep(name = "rules_distroless", version = "0.9.4")
 
-# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+# The bsdtar toolchain used to build the Envoy image layers.
 bazel_dep(name = "tar.bzl", version = "0.7.0")
+bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
+
+image_tar = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+use_repo(image_tar, "bsd_tar_toolchains")
 
 include("//bazel/images:images.MODULE.bazel")
 include("//bazel/tools:tools.MODULE.bazel")
@@ -55,6 +61,10 @@ include("//bazel/tools:tools.MODULE.bazel")
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
+
+go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
@@ -405,6 +415,22 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
+# The migrations of envoy's stores at the change base, each directory the edited-migrations command
+# reads (a store's and a moved store's former), and the path of every file the base holds whose name
+# is a forward migration's: //packages/envoy:edited_migrations compares each store's set with the
+# head's and asks where the base holds a new store's files, and //packages/envoy:squawk_migrations
+# lints the migrations of the head that the base holds at no such path.
+change_base(
+    name = "envoy_migrations_base",
+    names = ["*.up.sql"],
+    paths = [
+        "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/store/migrations/",
+        "packages/envoy/internal/dispatch/store/migrations/",
+        "packages/envoy/internal/dispatch/telemetry/schema/",
+    ],
+)
+
 change_base(
     name = "ci_images_base",
     paths = [".github/ci-images.yaml"],
@@ -513,3 +539,7 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
+
+owner_order(name = "owner_order")
