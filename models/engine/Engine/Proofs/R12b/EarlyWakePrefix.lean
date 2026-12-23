@@ -19,7 +19,7 @@ private def withWake {rules : Rules} (p : Prefix rules 13) (next : RuleRunner.St
     · have notFork : n ≠ 13 := by omega
       have notAfter : n ≠ 14 := by omega
       have beforeAfter : n + 1 ≠ 14 := by omega
-      simpa only [if_neg notFork, if_neg notAfter, if_neg beforeAfter] using p.valid n earlier
+      simpa only [ite_eq_right notFork, ite_eq_right notAfter, ite_eq_right beforeAfter] using p.valid n earlier
     · have fork : n = 13 := by omega
       subst n
       change ComposedStep rules (p.state 13) (p.sender 13) .daemon wake none next {}
@@ -48,14 +48,14 @@ theorem authoredWakeComparisonPrefix (merge : OpaqueMerge.State) :
     removed, goodSlot, waiting, badSlot⟩
   · intro n early
     have notAfter : n ≠ 14 := by omega
-    exact ⟨by simpa only [good, bad, withWake, if_neg notAfter] using (earlyPrefixSameHistory merge n).1,
-      by simp only [good, bad, withWake, if_neg notAfter] <;> rfl⟩
+    exact ⟨by simpa only [good, bad, withWake, ite_eq_right notAfter] using (earlyPrefixSameHistory merge n).1,
+      by simp only [good, bad, withWake, ite_eq_right notAfter] <;> rfl⟩
   · intro n early
     have notFork : n ≠ 13 := by omega
     obtain ⟨_, sameOwner, sameEvent⟩ := earlyPrefixSameHistory merge n
-    exact ⟨by simpa only [good, bad, withWake, if_neg notFork] using sameOwner,
-      by simpa only [good, bad, withWake, if_neg notFork] using sameEvent,
-      by simp only [good, bad, withWake, if_neg notFork] <;> rfl⟩
+    exact ⟨by simpa only [good, bad, withWake, ite_eq_right notFork] using sameOwner,
+      by simpa only [good, bad, withWake, ite_eq_right notFork] using sameEvent,
+      by simp only [good, bad, withWake, ite_eq_right notFork] <;> rfl⟩
 
 #print axioms authoredWakeComparisonPrefix
 

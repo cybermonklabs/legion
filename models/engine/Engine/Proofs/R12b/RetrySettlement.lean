@@ -7,6 +7,8 @@ namespace Engine.V7.Proofs.R12b.RetryTrace
 open Engine.V6 Contracts FairContinuation Contracts.Proofs.R12a2
 open RuleRunner (RequestRef ReplyPayload SenderState SenderAction)
 
+noncomputable section
+
 private def grantRef : RequestRef := .grant 3
 private def stopRef : RequestRef := .terminal 4
 private def grantReply : ReplyPayload := .grant (.committed ⟨0, 2⟩)
@@ -163,10 +165,10 @@ private def appendShutdown {rules : Rules} (p : Prefix rules 20) (q : Prefix rul
       have after : n + 1 ≤ 20 := by omega
       rw [spliceBefore before states, spliceBefore before mailboxes,
         spliceBefore after states, spliceBefore after mailboxes]
-      simpa only [splice, if_pos early] using p.valid n early
+      simpa only [splice, ite_eq_left early] using p.valid n early
     · have late : ¬ n + 1 < 20 := by omega
       have shift : n + 1 - 20 = n - 20 + 1 := by omega
-      simpa only [splice, if_neg early, if_neg late, shift] using q.valid (n - 20) (by omega)
+      simpa only [splice, ite_eq_right early, ite_eq_right late, shift] using q.valid (n - 20) (by omega)
 
 /-- Both histories go from configured boot through the lost reply, then
 really stop the architect, release its slot, and accept both non-work receipts. -/
