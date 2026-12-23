@@ -24,7 +24,7 @@ function mergeOutputs(
   base: Record<string, string>,
   left: Record<string, string>,
   right: Record<string, string>,
-  check: (root: string, status: number) => void
+  check: (root: string) => void
 ) {
   const root = mkdtempSync(join(tmpdir(), "tool-merge-"));
   const run = (...args: string[]) =>
@@ -62,7 +62,8 @@ function mergeOutputs(
     must("checkout", "-qb", "right", "base");
     write(right);
     must("commit", "-qm", "right");
-    check(root, run("merge", "--no-edit", "left").exitCode);
+    must("merge", "--no-edit", "left");
+    check(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -79,15 +80,9 @@ test("two scratch commits adding different tools merge to the exact combined ren
   b.splice(4, 0, right);
   const both = [...a];
   both.splice(5, 0, right);
-  mergeOutputs(
-    renderDispatchTools(),
-    renderDispatchTools(a),
-    renderDispatchTools(b),
-    (root, status) => {
-      expect(status).toBe(0);
-      for (const [name, source] of Object.entries(renderDispatchTools(both))) {
-        expect(readFileSync(join(root, name), "utf8")).toBe(source);
-      }
+  mergeOutputs(renderDispatchTools(), renderDispatchTools(a), renderDispatchTools(b), (root) => {
+    for (const [name, source] of Object.entries(renderDispatchTools(both))) {
+      expect(readFileSync(join(root, name), "utf8")).toBe(source);
     }
-  );
+  });
 }, 60_000);
