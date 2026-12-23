@@ -47,6 +47,11 @@ type CheckCase struct {
 	Contend func(context.Context) error
 	// Want is the answer the changed state calls for.
 	Want string
+	// Span, where set, is how long RunCheckCase samples the write's wait before Change or Contend,
+	// for a write whose own lock budget ends its wait before outsideSpan. The samples must then name
+	// Lock.Statement, which must be set, as the one statement the write waited in: a session-level
+	// hold's statement, which runs only outside a transaction.
+	Span time.Duration
 }
 
 // outsideSpan is how long RunCheckCase samples the write's wait before it changes anything: one
@@ -60,8 +65,8 @@ const youngTry = 700 * time.Millisecond
 
 // RunCheckCase drives c on database and answers what its write answered. It takes c.Lock in a
 // transaction of its own, starts c.Write, waits for the write's backend, the one backend queued
-// behind the holder, and samples it for a whole lock try, requiring it to wait outside any
-// transaction (HeldWaitSamples.Check of c.Lock.Statement). It then makes c.Change in the holder's
+// behind the holder, and samples it for a whole lock try (or c.Span), requiring it to wait outside
+// any transaction (waitedOutside). It then makes c.Change in the holder's
 // transaction and commits it, or starts c.Contend and rolls the holder back once Contend waits
 // behind the write, and receives the write's answer. It logs the result line, pass where the answer
 // is c.Want, and fails t where it is not. A case that ends before the write answered, or whose
@@ -102,9 +107,13 @@ func RunCheckCase(t testing.TB, database *store.Store, c CheckCase) string {
 	go func() { answered <- c.Write(ctx) }()
 	pid := soleQueued(t, holder, answered)
 	stop := SampleHeldWait(t, database, pid)
-	testwait.Quiet(t, c.Row+"'s write", answered, outsideSpan,
-		"a wait outside the transaction shows only in samples across a whole try; no state marks it")
-	if err := stop().Check(c.Lock.Statement); err != nil {
+	span := outsideSpan
+	if c.Span > 0 {
+		span = c.Span
+	}
+	testwait.Quiet(t, c.Row+"'s write", answered, span,
+		"a wait outside the transaction shows only in samples across the span; no state marks it")
+	if err := waitedOutside(stop(), c); err != nil {
 		abort("the write did not wait outside its transaction: %v", err)
 	}
 	var answer string
@@ -133,6 +142,33 @@ func RunCheckCase(t testing.TB, database *store.Store, c CheckCase) string {
 	}
 	result("pass", answer)
 	return answer
+}
+
+// waitedOutside checks the samples of c's write's wait: HeldWaitSamples.Check of c.Lock.Statement
+// across a whole lock try, or, for a case whose Span is shorter, that every sample waited in
+// c.Lock.Statement, a session-level hold, in a transaction younger than HeldWaitTransactionBound.
+func waitedOutside(s HeldWaitSamples, c CheckCase) error {
+	if c.Span == 0 {
+		return s.Check(c.Lock.Statement)
+	}
+	switch {
+	case c.Lock.Statement == "":
+		return fmt.Errorf("case %s sets a Span and no Lock.Statement to require of its wait", c.Row)
+	case s.err != nil:
+		return s.err
+	case s.Longest >= HeldWaitTransactionBound:
+		return fmt.Errorf("waiter's transaction was open %v while it waited for a lock, want under %v", s.Longest, HeldWaitTransactionBound)
+	case s.Waiting < 2:
+		return fmt.Errorf("saw %d waiting samples (%d total) across %v, want at least two", s.Waiting, s.Samples, s.Span)
+	case len(s.statements) == 0:
+		return fmt.Errorf("no sample of %d waiting named the statement the waiter waited in, want hold statement %q", s.Waiting, c.Lock.Statement)
+	}
+	for query := range s.statements {
+		if query != c.Lock.Statement {
+			return fmt.Errorf("waiter ran %q while queued, want hold statement %q", query, c.Lock.Statement)
+		}
+	}
+	return nil
 }
 
 // contendBehind starts contend once the write's backend pid waits in a try that began within
