@@ -44,7 +44,8 @@ private theorem worldReaders {s t : World} {p e} (move : Move s p e t) : ReaderF
       · change (if a.role = .architect then put s.daemon.architectAuthority a.key (some id)
           else s.daemon.architectAuthority) key = some id
         rw [ite_eq_left role, keyEq, put, ite_eq_left rfl]
-      · rw [put, ite_eq_left rfl]
+      · change put s.daemon.attempts id (some { a with phase := .running }) id = _
+        rw [put, ite_eq_left rfl]
         exact running
     · change put s.daemon.attempts id (some { a with phase := .running }) query = _ at running
       rw [put, ite_eq_right sameId] at running
@@ -93,7 +94,7 @@ private theorem stopReaders (s : TimedFleet.State) (stop : StopReceipt) :
     · rw [ite_eq_left retires] at running
       cases (congrArg Attempt.phase (Option.some.inj running) : AttemptPhase.ended = .running)
     · rw [ite_eq_right retires] at running
-      exact Or.inl ⟨found.trans running, rfl⟩
+      exact Or.inl ⟨running, rfl⟩
 
 private theorem observedReaders {s t : TimedFleet.State} {e} (move : AdmissionControls.DispatchObservation s e t) :
     ReaderFrame (NativeDuties.world s) (NativeDuties.world t) := by
