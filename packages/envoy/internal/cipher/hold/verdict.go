@@ -30,6 +30,8 @@ const (
 	// BrokerRefused is a Dispatch refusal of the broker's own account, a misconfiguration that the
 	// token endpoint answers with refusedByDispatch rather than an ordinary HOLD_UNCHECKABLE error.
 	BrokerRefused
+	// AskBudgetElapsed means a direct request had no time to obtain a current hold answer.
+	AskBudgetElapsed
 )
 
 // The codes a JSON route answers a refusal with: 403 MEMBERSHIP_HELD for Held, and 503
@@ -49,27 +51,27 @@ type Verdict struct {
 	// Until is the deadline of the not-held answer a Served person was served on (not_held_until),
 	// the zero time for none.
 	Until time.Time
-	// PendingUntil is nonzero only when a saved not-held answer served while the
-	// person's question to Dispatch was still inside its original ask budget.
+	// PendingUntil is nonzero only when a fallback served while the person's
+	// question to Dispatch was still inside its original ask budget.
 	PendingUntil time.Time
 	// Err is the check's error, nil for Served. It is for the log alone: it can carry a Postgres
 	// error's database user, name and address. Words say what a refused caller may read.
 	Err error
 }
 
-// Decide is the gate's check of person as a Verdict: what every point that serves a person's
-// credential asks. A nil *Gate serves everyone.
+// Decide checks a direct admission. It never substitutes an older not-held
+// answer when the request left too little time to ask Dispatch. A nil gate serves everyone.
 func (g *Gate) Decide(ctx context.Context, person string) Verdict {
-	until, err := g.checkUntil(ctx, person, false, nil)
+	until, err := g.checkUntil(ctx, person, admissionCheck, nil)
 	return Verdict{Kind: decode(err), Person: person, Until: until, Err: err}
 }
 
-// DecideWaitingForAsk lets introspection and an open call's watch use a timely
+// DecideWaitingForAsk lets NATS and an open call's watch use a timely
 // reply to a question already in flight. It waits no later than that question's
 // original ask deadline or the caller's deadline, whichever is earlier.
 func (g *Gate) DecideWaitingForAsk(ctx context.Context, person string) Verdict {
 	var pending time.Time
-	until, err := g.checkUntil(ctx, person, true, &pending)
+	until, err := g.checkUntil(ctx, person, waitingCheck, &pending)
 	return Verdict{Kind: decode(err), Person: person, Until: until, PendingUntil: pending, Err: err}
 }
 
@@ -87,6 +89,8 @@ func decode(err error) Kind {
 		return DeadlinePassed
 	case errors.Is(err, dispatchread.ErrBrokerRefused):
 		return BrokerRefused
+	case errors.Is(err, errAdmissionAskBudget):
+		return AskBudgetElapsed
 	}
 	return Uncheckable
 }
@@ -111,6 +115,8 @@ func kindWords(k Kind) string {
 		return "Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them"
 	case BrokerRefused:
 		return "Dispatch refused the broker's own account"
+	case AskBudgetElapsed:
+		return "the request did not leave enough time to ask Dispatch; try again"
 	}
 	return "the broker could not ask Dispatch, nor read the last answer Dispatch gave"
 }

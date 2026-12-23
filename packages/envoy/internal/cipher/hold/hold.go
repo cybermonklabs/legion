@@ -64,10 +64,21 @@ const readReserve = 500 * time.Millisecond
 // answer, for a read of the kept answer.
 const DecisionBudget = askTimeout + readReserve
 
-// errNoTimeToAsk is the cause of a check whose caller had no more time than readReserve left and
-// whose person the client holds no young answer for: it asks Dispatch nothing and answers from the
-// kept row.
+// errNoTimeToAsk is the cause of a check that has no time left and neither
+// a young answer nor a known failure to ask Dispatch.
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")
+
+// errAdmissionAskBudget means a new direct request cannot use an older
+// answer in place of a check it did not have time to finish.
+var errAdmissionAskBudget = errors.New("hold: the request ran out of time to check the person's hold")
+
+type checkMode uint8
+
+const (
+	ordinaryCheck checkMode = iota
+	waitingCheck
+	admissionCheck
+)
 
 // logEvery is how often the gate logs the same thing about one person while it goes on: a person
 // it serves while Dispatch cannot be asked, and, for every person at once, Dispatch refusing the
@@ -164,16 +175,14 @@ func New(cfg Config) *Gate {
 // from the later, by as_of, of the kept row and a held answer the client could not keep
 // (projectaccess.Client.KeptHold), read in the time the bound left the caller. The client's one
 // failure memory (projectaccess.failureTTL) is shared with MemberKind, so a trade's membership
-// decision and its hold retry together; the gate keeps no second failure memory. A caller with no
-// more than readReserve left asks nothing: it is answered from the client's young cached answer
-// when there is one (CacheTTL), and else from the kept row. The bound's timer and the reading of
-// what is left of the caller's deadline are on Config.Clock; the gate's clock, below and
-// elsewhere, is Config.Now.
+// decision and its hold retry together. If the caller has no time left to
+// ask, a young cached answer or a known outage can still decide admission.
+// The ask budget uses Config.Clock. Standing is judged on Config.Now.
 //
 // A held answer, fresh or kept, is errHeld whatever deadline it carries. A not-held answer, fresh,
 // cached or kept, whose deadline is not after the gate's clock is errUncheckable, and so is
 // Dispatch's unavailable answer, whose deadline is its own as_of, whatever the gate's clock says.
-func (g *Gate) checkUntil(ctx context.Context, person string, waitForAsk bool, pendingUntil *time.Time) (time.Time, error) {
+func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pendingUntil *time.Time) (time.Time, error) {
 	if g == nil {
 		return time.Time{}, nil
 	}
@@ -187,23 +196,19 @@ func (g *Gate) checkUntil(ctx context.Context, person string, waitForAsk bool, p
 			bound = left
 		}
 	}
+	var answer projectaccess.PersonAnswer
+	var err error
+	waitForAsk := mode != ordinaryCheck
 	if bound <= 0 {
-		answer, err := g.ask(projectaccess.CachedOnly(ctx), person, waitForAsk)
-		switch {
-		case err == nil:
-			return g.answered(person, answer)
-		case errors.Is(err, projectaccess.ErrNoHeldField):
-			g.logNoHeld(person, err)
-			return g.unasked(ctx, person, err, pendingUntil)
+		answer, err = g.ask(projectaccess.CachedOnly(ctx), person, waitForAsk)
+		if _, pending := err.(*projectaccess.PendingPersonAsk); !pending && errors.Is(err, projectaccess.ErrNotCached) {
+			err = errNoTimeToAsk
 		}
-		if _, pending := err.(*projectaccess.PendingPersonAsk); pending {
-			return g.unasked(ctx, person, err, pendingUntil)
-		}
-		return g.unasked(ctx, person, errNoTimeToAsk, pendingUntil)
+	} else {
+		askCtx, cancel := g.clock.WithTimeout(ctx, bound)
+		answer, err = g.ask(askCtx, person, waitForAsk)
+		cancel()
 	}
-	askCtx, cancel := g.clock.WithTimeout(ctx, bound)
-	answer, err := g.ask(askCtx, person, waitForAsk)
-	cancel()
 	switch {
 	case err == nil:
 		return g.answered(person, answer)
@@ -213,7 +218,7 @@ func (g *Gate) checkUntil(ctx context.Context, person string, waitForAsk bool, p
 	case errors.Is(err, projectaccess.ErrNoHeldField):
 		g.logNoHeld(person, err)
 	}
-	return g.unasked(ctx, person, err, pendingUntil)
+	return g.unasked(ctx, person, err, mode, pendingUntil)
 }
 
 func (g *Gate) ask(ctx context.Context, person string, waitForAsk bool) (projectaccess.PersonAnswer, error) {
@@ -253,7 +258,7 @@ func (g *Gate) answered(person string, answer projectaccess.PersonAnswer) (time.
 // of the row person_standing keeps and a held answer the client could not keep
 // (projectaccess.Client.KeptHold). A kept not-held answer is judged by its kept deadline as a
 // fresh one is.
-func (g *Gate) unasked(ctx context.Context, person string, cause error, pendingUntil *time.Time) (time.Time, error) {
+func (g *Gate) unasked(ctx context.Context, person string, cause error, mode checkMode, pendingUntil *time.Time) (time.Time, error) {
 	kept, found, readErr := g.access.KeptHold(ctx, person)
 	switch {
 	case kept.Unkept != nil:
@@ -272,9 +277,13 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error, pendingU
 		if until, err = g.notHeld(person, until, kept.AsOf); err != nil {
 			return time.Time{}, fmt.Errorf("%w, by Dispatch's last answer while it could not be asked (%w)", err, cause)
 		}
-		if pending, ok := cause.(*projectaccess.PendingPersonAsk); pendingUntil != nil && ok {
-			*pendingUntil = pending.Until
-		}
+	}
+	pending, asking := cause.(*projectaccess.PendingPersonAsk)
+	if mode == admissionCheck && (cause == errNoTimeToAsk || asking) {
+		return time.Time{}, errAdmissionAskBudget
+	}
+	if pendingUntil != nil && asking {
+		*pendingUntil = pending.Until
 	}
 	if errors.Is(cause, projectaccess.ErrNoHeldField) {
 		return until, nil

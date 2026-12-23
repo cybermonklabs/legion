@@ -95,7 +95,7 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 		if err != nil {
 			return answer, err
 		}
-		return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+		return oauth.NATSHoldAnswer(answer, gate.DecideWaitingForAsk(ctx, answer.Person))
 	}
 
 	keys := testnats.NewCalloutKeys(t)
@@ -124,13 +124,15 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 
 func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 	for _, row := range []struct {
-		name   string
-		held   bool
-		outage bool
+		name    string
+		held    bool
+		outage  bool
+		noSaved bool
 	}{
-		{"held answer refuses the reconnect", true, false},
-		{"not held answer allows the reconnect", false, false},
-		{"known outage keeps the normal lifetime", false, true},
+		{"held answer refuses the reconnect", true, false, false},
+		{"not held answer allows the reconnect", false, false, false},
+		{"known outage keeps the normal lifetime", false, true, false},
+		{"no saved answer expires before the held reconnect", true, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const person = "ada@example.com"
@@ -201,7 +203,13 @@ func TestAnInFlightHoldAnswerBoundsTheNATSSession(t *testing.T) {
 				return d, err
 			})
 			warm := time.Now()
-			require.Equal(t, hold.Served, gate.Decide(t.Context(), person).Kind)
+			if row.noSaved {
+				_, found, err := st.PersonStanding(t.Context(), person)
+				require.NoError(t, err)
+				require.False(t, found)
+			} else {
+				require.Equal(t, hold.Served, gate.Decide(t.Context(), person).Kind)
+			}
 			refresh := warm.Add(-56 * time.Second)
 			phase.Store(true)
 			disconnected, reconnected := make(chan time.Time, 2), make(chan struct{}, 2)

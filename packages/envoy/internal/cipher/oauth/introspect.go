@@ -248,11 +248,10 @@ func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection,
 	}
 	// A resource server can cache this answer. Let the in-flight question
 	// finish within its original ask budget before using the older saved answer.
-	v := p.exchange.Hold.DecideWaitingForAsk(ctx, person)
 	if limitPendingHold {
-		return NATSHoldAnswer(answer, v)
+		return NATSHoldAnswer(answer, p.exchange.Hold.DecideWaitingForAsk(ctx, person))
 	}
-	return HoldAnswer(answer, v)
+	return HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))
 }
 
 // HoldAnswer is answer with v, the hold gate's verdict on the person it names, mapped onto it as

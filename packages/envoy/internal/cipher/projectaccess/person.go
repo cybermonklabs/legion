@@ -268,18 +268,19 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 		c.mu.Unlock()
 		return cached, nil
 	}
-	if cachedOnly(ctx) {
+	cacheOnly := cachedOnly(ctx)
+	ttl := c.failureTTL()
+	if failed, ok := c.failures[person]; ok && (!cacheOnly || budget != nil) && c.now().Sub(failed.at) < ttl {
+		c.mu.Unlock()
+		return cachedPerson{}, failed.err
+	}
+	if cacheOnly {
 		var until time.Time
 		if flight := c.flights[person]; flight != nil && budget != nil {
 			until = budget.deadline(c.now().Sub(flight.startedAt))
 		}
 		c.mu.Unlock()
 		return cachedPerson{}, pendingPersonAsk(until, fmt.Errorf("%w: %s", ErrNotCached, person))
-	}
-	ttl := c.failureTTL()
-	if failed, ok := c.failures[person]; ok && c.now().Sub(failed.at) < ttl {
-		c.mu.Unlock()
-		return cachedPerson{}, failed.err
 	}
 	flight, joined := c.flights[person]
 	var until time.Time

@@ -2510,8 +2510,8 @@ rm -rf -- "$m"
 # verdict is mapped onto it. The earlier-deadline row holds eight seconds, and the passed-deadline
 # row holds more than zero.
 m=$(mktemp -d "$TMPDIR/scalar-control.XXXXXX")
-mutate "$m" "$introspect" $'\tv := p.exchange.Hold.DecideWaitingForAsk(ctx, person)\n' \
-  $'\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\tv := p.exchange.Hold.DecideWaitingForAsk(ctx, person)\n'
+mutate "$m" "$introspect" $'\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n' \
+  $'\tanswer.ValidFor = new(validFor(answer, time.Now()))\n\treturn HoldAnswer(answer, p.exchange.Hold.Decide(ctx, person))\n'
 python3 - "$m/introspect.go" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])

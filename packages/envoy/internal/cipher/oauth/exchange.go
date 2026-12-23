@@ -1552,6 +1552,8 @@ func (p *Provider) heldUntil(ctx context.Context, person string) (time.Time, err
 		}).WithWrap(v.Err).WithDebugError(v.Err)
 	case hold.BrokerRefused:
 		return time.Time{}, refusedByDispatch(v.Err)
+	case hold.AskBudgetElapsed:
+		return time.Time{}, oauth2.ErrTemporarilyUnavailable.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
 	default:
 		return time.Time{}, oauth2.ErrServerError.WithHint(v.Words()).WithWrap(v.Err).WithDebugError(v.Err)
 	}
