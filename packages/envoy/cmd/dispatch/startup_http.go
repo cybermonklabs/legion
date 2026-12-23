@@ -8,8 +8,12 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -24,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // listenWhileStarting makes a step-on process listen after the publisher's stream check
@@ -402,6 +407,9 @@ func (state *startupState) serve() {
 	})
 	// The process can serve: the outbox, keyword fill and coverage counts begin.
 	close(serving)
+	if natsClient != nil {
+		go awaitAuditControlBucket(ctx, natsClient, boot.NATSReplicas)
+	}
 	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
 	// optional indexes with every other migration before readiness let this process in.
 	deferredIndexesDone := make(chan struct{})
@@ -510,4 +518,33 @@ func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
 	// Timer that stays.
 	go state.announcer.Run(state.ctx)
+}
+
+var auditControlWaiting atomic.Bool
+
+func awaitAuditControlBucket(ctx context.Context, natsClient *bus.Client, replicas int) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(10 * time.Second):
+	}
+	for {
+		var err error
+		if natsClient.Connected() {
+			_, err = bus.EnsureKeyValue(ctx, natsClient.Conn, natsClient.JS(), &nats.KeyValueConfig{Bucket: topology.AuditControlBucket, History: 1, Storage: nats.FileStorage, Replicas: max(replicas, 1)})
+		} else {
+			err = errors.New("NATS is not connected")
+		}
+		if err == nil {
+			auditControlWaiting.Store(false)
+			return
+		}
+		auditControlWaiting.Store(true)
+		slog.Warn("dispatch: waiting for KV_"+topology.AuditControlBucket+", which this server opens after readiness", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
