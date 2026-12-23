@@ -218,6 +218,23 @@ env "\${app_key_unsets[@]}" sh -c "echo \\"left \\$(env | grep -c -E '^($names)=
     expect(stdout).toContain("left 0");
   });
 
+  test("app_credential_unsets strips each broker secret it is given and its read profile, beside the lib's own list", async () => {
+    // A rig whose two role Apps are both broker github-app secrets names both; each name and its
+    // _READ profile are exported first, so the list has something to remove.
+    const { code, stdout, stderr } = await githubApps(
+      { ...appInputs, SOME_OTHER_APP_PRIVATE_KEY_B64: "irrelevant" },
+      `export IMPLEMENT_APP=x IMPLEMENT_APP_READ=x REVIEW_APP=x REVIEW_APP_READ=x
+app_credential_unsets IMPLEMENT_APP REVIEW_APP
+names="IMPLEMENT_APP|IMPLEMENT_APP_READ|REVIEW_APP|REVIEW_APP_READ|SOME_OTHER_APP_PRIVATE_KEY_B64|LEGION_E2E_REVIEW_APP_KEY_COMMAND"
+echo "set $(env | grep -c -E "^($names)=")"
+env "\${app_key_unsets[@]}" sh -c "echo \\"left \\$(env | grep -c -E '^($names)=' || true)\\""`
+    );
+    expect(stderr).toBe("");
+    expect(code).toBe(0);
+    expect(stdout).toContain("set 6");
+    expect(stdout).toContain("left 0");
+  });
+
   test("an id that is not a number, a secret name unsafe in a shell, or one App id for both beside a review key command is refused", async () => {
     const cases: [Record<string, string>, string][] = [
       [{ LEGION_E2E_IMPLEMENT_APP_ID: "12a" }, "LEGION_E2E_IMPLEMENT_APP_ID must be"],
