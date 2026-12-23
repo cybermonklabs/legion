@@ -57,7 +57,6 @@ test("selecting a row moves no row, and the bar that appears is fixed over the l
 });
 
 // SLOW(>=2s): read three surfaces at five desktop widths and a phone's width, with the sidebar
-// shown and collapsed, and the navigation drawer open at two widths.
 test("the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer", async ({
   page,
   scene,
@@ -97,13 +96,10 @@ test("the selection bar stands centred on the column of the list it marks, clear
     }
     await resizeTo(page, PHONE_SIZE);
     problems.push(...(await columnProblems(page, `${name} 390x844`, onPage)));
-    // The sidebar's preference is the reader's, so the next surface opens with it shown again.
     await resizeTo(page, desktop(1440));
     await page.getByRole("button", { name: "Show sidebar" }).click();
     await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
   }
-  // The List's bar is fixed over the page at every width, the phone's included, where the drawer
-  // opens over it.
   const list = await openSurface(page, "project List", scene);
   await list.select?.();
   for (const size of [desktop(1024), PHONE_SIZE]) {
@@ -122,7 +118,6 @@ test("the selection bar stands centred on the column of the list it marks, clear
         ["the navigation drawer"]
       ))
     );
-    // If the two boxes do not meet, the Navigation backdrop must still win the hit over the bar.
     const covered = await page.locator(bar).evaluate((selection, drawerSelector) => {
       const navigation = document.querySelector(drawerSelector);
       if (navigation === null) return false;
@@ -194,8 +189,6 @@ footerTest(
   }
 );
 
-/** A title wider than any list's trigger is at 1024x768, given to an epic and a named version,
- *  each of which a list then picks. */
 const LONG_TITLE =
   "Retire the ledger mirror and hand every lease it still holds to the regional daemons";
 
@@ -218,7 +211,6 @@ const pickerTest = stubbed(async () => {
   return { documented: documented.key, member: member.key };
 });
 
-/** Measure the value's own clipping box and the chevron after the closing animation. */
 function longValueDrawing(trigger: Locator): Promise<string[]> {
   return trigger.evaluate(async (node) => {
     await Promise.all(node.getAnimations({ subtree: true }).map((animation) => animation.finished));
@@ -266,13 +258,11 @@ function longValueDrawing(trigger: Locator): Promise<string[]> {
 }
 
 // SLOW(>=2s): three picker journeys open a list, narrow it by typing, select with Enter, and
-// read the settled trigger's text and chevron.
 pickerTest(
   "a picked value too long for its list's trigger ends in an ellipsis before a whole chevron, at 1024x768",
   async ({ page, scene }) => {
     await page.setViewportSize({ height: 768, width: 1024 });
     const wrong: string[] = [];
-    /** Opens `trigger`'s list, types `word`, and takes the one option the word leaves with Enter. */
     const pick = async (trigger: Locator, word: string) => {
       await trigger.click();
       await expect(listOf(trigger).getByRole("combobox")).toBeFocused();
