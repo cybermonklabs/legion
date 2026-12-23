@@ -168,9 +168,9 @@ type rig struct {
 const memoryTeardown = 3 * time.Second
 
 type rigOptions struct {
-	memoryProbe     bool
-	compareSettling bool
-	wrapModel       func(string) string
+	memoryProbe bool
+	memorySpan  time.Duration
+	wrapModel   func(string) string
 }
 
 func newRig(t *testing.T, m mode) *rig {
@@ -183,9 +183,9 @@ func newConfiguredRig(t *testing.T, m mode, opts rigOptions) *rig {
 	var ctx context.Context
 	if opts.memoryProbe {
 		// The 60-second Bazel wrapper already leaves time for teardown.
-		span := 5 * time.Minute
-		if opts.compareSettling {
-			span = 8 * time.Minute
+		span := opts.memorySpan
+		if span == 0 {
+			span = 5 * time.Minute
 		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(context.Background(), testwait.Bounded(t, span, memoryTeardown))
