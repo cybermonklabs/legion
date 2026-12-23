@@ -1,0 +1,32 @@
+Control forged-source-hard-coded-lane of fanout-v-eligibility: the core names the two fixed lanes
+in place of calling the table it is given, so it passes the fixed rows and refuses to follow a
+table that moves them.
+It must pass TestEveryPublisherSourceVectorIsCopiedOrWithheldAsTheTableSays and fail
+TestTheCoreFollowsAMutantTableThatMovesEachFixedLane:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheCoreFollowsAMutantTableThatMovesEachFixedLane$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -137,7 +137,21 @@ func (p *Partition) forged(src Source) bool {
+ 		return false
+ 	}
+ 	source, _, err := githubevent.ExactField(src.Data, "source")
+-	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
++	// Control forged-source-hard-coded-lane: the core names the two fixed lanes in place of
++	// calling the table it is given.
++	if err != nil {
++		return true
++	}
++	if source == "" || source == "agent" {
++		return false
++	}
++	lanes := map[string][]string{"dispatch": {"notifications.dispatch.", "envoy.roles.v1.send.dispatch."}, "github": {"notifications.github.", "notifications.ci."}}
++	for _, prefix := range lanes[source] {
++		if len(src.Subject) >= len(prefix) && src.Subject[:len(prefix)] == prefix {
++			return false
++		}
++	}
++	return true
+ }
+ 
+ // forgedWithheld is the one withholding of forged source src, which names no context.

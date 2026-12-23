@@ -1,0 +1,17 @@
+Control merge-state-unrouted of fanout-v-eligibility: the router's concerns name no partition for
+a merge-state copy, so the router arm never hands it to the partition of the session it names.
+It must fail TestTheRouterSendsAMergeStateCopyOnlyToItsSessionsPartition:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 170s -run '^TestTheRouterSendsAMergeStateCopyOnlyToItsSessionsPartition$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -904,7 +904,8 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
+ 			all[p] = uint32(p)
+ 		}
+ 		return all, nil
+-	case protocol.ClassDirect, protocol.ClassProjectlessDirect, protocol.ClassAgentInput, protocol.ClassSenderNotice, protocol.ClassMergeState:
++	// Control merge-state-unrouted: the router concerns no partition with a merge-state copy.
++	case protocol.ClassDirect, protocol.ClassProjectlessDirect, protocol.ClassAgentInput, protocol.ClassSenderNotice:
+ 		return []uint32{native.FanoutPartition(cls.Session, r.cfg.Partitions)}, nil
+ 	case protocol.ClassTopic, protocol.ClassGitHub:
+ 		var out []uint32

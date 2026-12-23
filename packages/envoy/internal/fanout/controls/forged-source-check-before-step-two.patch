@@ -1,0 +1,20 @@
+Control forged-source-check-before-step-two of fanout-v-eligibility: the core applies the lane
+table while ENVOY_FANOUT_SOURCE_CHECK is off, so a source the table refuses is withheld before
+step 2 turns the check on.
+It must fail TestASourceTheTableRefusesIsCopiedWhileTheCheckIsOff:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestASourceTheTableRefusesIsCopiedWhileTheCheckIsOff$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -133,9 +133,8 @@ func (p *Partition) permitsScope(scope Scope, project, subject string) bool {
+ // envelope whose source key its readers disagree on (githubevent.ErrAmbiguousKey,
+ // githubevent.ErrPrototypeKey) names no publisher every reader reads, so it is forged too.
+ func (p *Partition) forged(src Source) bool {
+-	if !p.cfg.SourceCheck {
+-		return false
+-	}
++	// Control forged-source-check-before-step-two: the core applies the table while the setting
++	// is off.
+ 	source, _, err := githubevent.ExactField(src.Data, "source")
+ 	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
+ }

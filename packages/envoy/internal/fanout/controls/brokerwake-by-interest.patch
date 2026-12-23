@@ -1,0 +1,24 @@
+Control brokerwake-by-interest of fanout-v-eligibility: the broker's wake lane is routed by topic
+interest, so a follower of notifications.envoy.> gets the wake and the named session's contexts do
+not.
+It must fail TestTheBrokersWakeReachesOnlyItsSession:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBrokersWakeReachesOnlyItsSession$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/classify.go
++++ b/packages/envoy/internal/fanout/protocol/classify.go
+@@ -178,13 +178,8 @@ var classRows = []classRow{
+ 		}
+ 		return Classification{Class: ClassDirect, Session: sid, Project: project}
+ 	}},
+-	{native.BrokerWakePrefix + ">", func(subject string, _ []string) Classification {
+-		sid, ok := native.ParseBrokerWakeSubject(subject)
+-		if !ok {
+-			return unroutable("the broker's wake is notifications.envoy.brokerwake.<sid>")
+-		}
+-		return Classification{Class: ClassProjectlessDirect, Session: sid}
+-	}},
++	// Control brokerwake-by-interest: the broker's wake lane is routed by topic interest.
++	{native.BrokerWakePrefix + ">", topicOf},
+ 	{bus.ExceptionTopicPrefix + ">", classOnly(ClassServiceRecord)},
+ 	{bus.SessionResumeSubjectPrefix + ">", classOnly(ClassServiceRecord)},
+ 	{bus.TakeoverSubjectPrefix + ">", classOnly(ClassServiceRecord)},

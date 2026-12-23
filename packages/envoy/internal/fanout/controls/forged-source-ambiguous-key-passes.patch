@@ -1,0 +1,18 @@
+Control forged-source-ambiguous-key-passes of fanout-v-eligibility: an envelope whose source key
+its readers disagree on (repeated, in another case, or __proto__) is judged by no table and copied.
+It must fail TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsForged:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAnEnvelopeWhoseSourceKeyReadersDisagreeOnIsForged$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -137,7 +137,9 @@ func (p *Partition) forged(src Source) bool {
+ 		return false
+ 	}
+ 	source, _, err := githubevent.ExactField(src.Data, "source")
+-	return err != nil || !p.cfg.PublisherSourceAllowed(source, src.Subject)
++	// Control forged-source-ambiguous-key-passes: an envelope whose source key its readers disagree
++	// on is judged by no table.
++	return err == nil && !p.cfg.PublisherSourceAllowed(source, src.Subject)
+ }
+ 
+ // forgedWithheld is the one withholding of forged source src, which names no context.

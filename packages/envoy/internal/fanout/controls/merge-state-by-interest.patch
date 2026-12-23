@@ -1,0 +1,20 @@
+Control merge-state-by-interest of fanout-v-eligibility: the merge-state copy is classified as any
+repository's event and routed by topic interest, so a follower of the repository's events gets it
+and the named session's contexts do not.
+It must fail TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/classify.go
++++ b/packages/envoy/internal/fanout/protocol/classify.go
+@@ -229,9 +229,8 @@ var classRows = []classRow{
+ 			return unroutable(err.Error())
+ 		}
+ 		cls := Classification{Class: ClassGitHub, Key: strings.TrimPrefix(authority, native.AuthorityRecordPrefix)}
+-		if _, _, _, sid, ok := native.ParseMergeStateSubject(subject); ok {
+-			cls.Class, cls.Session = ClassMergeState, sid
+-		}
++		// Control merge-state-by-interest: the merge-state copy is a repository's event like any
++		// other, routed to each context that follows its subject.
+ 		return cls
+ 	}},
+ 	{bus.DispatchTopicPrefix + ">", topicOf},

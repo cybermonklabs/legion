@@ -1,0 +1,19 @@
+Control notice-every-context of fanout-v-eligibility: the listener's notice goes into every context
+of the named session that takes project-less mail, whatever its project, so a notice under a project
+reaches a context whose scope does not permit that project.
+It must fail TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheMergeStateCopyAndTheNoticeReachOnlyTheirSessionsAdmittedContexts$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/classify.go
++++ b/packages/envoy/internal/fanout/protocol/classify.go
+@@ -176,7 +176,9 @@ var classRows = []classRow{
+ 		case project == contracts.NoProject:
+ 			return Classification{Class: ClassProjectlessDirect, Session: sid}
+ 		}
+-		return Classification{Class: ClassDirect, Session: sid, Project: project}
++		// Control notice-every-context: the notice goes to every context of the named session that
++		// takes project-less mail, whatever its project.
++		return Classification{Class: ClassProjectlessDirect, Session: sid}
+ 	}},
+ 	{native.BrokerWakePrefix + ">", func(subject string, _ []string) Classification {
+ 		sid, ok := native.ParseBrokerWakeSubject(subject)
