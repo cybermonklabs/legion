@@ -100,7 +100,9 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 		text = strings.ReplaceAll(text, filepath.Clean(workspace)+"/", "<workspace>/")
 	}
 	text = runnerRoot.ReplaceAllLiteralString(text, "<runner>/")
-	lines := unframeBazelLog(label, strings.Split(text, "\n"))
+	// Remove the final line terminator before splitting, not after removing a
+	// console footer whose preceding newline already marks the log boundary.
+	lines := unframeBazelLog(label, strings.Split(strings.TrimSuffix(text, "\n"), "\n"))
 	switch {
 	case label == "//:gazelle_test":
 		records, paths = gazelleFailureRecords(lines)
@@ -110,13 +112,15 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 		marked := hasGoTestFrame(lines)
 		if class == "go_test" || marked {
 			records = goFailureRecords(lines, marked)
-		} else if body := strings.TrimSuffix(strings.Join(lines, "\n"), "\n"); strings.TrimSpace(body) != "" {
+		} else if body := strings.Join(lines, "\n"); strings.TrimSpace(body) != "" {
 			records = []string{body}
 		}
 	}
 	slices.Sort(paths)
 	return records, slices.Compact(paths)
 }
+
+var omittedBazelConsoleLog = regexp.MustCompile(`^Test log too large \([0-9]+ > [0-9]+\), skipping\.\.\.$`)
 
 // A test.log has Bazel's pager preamble; the same log shown in a job has the Test output frame.
 func unframeBazelLog(label string, lines []string) []string {
@@ -147,6 +151,10 @@ func unframeBazelLog(label string, lines []string) []string {
 				return nil
 			}
 			lines = lines[:len(lines)-1]
+			// This is Bazel's message in place of the log, not test output.
+			if len(lines) == 1 && omittedBazelConsoleLog.MatchString(lines[0]) {
+				return nil
+			}
 		default:
 			return lines
 		}

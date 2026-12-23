@@ -330,6 +330,34 @@ func TestFailureRecordsPreserveFallbackText(t *testing.T) {
 	}
 }
 
+func TestFailureRecordsPreserveBazelConsoleBody(t *testing.T) {
+	t.Parallel()
+	const label = "//a:ordinary_test"
+	const omission = "Test log too large (123 > 100), skipping...\n"
+	console := func(body string) string {
+		return "==================== Test output for " + label + ":\n" + body + strings.Repeat("=", 80) + "\n"
+	}
+	records := func(log string) []string {
+		return writeRecordedLeg(t, label, "sh_test", log, false, false, false).Targets[label].Records
+	}
+	t.Run("omission_is_not_test_output", func(t *testing.T) {
+		if got := records(console(omission)); len(got) != 0 {
+			t.Errorf("Bazel's omission notice became failure evidence: %q", got)
+		}
+		if got := records(omission); !slices.Equal(got, []string{strings.TrimSuffix(omission, "\n")}) {
+			t.Errorf("unframed test text was not retained: %q", got)
+		}
+	})
+	t.Run("extra_blank_line_is_test_output", func(t *testing.T) {
+		raw := records("mismatch\n\n")
+		framed := records(console("mismatch\n\n"))
+		short := records(console("mismatch\n"))
+		if !slices.Equal(raw, []string{"mismatch\n"}) || !slices.Equal(raw, framed) || !slices.Equal(short, []string{"mismatch"}) {
+			t.Fatalf("body changed between raw %q, framed %q, and shorter framed %q", raw, framed, short)
+		}
+	})
+}
+
 func assertRecordHeaders(t *testing.T, records, headers []string) {
 	t.Helper()
 	if len(records) != len(headers) {
