@@ -7,8 +7,6 @@ import (
 	"math"
 	"os"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // runRecreate deletes the bucket's stream and adds it again with the config it had, so the
@@ -41,9 +39,6 @@ func runRecreate(args []string) error {
 		return err
 	}
 	defer conn.Close()
-	if err := bustest.RequireFixtureServer(js); err != nil {
-		return err
-	}
 	stream := "KV_" + config.Bucket
 	info, err := js.StreamInfo(stream)
 	if err != nil {
