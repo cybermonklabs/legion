@@ -53,7 +53,7 @@ theorem jointlyAvailableWakeEndsRegistration (r : Runner Original) (input : Inpu
       ⟨belongs, fun j lo _ => ⟨wait j lo, (reservation j lo).1⟩⟩
     have runnable (k : Nat) (later : n ≤ k) : ∃ m ≥ k, WakeRunnable r n m key ask := by
       obtain ⟨m, enough, quiet⟩ := nextQuietSample r input.limits k configured
-      have past := later.trans enough
+      have past := Nat.le_trans later enough
       have heldAt := reservation m past
       refine ⟨m, enough, past, ⟨res, same m past⟩, answers m past,
         ⟨res, heldAt.1, belongs, heldAt.2⟩, quiet, ?_⟩
@@ -68,7 +68,7 @@ theorem jointlyAvailableWakeEndsRegistration (r : Runner Original) (input : Inpu
       exact ⟨m, after, event, output, label, pinned.symm ▸ edge, pinned.symm ▸ priority⟩)
     obtain ⟨_, _, _, _, before, _⟩ := wait m later
     obtain ⟨_, _, cleared, _, _⟩ := selectedWakeFrame r m key.issue ask selected before
-    obtain ⟨_, _, _, _, stillWaiting, _⟩ := wait (m + 1) (later.trans (Nat.le_succ m))
+    obtain ⟨_, _, _, _, stillWaiting, _⟩ := wait (m + 1) (Nat.le_trans later (Nat.le_succ m))
     rw [cleared] at stillWaiting
     cases stillWaiting
 
@@ -83,7 +83,7 @@ theorem exactWakeAtSelected (r : Runner Original) (n m : Nat) (key : EscalationK
     (debt : ∀ j, n ≤ j → j ≤ m → (r.state j).native.duties.sources owed = some (.answer ask, key) ∧
       (world (r.state j)).dispatch.obligations owed = some record) : ExactNativeWake r n m key ask := by
   have ⟨waiting, inSlots⟩ := episode.2 m past (Nat.le_refl _)
-  obtain ⟨_, _, _, _, registered, _⟩ := waiting
+  have ⟨_, _, _, _, registered, _⟩ := waiting
   obtain ⟨_, _, cleared, occupied, replies⟩ := selectedWakeFrame r m key.issue ask seen registered
   have kept : res ∈ (fleet (r.state (m + 1))).occupied := occupied.symm ▸ inSlots
   refine ⟨seen, waiting, responded, cleared, ⟨res, kept, episode.1, replies.symm ▸ admitted⟩,

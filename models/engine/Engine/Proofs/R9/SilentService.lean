@@ -1,4 +1,5 @@
 import Engine.Contracts
+import Engine.Proofs.R9.QuietReplay
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -93,6 +94,28 @@ theorem deliveredSilentReplacementOffered (s : RuleRunner.State) (limits : Limit
   change put (world s).daemon.attempts attempt (some ⟨owed.key, .architect, .ended⟩) attempt = _
   simp [put]
 
+/-- The clocked nudge is selected if its original reader and exact open
+duty persist. Reconnect and urgent service supply the admissible cuts. -/
+theorem persistentDueNudgeSelected (r : Runner Original) (n id : Nat) (d : OwedRecord)
+    (reader : SessionId) (limits : Limits) (daemon : DaemonService r) (envoy : EnvoyService r)
+    (configured : ∀ k, (r.state k).native.limits = some limits)
+    (mode : (r.state n).keepsMode (timed (r.state n)))
+    (pending : ∀ k ≥ n, (world (r.state k)).dispatch.obligations id = some d ∧
+      (world (r.state k)).dispatch.decided id = none ∧ d.deadline ≤ (timed (r.state k)).now ∧
+      (world (r.state k)).daemon.nudged id = none ∧
+      (world (r.state k)).daemon.attempts reader = some ⟨d.key, .architect, .running⟩) :
+    ∃ k ≥ n, r.owner k = .daemon ∧ Nudged r k id := by
+  apply daemon.1 (nudgeLabel id) trivial n
+  intro k since
+  obtain ⟨sample, enough, quiet, connected⟩ := nextQuietReplaySample r limits envoy configured n k since mode
+  have later := since.trans enough
+  obtain ⟨stored, openDuty, due, notNudged, running⟩ := pending sample later
+  obtain ⟨event, t, label, edge, legal⟩ := dueNudgeOffered (r.state sample) id d reader stored openDuty
+    due notNudged running quiet (modeFramePersists r n mode sample later) connected
+  have fixed : r.policy sample = Original := by simp [Runner.policy]
+  exact ⟨sample, enough, event, t, label, fixed.symm ▸ edge, fixed.symm ▸ legal⟩
+
+#print axioms persistentDueNudgeSelected
 #print axioms dueNudgeOffered
 #print axioms deliveredSilentReplacementOffered
 

@@ -32,7 +32,7 @@ theorem admittedWakeDischarges (r : Runner Original) (input : InputTrace) (boot 
       apply Classical.byContradiction
       intro missed
       have noChange : ¬ IssueReplaced r (m + 1) key :=
-        fun replaced => exited ⟨m + 1, later.trans (Nat.le_succ m), Or.inl replaced⟩
+        fun replaced => exited ⟨m + 1, Nat.le_trans later (Nat.le_succ m), Or.inl replaced⟩
       obtain ⟨asks, intents, _⟩ := recordedWakeRowsPersist r m (m + 1) (Nat.le_succ m)
       exact ended ⟨payload, asks ask payload known, belongs, intents ask payload authored,
         registrationStaysWithoutWake r m key.issue ask stored missed,

@@ -14,8 +14,9 @@ theorem certifiedWorkerRetention (r : Runner Original) (input : InputTrace) (boo
   · intro n id record kept
     obtain ⟨limits, owed, nudge, seq, configured, found, debtOpen, architect, deadline, reason,
       nudged, live, source, budget, _, _, fleetFrame⟩ := retentionAt kept
+    obtain ⟨m, prior, origin⟩ := workerSessionSourceHasHistory r input boot n id record.worker seq owed found source
     refine ⟨⟨owed, record, kept, rfl, deadline, reason, architect, live, found, debtOpen,
-      ⟨nudge, nudged⟩, workerSessionSourceHasHistory r input boot n id record.worker seq owed found source,
+      ⟨nudge, nudged⟩, ⟨m, prior, seq, origin⟩,
       ?_, ?_, ?_, ?_⟩, ?_⟩
     · have initial : (r.state 0).native.limits = some limits :=
         (r.configurationIsImmutable n).symm.trans configured

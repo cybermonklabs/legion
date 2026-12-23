@@ -1,3 +1,4 @@
+import Engine.Proofs.Ownership.FiniteRows
 import Engine.Contracts
 
 namespace Engine.V7.Contracts.Proofs.R9
@@ -119,11 +120,10 @@ private theorem bootedPeripheralRows (r : Runner Original) (boot : Boots r) (n :
 /-- The typed source scan at a fence sees only finitely many identities.
 Work obligations use the shared boot-bounded row lemma; refusal and parent
 identities are tracked from their actual writers here. -/
-theorem finiteEligibleTypedDuties (r : Runner Original) (boot : Boots r) (n issue : Nat)
-    (workBound : ∃ bound, ∀ id ≥ bound, (world (r.state n)).dispatch.obligations id = none) :
+theorem finiteEligibleTypedDuties (r : Runner Original) (boot : Boots r) (n issue : Nat) :
     ∃ picked : List NativeDuties.Duty, ∀ duty debt,
       NativeDutyDrain.eligible (timed (r.state n)) issue duty = some debt → duty ∈ picked := by
-  obtain ⟨bound, upper⟩ := workBound
+  obtain ⟨bound, upper⟩ := Ownership.bootedBoundedObligations r boot n
   obtain ⟨⟨parentKeys, parents⟩, ⟨refusalIds, refusals⟩⟩ := bootedPeripheralRows r boot n
   refine ⟨((List.range bound).map .work ++ refusalIds.map .refusal) ++ parentKeys.map .parent, ?_⟩
   intro duty debt eligible

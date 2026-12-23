@@ -60,9 +60,9 @@ whose first prerequisite already fails at the cut itself. -/
 theorem firstDrainCutFailsOldClassification (r : Runner Original) (b : Boundary)
     (merge : OpaqueMerge.State) (n : Nat) (cut : r.state n = firstDrainCut merge) :
     ¬ (ExecutableDuty r b n key ∨ LiveRelease r n key ∨
-      ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) := by
+      ∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) := by
   intro classified
-  have noWait : ∀ ask, ¬ CurrentWait (firstDrainCut merge) key ask := by
+  have noWait : ∀ ask, ¬ RegisteredWait (firstDrainCut merge) key ask := by
     rintro _ ⟨_, impossible, _⟩
     cases impossible
   rcases classified with executable | release | ⟨ask, wait, _⟩

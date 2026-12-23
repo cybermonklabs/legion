@@ -41,9 +41,12 @@ private theorem actualEnqueueTimed {s t : RuleRunner.State} {p e key}
       rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with move | ⟨_, obs⟩
       · exact move
       · cases obs
-  · cases step
-    cases ‹GapControls.Step _ _ _ _ _›
-    assumption
+    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  · cases step with
+    | gap =>
+      cases ‹GapControls.Step _ _ _ _ _›
+      assumption
+    | gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem enqueueWrites {s t : Fleet.State} {p key}
     (step : Fleet.Step s p (.engine (.enqueue key)) t) : t.engine.pending key ≠ none := by
