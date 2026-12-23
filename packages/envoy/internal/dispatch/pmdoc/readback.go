@@ -31,12 +31,15 @@ func ReadBack(doc *Node) (*Node, error) {
 	return written.Tree, err
 }
 
+// RenderingOf is stored read back and rendered again. It renders unsearched (RenderUnsearched),
+// each node at the rung stored wrote it at: its callers compare stored texts outside any spelling's
+// place, where no search may run.
 func RenderingOf(stored string) (rendering string, read bool, err error) {
 	tree, err := ParseRendering(stored)
 	if err != nil {
 		return "", false, err
 	}
-	rendering, err = Render(tree)
+	rendering, _, err = RenderUnsearched(tree)
 	return rendering, true, err
 }
 

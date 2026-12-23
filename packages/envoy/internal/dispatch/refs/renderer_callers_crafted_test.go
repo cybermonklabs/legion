@@ -28,16 +28,19 @@ func TestAVersionsBlockOffsetsCutACraftedParagraphAsStored(t *testing.T) {
 }
 
 // A fragment cut from a version and read alone is rendered again before it is compared
-// (renderedAgain, FragmentReadsAs): a crafted paragraph renders again as stored, so it reads as
-// itself.
+// (pmdoc.FragmentReadsAs, which renders through pmdoc.RenderingOf): a crafted paragraph renders
+// again as stored, so it reads as itself.
 func TestACraftedFragmentRenderedAgainIsItsStoredBytes(t *testing.T) {
 	t.Parallel()
 	fragment := pmdoctest.TitledParagraph + "\n"
-	again, read := renderedAgain(fragment)
-	if !read || again != fragment {
-		t.Fatalf("the fragment renders again as %q (read %t), want it as stored, %q", again, read, fragment)
+	again, read, err := pmdoc.RenderingOf(fragment)
+	if !read || err != nil || again != fragment {
+		t.Fatalf("the fragment renders again as %q (read %t, %v), want it as stored, %q", again, read, err, fragment)
 	}
 	pmdoctest.RequireReadsBackAs(t, "fragment rendered again", again, pmdoctest.TitledParagraphTree())
+	if !pmdoc.FragmentReadsAs(fragment, fragment) {
+		t.Fatalf("the fragment %q does not read as itself", fragment)
+	}
 }
 
 // A decision's words, which a Keep sums, are the decision rendered alone (DecisionWords): a

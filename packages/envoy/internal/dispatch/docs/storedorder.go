@@ -585,7 +585,7 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 		if version.Admit() != nil {
 			continue
 		}
-		if again, rendered := renderAgain(version.Text); rendered && pmdoc.RenderingSum(again) == respelled[version.Number] {
+		if again, read, err := pmdoc.RenderingOf(version.Text); read && err == nil && pmdoc.RenderingSum(again) == respelled[version.Number] {
 			readsAsFold[version.Number] = true
 		}
 	}

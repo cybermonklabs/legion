@@ -1900,17 +1900,8 @@ func readsAs(stored string, declared int, markdown string) bool {
 	if pmdoc.AdmitDeclared(declared) != nil {
 		return false
 	}
-	again, rendered := renderAgain(stored)
-	return rendered && pmdoc.SameRendering(again, markdown)
-}
-
-func renderAgain(stored string) (string, bool) {
-	tree, err := pmdoc.ParseRendering(stored)
-	if err != nil {
-		return "", false
-	}
-	again, err := versionTreeMarkdown(tree)
-	return again, err == nil
+	again, read, err := pmdoc.RenderingOf(stored)
+	return read && err == nil && pmdoc.SameRendering(again, markdown)
 }
 
 func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {

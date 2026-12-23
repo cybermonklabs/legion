@@ -686,7 +686,7 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 				continue
 			}
 			kept, held := cuts[keys[index]]
-			if held && kept.alone && kept.sum == keep.sum && refs.FragmentReadsAs(kept.text, keep.text) {
+			if held && kept.alone && kept.sum == keep.sum && pmdoc.FragmentReadsAs(kept.text, keep.text) {
 				keep.keep.matches = true
 			}
 		}

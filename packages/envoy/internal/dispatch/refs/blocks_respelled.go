@@ -17,38 +17,6 @@ type respellCandidate struct {
 	storedAt           int
 }
 
-// FragmentReadsAs is pmdoc.FragmentReadsAs running no search: stored and rendering, each cut from
-// a document and read alone (pmdoc.ParseRendering), are one rendering (pmdoc.SameRendering) where
-// stored's read-back rendered again with no search (pmdoc.RenderUnsearched, each node at the rung
-// stored wrote it at) is rendering, or is rendering's read-back rendered again so; false where
-// either holds `[^`, whose reading depends on the definitions its document holds, or reads as no
-// document. A block index's pass and a decisions document's conversion compare so, under no place.
-func FragmentReadsAs(stored, rendering string) bool {
-	if strings.Contains(stored, "[^") || strings.Contains(rendering, "[^") {
-		return false
-	}
-	again, read := renderedAgain(stored)
-	if !read {
-		return false
-	}
-	if pmdoc.SameRendering(again, rendering) {
-		return true
-	}
-	renderingAgain, read := renderedAgain(rendering)
-	return read && pmdoc.SameRendering(again, renderingAgain)
-}
-
-// renderedAgain is markdown read back and rendered again with no search, and whether it read and
-// rendered.
-func renderedAgain(markdown string) (string, bool) {
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		return "", false
-	}
-	again, _, err := pmdoc.RenderUnsearched(tree)
-	return again, err == nil
-}
-
 // aloneCandidates keeps, of candidates, each block whose text stands in the version as it reads
 // alone: a top-level block, which no block of blocks encloses, and a block that only typed blocks
 // enclose (pmdoc.IsTypedBlock). A typed block writes the blocks it holds from a line's start with
@@ -130,7 +98,7 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 	var numbers []int
 	markdowns := make(map[int]string)
 	for _, candidate := range candidates {
-		if body, held := recorded[candidate.block.ID]; held && FragmentReadsAs(body, candidate.body) {
+		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
 			readsAlone = append(readsAlone, candidate)
 			if _, named := markdowns[candidate.storedAt]; !named {
 				markdowns[candidate.storedAt] = ""
