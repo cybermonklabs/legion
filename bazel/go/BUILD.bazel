@@ -15,13 +15,18 @@ exports_files(
     ],
 )
 
-# The gofmt check of a Go module's declared tree, the program of each module's gofmt target
-# (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt).
+# The program of each SDK-backed gofmt target.
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
+        "//.github/actions:__pkg__",
+        "//.github/actions/setup-bazel:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+        "//tools:__pkg__",
     ],
 )
 
