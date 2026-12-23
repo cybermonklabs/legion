@@ -144,19 +144,25 @@ theorem undrainedTicketBreaksReleaseProgress {rules : Rules} {r : Runner rules} 
     (owed : ¬ StartNoLongerOwed r b (n + 1) id ticket.key)
     (available : JointLaunchAvailability r b (.send id ticket))
     (beforePause : ∃ k > n, (fleet (r.state k)).release ≠ .ready episode ∧
-      ∀ m, n < m → m < k → ¬ StartSent r m id ticket.key ∧ ¬ StartNoLongerOwed r b m id ticket.key) :
+      ∀ m, n < m → m < k → ¬ StartSent r m id ticket.key ∧
+        ¬ StartNoLongerOwed r b (m + 1) id ticket.key ∧ r.event m ≠ .drain (.cancelStart ticket.key.issue id)) :
     ¬ ReleaseProgress r b := by
   intro progress
   obtain ⟨k, later, paused, waited⟩ := beforePause
-  obtain ⟨m, ⟨afterFinish, inGap⟩, result⟩ :=
-    (progress.2.2.1.2 n episode finished resumed).2.2 id ticket pending owed available
-  have before : m < k := by
+  have proof := (progress.2.2.1.2 n episode finished resumed).2.2 id ticket pending owed available
+  have beforePauseAt (m : Nat)
+      (inGap : ∀ j, n < j → j ≤ m → (fleet (r.state j)).release = .ready episode) : m < k := by
     by_cases early : m < k
     · exact early
     · exact (paused (inGap k later (by omega))).elim
-  rcases result with sent | ⟨cancelled, _⟩
-  · exact (waited m afterFinish before).1 sent
-  · exact (waited m afterFinish before).2 cancelled
+  rcases proof with ⟨m, ⟨afterFinish, inGap⟩, sent⟩ |
+    ⟨m, ⟨afterFinish, inGap⟩, _, invalidated, _⟩
+  · exact (waited m afterFinish (beforePauseAt m inGap)).1 sent
+  · obtain ⟨_, stillOwed, noCancel⟩ := waited m afterFinish (beforePauseAt m inGap)
+    rcases invalidated with ⟨_, obsolete | changed⟩ | cancel
+    · exact stillOwed (.inl obsolete)
+    · exact stillOwed (.inr (.inl changed))
+    · exact noCancel cancel
 
 #print axioms unreadyCloseBreaksTerminalSafety
 #print axioms undeliveredCloseBreaksR9C
