@@ -368,7 +368,11 @@ func TestAResultFromABucketSinceRecreatedIsDropped(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			client := givenUpClient(t)
-			r := givenUpRegistry(t, client)
+			r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)), WithSessionTTL(0), withSessionTimerClock(clocktest.New(time.Now())))
+			if err != nil {
+				t.Fatalf("open session registry: %v", err)
+			}
+			t.Cleanup(r.StopWatch)
 			delayed := &delayingKV{KeyValue: r.watcher.KV().Legacy()}
 			rebuildWatcher(t, r, wrappedHandle(r, delayed), sessionCache{r})
 			for range 20 {
