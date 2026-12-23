@@ -144,6 +144,58 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 	}
 }
 
+// TestTheTotalsMeasuresWriteEachBlockOnce holds WithMeasuredTotals and MeasureBlock to the one
+// writing of each block that checks its bytes (readsItsBytes), and to no render and no parse: an
+// edit's carry reads the carry units its layout holds (carryUnits), so a totals measure reads no
+// unit off its writing, which for an ask or a check would write the block again in each of its
+// carry variants.
+func TestTheTotalsMeasuresWriteEachBlockOnce(t *testing.T) {
+	t.Parallel()
+	tree := parsedTree(t, "Intro paragraph.\n\n:::ask{#q1}\nWhich day?\n\n- Monday: Start.\n- Friday: Wait.\n:::\n\n"+
+		":::check{#k1 subject=\"code\" program=\"worker\"}\nThe worker passes.\n:::\n")
+	markdown, _, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, once, _ := RenderActivityForTest(func() {
+		if _, err := Render(tree); err != nil {
+			t.Error(err)
+		}
+	})
+	read := func(index int) (*Node, error) { return tree.Children[index], nil }
+	var measured *Layout
+	renders, blocks, parses := RenderActivityForTest(func() {
+		measured, err = layout.WithMeasuredTotals(markdown, read)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renders != 0 || parses != 0 || blocks != once {
+		t.Errorf("WithMeasuredTotals rendered %d documents, parsed %d and wrote %d blocks; a render writes %d", renders, parses, blocks, once)
+	}
+	totals, held := measured.DocumentTotals()
+	if !held {
+		t.Fatal("the measured copy holds no totals")
+	}
+	copy := layout.WithDocumentTotals(totals)
+	written := 0
+	for index, block := range tree.Children {
+		renders, blocks, parses := RenderActivityForTest(func() {
+			err = copy.MeasureBlock(markdown, index, block)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if renders != 0 || parses != 0 {
+			t.Errorf("MeasureBlock of block %d rendered %d documents and parsed %d", index, renders, parses)
+		}
+		written += blocks
+	}
+	if written != once {
+		t.Errorf("MeasureBlock of every block wrote %d blocks; a render writes %d", written, once)
+	}
+}
+
 // fourOf is Layout.Measure's four answers as one comparable value.
 func fourOf(weight, nodes, padding int, size DocumentSize) [4]any {
 	return [4]any{weight, nodes, padding, size}

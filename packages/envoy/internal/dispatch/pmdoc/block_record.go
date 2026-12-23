@@ -184,12 +184,24 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 // block it renders. Where it does, it answers the block's carry unit too (carryUnitOf), read off
 // that one writing: the escapes it wrote against the document's footnote labels and the markers
 // of a top-level list's items.
+func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) (*carryUnit, bool) {
+	r, ok := l.writesItsBytes(index, written, source, own, charge, true)
+	if !ok {
+		return nil, false
+	}
+	return carryUnitOf(index, written, source, r, own), true
+}
+
+// writesItsBytes is readsItsBytes's check of the bytes alone, answering the renderer that wrote
+// the block, with its carry recording on where carry is (beginCarryBlock): a totals measure,
+// whose layout already holds the block's carry unit, writes the block with it off and reads no
+// unit.
 //
 // The whole render writes a rule opening the document `***` where `---` would be misread, a
 // choice it makes from the whole document after writing every block (renderBlocks), and no
 // other first block is written `***` alone: a first rule the layout holds as `***` is written so
 // here.
-func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) (*carryUnit, bool) {
+func (l *Layout) writesItsBytes(index int, written, source *Node, own string, charge int, carry bool) (*renderer, bool) {
 	r := &renderer{
 		footnoteLabels:  l.footnotes.set,
 		breakLineHTML:   htmlOnBreakLines(source, written),
@@ -201,12 +213,12 @@ func (l *Layout) readsItsBytes(index int, written, source *Node, own string, cha
 	if index > 0 {
 		r.b.WriteString("\n\n")
 	}
-	r.beginCarryBlock()
-	r.block(written, "")
-	if r.err != nil || string(r.b.Bytes()[r.carryStart:]) != own {
-		return nil, false
+	start := r.b.Len()
+	if carry {
+		r.beginCarryBlock()
 	}
-	return carryUnitOf(index, written, source, r, own), true
+	r.block(written, "")
+	return r, r.err == nil && string(r.b.Bytes()[start:]) == own
 }
 
 // blockRecord is what a render measured of one top-level block. Its counts are int32: a block's

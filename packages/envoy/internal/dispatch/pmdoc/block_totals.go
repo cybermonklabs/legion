@@ -211,10 +211,11 @@ func (l *Layout) ForEdit() *Layout {
 
 // WithMeasuredTotals is an edit's copy of l holding the totals of the records MeasureBlocks would
 // measure of l's blocks, with every block measured into it, read through read over markdown, l's
-// rendering, as MeasureBlocks reads them (each block held to its bytes, readsItsBytes), and nothing
-// kept on l or any other copy of it: an edit whose rendering no version stored totals of measures
-// them once here, its verdicts read them as they read stored totals, and the version it writes
-// stores them. A layout whose records are measured is answered as it stands.
+// rendering, as MeasureBlocks reads them (each block held to its bytes, writesItsBytes, with no
+// carry unit read: l holds those), and nothing kept on l or any other copy of it: an edit whose
+// rendering no version stored totals of measures them once here, its verdicts read them as they
+// read stored totals, and the version it writes stores them. A layout whose records are measured
+// is answered as it stands.
 func (l *Layout) WithMeasuredTotals(markdown string, read func(index int) (*Node, error)) (withTotals *Layout, err error) {
 	defer recoverPanic(&withTotals, &err, "measuring a layout's totals")
 	if l == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
@@ -246,7 +247,7 @@ func (l *Layout) WithMeasuredTotals(markdown string, read func(index int) (*Node
 			charges++
 		}
 		own := markdown[l.start(index):l.ends[index]]
-		if _, ok := l.readsItsBytes(index, written, block, own, charge); !ok {
+		if _, ok := l.writesItsBytes(index, written, block, own, charge, false); !ok {
 			return nil, fmt.Errorf("%w: the reader's block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
 		}
 		measured := measureOneBlock(index, written, own, keys)
@@ -281,9 +282,10 @@ func (l *Layout) HoldsDocumentTotals() bool {
 // MeasureBlock measures top-level block index of l's rendering, markdown, as MeasureBlocks
 // measures it, into the copy of l an edit holds totals in (WithDocumentTotals): block is that block
 // as the tree given to the render held it, which the edit has read. Like MeasureBlocks, it holds
-// the block to the bytes l's rendering holds for it (readsItsBytes), and answers ErrStandIn for a
-// block the edit did not read and ErrSchema for one that writes other bytes. A block already
-// measured is not measured again, and a layout holding no totals measures nothing.
+// the block to the bytes l's rendering holds for it (writesItsBytes, reading no carry unit), and
+// answers ErrStandIn for a block the edit did not read and ErrSchema for one that writes other
+// bytes. A block already measured is not measured again, and a layout holding no totals measures
+// nothing.
 func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err error) {
 	defer recoverPanic(new(struct{}), &err, "measuring one block of a layout")
 	if !l.HoldsDocumentTotals() {
@@ -309,7 +311,7 @@ func (l *Layout) MeasureBlock(markdown string, index int, block *Node) (err erro
 			charge = int(held.cells)
 		}
 	}
-	if _, ok := l.readsItsBytes(index, written, block, own, charge); !ok {
+	if _, ok := l.writesItsBytes(index, written, block, own, charge, false); !ok {
 		return fmt.Errorf("%w: block %d writes other bytes than the layout's rendering holds for it", ErrSchema, index)
 	}
 	l.partial.blocks[index] = measureOneBlock(index, written, own, l.footnoteKeys())
