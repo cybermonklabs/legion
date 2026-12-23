@@ -94,7 +94,7 @@ function replyPreview(thread: MyReplyRow, deletedReply: string | undefined): Rea
       fullTitle
       lines={1}
       markdown={reply.first_line}
-      source={textSourceOf(kind, reply.id, thread.issue?.key)}
+      source={textSourceOf(kind, reply.id, thread.issue?.key, reply.question_document)}
       surface="inbox-reply-row"
       taskComments={EMPTY_CUT}
       tree={reply.first_line_tree}
