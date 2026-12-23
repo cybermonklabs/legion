@@ -507,13 +507,9 @@ func TestStoredConversationAskByID(t *testing.T) {
 	seedExec(t, database, "tie the session to the limited member",
 		`insert into session_owners (session_id, login) values ($1, $2)`, session, "session-owner@example.com")
 
-	for _, tc := range []struct {
-		name, login string
-		status      int
-	}{
-		{"full_member", "bob", http.StatusOK},
-		{"limited_session_owner", "session-owner@example.com", http.StatusOK},
-		{"limited_nonparty", "bystander@example.com", http.StatusNotFound},
+	for _, tc := range []struct{ name, login string }{
+		{"full_member", "bob"},
+		{"limited_session_owner", "session-owner@example.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, version := range []string{"v1", "v2"} {
@@ -523,12 +519,7 @@ func TestStoredConversationAskByID(t *testing.T) {
 						path += "?include=thread"
 					}
 					response := dispatchRequest(t, handler, http.MethodGet, path, nil, tc.login)
-					if response.Code != tc.status {
-						t.Fatalf("GET %s: got %d %s, want %d", path, response.Code, response.Body.String(), tc.status)
-					}
-					if tc.status != http.StatusOK {
-						return
-					}
+					requireTaken(t, "GET "+path, response, http.StatusOK)
 					type askFields struct {
 						ID       string `json:"id"`
 						Question string `json:"question"`
@@ -615,6 +606,8 @@ func TestStoredConversationAskByID(t *testing.T) {
 			body         map[string]any
 			status       int
 		}{
+			{http.MethodGet, askV1, nil, http.StatusNotFound},
+			{http.MethodGet, askV2 + "?include=thread", nil, http.StatusNotFound},
 			{http.MethodGet, askV1 + "/followers", nil, http.StatusNotFound},
 			{http.MethodPatch, askV1, map[string]any{"question": "Different words?"}, http.StatusNotFound},
 			{http.MethodPatch, askV2, map[string]any{"question": "Different words?"}, http.StatusNotFound},
@@ -625,6 +618,7 @@ func TestStoredConversationAskByID(t *testing.T) {
 			{http.MethodPut, snooze, map[string]any{"snoozed_until": until}, http.StatusForbidden},
 			{http.MethodDelete, snooze, nil, http.StatusForbidden},
 			{http.MethodGet, askMark, nil, http.StatusForbidden},
+			{http.MethodPatch, askMark, map[string]any{"snoozed_until": nil}, http.StatusForbidden},
 			{http.MethodGet, threadMark, nil, http.StatusForbidden},
 			{http.MethodPatch, threadMark, readThrough, http.StatusForbidden},
 			{http.MethodPut, readThread, readThrough, http.StatusForbidden},
