@@ -4,7 +4,7 @@ namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts TimedFleet
 
-private def worldBirth : Event → Option IssueId
+private def worldBirth : Engine.V6.Event → Option IssueId
   | .create i => some i
   | _ => none
 
@@ -288,7 +288,7 @@ theorem originalCreationOrdinal (r : Runner Original) (boot : Boots r) (input : 
       cases fresh
   obtain ⟨_, ⟨_, foundNew⟩, _⟩ := (birthAt r k i).1 ((tagIsBirth _ _).mpr atK)
   have kept := ordinalPersists r (Nat.succ_le_of_lt before) foundNew recorded
-  change Classical.choose existsOrdinal = ((world (r.state n)).dispatch.creationOrdinals i).getD i
+  change Classical.choose existsOrdinal = ((world (r.state n)).dispatch.creationOrdinals i).getD 0
   rw [kept]
   rfl
 

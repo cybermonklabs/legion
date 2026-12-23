@@ -1,5 +1,6 @@
 import Engine.NativeDrainControls
 import Engine.Proofs.R12b.WorkerRequest
+import Engine.Proofs.FairContinuation.All
 
 noncomputable section
 
@@ -7,8 +8,8 @@ namespace Engine.V7.Proofs.R12b.WorkerTrace
 
 open Engine.V6 Contracts TimedFleet
 
-private def sent : RuleRunner.State :=
-  RuleRunner.grantLaunchState (OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩) 6
+private def merge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+private def sent : RuleRunner.State := RuleRunner.grantLaunchState merge 6
 
 private def startKey : EscalationKey := ⟨0, 0⟩
 private def activeIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
@@ -222,5 +223,149 @@ theorem workerFaultFork :
   cases found
 
 #print axioms workerFaultFork
+
+def workerRules (faulty : Bool) : Rules := if faulty then unsolicitedRules else Original
+
+private theorem preservesWorkerLaunchFleet {s t : RuleRunner.State} {p e}
+    (original : RuleRunner.Step Original s p (.fleet e) t)
+    (native : unsolicitedRules.permitsNativeFleet s e t.fleet) :
+    RuleRunner.Step unsolicitedRules s p (.fleet e) t := by
+  cases original with
+  | fleet step mode gap permit parent _ drain =>
+    exact .fleet _ (.native (Audit.originalStep step)) mode gap permit parent native drain
+  | admission step mode gap permit parent _ drain =>
+    exact .admission _ step mode gap permit parent native drain
+  | parent step mode gap permit _ drain =>
+    exact .parent _ step mode gap permit native drain
+
+private theorem preservesWorkerLaunchVerdict {s t : RuleRunner.State} {p q}
+    (original : RuleRunner.Step Original s p (.eligibility q) t) :
+    RuleRunner.Step unsolicitedRules s p (.eligibility q) t := by
+  cases original
+  exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private theorem mutantBoot (n : Nat) (bound : n < 6) :
+    RuleRunner.Step unsolicitedRules (RuleRunner.grantLaunchState merge n) (RuleRunner.grantLaunchOwner n)
+      (RuleRunner.grantLaunchEvent n) (RuleRunner.grantLaunchState merge (n + 1)) := by
+  have actual := RuleRunner.grantLaunchStep merge n bound
+  rcases n with _ | _ | _ | _ | _ | _ | later
+  · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial⟩
+  · exact preservesWorkerLaunchVerdict actual
+  · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial⟩
+  · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial⟩
+  · exact preservesWorkerLaunchFleet actual ⟨trivial, trivial, unsolicitedRules.permitsEpochZero _ _ rfl,
+      Or.inl ⟨activeIssue, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · apply preservesWorkerLaunchFleet actual
+    refine ⟨trivial, trivial, ?_⟩
+    intro a found
+    have actual : (⟨startKey, .architect, .pending⟩ : Attempt) = a := Option.some.inj found
+    subst a
+    exact ⟨Or.inl ⟨activeIssue, rfl, rfl, Or.inl rfl⟩, unsolicitedRules.permitsEpochZero _ _ rfl⟩
+  · omega
+
+private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
+private def reboot (s : RuleRunner.State) : RuleRunner.State :=
+  { s with native := s.native.captureFleet s.fleet rebootLabel s.fleet }
+
+private theorem rebootStep (s : RuleRunner.State) (mode : s.modeIssue = none) (gap : s.gap = none)
+    (quiet : s.native.pendingInput = none) (configured : s.native.limits = some {}) :
+    RuleRunner.Step Original s .daemon (.fleet rebootLabel) (reboot s) := by
+  have edge : TimedFleet.Step s.fleet .daemon rebootLabel s.fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  have sampled : Original.permitsNativeFleet s rebootLabel s.fleet := by
+    simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, quiet, rebootLabel]
+  have drain : Original.permitsDrainFleet s rebootLabel s.fleet := by
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ captured; cases kind <;> cases captured
+    · rintro _ ⟨kind, _⟩ captured; cases kind <;> cases captured
+  exact .fleet _ (.native edge) (by intro _ h; rw [mode] at h; cases h) gap trivial (Or.inl rfl) sampled drain
+
+private def quietHistory : Nat → RuleRunner.State
+  | 0 => sent
+  | n + 1 => reboot (quietHistory n)
+
+private def samples (faulty : Bool) : Nat → RuleRunner.State
+  | 0 => RuleRunner.grantLaunchState merge 0
+  | 1 => RuleRunner.grantLaunchState merge 1
+  | 2 => RuleRunner.grantLaunchState merge 2
+  | 3 => RuleRunner.grantLaunchState merge 3
+  | 4 => RuleRunner.grantLaunchState merge 4
+  | 5 => RuleRunner.grantLaunchState merge 5
+  | 6 => sent
+  | 7 => if faulty then workerStaged else quietHistory 1
+  | 8 => if faulty then workerSent else quietHistory 2
+  | 9 => if faulty then workerBuffered else quietHistory 3
+  | _ => if faulty then workerRunning else quietHistory 4
+
+private def labels (faulty : Bool) : Nat → RuleRunner.Event
+  | 0 => RuleRunner.grantLaunchEvent 0
+  | 1 => RuleRunner.grantLaunchEvent 1
+  | 2 => RuleRunner.grantLaunchEvent 2
+  | 3 => RuleRunner.grantLaunchEvent 3
+  | 4 => RuleRunner.grantLaunchEvent 4
+  | 5 => RuleRunner.grantLaunchEvent 5
+  | 6 => if faulty then .fleet (.worker startKey workerId) else .fleet rebootLabel
+  | 7 => if faulty then .fleet (.send workerId) else .fleet rebootLabel
+  | 8 => if faulty then .ingress (.ready workerId) else .fleet rebootLabel
+  | _ => if faulty then .acceptReady workerId else .fleet rebootLabel
+
+private def owners : Nat → Part
+  | 0 | 1 | 3 => .dispatch
+  | _ => .daemon
+
+private theorem sampledStep (faulty : Bool) (n : Nat) (bound : n < 10) :
+    RuleRunner.Step (workerRules faulty) (samples faulty n) (owners n) (labels faulty n) (samples faulty (n + 1)) := by
+  have launch (i : Nat) (within : i < 6) :
+      RuleRunner.Step (workerRules faulty) (RuleRunner.grantLaunchState merge i) (RuleRunner.grantLaunchOwner i)
+        (RuleRunner.grantLaunchEvent i) (RuleRunner.grantLaunchState merge (i + 1)) := by
+    cases faulty
+    · exact RuleRunner.grantLaunchStep merge i within
+    · exact mutantBoot i within
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact launch 0 (by decide)
+  · exact launch 1 (by decide)
+  · exact launch 2 (by decide)
+  · exact launch 3 (by decide)
+  · exact launch 4 (by decide)
+  · exact launch 5 (by decide)
+  · cases faulty
+    · exact rebootStep _ rfl rfl rfl rfl
+    · exact unauthorizedNativeStage
+  · cases faulty
+    · exact rebootStep _ rfl rfl rfl rfl
+    · exact unauthorizedNativeSend
+  · cases faulty
+    · exact rebootStep _ rfl rfl rfl rfl
+    · exact unauthorizedNativeReady
+  · cases faulty
+    · exact rebootStep _ rfl rfl rfl rfl
+    · exact unauthorizedNativeTurn.1
+  · omega
+
+/-- Both arms begin at configured empty boot. At sample 6 only the selected
+fault can stage the unrequested worker. The same ID genuinely sends, samples
+Ready, and enters its first running turn. -/
+def workerPrefix (faulty : Bool) : FairContinuation.Prefix (workerRules faulty) 10 where
+  state := samples faulty
+  owner := owners
+  event := labels faulty
+  sender _ := {}
+  senderEvent _ := none
+  valid n bound := by
+    have actual := sampledStep faulty n bound
+    cases faulty <;> rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;> first
+      | exact ⟨actual, rfl, Or.inr (Or.inl trivial)⟩
+      | exact ⟨actual, rfl, Or.inr (Or.inr ⟨.ready workerId, rfl, Or.inl rfl⟩)⟩
+      | omega
+
+theorem sharedWorkerHistory (n : Nat) (before : n ≤ 6) :
+    (workerPrefix false).state n = (workerPrefix true).state n ∧
+      (workerPrefix false).sender n = (workerPrefix true).sender n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
+
+#print axioms workerPrefix
+#print axioms sharedWorkerHistory
 
 end Engine.V7.Proofs.R12b.WorkerTrace
