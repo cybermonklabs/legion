@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// twoClaimsOfOneIssue is the implementer (queuedClaim) and the tester (testerClaim) of one issue,
-// LEGION-209, each a machine of its own with its own runtime and connection, both ready.
 func twoClaimsOfOneIssue(t *testing.T) (implementer, tester *harness) {
 	t.Helper()
 	implementer = newHarness(t)
@@ -19,12 +17,6 @@ func twoClaimsOfOneIssue(t *testing.T) (implementer, tester *harness) {
 	return implementer, tester
 }
 
-// A task send changes no working copy, so another claim of the same issue in a turn in the same
-// branch holds nothing of it: the tester's phase task goes the moment it is queued, while the
-// implementer is still in the turn of its own task in that branch, and the send asks the runtime
-// for nothing, neither for the tester nor for the implementer. The implementer's files and its
-// working-copy commit are its own turn's to change; the tester's role works in its copy in its own
-// turn, from what its task says.
 func TestATaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurnInItsBranch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -58,10 +50,6 @@ func TestATaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurnInItsBranch(t *testi
 	}
 }
 
-// A task delivery changes no working copy: the send asks the runtime for nothing, and the prompt is
-// the whole send, the task as it was queued. That holds for a phase task of the issue's own branch,
-// for one of a task's own branch, whose copy its role makes in its own turn, and for a delivery of
-// no phase.
 func TestATaskDeliveryAsksTheRuntimeForNothingButThePrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -89,11 +77,6 @@ func TestATaskDeliveryAsksTheRuntimeForNothingButThePrompt(t *testing.T) {
 	}
 }
 
-// Registering again on the daemon's current plugin contract ends a legacy plugin round and sends
-// the phase task that round held back (reregister, endCurrentPluginRound, leaveRound, sendPending).
-// An agent in a turn of its own answers that send busy, which records the claim working, so the
-// reregister row moves the claim to working, one of its destinations; the end of that turn sends
-// the task again.
 func TestReregisterReleasingAPluginRoundRecordsABusyAgentWorking(t *testing.T) {
 	h := newHarness(t)
 	h.restart()

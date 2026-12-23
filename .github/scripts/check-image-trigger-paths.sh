@@ -623,16 +623,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (
-        ".github/workflows/ci-caches.yaml",
-        "worker-tar-cache",
-        "steps.lookup.outputs.cache-hit != 'true'",
-        "This build exports only a BuildKit cache and publishes no image. A hit on the "
-        "Dockerfile, patch inputs and context filter means that an archive for those inputs "
-        "already exists on main; BuildKit still matches each layer by content in the "
-        "worker_image target, which always builds the complete image when selected. "
-        "A missing or incompatible archive leaves the target to compile from source.",
-    ),
-    (
         ".github/workflows/ci-image-build.yaml",
         "build",
         "needs.prepare.outputs.publish == 'true'",
@@ -1463,23 +1453,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         cache = str(options.get("cache-from", ""))
-        # This one archive is the previous output of the cache-only tar fill on main.
-        # BuildKit checks its records against the same Dockerfile and context we read below.
-        # The Bazel build imports the same archive through packages/daemon/worker-image.sh.
-        tar_cache_only = (
-            str(workflow) == ".github/workflows/ci-caches.yaml"
-            and job_name == "worker-tar-cache"
-            and options.get("file") == "packages/daemon/docker/worker.Dockerfile"
-            and options.get("target") == "tar"
-            and options.get("outputs") == "type=cacheonly"
-            and options.get("push", False) is False
-            and options.get("load", False) is False
-            and cache == (
-                "${{ steps.restore-prior.outputs.cache-matched-key && "
-                "format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}"
-            )
-        )
-        if re.search(r"type=local\b", cache) and not tar_cache_only:
+        if re.search(r"type=local\b", cache):
             problems.append(
                 f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "

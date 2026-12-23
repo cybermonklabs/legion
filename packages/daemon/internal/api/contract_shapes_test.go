@@ -235,7 +235,7 @@ func stateCarryingTheRestOfTheShape(t *testing.T) State {
 			}}},
 		},
 		LastPause: &last,
-		Settings:  rolePromptFileSettings(t, t.TempDir(), shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n"),
+		Settings:  SettingsOf(apifixture.LoadSettings(t, shapeSettingsFile+"role_types: [security]\nmodels: [checker-model]\n")),
 	}
 }
 
@@ -1031,16 +1031,6 @@ func recordsByKey(records []contractShape) map[shapeKey]contractShape {
 	return byKey
 }
 
-// Every answer at every contract, served to a caller stating that contract in
-// `Legion-Plugin-Contract`, and at every contract below shapedAnswersContract to a caller stating
-// nothing from a pod whose claims record it (callerKind.reaches says why the pod kind stops
-// there). Both are held to the same records, because a body is owed to the reader and not to the
-// way it said who it is, and the second is the population this change is about. Each caller is
-// placed as production places it (servedShapes): on the state, on the record and on every body
-// placedByPod names, by its pod. On every other answer the pod decides no shape (a fresh
-// session's pod decides only what a stop means, readsTheStopAsAFailure), so the pod kind is
-// served this daemon's own body, and a serving-down there that only the header kind gets is red
-// here.
 func TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes(t *testing.T) {
 	t.Parallel()
 	if rewritingFixtures() {
@@ -1169,25 +1159,6 @@ const pauseNeverEnded = "the pause the route answers is the one it began, which 
 
 const deploysNeverFilled = "the daemon holds no deploy since contract 54, so `settings.projects.<KEY>.deploys` is `[]` on every body it writes (SettingsOf) and no entry of it can be realised"
 
-// Every json field the answers' wire types declare is realised by a fixture body, so a record
-// taken from these bodies describes the whole of each answer rather than the part a thin sample
-// happened to carry. `issues.*.check.role` is the field this case exists for: contract 54 added
-// it, an issue carries a check only while its production check is open, and a sample with no
-// open check would record a state shape with no `role` in it at all. It reads the fixture bodies
-// and not the records, so it asks the same of every field of the settings block, whose records
-// hold only the keys a reader types (withoutUntypedSettings): a key typed later is then one the
-// bodies already carry.
-//
-// A field is one json name of one Go type, so the two key paths of ClaimView.Capabilities —
-// `architect.capabilities` and `workers.*.claim.capabilities` — are one field, and the fixture
-// realises it wherever it carries one. The walk reads declared json tags (walkDeclaredType), so
-// a hand-written marshaller's shadow struct declares the same set as the type it shadows, and
-// the unexported flags the shaping sets are no json fields of any type and are walked by
-// nothing (walkDeclaredType names them). What they do to a body is held all the same, by the
-// records: the stand-ins PullRequestView.fixAttemptsShown and Settings.maxFixAttemptsShown put
-// `fixAttempts` and `max_fix_attempts` into the records below 59, CheckView.roleHidden takes
-// `check.role` out of the records below 54, and PhaseView.passHidden takes each worker's `pass`
-// out of the records below 86.
 func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 	t.Parallel()
 	fixtures := answerFixtures(t)
@@ -1245,17 +1216,6 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 	}
 }
 
-// The census of the enumerated fields: every key path answers.go's EnumeratedFields declares is
-// carried by some fixture body of its answer, and so is every value the table declares above the
-// floor, at its own key path. The value comparison (shapeProblems) reads only the values the
-// served bodies carry. A value no fixture body carries is held to no record, so a word served to
-// a contract that does not admit it passes the gate. A key path no body carries is in no record
-// at all, so neither the key comparison nor the value comparison reads it. The architect's
-// `failure.cause`, `pendingCause` and `pendingTask.phase` were three such paths until
-// stateCarryingEveryDeclaredValue gave the architect's view a failure and a held task.
-//
-// A value at the floor is not asked for. Every contract the records hold admits it, so no
-// comparison can find it unadmitted.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	t.Parallel()
 	fixtures := answerFixtures(t)

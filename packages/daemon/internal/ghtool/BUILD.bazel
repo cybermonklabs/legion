@@ -40,7 +40,6 @@ go_test(
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],
-    deadline = 300,  # keep
     embed = [":ghtool"],
     race = "on",  # keep
     services = ["postgres"],

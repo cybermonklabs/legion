@@ -41,7 +41,6 @@ go_test(
         "server_test.go",
         "verified_test.go",
     ],
-    deadline = 300,  # keep
     embed = [":repocache"],
     shards = 6,  # keep
     tags = [

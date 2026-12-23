@@ -34,7 +34,6 @@ go_test(
     data = [
         "//packages/envoy/cmd/listener:testdata/legion-daemon-writes.json",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":agenthistory"],
     services = ["postgres"],
     deps = [

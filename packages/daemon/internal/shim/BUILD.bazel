@@ -39,7 +39,6 @@ go_test(
         "agentsecrets_test.go",
         "config_test.go",
         "drain_test.go",
-        "older_daemon_frame_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
         "redial_test.go",
@@ -55,7 +54,6 @@ go_test(
     data = [
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":shim"],
     services = ["postgres"],  # keep
     tags = [

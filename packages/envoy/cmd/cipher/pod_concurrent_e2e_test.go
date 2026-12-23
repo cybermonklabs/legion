@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 )
 
-// TestTwoPodsOfOneAccountEnrolThemselvesAtOnce: two pods running as one ServiceAccount, each with
-// its own pod UID, its own projected token and its own key directory, run `enroll --pod`
-// concurrently against one broker. Both must succeed and keep working: each ends up with a
-// launcher credential of its own, and the enrollment each made is live under its own key.
 func TestTwoPodsOfOneAccountEnrolThemselvesAtOnce(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_concurrent_e2e_test.go:39).
 	rig := ciphertest.NewRig(t)
@@ -96,17 +92,6 @@ func TestTwoPodsOfOneAccountEnrolThemselvesAtOnce(t *testing.T) {
 	}
 }
 
-// TestAPodEnrolsItselfAgainstTheRealBroker is this mode against real handlers and real Postgres,
-// one pod, which needs no schema the tree does not have, so it runs everywhere the two-pod row
-// above skips. The stub broker verifies nothing, so until this the shape of what `enroll --pod`
-// sends — the signed request object, the service it names, the pod token, the launcher proof
-// over the enrollment — was pinned only against a fake that would have taken anything. Here the
-// broker refuses each of them if it is wrong.
-//
-// A re-run on the same directory is driven too, because the broker answers a key whose
-// enrollment is live with that enrollment and no fresh lease: the run has to renew it, and the
-// renewal is a different proof (the session key's, not the login key's) that the real verifier
-// checks.
 func TestAPodEnrolsItselfAgainstTheRealBroker(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_concurrent_e2e_test.go:131).
 	rig := ciphertest.NewRig(t)

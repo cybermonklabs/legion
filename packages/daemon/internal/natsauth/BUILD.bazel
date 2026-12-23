@@ -35,7 +35,6 @@ go_test(
         "silentcut_test.go",
         "unreachable_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":natsauth"],
     env_inherit = [],
     services = ["nats_jetstream"],

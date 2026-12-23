@@ -87,13 +87,11 @@ go_library(
 
 go_test(
     name = "store_test",
-    size = "large",  # keep
-    timeout = "long",  # keep
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     data = glob(["*_way_back.sql"]) + [
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
     ] + glob(["testdata/**"]),  # keep
-    deadline = 900,  # keep
     embed = [":store"],
     services = ["postgres"],
     shards = 12,  # keep

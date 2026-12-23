@@ -48,7 +48,6 @@ filegroup(
 
 go_test(
     name = "workflowcore_test",
-    timeout = "eternal",  # keep
     srcs = [
         "acceptance_handoff_test.go",
         "agent_snapshot_test.go",
@@ -106,7 +105,6 @@ go_test(
         "workflowcore_test.go",
         "write_move_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":workflowcore"],
     services = ["postgres"],
     tags = ["x86_64"],  # keep

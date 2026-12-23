@@ -49,7 +49,6 @@ go_test(
         "tools_test.go",
     ],
     args = ["-test.parallel=5"],  # keep
-    deadline = 300,  # keep
     embed = [":answer"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep

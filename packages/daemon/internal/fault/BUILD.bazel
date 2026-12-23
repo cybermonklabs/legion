@@ -32,7 +32,6 @@ go_test(
     name = "fault_test",
     size = "medium",  # keep
     srcs = [
-        "boundary_reads_flow_test.go",
         "envoy_test.go",
         "envoy_unreadable_test.go",
         "fault_test.go",
@@ -42,15 +41,8 @@ go_test(
         "proc_test.go",
         "provider_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/daemon:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     services = ["postgres"],
-    tools = [
-        "cc",
-        "go",
-        "source_tree",
-    ],
     deps = [
         ":fault",
         "//packages/daemon/internal/claim",

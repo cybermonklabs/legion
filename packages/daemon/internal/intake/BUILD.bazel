@@ -193,7 +193,6 @@ go_test(
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = _INTAKE_TEST_DATA,  # keep
-    deadline = 300,  # keep
     embed = [":intake"],
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",

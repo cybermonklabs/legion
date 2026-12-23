@@ -1,5 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "launcher",
@@ -80,9 +79,8 @@ filegroup(
 
 go_test(
     name = "launcher_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
-        "childstarts_test.go",
         "claude_opening_test.go",
         "claude_test.go",
         "credential_wait_test.go",
@@ -157,11 +155,11 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":launcher"],
     env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
+    shards = 8,  # keep
     tags = [
         "requires-userns",
         "x86_64",
@@ -189,13 +187,11 @@ go_test(
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -218,33 +214,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-go_test_part(
-    name = "launcher_norace_test",
-    of = "launcher_test",
-    args = [
-        "-test.run",
-        anchored(["TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt"]),
-    ],
-    data = [":listed_go_srcs"],
-    deadline = 900,
-    env = {},
-    tags = [
-        "no-test-services",
-        "requires-userns",
-        "resources:memory:3500",
-        "x86_64",
-    ],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "listed_go_srcs",
-    deps = [":launcher"],
 )

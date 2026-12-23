@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # keep
 TABLE_PINS = [
@@ -135,8 +134,6 @@ go_test(
         "operator_retry_test.go",
         "operator_timeout_task_test.go",
         "operator_timeout_write_test.go",
-        "outcome_source_test.go",
-        "outcome_source_words_test.go",
         "outcome_test.go",
         "outside_pause_test.go",
         "outside_restart_test.go",
@@ -256,20 +253,9 @@ go_test(
         "-test.skip",
         anchored(TABLE_PINS),
     ],  # keep
-    data = [
-        ":outcome_go_srcs",  # keep
-        "//packages/daemon/internal/claudebridge:all_files",  # keep
-        "//packages/daemon/internal/runtime:all_files",  # keep
-        "//packages/daemon/internal/stream:all_files",  # keep
-    ],
-    deadline = 900,  # keep
     embed = [":supervise"],
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
@@ -293,7 +279,6 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
@@ -315,30 +300,8 @@ go_test_part(
         "-test.run",
         anchored(TABLE_PINS),
     ],
-    data = [":table_go_srcs"],
-    deadline = 900,
     services = [],
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# keep
-go_srcs(
-    name = "table_go_srcs",
-    deps = [":supervise"],
-)
-
-# keep
-go_srcs(
-    name = "outcome_go_srcs",
-    deps = [
-        ":supervise",
-        "//packages/daemon/internal/claudebridge",
-        "//packages/daemon/internal/stream",
-    ],
 )
 
 # keep

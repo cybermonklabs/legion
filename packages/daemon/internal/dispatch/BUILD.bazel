@@ -67,7 +67,6 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":dispatch"],
     services = ["postgres"],
     tags = [

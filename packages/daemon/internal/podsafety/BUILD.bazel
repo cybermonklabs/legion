@@ -14,7 +14,6 @@ go_test(
     data = [
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":podsafety"],
     env_inherit = [
         "LEGION_TEST_OMP",

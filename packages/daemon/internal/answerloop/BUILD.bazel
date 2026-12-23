@@ -42,7 +42,6 @@ go_test(
         "rig_test.go",
         "websearch_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":answerloop"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep

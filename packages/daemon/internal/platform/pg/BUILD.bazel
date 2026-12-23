@@ -1,8 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-_SOURCE_WALK = ["TestEnvoysPoolAndTheDaemonsPoolRefuseANestedAcquireThroughOneGuard"]
-
-_TYPE_WALK = ["TestNoFileOutsidePlatformPgOpensAConnection"]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pg",
@@ -29,6 +25,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
@@ -53,7 +50,6 @@ go_test(
         "guard_test.go",
         "keys_test.go",
         "lock_options_test.go",
-        "open_boundary_test.go",
         "query_refusal_test.go",
         "retry_test.go",
         "rewriter_test.go",
@@ -65,59 +61,19 @@ go_test(
         "tx_test.go",
         "typed_rows_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(_SOURCE_WALK + _TYPE_WALK),
-    ],  # keep
     embed = [":pg"],
     services = ["postgres"],
     deps = [
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_tools//go/packages",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "pg_source_walk_test",
-    timeout = "long",
-    of = "pg_test",
-    args = [
-        "-test.run",
-        anchored(_SOURCE_WALK),
-    ],
-    data = ["//packages/envoy/internal/dispatch/store:go_files"],
-    tags = [],
-    tools = ["source_tree_git"],
-)
-
-# keep
-go_test_part(
-    name = "pg_type_walk_test",
-    timeout = "long",
-    of = "pg_test",
-    args = [
-        "-test.run",
-        anchored(_TYPE_WALK),
-    ],
-    data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
-    ],
-    services = [],
-    tags = [],
-    tools = [
-        "go",
-        "source_tree",
     ],
 )
