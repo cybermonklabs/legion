@@ -207,16 +207,19 @@ _RENDER_STORMS = [
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
 ]
 
-# The full-size tests of an edit's rebuild past the decode cap (edit_rebuild_plain_test.go), which
-# the race build cannot run either: docs_edit_rebuild_test runs them beside docs_norace_test, and
-# docs_test skips them.
+# The edit rebuild cases run in two plain targets. The race targets skip them.
 # keep
-_EDIT_REBUILD_TESTS = [
-    "TestAnEditPastTheDecodeCapRebuildsTheDocument",
+_EDIT_REBUILD_WRITE_TESTS = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
+
+# keep
+_EDIT_REBUILD_REFUSAL_TESTS = [
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
+
+# keep
+_EDIT_REBUILD_TESTS = _EDIT_REBUILD_WRITE_TESTS + _EDIT_REBUILD_REFUSAL_TESTS
 
 go_test(
     name = "docs_test",
@@ -830,23 +833,34 @@ go_test_part(
     shared = True,
 )
 
-# The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
-# target is their one run. They are serial, and each builds or reuses a history of a million items.
-# deadline: twice the part's measured run, 144 s on the remote runner (run
-# 20261218T052306Z-4d789c9ed5e6-3824).
+# Give the full-size successful rebuild and the refusal cases separate workers. Each worker
+# keeps its cases serial and uses its own PostgreSQL. Both use one compiled Go test binary.
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
+    size = "medium",
+    timeout = "moderate",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_EDIT_REBUILD_TESTS),
+        anchored(_EDIT_REBUILD_WRITE_TESTS),
         "-test.v",
     ],
     deadline = 300,
-    # Its own tags, as docs_norace_test's: a plain build, which takes neither docs_test's race-build
-    # memory nor a sandbox exit, and starts the Postgres server docs_test's services name.
+    shared_inner = True,
     tags = [],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_refusals_test",
+    of = "docs_edit_rebuild_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_REFUSAL_TESTS),
+        "-test.v",
+    ],
+    shared = True,
 )
 
 # The concurrent_witness planted faults of packages/dispatch patch this file, so the check that
