@@ -811,18 +811,18 @@ describe("the command lines", () => {
   // Each command line the driver refuses, exit 2, before it runs anything. An option whose value
   // is empty is refused, and not read as no option: beside a valid --check-fixtures, such an
   // option would leave the fixture check to run alone and pass.
-  const refusals: [string[]][] = [
-    [["--check-fixtures"]],
-    [["--check-fixtures", join(scratch, "none")]],
-    [["--check-fixtures", fixtures, "--build-from", "0".repeat(40)]],
-    [["--check-fixtures", fixtures, "--evidence", scratch]],
-    [["--check-fixtures", "", "--check-fixtures", fixtures]],
-    [["--check-fixtures", fixtures, "--evidence", ""]],
-    [["--check-fixtures", fixtures, "--capture-fixtures", ""]],
-    [["--check-fixtures", fixtures, "--build-from", ""]],
-    [["--check-fixtures", fixtures, "--plugins-from", ""]],
+  const refusals: [string, string[]][] = [
+    ["no fixture directory", ["--check-fixtures"]],
+    ["nonexistent fixture directory", ["--check-fixtures", join(scratch, "none")]],
+    ["a build revision", ["--check-fixtures", fixtures, "--build-from", "0".repeat(40)]],
+    ["an evidence directory", ["--check-fixtures", fixtures, "--evidence", scratch]],
+    ["an empty fixture option followed by a valid one", ["--check-fixtures", "", "--check-fixtures", fixtures]],
+    ["an empty evidence directory", ["--check-fixtures", fixtures, "--evidence", ""]],
+    ["an empty capture directory", ["--check-fixtures", fixtures, "--capture-fixtures", ""]],
+    ["an empty build revision", ["--check-fixtures", fixtures, "--build-from", ""]],
+    ["an empty plugin revision", ["--check-fixtures", fixtures, "--plugins-from", ""]],
   ];
-  test.each(refusals)("relay-too-large-sessions.sh %p is refused", (args) => {
+  test.each(refusals)("relay-too-large-sessions.sh refuses a fixture check with %s", (_title, args) => {
     const run = Bun.spawnSync(["bash", driver, ...args], { env, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode).toBe(2);
   });
@@ -830,14 +830,14 @@ describe("the command lines", () => {
   // Each --sessions the driver refuses, exit 2, before it builds or starts anything, with the
   // words of its refusal: the harness's grammar (pi, cc and codex, each once, comma separated),
   // and no --sessions beside --check-fixtures, which starts no session.
-  const sessionRefusals: [string[], string][] = [
-    [["--sessions", ""], "--sessions needs a list of sessions"],
-    [["--sessions", "pi,pi"], "--sessions names pi more than once in 'pi,pi'"],
-    [["--sessions", "bogus"], "--sessions takes pi, cc and codex separated by commas, not 'bogus'"],
-    [["--sessions", "pi,,cc"], "--sessions takes pi, cc and codex separated by commas"],
-    [["--check-fixtures", fixtures, "--sessions", "codex"], "--check-fixtures runs alone"],
+  const sessionRefusals: [string, string[], string][] = [
+    ["an empty session list", ["--sessions", ""], "--sessions needs a list of sessions"],
+    ["a repeated session", ["--sessions", "pi,pi"], "--sessions names pi more than once in 'pi,pi'"],
+    ["an unknown session", ["--sessions", "bogus"], "--sessions takes pi, cc and codex separated by commas, not 'bogus'"],
+    ["an empty item", ["--sessions", "pi,,cc"], "--sessions takes pi, cc and codex separated by commas"],
+    ["sessions beside a fixture check", ["--check-fixtures", fixtures, "--sessions", "codex"], "--check-fixtures runs alone"],
   ];
-  test.each(sessionRefusals)("relay-too-large-sessions.sh %p is refused: %s", (args, words) => {
+  test.each(sessionRefusals)("relay-too-large-sessions.sh refuses %s", (_title, args, words) => {
     const run = Bun.spawnSync(["bash", driver, ...args], { env, stdout: "pipe", stderr: "pipe" });
     expect(run.exitCode).toBe(2);
     expect(run.stderr.toString()).toContain(words);

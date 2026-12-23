@@ -824,20 +824,20 @@
 ["scripts/e2e/lib/relay-too-large-parser.test.ts","each reader refuses what is not its format","the serve banner names the sessions it holds, and its pid from the stop line"]	300
 ["scripts/e2e/lib/relay-too-large-parser.test.ts","each reader refuses what is not its format","the serve banner"]	300
 ["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh --check-fixtures runs the fixture check alone"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\" ] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/.tmp/relay-too-large-parser-test-edd68625/none\" ] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--build-from\", \"0000000000000000000000000000000000000000\"\n] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--build-from\", \"\"\n] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--capture-fixtures\", \"\"\n] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--evidence\", \"/work/.tmp/relay-too-large-parser-test-edd68625\"\n] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--evidence\", \"\"\n] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--plugins-from\", \"\"\n] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\",\n  \"--sessions\", \"codex\"\n] is refused: --check-fixtures runs alone"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--check-fixtures\", \"\", \"--check-fixtures\", \"/work/src/legion-wt/case-cap-core/scripts/e2e/testdata/relay-too-large\" ] is refused"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--sessions\", \"\" ] is refused: --sessions needs a list of sessions"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--sessions\", \"bogus\" ] is refused: --sessions takes pi, cc and codex separated by commas, not 'bogus'"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--sessions\", \"pi,,cc\" ] is refused: --sessions takes pi, cc and codex separated by commas"]	300
-["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh [ \"--sessions\", \"pi,pi\" ] is refused: --sessions names pi more than once in 'pi,pi'"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with a build revision"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with an empty build revision"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with an empty capture directory"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with an empty evidence directory"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with an empty fixture option followed by a valid one"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with an empty plugin revision"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with an evidence directory"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with no fixture directory"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a fixture check with nonexistent fixture directory"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses a repeated session"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses an empty item"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses an empty session list"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses an unknown session"]	300
+["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","relay-too-large-sessions.sh refuses sessions beside a fixture check"]	300
 ["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","the parser refuses a wrong command line"]	300
 ["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","the parser's --check-fixtures fails a directory that misses a fixture"]	300
 ["scripts/e2e/lib/relay-too-large-parser.test.ts","the command lines","the parser's --judge writes its verdict, and fails a directory that holds no run"]	300
