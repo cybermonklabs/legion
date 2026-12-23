@@ -200,7 +200,8 @@ type idleRigOptions struct {
 	orphanSweep time.Duration
 	// entrySweep is how often the daemon converges the phase entries with no fact arriving
 	// (overrides.entrySweep); zero is the daemon's minute.
-	entrySweep time.Duration
+	entrySweep  time.Duration
+	outboxSweep time.Duration
 	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
 	// settling delay for stand-in processes. Zero keeps the production delay.
 	podLoadSettle  time.Duration
@@ -906,6 +907,9 @@ func (r *idleWakeRig) boot() {
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
 		releaseTiming: r.options.releaseTiming,
+	}
+	if r.options.outboxSweep > 0 {
+		o.outboxSweep = r.options.outboxSweep
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
