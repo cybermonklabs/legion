@@ -22,7 +22,10 @@ func DeclareEngineWait(ctx context.Context, tx pgx.Tx, claim string, w EngineWai
 		return EngineWait{}, false, err
 	}
 	w.AttemptID, w.RunEpoch, w.ModeEpoch = attempt.ID, issue.RunEpoch, issue.ModeEpoch
-	w.DeclaredEventSeq = issue.AppliedEventSeq
+	if err := tx.QueryRow(ctx, `select greatest($2, coalesce(max(event_seq), 0))
+		from engine_wait_signals where project = $1`, issue.Project, issue.AppliedEventSeq).Scan(&w.DeclaredEventSeq); err != nil {
+		return EngineWait{}, false, err
+	}
 	return RegisterEngineWait(ctx, tx, w)
 }
 
@@ -113,11 +116,7 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 		  and w.fact_recorded_at is not null
 		  and not exists (select 1 from engine_issues i where i.issue_key = w.issue_key
 		      and (i.run_epoch <> w.run_epoch or i.mode_epoch <> w.mode_epoch or i.mode <> 'a2'))
-		  and (w.deadline <= $3 or exists (
-		      select 1 from jsonb_array_elements(w.ends_on) p
-		      join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
-		      where p->>'type' = 'work.obligation_opened'
-		        and (p->>'id' is null or p->>'id' = o.obligation_id::text)))`, attemptID, waitID, at)
+		  and (w.deadline <= $3 or `+engineWaitMatches+`)`, attemptID, waitID, at)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -155,9 +154,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' where w.state = 'open'
 		and w.fact_recorded_at is not null
-		and (w.deadline <= $1 or exists (select 1 from jsonb_array_elements(w.ends_on) p
-		 join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
-		 where p->>'type' = 'work.obligation_opened' and (p->>'id' is null or p->>'id' = o.obligation_id::text)))
+		and (w.deadline <= $1 or `+engineWaitMatches+`)
 		order by w.deadline, w.attempt_id`, at)
 	if err != nil {
 		return nil, err

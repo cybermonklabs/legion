@@ -1,0 +1,5 @@
+kind: Added
+body: A typed wait can name a review round or evidence record by ID to wake on its next change in Dispatch.
+time: 2026-12-23T13:49:18Z
+custom:
+    Issue: INFRA-3570

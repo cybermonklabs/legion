@@ -52,7 +52,8 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 		event, err = applyEngineFeedEvent(work, w.pool, w.dispatchProject, message.Data())
 		if err == nil {
 			switch fact := event.Value.(type) {
-			case *engineevent.WorkObligationOpenedEngine:
+			case *engineevent.WorkObligationOpenedEngine, *engineevent.ReviewReadyChangedEngine,
+				*engineevent.EvidenceStandingChangedEngine:
 				w.signalEngineWait()
 			case *engineevent.WorkSessionRequestedEngine:
 				err = w.applyA2SessionRequest(work, fact)
@@ -106,7 +107,8 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 	case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine,
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
-		*engineevent.WorkObligationCancelledEngine:
+		*engineevent.WorkObligationCancelledEngine, *engineevent.ReviewReadyChangedEngine,
+		*engineevent.EvidenceStandingChangedEngine:
 	default:
 		return event, nil
 	}
@@ -123,6 +125,10 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 	}
 	obligation := record.EngineObligation{IssueKey: event.IssueKey, AppliedEventSeq: event.EventSeq}
 	switch fact := event.Value.(type) {
+	case *engineevent.ReviewReadyChangedEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.RoundID)
+	case *engineevent.EvidenceStandingChangedEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EvidenceID)
 	case *engineevent.IssueStatusChangedEngine:
 		issue.Status = fact.Payload.NewStatus
 		_, err := record.ApplyEngineIssueStatus(ctx, tx, issue)

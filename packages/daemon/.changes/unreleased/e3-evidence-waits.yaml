@@ -1,0 +1,5 @@
+kind: Added
+body: The daemon wakes an A2 wait when its named review round changes readiness or its named evidence changes standing in Dispatch.
+time: 2026-12-23T13:49:18Z
+custom:
+    Issue: INFRA-3570

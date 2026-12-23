@@ -308,10 +308,14 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
-export const LegionWaitEnd = z.strictObject({
-  type: z.literal("work.obligation_opened"),
-  id: nonEmptyString.optional(),
-});
+export const LegionWaitEnd = z
+  .strictObject({
+    type: z.enum(["work.obligation_opened", "review.ready_changed", "evidence.standing_changed"]),
+    id: nonEmptyString.optional(),
+  })
+  .refine(({ type, id }) => type === "work.obligation_opened" || id !== undefined, {
+    path: ["id"],
+  });
 
 /** A declaration on one stored step run. Only its id is read by plugin code; the other fields
  * are passed to the agent and remain optional, as the other answer views do. */

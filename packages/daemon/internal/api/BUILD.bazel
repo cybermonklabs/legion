@@ -140,6 +140,7 @@ go_library(
         "contract_20261222102342_close-checks-not-passing.go",
         "contract_20261223075606_typed-engine-waits.go",
         "contract_20261223090528_engine-attempt-state.go",
+        "contract_20261223134900_evidence-wait-signals.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",
