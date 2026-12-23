@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -50,6 +52,9 @@ type brokerTree struct {
 
 // startBrokerTree starts a brokerTree and fails, rather than going on, when the stand-in is not
 // what procServiceBroker takes for omp's service broker: a test of the broker rule needs a broker.
+// It returns once each child of the tree has exec'd its command: until then the child is a copy of
+// the sh that started it, with that sh's argv, executable and environment, so the helper reads a
+// service as the broker itself.
 func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, services ...string) brokerTree {
 	t.Helper()
 	sh, err := exec.LookPath("sh")
@@ -71,6 +76,7 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 			script.WriteString(`(unset OMP_SERVICE_REQUESTER OMP_SESSION_ID; exec sleep "$LIVES") & echo "service $!"` + "\n")
 		case underBroker:
 			script.WriteString(`sleep "$LIVES" & inner=$!` + "\n")
+			script.WriteString(`echo "inner $inner"` + "\n")
 			script.WriteString(`OMP_SERVICE_REQUESTER="$BOOT:$inner:$(cut -d' ' -f22 /proc/$inner/stat)" sleep "$LIVES" & echo "service $!"` + "\n")
 		case inherited:
 			script.WriteString(`sleep "$LIVES" & echo "service $!"` + "\n")
@@ -86,7 +92,8 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 `+plainEnv+` sleep "$LIVES" & echo "plain $!"
 wait`)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), launcherEnv...), "BOOT="+readBootID(), "LIVES="+childOutlives(t))
+	lives := childOutlives(t)
+	cmd.Env = append(append(os.Environ(), launcherEnv...), "BOOT="+readBootID(), "LIVES="+lives)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -97,6 +104,7 @@ wait`)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
 	tree := brokerTree{launcher: cmd.Process.Pid}
+	var inners []int
 	lines := bufio.NewScanner(stdout)
 	for (tree.broker == 0 || tree.plain == 0 || len(tree.services) < len(services)) && lines.Scan() {
 		kind, raw, _ := strings.Cut(lines.Text(), " ")
@@ -109,6 +117,8 @@ wait`)
 			tree.broker = pid
 		case "plain":
 			tree.plain = pid
+		case "inner":
+			inners = append(inners, pid)
 		default:
 			tree.services = append(tree.services, pid)
 		}
@@ -116,10 +126,24 @@ wait`)
 	if tree.broker == 0 || tree.plain == 0 || len(tree.services) != len(services) {
 		t.Fatalf("the tree started broker %d, plain %d and %d services, want %d", tree.broker, tree.plain, len(tree.services), len(services))
 	}
+	untilExecd(t, tree.broker, func(argv []string) bool { return len(argv) == 2 && argv[1] == serviceBrokerArg })
+	sleeps := func(argv []string) bool { return slices.Equal(argv, []string{"sleep", lives}) }
+	for _, pid := range slices.Concat([]int{tree.plain}, inners, tree.services) {
+		untilExecd(t, pid, sleeps)
+	}
 	if broker, err := procServiceBroker(tree.broker); !broker || err != nil {
 		t.Fatalf("procServiceBroker(%d) = %v, %v for the stand-in; want it taken for omp's service broker", tree.broker, broker, err)
 	}
 	return tree
+}
+
+func untilExecd(t *testing.T, pid int, execd func(argv []string) bool) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("pid %d's exec of its command", pid), func() ([]string, bool) {
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+		return argv, err == nil && execd(argv)
+	})
 }
 
 // requesterOf is the OMP_SERVICE_REQUESTER assignment naming pid, a live process of this boot, at
