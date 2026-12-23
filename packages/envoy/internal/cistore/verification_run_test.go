@@ -528,6 +528,15 @@ func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
 	if got := SummaryOf(st, false).Failed; got.Count != 1 || !slices.Equal(got.Checks, []string{verificationName}) {
 		t.Fatalf("without configured Apps, failed checks = %+v, want Dispatch verification", got)
 	}
+	before := st.Checks[verificationName]
+	if before.Verification || before.VerificationUpdatedAt == 0 {
+		t.Fatalf("unmarked completion = %+v, want the ordinary result with an update time", before)
+	}
+	// Turning the setting back on must not write a duplicate or forget the order of this run.
+	restored := dispatchWriter(t, conn, WithWriterVerificationApps([]string{foreignApp}))
+	if changed, err := restored.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || changed {
+		t.Fatalf("replaying the same unmarked run after restoring its App: changed=%t, err=%v", changed, err)
+	}
 }
 
 func recordVerificationWriterRuns(t *testing.T, writer *Writer, runs ...contracts.CIObservation) {
