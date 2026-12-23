@@ -754,14 +754,19 @@ func checkRoleFrameDuringTermChange(t *testing.T, adopt bool) {
 	rig, run := newRestartableRun(t, "ses_take_over_after_term_")
 	termCtx, endTerm := context.WithCancel(context.Background())
 	defer endTerm()
-	rig.relays.eventsMu.Lock()
-	rig.relays.followLocked(&relayTerm{ctx: termCtx})
-	rig.relays.eventsMu.Unlock()
+	installTerm := func(term *relayTerm) {
+		// Drive the fence without starting a concurrent relay for the manually pulled consumer.
+		rig.relays.eventsMu.Lock()
+		rig.relays.term = term
+		rig.relays.fenceLocked(term)
+		rig.relays.eventsMu.Unlock()
+	}
+	installTerm(&relayTerm{ctx: termCtx})
 	var claimReads atomic.Int32
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayClaimRead: func(string) error {
 		claimReads.Add(1)
 		if adopt {
-			rig.relays.setOwned(&relayTerm{ctx: termCtx, untilLoss: func() time.Duration { return time.Minute }})
+			installTerm(&relayTerm{ctx: termCtx, untilLoss: func() time.Duration { return time.Minute }})
 		}
 		return nil
 	}})

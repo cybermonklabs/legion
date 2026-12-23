@@ -39,9 +39,9 @@ const (
 //
 // A copy the session already took, and one already on its way to it, are no part of this
 // judgement: both are the machine's shared delivery ledger's answer, which the fan-out asks for
-// and settles itself (ledgerAttempt). They are keyed on the envelope's dedupe key, so one
-// upstream event published on several of a session's topics (contracts/normalize.go) is
-// reported or recorded once, from either pod of the machine.
+// and settles itself (ledgerAttempt). Both pods use the same message key, including content
+// when an outbox key can be reused, so an upstream event on several of a session's topics
+// is still reported or recorded once.
 //
 // mode is the delivery mode the envelope targets, "" when it targets none, and modeErr the failure
 // of reading it (payloadDeliveryMode): both are read once per message rather than once per

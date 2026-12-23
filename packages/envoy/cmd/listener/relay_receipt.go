@@ -88,9 +88,17 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
 			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
-			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+			m.framesMu.Lock()
+			disowned := frame.run.disowned
+			m.framesMu.Unlock()
+			// Another listener may already have recreated the consumer under the same name.
+			if disowned || m.handOverLeft() <= 0 {
+				m.logger.Warn("listener receipt not stored; left the frame to the next relay", append(attrs, slog.String("error", err.Error()))...)
+				return time.Time{}
+			}
 			m.answerConsumer(frame, relayReplyNak, frame.acker.NakWithDelay(delay))
+			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			return m.clk().Now().Add(delay)
 		case !forwardRefused(err):
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})

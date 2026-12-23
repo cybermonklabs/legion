@@ -117,10 +117,8 @@ var errSessionPullLateConfirmation = errors.New("the inbox drain was not confirm
 // publish and no API call. The server answers on the pull's own inbox, which holds one
 // subscription.
 type SessionPull struct {
-	watch connWatch
-	sub   *nats.Subscription
-	// pull request's body. bound, nil for none, is how long the pull may still take messages
-	// (ConsumerBound).
+	watch                             connWatch
+	sub                               *nats.Subscription
 	sessionID, name, next, inbox, ack string
 	request                           []byte
 	bound                             ConsumerBound

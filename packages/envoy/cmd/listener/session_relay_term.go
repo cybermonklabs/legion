@@ -249,10 +249,8 @@ func cutByTerm(err error, termCtx, parent context.Context) bool {
 // budget (relayRestartCallBudget). The session's progress and nak (onReply) and a hand-over's naks
 // (release, bus.SessionPull.Release) follow handOverLeft's bound instead, which the term's end does
 // not end: until another pod may act on the consumer. The session's done, which a stopped relay's
-// settle waits for (settleStoppedFrames), is acked whatever either bound says (onReply). A
-// too-large message's ack (passTooLarge) and the edge's ack or give-back of a withheld event
-// (acknowledgeWithheld, giveBackWithheld), which answer a message the pull handed out under the
-// term, follow no term.
+// settle waits for (settleStoppedFrames), can still be acked (onReply). A failed receipt publish
+// may nak only while handOverLeft allows it (settleOwedReceipt).
 //
 // It answers false, and no context, when no term is current: this task serves none, the term's
 // context or its fence has ended, or the loss deadline has passed. The lease ends a term
