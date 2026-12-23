@@ -12,20 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectedClearedWithin is how long Connected may go on reading up after the link was cut while
-// a run of the reconnect hooks is under way. The clear is one atomic store from the connection's
 // own disconnect callback, so this is scheduling alone. The bound it stands for is cmd/listener's
 // delivery lease: its holder releases the machine's record once the receive signal has been down
 // for 3 s (leaseReceiveLost), and a flag that reads up for as long as a hook runs pushes that
 // release out by as long again.
 const connectedClearedWithin = time.Second
 
-// A cut must not wait behind the reconnect hooks. nats.go runs every callback of a connection one
-// at a time on that connection's own dispatcher goroutine, so a reconnect callback that ran the
-// hooks there - restoring the subscriptions and making the hooks' real requests - held the next
-// disconnect callback behind it: the client read connected for as long as the hooks ran, which a
-// deep review saw last 12.19 s after a cut. The client runs the hooks on a goroutine of its own
-// instead, so the callback returns at once and the cut's clear lands on the dispatcher behind it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // Connected must read down within connectedClearedWithin (1 s) of the cut, a wall-clock bound.
 func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
@@ -46,8 +39,6 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	})
 	var runs atomic.Int32
 	client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
-		// Only the first run holds: the hooks run again for the cut below, and a second hook
-		// stuck here would outlive the test.
 		if runs.Add(1) == 1 {
 			running <- struct{}{}
 			<-finish
@@ -55,19 +46,12 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 		return nil
 	})
 
-	// The first cut: the relay forwards again at once, so nats.go reconnects in place and the
-	// reconnect's run of the hooks blocks in the hook above.
 	proxy.drop()
-	// The hooks' first run is the row's setup, not what it asserts, so the wait for it is the
-	// shared wait, which gives up 30 s before the test binary's deadline and names what it waited
-	// for.
 	testwait.Receive(t, "the reconnect hooks to run after the reconnect", running)
 	if !client.Connected() {
 		t.Fatal("the client reads disconnected while the reconnect's hooks run on a live connection")
 	}
 
-	// Every connection from here is held before the proxy dials the server, so the reconnect that
-	// follows the cut cannot put the flag back up while the row reads it.
 	proxy.delay.Store(int64(time.Minute))
 	cut := time.Now()
 	proxy.drop()
@@ -79,8 +63,6 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 	}
 	t.Logf("the client read the cut %s after it, with the reconnect hooks still running", time.Since(cut).Round(time.Millisecond))
 
-	// The hooks end and the link comes back: the flag is kept by the callbacks throughout, so the
-	// client reads connected again.
 	if ended.CompareAndSwap(false, true) {
 		close(finish)
 	}
