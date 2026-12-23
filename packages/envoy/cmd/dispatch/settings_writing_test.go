@@ -75,7 +75,9 @@ func writingSettingCases() map[string]func(t *testing.T) {
 			if got := slices.Sorted(maps.Keys(resolveWith(t, testModelsEnv(nil)).Writing.TestModels)); !slices.Equal(got, []string{"claude-haiku-5-5", "grok-4.7"}) {
 				t.Errorf("TestModels = %v", got)
 			}
-			refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODELS")
+			refusedWithProblems(t, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure"}, map[string]string{
+				"DISPATCH_TEST_MODELS": "invalid",
+			})
 			for _, bad := range []string{"grok-4.7", "grok-4.7=openai", "=azure"} {
 				refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": bad})), "DISPATCH_TEST_MODELS names "+`"`+bad+`"`)
 			}

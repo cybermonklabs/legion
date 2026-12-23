@@ -42,9 +42,9 @@ func resolveDecisionModel(env settingValues, problems *settingProblems) decision
 		problems.invalid(endpoint, endpointErr)
 	}
 	problems.setTogether([]togetherMember{
-		{endpoint, cfg.Endpoint != "", cfg.Endpoint != "" && endpointErr == nil},
-		{tokenFile, cfg.TokenFile != "", cfg.TokenFile != ""},
-	}, false, func(unset []string) error {
+		member(endpoint, cfg.Endpoint != ""),
+		member(tokenFile, cfg.TokenFile != ""),
+	}, nil, func(unset []string) error {
 		if unset[0] == tokenFile {
 			return errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents")
 		}

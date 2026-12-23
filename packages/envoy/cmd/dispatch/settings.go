@@ -143,17 +143,6 @@ const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own
 // Kubernetes ServiceAccount token, which DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE names.
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
 
-// refuseRemovedSettings names the first removed setting env still sets, and what replaced it.
-// resolveBootConfig runs it before it reads anything else.
-func refuseRemovedSettings(env settingValues) error {
-	for _, removed := range removedSettings {
-		if removed.isSet(env) {
-			return fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)
-		}
-	}
-	return nil
-}
-
 func warnRetiredSettings(env settingValues) {
 	for _, retired := range retiredSettings {
 		if _, set := env.lookup(retired.Name); set {
@@ -285,9 +274,6 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	if natsDisabled {
-		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED")
-	}
 	var repos []string
 	seen := map[string]bool{}
 	for _, value := range strings.Split(raw, ",") {
@@ -300,6 +286,9 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 			repos = append(repos, value)
 			seen[value] = true
 		}
+	}
+	if natsDisabled {
+		return nil, refusedBeside(errors.New("DISPATCH_MERGE_WINDOW_REPOS requires NATS; unset DISPATCH_NATS_DISABLED"), "DISPATCH_NATS_DISABLED")
 	}
 	return repos, nil
 }
@@ -386,57 +375,42 @@ func mergeBotStacksWithoutRepos(env settingValues) error {
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
-// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
-// unset, no approval check, so every repository is in review mode, and a refused pair refuses the
-// start, naming the settings.
-func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
-	if err != nil {
-		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
-	}
-	return check, nil
-}
-
-// mergeWindowApprovalCheckWithoutRepos is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot judges them while DISPATCH_MERGE_WINDOW_REPOS
-// is refused, so no list says whether the window serves a repository
-// (mergewindow.CheckApprovalCheck): a pair refused whatever the list refuses the start, naming the
-// settings.
-func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
-	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
-		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
-	}
-	return nil
-}
-
-// mergeWindowApprovalProblems files the approval check's two settings, which are set together
-// (setTogether), in problems. Each set one is judged on its own value
-// (mergewindow.ApprovalCheckValueRefusals), and refused where the window serves no repository
-// (servesNone), which reads neither; err, the pair's refusal, says why an unset one is required.
-func mergeWindowApprovalProblems(env settingValues, err error, servesNone bool, problems *settingProblems) {
-	members := []togetherMember{
-		{name: "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"},
-		{name: "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"},
-	}
-	name, id := strings.TrimSpace(env.get(members[0].name)), strings.TrimSpace(env.get(members[1].name))
-	nameErr, idErr := mergewindow.ApprovalCheckValueRefusals(name, id)
-	for i, judged := range []struct {
-		value string
-		own   error
-	}{{name, nameErr}, {id, idErr}} {
-		member := &members[i]
-		member.set = judged.value != ""
-		own := judged.own
-		if member.set && own == nil && servesNone {
-			own = errors.New("set while the merge window serves no repository")
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, which are set together
+// (setTogether): both unset, no approval check, so every repository is in review mode. Each set one
+// is judged on its own value (mergewindow.JudgeApprovalCheck), then beside repos,
+// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it, which reposValid says it took: refused
+// where the window serves no repository, which reads neither, and open beside a refused list.
+func mergeWindowApprovalCheck(env settingValues, repos []string, reposValid bool, problems *settingProblems) mergewindow.ApprovalCheck {
+	const checkSetting, appIDSetting = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
+	name, appID := strings.TrimSpace(env.get(checkSetting)), strings.TrimSpace(env.get(appIDSetting))
+	check, nameErr, appIDErr := mergewindow.JudgeApprovalCheck(name, appID)
+	for _, judged := range []struct {
+		setting, value string
+		own            error
+	}{{checkSetting, name, nameErr}, {appIDSetting, appID, appIDErr}} {
+		if judged.value == "" {
+			continue
 		}
-		if member.set && own != nil {
-			problems.invalid(member.name, fmt.Errorf("%s: %w", member.name, own))
+		if judged.own != nil {
+			problems.invalid(judged.setting, fmt.Errorf("%s: %w", judged.setting, judged.own))
+			continue
 		}
-		member.taken = member.set && own == nil
+		var servesNone error
+		if reposValid && len(repos) == 0 {
+			servesNone = fmt.Errorf("%s: set while the merge window serves no repository", judged.setting)
+		}
+		problems.beside(judged.setting, "invalid", servesNone, "DISPATCH_MERGE_WINDOW_REPOS")
 	}
-	problems.setTogether(members, false, func([]string) error { return err })
+	pair := problems.setTogether([]togetherMember{member(checkSetting, name != ""), member(appIDSetting, appID != "")}, nil, func([]string) error {
+		if name == "" {
+			return fmt.Errorf("%s and %s: the App id %q has no approval check: set both or neither", checkSetting, appIDSetting, appID)
+		}
+		return fmt.Errorf("%s and %s: the approval check %q has no App id: set both or neither", checkSetting, appIDSetting, name)
+	})
+	if !pair.whole {
+		return mergewindow.ApprovalCheck{}
+	}
+	return check
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
@@ -451,7 +425,9 @@ func mergeWindowWorkerURL(env settingValues, repos []string, problems *settingPr
 		workerURL, err = httpURLSetting(name, "the merge window's conflict worker", raw)
 		problems.invalid(name, err)
 	}
-	problems.setTogether([]togetherMember{{name, raw != "", raw != "" && err == nil}}, len(repos) > 0, func([]string) error {
+	problems.setTogether([]togetherMember{member(name, raw != "")}, func(accepted func(string) bool) bool {
+		return len(repos) > 0 && accepted("DISPATCH_MERGE_WINDOW_REPOS")
+	}, func([]string) error {
 		return fmt.Errorf("%s is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker", name)
 	})
 	return workerURL
@@ -472,9 +448,6 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
 	if raw == "" {
 		return nil, nil
-	}
-	if natsDisabled {
-		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
 	}
 	var cancels []mergecancel.Entry
 	seen := map[mergecancel.Entry]bool{}
@@ -497,6 +470,9 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 			cancels = append(cancels, parsed)
 			seen[parsed] = true
 		}
+	}
+	if natsDisabled {
+		return nil, refusedBeside(errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED"), "DISPATCH_NATS_DISABLED")
 	}
 	return cancels, nil
 }
@@ -526,17 +502,19 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
 	members := []togetherMember{
-		{"DISPATCH_CANCEL_APP_CLIENT_ID", clientID != "", clientID != ""},
-		{"DISPATCH_CANCEL_APP_ID", rawID != "", rawID != "" && idErr == nil},
-		{"DISPATCH_CANCEL_APP_PEM_B64", rawPEM != "", rawPEM != "" && pemErr == nil},
+		member("DISPATCH_CANCEL_APP_CLIENT_ID", clientID != ""),
+		member("DISPATCH_CANCEL_APP_ID", rawID != ""),
+		member("DISPATCH_CANCEL_APP_PEM_B64", rawPEM != ""),
 	}
-	problems.setTogether(members, len(cancels) > 0, func(unset []string) error {
+	app := problems.setTogether(members, func(accepted func(string) bool) bool {
+		return len(cancels) > 0 && accepted("DISPATCH_MERGE_GROUP_CANCELS")
+	}, func(unset []string) error {
 		if len(cancels) > 0 {
 			return fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(unset, ", "))
 		}
 		return fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
 	})
-	if clientID == "" || rawID == "" || rawPEM == "" || idErr != nil || pemErr != nil {
+	if !app.whole {
 		return nil
 	}
 	return &auth.AppConfig{ID: id, ClientID: clientID, PEM: pem}

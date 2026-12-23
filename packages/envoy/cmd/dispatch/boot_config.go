@@ -506,40 +506,19 @@ type bootConfig struct {
 	ClickHouse telemetry.Config
 }
 
-// resolveBootConfig is the server's configuration from what the settings table read (env),
-// checked before anything connects. It holds the settings main hands on as values; three groups
-// reach their readers from env instead, through the table's lookup: the GitHub App credentials
-// (loadAppCredentials), the envoy.json overrides (loadEnvoyConfig) and NATS's reach and nkey (the
-// bus connects). A new setting goes wherever its reader takes it, and always into the table.
-// A variable a release removed (removedSettings) refuses startup before anything else is read.
-// A retired setting warns without refusing the start (retiredSettings).
-//
-// It reads in three stages, in this order, collecting each refusal in problems: collectBootCore,
-// then collectBootTestSettings, which reads the core's TestHooksEnabled, then collectBootFeatures,
-// which reads the core's listen, database, signing-key, NATS, test-hook and sign-in settings.
-// With problems.firstOnly, as the boot reads it, collectBootConfig stops at the first refusal;
-// config check reads every one.
+// resolveBootConfig shares config check's collecting judgment and first-problem order, but ignores
+// unknown environment variables so a serving release can run beside an older deployment's settings.
 func resolveBootConfig(env settingValues) (bootConfig, error) {
-	if err := refuseRemovedSettings(env); err != nil {
-		return bootConfig{}, err
-	}
 	warnRetiredSettings(env)
-	problems := settingProblems{logger: slog.Default(), firstOnly: true}
-	boot := collectBootConfig(env, &problems)
-	if err := problems.first(); err != nil {
-		return bootConfig{}, err
+	boot, _, found := collectConfigLogged(env, nil, slog.Default())
+	if problems := reported(found); len(problems) > 0 {
+		return bootConfig{}, problems[0].err
 	}
 	return boot, nil
 }
 
 func collectBootConfig(env settingValues, problems *settingProblems) bootConfig {
 	boot := collectBootCore(env, problems)
-	if problems.stop() {
-		return boot
-	}
 	boot = collectBootTestSettings(env, boot, problems)
-	if problems.stop() {
-		return boot
-	}
 	return collectBootFeatures(env, boot, problems)
 }

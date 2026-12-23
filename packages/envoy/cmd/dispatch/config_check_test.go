@@ -265,8 +265,6 @@ var configCheckCases = map[string]configCheckCase{
 
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": {"invalid-secret", nil},
 
-	// The rows of settings_writing.go and settings_command_bar.go and the test pool budget. Each
-	// case sets the group its row belongs to whole, except for the row it refuses.
 	"DISPATCH_TEST_POOL_BUDGET":                        {"invalid-secret", nil},
 	"DISPATCH_REVIEWER_RULES":                          {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":               {"invalid-secret", nil},
@@ -306,7 +304,6 @@ var configCheckCases = map[string]configCheckCase{
 	}},
 }
 
-// groupWithout is group with the setting name left out, for a case that sets that setting itself.
 func groupWithout(group map[string]string, name string) map[string]string {
 	rest := maps.Clone(group)
 	delete(rest, name)
@@ -364,24 +361,12 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	}
 }
 
-// configCheckException is a case TestConfigCheckNamesEveryCaseInOneRun does not require named,
-// since whether its value is refused depends on its governing settings. fix holds values of some of
-// them under which the case's value is taken, a value of "" unsetting the setting, and why says
-// how they decide it.
 type configCheckException struct {
 	governing []string
 	fix       map[string]string
 	why       string
 }
 
-// configCheckTogetherUnnamed are the cases neither all-at-once run requires named. Each is refused
-// in its own case only by what its governing settings say there, and in the all-at-once runs they
-// say otherwise: most hold another case's refused value, which a fix may change so that this
-// case's value is taken, as fix does; ENVOY_ALLOW_REMOTE_NATS and DISPATCH_CLICKHOUSE_URL hold a
-// value the run sets for another case, under which this case's value is taken in the run. The test
-// proves each: with fix applied to the run's settings config check still refuses, but names neither
-// the case nor any setting fix sets, and its own case, which names it, names none of its governing
-// settings.
 var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_AZURE_EMBED_DEPLOYMENT": {[]string{"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER"}, map[string]string{"DISPATCH_DEV_EMBEDDER": "", "DISPATCH_EMBEDDER": "azure"},
 		"read under the azure place alone, which takes any deployment name, and refused as set under the others"},
@@ -436,6 +421,14 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": {[]string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"},
 		map[string]string{"DISPATCH_MERGE_WINDOW_REPOS": "acme/widgets", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456"},
 		"refused set alone only where the window serves no repository, as in its own case; beside the run's refused repository list it is judged on its own value, which it takes"},
+	"DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT": {[]string{
+		"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT", "DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION",
+		"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE", "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE",
+	}, map[string]string{
+		"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "", "DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT": "", "DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION": "",
+		"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE": "", "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": "", "DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": "",
+	},
+		"unset, it is needed only beside an accepted group member, and the combined run's members are all refused or open"},
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT": {[]string{"DISPATCH_COMMAND_BAR_MODEL_KIND", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE"},
 		map[string]string{"DISPATCH_COMMAND_BAR_MODEL_KIND": "", "DISPATCH_COMMAND_BAR_MODEL_ENDPOINT": "", "DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": ""},
 		"unset, it is needed only beside a set setting of the group whose own value is taken, as in its own case, and the run sets only refused ones"},
@@ -444,18 +437,11 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"unset, it is needed only beside a set setting of the group whose own value is taken, as in its own case, and the run sets only refused ones"},
 }
 
-// configCheckSignInGoverning are the settings that decide whether the rows of the shared Azure
-// sign-in are taken: the embedder's place, Rewrite and Define's kind and the test models' list
-// choose whether anything reads them, and the Azure embedding key, in either form, is the azure
-// embedder's other credential, beside which it refuses them.
 var configCheckSignInGoverning = []string{
 	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
 	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 }
 
-// configCheckTogetherWithHooksUnnamed are the cases only the all-at-once run with the test hooks
-// does not require named, proved as configCheckTogetherUnnamed's are. Without the hooks each is
-// named for want of them.
 var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
 	"DISPATCH_TEST_MODELS_AZURE_API_VERSION": {[]string{"DISPATCH_TEST_MODELS"}, map[string]string{"DISPATCH_TEST_MODELS": "grok-4.7=azure"},
 		"read by a listed azure kind, which takes any api-version, and refused as set by a list that leaves the kind out"},
@@ -465,9 +451,6 @@ var configCheckTogetherWithHooksUnnamed = map[string]configCheckException{
 		"unset, it is needed only beside no stand-in model, which a fix of a stand-in URL refused under the test hooks may set"},
 }
 
-// configCheckNames are the settings config check names in env, by their names alone. Every env
-// it is given holds a setting config check refuses, so it requires exit 1: a run that crashes, or
-// that refuses nothing, names nothing.
 func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
 	t.Helper()
 	code, out, errOut := runReleaseCommand(t, env, "config", "check")
@@ -483,16 +466,6 @@ func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
 	return named
 }
 
-// In each of two runs of config check, every case of configCheckCases is set at once, each to the
-// value its own case refuses, and every case but the exceptions is named, by its name and in
-// whatever class, and no value is printed. The runs do not show that each case is refused for its
-// own value, since beside the other cases one may be named in another class or for another
-// reason. A companion a case sets beside its value is set too where it is no case of its own; one
-// that is a case keeps that case's value. Without the test hooks, which the hook switches'
-// companion turns off, each test-only case is named for want of them. With the hooks, the hook
-// switches, whose values the hooks take, are left out, and each test-only case is judged by its
-// value. Each exception is proved: its own case names it and none of its governing settings, and
-// in each run its fix leaves it and each setting the fix sets unnamed.
 func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 	t.Parallel()
 	withHooks := maps.Clone(configCheckTogetherUnnamed)
@@ -524,7 +497,7 @@ func TestConfigCheckNamesEveryCaseInOneRun(t *testing.T) {
 	}
 	for _, run := range []struct {
 		name    string
-		hooks   string // DISPATCH_TEST_HOOKS in the run
+		hooks   string
 		unnamed map[string]configCheckException
 	}{
 		{"without the test hooks", "", configCheckTogetherUnnamed},
@@ -627,21 +600,26 @@ func TestConfigCheckCollectsWritingAndPoolBudgetProblems(t *testing.T) {
 	}
 }
 
+func requireReleaseRefusal(t *testing.T, env map[string]string, want string, args ...string) {
+	t.Helper()
+	code, out, errOut := runReleaseCommand(t, env, args...)
+	gotLines, wantLines := strings.Split(errOut, "\n"), strings.Split(want, "\n")
+	slices.Sort(gotLines)
+	slices.Sort(wantLines)
+	if code != 1 || out != "" || !slices.Equal(gotLines, wantLines) {
+		t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and problems %q", strings.Join(args, " "), code, out, errOut, wantLines)
+	}
+}
+
 func requireReleaseCommandRefusal(t *testing.T, env map[string]string, want string) {
 	t.Helper()
 	for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			code, out, errOut := runReleaseCommand(t, env, args...)
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
-			}
+			requireReleaseRefusal(t, env, want, args...)
 		})
 	}
 }
 
-// A group's own ceiling is weighed beside a refused quota list, which names no quota for it, and
-// beside refused reviewer rules, against the least its calls are charged under any rule sets: a
-// ceiling of 100 is not more than that whatever either list is fixed to.
 func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -668,21 +646,13 @@ func TestConfigCheckWeighsAGroupsCeilingBesideRefusedQuotasOrRules(t *testing.T)
 	}
 }
 
-// A refused setting withholds only the checks its fix could change: beside a group's refused
-// endpoint its ceiling and its deployment's quota are still weighed. A setting outside the table
-// withholds nothing of a group, and beside a kind refused or missing, an endpoint every kind
-// refuses is named.
 func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing.T) {
 	t.Parallel()
-	// A quota of 100 is not more than the least a call of the group is charged, so each ceiling and
-	// quota of 100 below is refused.
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, true)
 	host := strings.TrimPrefix(peer.URL, "https://")
 	database := "postgres://" + host + "/dispatch"
-	// refused is the peer over plain HTTP, which an azure group refuses.
 	refused := "http://" + host
-	// outside is plain HTTP to a host outside the cluster, which a group of either kind refuses.
 	const outside = "http://outside.example"
 	const azureTestModels = "DISPATCH_TEST_MODELS_AZURE_"
 	group := func(overrides map[string]string) map[string]string {
@@ -694,7 +664,7 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"the group's refused endpoint beside its ceiling", group(map[string]string{rewriteDefineModel + "TOKENS_PER_MINUTE": "100"}),
 			[]string{rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "TOKENS_PER_MINUTE: invalid"}},
@@ -727,10 +697,6 @@ func TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange(t *testing
 	}
 }
 
-// Without the test hooks no DISPATCH_TEST_MODELS is valid, so its one fix is unset, and beside its
-// refusal config check and migrate read on as if it were unset: a set setting of a kind is one no
-// listed model reads, nothing a listed kind would need is named, and no entry reads the shared
-// Azure sign-in, so a sign-in nothing else reads is named too.
 func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -739,7 +705,7 @@ func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"beside a ceiling of the kind it lists", map[string]string{
 			"DATABASE_URL":         database,
@@ -762,16 +728,6 @@ func TestConfigCheckReadsTestModelsWithoutTheHooksAsUnset(t *testing.T) {
 	}
 }
 
-// Under the test hooks a refused DISPATCH_TEST_MODELS may be fixed to any list, which may list a
-// kind or a model or leave it out. Beside it config check and migrate weigh each kind's ceiling
-// alone, since a list that names the kind weighs it against the least a call of the kind is
-// charged, whatever model it names: a ceiling at that least is named, and one a token over it is
-// not. They name a kind's set setting where the kind's listed reading refuses it, since a list
-// that leaves the kind out refuses each of its set settings: an endpoint the kind refuses, a
-// malformed ceiling, and an endpoint, a key file or a scope set beside the stand-in model. A
-// setting the listed kind takes, here an api-version, is not named, nor a quota for one of its
-// models, which a list naming no such model leaves unweighed. A fix may list an azure model, so
-// the list counts as a reader of the shared Azure sign-in.
 func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *testing.T) {
 	t.Parallel()
 	least, _ := leastCharged(t)
@@ -789,7 +745,7 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"each kind's settings beside the stand-in", withOverrides(hooks, map[string]string{
 			"DISPATCH_TEST_MODEL_URL":                          "http://" + host,
@@ -840,12 +796,6 @@ func TestConfigCheckNamesBesideRefusedTestModelsOnlyWhatEveryListRefuses(t *test
 	}
 }
 
-// Under the test hooks a refused DISPATCH_TEST_MODEL_URL may be fixed to unset, where each group
-// needs its own endpoint, key file and sign-in, or to a stand-in, which takes their place and
-// beside which each is refused. Beside it config check and migrate name none of them as missing or
-// as set beside the stand-in and read no sign-in, and still name what both fixes refuse: an
-// endpoint the group's kind refuses, here http to a host outside the cluster beside an azure
-// group, and a key file no azure group reads. An endpoint the kind takes is not named.
 func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -863,7 +813,7 @@ func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *test
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"groups set as beside the stand-in", standIn(nil), []string{"DISPATCH_TEST_MODEL_URL: invalid"}},
 		{"an endpoint the kind refuses and one it takes", standIn(map[string]string{
@@ -882,11 +832,6 @@ func TestConfigCheckNamesBesideARefusedStandInURLOnlyWhatBothFixesRefuse(t *test
 	}
 }
 
-// Beside refused DISPATCH_REVIEWER_RULES the least a group's call is charged is the least under
-// any rule sets, since a fix may name any of them. A quota no larger is refused whatever the rules
-// are fixed to, so it is named: a quota of 100 the list names for the group's deployment. A
-// ceiling at the least a call is charged under the default rule sets, which a shorter list of rule
-// sets makes room for, is not.
 func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSets(t *testing.T) {
 	t.Parallel()
 	least, _ := leastCharged(t)
@@ -908,11 +853,6 @@ func TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSet
 	}
 }
 
-// A partial set of the broker settings names each unset one as required beside a set one whose own
-// value is taken and, in the same run, each set one that is wrong, and a refused
-// DISPATCH_TEST_BROKER_IAM_URL beside them, so one run of config check finds every setting to fix.
-// Beside set ones that are all refused it names those alone: unsetting them leaves no broker, which
-// needs none of the others. The commands refuse it before they connect to anything.
 func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -925,7 +865,7 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		set  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"a plain-http broker on the network beside two unset", map[string]string{"DISPATCH_BROKER_URL": "http://secrets.example"},
 			[]string{"DISPATCH_BROKER_URL: invalid"}},
@@ -954,11 +894,6 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 	}
 }
 
-// A NATS credential whose own value is refused is named alone, since unsetting it may leave one
-// credential; two credentials whose own values are taken, one of them a service's, are each named
-// as a conflict. Beside a refused seed file, whose fix to unset leaves NATS_NKEY_SEED, the seed's
-// own value is a credential of its own where it is taken; a seed of no form is not named, since a
-// seed file that is fixed wins over it. The commands refuse each before they connect to anything.
 func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -973,7 +908,7 @@ func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *t
 	for _, row := range []struct {
 		name string
 		set  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"a token file that is not there beside an audience",
 			map[string]string{"NATS_SERVICE_TOKEN_FILE": missing, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
@@ -1005,11 +940,7 @@ func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *t
 	}
 }
 
-// Each judgment of a credential file in one run of config check answers from one read of it: the
-// Azure embedding key's beside a refused place and under the azure place alike, and the NATS seed
-// file's beside a service credential. So a file that changes between reads cannot give one run two
-// answers. The file is a FIFO the test writes once: a second open finds no writer and blocks, so
-// config check would not finish.
+// A FIFO written once makes a second credential-file open block instead of returning another value.
 func TestConfigCheckReadsEachCredentialFileOnce(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1057,8 +988,6 @@ func TestConfigCheckReadsEachCredentialFileOnce(t *testing.T) {
 	}
 }
 
-// writeOnce writes contents to the FIFO at path for the first reader that opens it, and serves no
-// other open.
 func writeOnce(t *testing.T, path, contents string) {
 	t.Helper()
 	served := make(chan struct{})
@@ -1080,40 +1009,13 @@ func writeOnce(t *testing.T, path, contents string) {
 	})
 }
 
-// A refused setting that says which other settings are read leaves open, until it is fixed,
-// whether each of them is read or needed: the embedder's dev flag and place, the inherited socket,
-// the identity, dev sign-in and the search fill's lock timeout. Beside it config check and migrate
-// name none of them as missing or as set where it is not read unless every fix makes it so, and
-// still name each one that every fix refuses: a set one whose own value is wrong, an Azure
-// embedding key beside a row of the keyless sign-in, and that row where nothing else reads the
-// sign-in; beside a dev flag under bedrock, whose two fixes, the dev embedder and bedrock, read
-// neither, each Azure embedding setting and each row of the sign-in nothing else reads; a read
-// timeout no longer than any lock timeout's statement timeout; a sign-in group beside a
-// domain or under Google's issuer, which every identity refuses; and a RUM intake origin that no
-// local fixture takes, and any origin where no fix makes the fixture local: beside a refused
-// identity or port on a listener of every interface. Beside an Azure embedding key file that
-// cannot be read, which a fix may unset, the rows of the keyless sign-in are not named for it,
-// unless DISPATCH_AZURE_EMBED_KEY is set too, which the file's fix to unset leaves, so that the
-// azure place names each set row beside a key whatever the file is fixed to; and beside a domain
-// that is no lowercase DNS name, which a fix may unset, a sign-in group is not named for the
-// domain, under a refused identity and under cookie identity alike. A loopback
-// origin, which dev sign-in or header identity on a loopback listener takes, is not named beside a
-// refused flag, nor beside a refused identity on a loopback listener, nor beside header identity
-// and a refused descriptor, whose fix may name a socket on a loopback address whatever host is
-// set, or a refused port on a loopback host. A cancel App, a Google sign-in or a model group set in
-// part names each setting left unset beside a set one whose own value is taken, and none beside set
-// ones that are all refused, whose fix to unset leaves the group unset, but for a test model kind
-// DISPATCH_TEST_MODELS lists, which the list needs whatever its settings hold; in the same run it
-// names each set one that is wrong, as does a whole cancel App. Each command names those settings
-// alone and connects to nothing.
 func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	t.Parallel()
 	keyFile := filepath.Join(t.TempDir(), "embed-key")
 	if err := os.WriteFile(keyFile, []byte("embed-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// rum is the browser RUM settings set whole beside overrides, so an intake origin taken as a
-	// local fixture's turns RUM on, rather than leaving it off with a warning on stderr.
+	// A complete RUM fixture avoids an incomplete-settings warning on stderr.
 	rum := func(overrides map[string]string) map[string]string {
 		return withOverrides(rumFixtureSettings(), overrides)
 	}
@@ -1122,7 +1024,7 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		set  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
 		{"a cancel App set in part, with an ID and a key of no form",
 			map[string]string{"DISPATCH_CANCEL_APP_ID": "the-cancel-app", "DISPATCH_CANCEL_APP_PEM_B64": "not base64!"},
@@ -1140,7 +1042,7 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			[]string{"DISPATCH_SIGNIN_ISSUER: invalid"}},
 		{"a sign-in issuer of no form beside a client ID",
 			map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/?tenant=dispatch", "DISPATCH_SIGNIN_CLIENT_ID": "client"}, []string{
-				"DISPATCH_SIGNIN_CLIENT_SECRET: required", "DISPATCH_SIGNIN_DOMAIN: required", "DISPATCH_SIGNIN_GROUP: required", "DISPATCH_SIGNIN_ISSUER: invalid",
+				"DISPATCH_SIGNIN_CLIENT_SECRET: required", "DISPATCH_SIGNIN_DOMAIN or DISPATCH_SIGNIN_GROUP: required", "DISPATCH_SIGNIN_ISSUER: invalid",
 			}},
 		{"a model group's endpoint outside the cluster alone",
 			map[string]string{rewriteDefineModel + "ENDPOINT": "http://outside.example"},
@@ -1150,8 +1052,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 				rewriteDefineModel + "DEPLOYMENT: required", rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "KEY_FILE: required",
 				rewriteDefineModel + "TOKENS_PER_MINUTE: required",
 			}},
-		// The list needs the kind it names whatever the kind's settings hold, so beside a refused
-		// one each setting the kind needs and leaves unset is still named.
 		{"a listed test model kind's endpoint outside the cluster with no ceiling",
 			withOverrides(azureFederated, map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "gm-1=azure",
@@ -1294,9 +1194,6 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	}
 }
 
-// A ClickHouse URL with no schema user beside it is a missing setting, classed required as the
-// other missing settings are; beside a URL the boot refuses, whose fix to unset reads no user, the
-// URL alone is named. The commands refuse both before they connect to anything.
 func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1317,14 +1214,6 @@ func TestConfigCheckClassesAMissingClickHouseSchemaUserAsRequired(t *testing.T) 
 	}
 }
 
-// A merge setting that another set one needs, left unset, is classed required as other missing
-// settings are: the conflict worker beside the window's repositories, the group sizes beside a
-// repository whose bot records, the other half of the approval check beside one whose own value
-// is taken, each cancel App setting beside a cancels list, and each broker setting beside a merge
-// bot whose mode writes, even beside a refused member of the group, since the setting that needs
-// it is taken. A set value the rule refuses stays invalid, and so does one half of the approval
-// check set alone where every fix of it leaves the other unread: a value of no form, or a window
-// that serves no repository. The commands refuse each before they connect to anything.
 func TestConfigCheckClassesAMissingMergeSettingAsRequired(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1379,11 +1268,6 @@ func TestConfigCheckClassesAMissingMergeSettingAsRequired(t *testing.T) {
 	}
 }
 
-// A setting set together with another, whose own value is refused, needs none of the others,
-// since its fix to unset may leave the group unset; beside one whose own value is taken, each left
-// unset is required: the service-account issuer and audience, the decision model's endpoint and
-// token file, and the GitHub comparison reader's profile, repository and service. The commands
-// refuse each before they connect to anything.
 func TestConfigCheckNamesACompanionOnlyBesideATakenSetting(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1417,11 +1301,6 @@ func TestConfigCheckNamesACompanionOnlyBesideATakenSetting(t *testing.T) {
 	}
 }
 
-// A model group's ceiling counts toward its partial set only where it is more than the least the
-// group's calls are charged, since the same run refuses a ceiling at or under it. Beside a
-// stand-in model the run refuses, which a fix may set, the group's endpoint and key file count
-// toward none, since a set stand-in refuses each. The commands refuse each before they connect to
-// anything.
 func TestConfigCheckTakesAModelSettingOnlyWhereTheRunTakesIt(t *testing.T) {
 	t.Parallel()
 	keyFile := filepath.Join(t.TempDir(), "model-key")
@@ -1469,10 +1348,6 @@ func TestConfigCheckTakesAModelSettingOnlyWhereTheRunTakesIt(t *testing.T) {
 	}
 }
 
-// The command bar's model group takes anthropic alone, so a group set in part with no kind needs,
-// beside its kind, what every fix of that kind needs: an anthropic group's key file. Config check
-// and migrate name both as required in one run. Beside the stand-in model, which takes the place of
-// the key file, they name the kind and not the key file.
 func TestConfigCheckNamesTheCommandBarsKeyFileBesideItsMissingKind(t *testing.T) {
 	t.Parallel()
 	classes := func(t *testing.T, env map[string]string, args ...string) map[string]string {
@@ -1542,15 +1417,6 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	}
 }
 
-// While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
-// caps, the approval pair and the merge bot's modes, group sizes and stacks by the rules that need no
-// repository list: an entry's shape, its cap, mode or size, a repository that is no GitHub
-// owner/name and a repository named twice, wherever the entry stands in the list, an App id that
-// is no number, and the other half of a pair with one half set, as required. A print mode with no
-// size names only the list,
-// since which repositories need a size is judged against it. Each command names the repository
-// list and each setting so refused, by its name alone, names no valid setting beside them, and
-// connects to nothing.
 func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1567,9 +1433,9 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the lines config check prints, in its order
+		want []string
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID + ": required", repos + ": invalid"}},
+		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{repos + ": invalid"}},
 		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID + ": invalid", repos + ": invalid"}},
 		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
 		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
@@ -1577,7 +1443,7 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
 		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
 		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps + ": invalid", repos + ": invalid"}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID + ": required", repos + ": invalid"}},
+		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{repos + ": invalid"}},
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes + ": invalid", repos + ": invalid"}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes + ": invalid", repos + ": invalid"}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos + ": invalid"}},
@@ -1599,13 +1465,6 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	}
 }
 
-// A reader of two settings names each one it refuses by that setting's own name: the meaning
-// vector fill's duty and WAL rate (meaningVectorsFillPacing), and the GitHub account link's web
-// origin and callback (readGitHubLink). The second of each pair is named when it alone is wrong,
-// and beside the first when both are. Beside a refused DISPATCH_OIDC_ISSUER, a service-account
-// reader with no subject is named too, and one that names an issuer is not judged, since a fix of
-// the issuers could make it right. Config check and migrate each print those names alone and
-// connect to nothing.
 func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1630,7 +1489,7 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		env  map[string]string
-		want []string // the names config check prints, in its order
+		want []string
 	}{
 		{"a WAL rate beside a valid duty", map[string]string{duty: "0.5", walRate: configCheckCases[walRate].value}, []string{walRate}},
 		{"a duty and a WAL rate", map[string]string{duty: configCheckCases[duty].value, walRate: configCheckCases[walRate].value}, []string{duty, walRate}},
@@ -1695,7 +1554,7 @@ func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 	}
 }
 
-// releaseNetworkRecorder counts accepted connections even when the client sends no HTTP request.
+// A client can connect without sending an HTTP request.
 func releaseNetworkRecorder(t *testing.T, calls *atomic.Int64, tls bool) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(http.NotFoundHandler())
@@ -1783,7 +1642,7 @@ func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.
 				}
 				want := []string{"DISPATCH_CANCEL_APP_PEM_B64: conflict"}
 				if len(credentials) > 0 {
-					want = append(want, "DISPATCH_GITHUB_API_BASE: conflict")
+					want = append(want, "DISPATCH_APP_PEM_B64: conflict")
 				}
 				out, errOut := requireConfigCheck(t, env, 1, want...)
 				for _, value := range []string{pem, strings.Split(pem, "\n")[1], base, "Iv1.cancel", "Iv1.primary"} {
@@ -1796,9 +1655,6 @@ func TestConfigCheckReportsCancelAndPrimaryAppConflictsIndependently(t *testing.
 	}
 }
 
-// A cancel App setting refused stops migrate before it connects to anything, and migrate names it
-// beside each other cancel App setting it refuses in the same run: the key beside the client ID's
-// and the ID's cases is no key.
 func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -1813,10 +1669,7 @@ func TestConfigCheckCancelRefusalsStopMigrateBeforeAnyConnection(t *testing.T) {
 			tc := configCheckCases[name]
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch", name: tc.value}
 			maps.Copy(env, tc.also)
-			code, out, errOut := runReleaseCommand(t, env, "migrate")
-			if code != 1 || out != "" || errOut != want {
-				t.Errorf("migrate: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", code, out, errOut, want)
-			}
+			requireReleaseRefusal(t, env, want, "migrate")
 		})
 	}
 	if n := calls.Load(); n != 0 {

@@ -33,7 +33,7 @@ func testHookDeliveryCommit(env settingValues, testHooksEnabled bool, target *st
 		return nil
 	}
 	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return testHooksRequired(name)
 	}
 	if raw != deliveryCommitHold && raw != deliveryCommitRollback {
 		return fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback)

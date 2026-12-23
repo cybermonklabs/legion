@@ -78,6 +78,7 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DATABASE_URL":                  "postgres://dispatch",
 		"DISPATCH_AGENT_TOKEN":          "agent-token",
+		"DISPATCH_SERVER_URL":           "https://a.example.test",
 		"DISPATCH_SIGNIN_ISSUER":        "https://issuer.example/pool",
 		"DISPATCH_SIGNIN_CLIENT_ID":     "dispatch-client",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "client-secret",
@@ -434,30 +435,6 @@ func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing
 	}
 }
 
-func TestDevSignInRefusesTheSignInSettings(t *testing.T) {
-	t.Parallel()
-	_, err := resolveBootConfig(devSignInEnvironment(map[string]string{
-		"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool", "DISPATCH_SIGNIN_CLIENT_ID": "c",
-		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_GROUP": "g",
-	}))
-	if err == nil || !strings.Contains(err.Error(), "but DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset") {
-		t.Fatalf("dev sign-in with the sign-in settings: err = %v, want a refusal", err)
-	}
-	// A complete domain set passes every sign-in check, and the fence refuses it.
-	_, err = resolveBootConfig(devSignInEnvironment(map[string]string{
-		"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com", "DISPATCH_SIGNIN_CLIENT_ID": "c",
-		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_DOMAIN": "example.com",
-	}))
-	if err == nil || !strings.Contains(err.Error(), "but DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset") {
-		t.Fatalf("dev sign-in with the domain sign-in settings: err = %v, want the fence's refusal", err)
-	}
-	// A domain on its own is a partial set, refused before the fence.
-	_, err = resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com"}))
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_DOMAIN set") {
-		t.Fatalf("dev sign-in with DISPATCH_SIGNIN_DOMAIN: err = %v, want a refusal naming it", err)
-	}
-}
-
 func TestResolveBootConfigDisablesNATS(t *testing.T) {
 	t.Parallel()
 	boot, err := resolveBootConfig(envGetter(map[string]string{
@@ -663,10 +640,10 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
-	embedProblems := settingProblems{firstOnly: true}
+	embedProblems := settingProblems{}
 	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
 	embedErr := embedProblems.first()
-	chatProblems := settingProblems{firstOnly: true}
+	chatProblems := settingProblems{}
 	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
 	chatErr := chatProblems.first()
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
@@ -1751,14 +1728,16 @@ func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) s
 	})
 }
 
-// listenPostgresProxy listens on a loopback TCP port and returns its address. It serves each
-// accepted connection in its own goroutine and closes the listener when the test ends.
 func listenPostgresProxy(t *testing.T, serve func(client net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the Postgres proxy: %v", err)
 	}
+	return servePostgresProxy(t, listener, serve)
+}
+
+func servePostgresProxy(t *testing.T, listener net.Listener, serve func(client net.Conn)) string {
 	t.Cleanup(func() { listener.Close() })
 	go func() {
 		for {
@@ -1843,13 +1822,16 @@ func readPostgresFirstMessage(client net.Conn) []byte {
 	return first
 }
 
-// forwardPostgresStartup sends the startup packet already read from client, then pumps both
-// ways until a connection ends. Its caller closes client.
 func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
 	}
+	pumpPostgresStartup(client, server, first)
+}
+
+// Its caller owns client; closing either side ends both forwarding directions.
+func pumpPostgresStartup(client, server net.Conn, first []byte) {
 	defer server.Close()
 	if _, err := server.Write(first); err != nil {
 		return
@@ -2258,6 +2240,7 @@ func devSignInEnvironment(overrides map[string]string) settingValues {
 		"DISPATCH_AGENT_TOKEN": "x",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1",
 		"DISPATCH_DEV_SIGNIN":  "1",
+		"DISPATCH_SERVER_URL":  devSignInOrigin,
 	}
 	for key, value := range overrides {
 		values[key] = value

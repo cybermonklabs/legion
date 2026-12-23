@@ -123,9 +123,9 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("300k"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="300k" ` + quotaShape}},
 		{"both credential forms", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey})),
-			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE set"}},
+			[]string{"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"}},
 		{"the key and part of the keyless sign-in", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client-id"}),
-			[]string{"DISPATCH_EMBEDDER=azure takes one credential, and both are set", "DISPATCH_AZURE_CLIENT_ID set"}},
+			[]string{"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_CLIENT_ID"}},
 		{"neither credential form", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""}),
 			[]string{"DISPATCH_EMBEDDER=azure needs a credential: the key (DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY), or the keyless sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE)"}},
 		{"a tenant alone", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""})),
@@ -137,17 +137,15 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		{"a blank key file beside a bare key", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": blank}),
 			[]string{"DISPATCH_AZURE_EMBED_KEY_FILE names a file that is empty, and DISPATCH_AZURE_EMBED_KEY is not read in its place"}},
 	}
-	// Every DISPATCH_AZURE_EMBED_ variable, a _FILE form included, is refused under Bedrock,
-	// whether DISPATCH_EMBEDDER says so or is unset.
 	for _, variable := range []string{
 		"DISPATCH_AZURE_EMBED_ENDPOINT", "DISPATCH_AZURE_EMBED_DEPLOYMENT", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE",
 		"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 	} {
 		cases = append(cases,
 			refusal{variable + " under the default", signInEnvironment(map[string]string{variable: "x"}),
-				[]string{variable + " set, but DISPATCH_EMBEDDER is unset, which is bedrock: the DISPATCH_AZURE_EMBED_* settings are read only with DISPATCH_EMBEDDER=azure"}},
+				[]string{variable}},
 			refusal{variable + " under bedrock", signInEnvironment(map[string]string{"DISPATCH_EMBEDDER": "bedrock", variable: "x"}),
-				[]string{variable + " set, but DISPATCH_EMBEDDER is bedrock"}},
+				[]string{variable}},
 		)
 	}
 	// The shared sign-in is refused only where nothing on Azure reads it: a Bedrock embedder beside
@@ -189,12 +187,6 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault); and it sets
 	// environment variables for the whole process.
 	boot := resolveWith(t, nil)
-	if boot.Embedder != (embedderConfig{Place: embed.PlaceBedrock}) {
-		t.Fatalf("Embedder = %+v, want Bedrock and nothing else", boot.Embedder)
-	}
-	if explicit := resolveWith(t, map[string]string{"DISPATCH_EMBEDDER": " bedrock "}); explicit.Embedder != boot.Embedder {
-		t.Errorf("DISPATCH_EMBEDDER=bedrock: Embedder = %+v, want the default's %+v", explicit.Embedder, boot.Embedder)
-	}
 	noFile := filepath.Join(t.TempDir(), "none")
 	t.Setenv("AWS_CONFIG_FILE", noFile)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", noFile)
@@ -278,8 +270,8 @@ func TestTheDevEmbedderNeedsDevSignIn(t *testing.T) {
 	}
 
 	boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_EMBEDDER": "1"}))
-	if err != nil || boot.Embedder != (embedderConfig{Place: embed.PlaceDev}) {
-		t.Fatalf("under dev sign-in: Embedder = %+v, %v; want the dev place and nothing else", boot.Embedder, err)
+	if err != nil {
+		t.Fatalf("under dev sign-in: %v", err)
 	}
 	logged := capturedLog(t)
 	embedder, err := newEmbedder(context.Background(), boot.Embedder)

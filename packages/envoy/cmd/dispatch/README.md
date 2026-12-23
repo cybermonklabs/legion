@@ -15,6 +15,12 @@ Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`se
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
+`envoy-dispatch config check` checks values and cross-checks before deriving group requirements, without connecting to services.
+A setting whose acceptance depends on a refused or unresolved setting enables no group.
+Either-or companions appear as one requirement listing the alternatives.
+Problems are printed once per setting: own-value refusals first, then cross-check refusals and conflicts, then requirements, sorted by name within each class.
+Serving boot uses the same judgment and fails with its first problem, but ignores unknown environment variables so it can run with an older deployment's unread settings.
+
 For a broker-backed result read, the Dispatch access line, the `dispatch: broker-backed GitHub token used` line, and the `dispatch: broker-backed GitHub comparison answered` line share `log_id`.
 Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line.
 That line's `request` matches `request_id` on the broker's `broker: grant log` decision line.

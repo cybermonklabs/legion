@@ -63,7 +63,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
 		if !boot.TestHooksEnabled {
-			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_HNSW_FREEZE_THRESHOLD"))
+			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", testHooksRequired("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD"))
 		} else if value, err := strconv.ParseInt(raw, 10, 64); err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
 			problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw))
 		} else {
@@ -84,15 +84,18 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))
 	}
-	// Beside a refused lock timeout the statement timeout is the least any fix of it gives, the
-	// floor's: a read timeout no longer than that is refused whatever the lock timeout is fixed to.
-	statement, against := searchFillBounds(boot.SearchFillLockTimeout).statement, "the reads' statement timeout"
-	if problems.has("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT") {
-		statement, against = searchFillBounds(searchFillTableLockTimeoutFloor).statement, "the shortest statement timeout any lock timeout gives"
-	}
-	if read := boot.SearchFillReadTimeout; read > 0 && read <= statement {
-		problems.invalid("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, %s, so that Postgres's own timeouts still end a read before the client's deadline)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement, against))
+	statement := searchFillBounds(boot.SearchFillLockTimeout).statement
+	minimum := searchFillBounds(searchFillTableLockTimeoutFloor).statement
+	if read := boot.SearchFillReadTimeout; read > 0 && read <= minimum {
+		problems.invalid("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the shortest statement timeout any lock timeout gives, so that Postgres's own timeouts still end a read before the client's deadline)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), minimum))
+	} else {
+		var refusal error
+		if read > 0 && read <= statement {
+			refusal = fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT=%q (expected longer than %s, the reads' statement timeout, so that Postgres's own timeouts still end a read before the client's deadline)",
+				strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT")), statement)
+		}
+		problems.beside("DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", "invalid", refusal, "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")
 	}
 	if boot.SearchFillStandbyRetry > textversions.StandbyRetryBound {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY=%q (expected at most %s, a deployment's standby retry: a test shortens it, never lengthens it)",
@@ -132,7 +135,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot.PoolBudget = budget
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
 		if !boot.TestHooksEnabled {
-			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH"))
+			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", testHooksRequired("DISPATCH_TEST_GOING_FROZEN_SEARCH"))
 		} else if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err))
 		} else {
@@ -147,6 +150,12 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 // replaces, so a test shortens both and lengthens neither.
 const oidcDiscoveryRetryBound = time.Second
 
+// testHooksRequired refuses name, a test-only setting set without DISPATCH_TEST_HOOKS=1, beside
+// that setting.
+func testHooksRequired(name string) error {
+	return refusedBeside(fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name), "DISPATCH_TEST_HOOKS")
+}
+
 // testHookDuration reads the test-only duration setting name into target, leaving target as it
 // is when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so
 // is any value that is not a positive Go duration.
@@ -156,7 +165,7 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 		return nil
 	}
 	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return testHooksRequired(name)
 	}
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 {
@@ -172,7 +181,7 @@ func testHookDeadline(env settingValues, name string, testHooksEnabled bool, tar
 		return nil
 	}
 	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return testHooksRequired(name)
 	}
 	deadline, err := clock.ParseDeadline(raw)
 	if err != nil {
@@ -194,7 +203,7 @@ func testHookURL(env settingValues, name string, testHooksEnabled bool, target *
 		return nil
 	}
 	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return testHooksRequired(name)
 	}
 	if err := credentialURLRefusal(name, "a stand-in's URL", raw); err != nil {
 		return err
@@ -217,7 +226,7 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 		return nil
 	}
 	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return testHooksRequired(name)
 	}
 	*target = raw == "1"
 	return nil
@@ -231,7 +240,7 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 		return nil
 	}
 	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return testHooksRequired(name)
 	}
 	value, err := positiveSetting(env, name)
 	if err != nil {
@@ -253,7 +262,7 @@ func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 		return 0, nil
 	}
 	if !testHooksEnabled {
-		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+		return 0, testHooksRequired(name)
 	}
 	budget, err := strconv.Atoi(raw)
 	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {

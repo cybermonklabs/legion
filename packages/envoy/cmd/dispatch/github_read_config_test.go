@@ -103,8 +103,8 @@ func TestGitHubComparisonReaderCollectsConfigProblemsWithUnrelatedSettings(t *te
 			t.Errorf("config check did not report %q:\n%s", want, &errOut)
 		}
 	}
-	if boot, err := resolveBootConfig(env); boot.ResultsGitHubTokenSource != nil || err == nil || !strings.Contains(err.Error(), "DISPATCH_PORT") {
-		t.Errorf("serving boot did not stop at the port refusal: %v", err)
+	if boot, err := resolveBootConfig(env); boot.ResultsGitHubTokenSource != nil || err == nil {
+		t.Errorf("serving boot accepted refused settings or installed a reader: %v", err)
 	}
 	if got := calls.Load(); got != 0 {
 		t.Errorf("config validation made %d broker connections, want none", got)

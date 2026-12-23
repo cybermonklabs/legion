@@ -125,9 +125,24 @@ func testModelsEnv(overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-// noAzureSignIn unsets the shared Azure sign-in, for a test process that lists no azure model, so
-// the refusal of a sign-in no one reads does not come first.
+// The shared Azure sign-in has no reader when no listed model uses Azure.
 var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+
+func refusedWithProblems(t *testing.T, overrides map[string]string, want map[string]string) {
+	t.Helper()
+	env := bootEnvironment(overrides)
+	if _, err := resolveBootConfig(env); err == nil {
+		t.Fatal("resolveBootConfig: no error, want a refusal")
+	}
+	_, _, found := collectConfig(env, nil)
+	got := make(map[string]string)
+	for _, problem := range reported(found) {
+		got[problem.Name] = problem.Class
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("configuration problems = %v, want %v", got, want)
+	}
+}
 
 // An anthropic group asks for no thinking, and an azure group, a test model of either kind
 // included, sends no reasoning effort at all, since a Foundry chat deployment refuses `none`.
@@ -182,10 +197,6 @@ func TestATestModelNamedWithAnEffortAsksForIt(t *testing.T) {
 	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": ":off=azure,claude-haiku-5-5=anthropic"}), `DISPATCH_TEST_MODELS names ":off=azure"`)
 }
 
-// DISPATCH_TEST_MODELS is a test process's alone: without DISPATCH_TEST_HOOKS=1 it refuses the
-// boot. Under the hooks each listed model is its kind's group, named as its own deployment; beside
-// the stand-in model every one calls the stand-in with no credential. A kind's settings with no
-// model of the kind listed are refused, and so is a listed kind with none of its settings.
 func TestTheTestModels(t *testing.T) {
 	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
 	want := map[string]modelGroup{
@@ -200,7 +211,17 @@ func TestTheTestModels(t *testing.T) {
 	if models := resolveWith(t, nil).Writing.TestModels; models != nil {
 		t.Errorf("unset: TestModels = %+v, want none", models)
 	}
-	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODELS")
+	refusedWithProblems(t, testModelsEnv(map[string]string{"DISPATCH_TEST_HOOKS": ""}), map[string]string{
+		"DISPATCH_TEST_MODELS":                             "invalid",
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              "conflict",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "conflict",
+		"DISPATCH_AZURE_TENANT_ID":                         "conflict",
+		"DISPATCH_AZURE_CLIENT_ID":                         "conflict",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":              "conflict",
+	})
 
 	standIn := resolveWith(t, map[string]string{
 		"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040",
@@ -209,13 +230,26 @@ func TestTheTestModels(t *testing.T) {
 	if got, want := standIn["grok-4.7"], (modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "grok-4.7", TokensPerMinute: 40000, StandIn: true}); got != want {
 		t.Errorf("a test model beside the stand-in = %+v, want %+v", got, want)
 	}
-	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
-		"set beside DISPATCH_TEST_MODEL_URL")
+	refusedWithProblems(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}), map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":     "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": "conflict",
+		"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "conflict",
+		"DISPATCH_AZURE_TENANT_ID":                "conflict",
+		"DISPATCH_AZURE_CLIENT_ID":                "conflict",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":     "conflict",
+	})
 
-	refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
-		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT, DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE set, but DISPATCH_TEST_MODELS names no azure model")
-	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"},
-		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")
+	refusedWithProblems(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})), map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "conflict",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "conflict",
+	})
+	refusedWithProblems(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"}, map[string]string{
+		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":          "required",
+		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "required",
+		"DISPATCH_AZURE_TENANT_ID":                     "required",
+		"DISPATCH_AZURE_CLIENT_ID":                     "required",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":          "required",
+	})
 }
 
 // leastCharged is the least a call of Rewrite and Define's group is charged under the default rule

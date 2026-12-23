@@ -90,9 +90,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
 		}
 	}
-	if problems.stop() {
-		return boot
-	}
 	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
 	boot.PprofAddr, err = pprofAddress(env)
 	problems.invalid("DISPATCH_PPROF_PORT", err)
@@ -102,9 +99,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
-	if problems.stop() {
-		return boot
-	}
 	boot.RoleHolderWindows = roleHolderWindows(env, problems)
 	boot.APIV1End, err = apiV1End(env)
 	problems.invalid("DISPATCH_API_V1_END", err)
@@ -417,9 +411,9 @@ func resolveListen(env settingValues, problems *settingProblems) (string, *liste
 			if strings.HasPrefix(refusal.Error(), "DISPATCH_LISTEN_HOST") {
 				name = "DISPATCH_LISTEN_HOST"
 			}
-			problems.add(name, "conflict", err)
+			problems.beside(name, "conflict", err, "DISPATCH_LISTEN_FD")
 		}
-		return "", nil
+		return socket.Addr().String(), &socket
 	}
 	return socket.Addr().String(), &socket
 }

@@ -174,12 +174,6 @@ func TestMergeBotModesSetting(t *testing.T) {
 	}
 }
 
-// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot reads
-// them: both unset, no approval check, so every repository is in review mode; both set, the
-// check's name and the App whose run of it counts. One without the other stops startup, naming
-// both; an App id that is not a positive whole number or is above GraphQL's Int, the name of the
-// window's own check run, and either one with no repository in DISPATCH_MERGE_WINDOW_REPOS stop
-// it, naming the setting refused.
 func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 	t.Parallel()
 	const prefix = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: "
@@ -204,7 +198,7 @@ func TestMergeWindowApprovalCheckSetting(t *testing.T) {
 		{name: "the window's own check run", repos: "acme/widgets", check: checknames.MergeWindowCheck, app: "123456",
 			refusal: check + `the approval check "merge-window" is the merge window's own check run`},
 		{name: "a check and its App with the window off", check: "dispatch-approval", app: "123456",
-			refusal: check + "set while the merge window serves no repository"},
+			refusal: "set while the merge window serves no repository"},
 		{name: "a check alone with the window off", check: "dispatch-approval",
 			refusal: check + "set while the merge window serves no repository"},
 	} {

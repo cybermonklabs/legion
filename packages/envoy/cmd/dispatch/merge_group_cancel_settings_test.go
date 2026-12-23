@@ -146,11 +146,6 @@ func TestMergeGroupCancelsSetting(t *testing.T) {
 	}
 }
 
-// The cancel App needs all three of its settings: a list without them, and any one or two of them
-// with or without a list, stop startup naming the settings left unset, a blank one counting as
-// unset. A set App's ID must be a positive decimal number and its key must parse, read as
-// DISPATCH_APP_PEM_B64's is, and a refusal never quotes the key. With the list empty, a complete
-// App builds no cancel client; with an entry it builds one.
 func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 	t.Parallel()
 	_, pem := githubtest.Key(t)
@@ -260,8 +255,7 @@ func TestCancelCredentialsRespectDevSignInFence(t *testing.T) {
 		"https://ghe.example.com/api/v3": "https://ghe.example.com/api/v3",
 	} {
 		for name, values := range map[string]map[string]string{"with the list": withKey, "with no list": keyAlone} {
-			boot := devSignInBoot(t, with(values, map[string]string{"DISPATCH_GITHUB_API_BASE": base}))
-			err := devSignInLoadedFence(boot, devSignInOrigin, nil, appCredentialSource{})
+			_, err := resolveBootConfig(devSignInEnvironment(with(values, map[string]string{"DISPATCH_GITHUB_API_BASE": base})))
 			if err == nil || !strings.Contains(err.Error(), "DISPATCH_GITHUB_API_BASE="+strconv.Quote(shown)) || !strings.Contains(err.Error(), "DISPATCH_CANCEL_APP_PEM_B64") {
 				t.Errorf("%s, DISPATCH_GITHUB_API_BASE=%q: err = %v, want a refusal naming DISPATCH_GITHUB_API_BASE=%q and DISPATCH_CANCEL_APP_PEM_B64", name, base, err, shown)
 			}

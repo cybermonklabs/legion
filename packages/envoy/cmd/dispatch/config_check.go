@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // settingProblem separates the public name and class from the boot error, which may hold a value.
@@ -30,61 +32,241 @@ type settingProblem struct {
 	Name, Class string
 	err         error
 	replacement string // Fixed guidance from removedSettings, never from the environment.
+	// Cross-check dependencies distinguish an open setting from an accepted one.
+	bases []string
 }
 
-type settingProblems struct {
-	found     []settingProblem
-	logger    *slog.Logger
-	firstOnly bool
-}
-
-func (p *settingProblems) first() error {
-	if len(p.found) == 0 {
-		return nil
+func (p settingProblem) rank() int {
+	switch {
+	case p.Class == "required":
+		return 3
+	case p.Class == "conflict" || len(p.bases) > 0:
+		return 2
 	}
-	return p.found[0].err
+	return 1
 }
 
-func (p *settingProblems) stop() bool { return p.firstOnly && len(p.found) > 0 }
+// settingProblems collects every refusal of a run in two passes. The first judges each setting's
+// own value, and each check of a setting against others (beside), as each reader goes. The second,
+// settle, runs once they are all filed, and judges each group set together (setTogether) from what
+// the first pass accepted, so that no judgment depends on the order the readers ran in.
+type settingProblems struct {
+	found   []settingProblem
+	logger  *slog.Logger
+	restsOn map[string][]string
+	groups  []*togetherGroup
+}
 
 func (p *settingProblems) add(name, class string, err error) {
-	if err != nil {
+	var refusal besideRefusal
+	switch {
+	case err == nil:
+	case errors.As(err, &refusal):
+		p.beside(name, class, err, refusal.bases...)
+	default:
 		p.found = append(p.found, settingProblem{Name: name, Class: class, err: err})
 	}
 }
 
 func (p *settingProblems) invalid(name string, err error) { p.add(name, "invalid", err) }
 
-// togetherMember is one setting of a group set together, or of the settings an enabling setting
-// requires: whether it is set and, set, whether it is taken, which nothing in the run refuses:
-// neither its own reader nor any check of it against a setting outside the group.
-type togetherMember struct {
-	name       string
-	set, taken bool
+func (p *settingProblems) first() error {
+	if found := reported(p.found); len(found) > 0 {
+		return found[0].err
+	}
+	return nil
 }
 
-// setTogether is the set-together rule every such group follows. The group is needed where a set
-// member is taken, or where enabled says an enabling setting that is itself taken requires it.
-// A needed group names each unset member required, for why(unset); a group that is not needed
-// names none, since the fix of each refused member may unset it. The caller files each refused
-// member's own refusal first, so the boot, which refuses with the first problem, names it before
-// any requirement, and files what rests on an unset member only where setTogether reports the
-// group needed, and a conflict between members only among taken ones.
-func (p *settingProblems) setTogether(members []togetherMember, enabled bool, why func(unset []string) error) bool {
-	needed := enabled
-	var unset []string
+// beside files err, a refusal of name by a check against bases, and records that whether name is
+// taken rests on bases, whether or not this run's check refused it (err nil). Where a base is
+// refused or open, settle calls name open and drops the refusal, since a fix of that base may take
+// name or refuse it.
+func (p *settingProblems) beside(name, class string, err error, bases ...string) {
+	if p.restsOn == nil {
+		p.restsOn = map[string][]string{}
+	}
+	p.restsOn[name] = append(p.restsOn[name], bases...)
+	if err != nil {
+		p.found = append(p.found, settingProblem{Name: name, Class: class, err: err, bases: bases})
+	}
+}
+
+type besideRefusal struct {
+	error
+	bases []string
+}
+
+func (r besideRefusal) Unwrap() error { return r.error }
+
+func refusedBeside(err error, bases ...string) error {
+	if err == nil {
+		return nil
+	}
+	return besideRefusal{err, bases}
+}
+
+type togetherMember struct {
+	names, set []string
+}
+
+func member(name string, set bool) togetherMember {
+	m := togetherMember{names: []string{name}}
+	if set {
+		m.set = m.names
+	}
+	return m
+}
+
+func oneOf(alternatives ...togetherMember) togetherMember {
+	var m togetherMember
+	for _, alternative := range alternatives {
+		m.names = append(m.names, alternative.names...)
+		m.set = append(m.set, alternative.set...)
+	}
+	slices.Sort(m.names)
+	return m
+}
+
+// whole is safe for building a candidate before later fences run: any later refusal stops startup.
+type togetherGroup struct {
+	members []togetherMember
+	enabled func(accepted func(name string) bool) bool
+	why     func(unset []string) error
+	whole   bool
+}
+
+func (g *togetherGroup) needed(accepted func(name string) bool) bool {
+	if g.enabled != nil && g.enabled(accepted) {
+		return true
+	}
+	return slices.ContainsFunc(g.members, func(member togetherMember) bool { return slices.ContainsFunc(member.set, accepted) })
+}
+
+// setTogether records a group for the rule every group set together follows, which settle applies
+// once every setting's own value and every check against another setting is judged. A needed
+// group names each unset member required, for why(unset); a group that is not needed names none,
+// since the fix of each refused or open member may unset it. enabled, which may be nil, says
+// whether an enabling setting the first pass accepted requires the group; accepted answers for a
+// set setting.
+func (p *settingProblems) setTogether(members []togetherMember, enabled func(accepted func(name string) bool) bool, why func(unset []string) error) *togetherGroup {
+	group := &togetherGroup{members: members, enabled: enabled, why: why, whole: true}
 	for _, member := range members {
-		switch {
-		case !member.set:
-			unset = append(unset, member.name)
-		case member.taken:
-			needed = true
+		if !slices.ContainsFunc(member.set, func(name string) bool { return !p.has(name) }) {
+			group.whole = false
 		}
 	}
-	if needed && len(unset) > 0 {
-		p.group("required", why(unset), unset...)
+	p.groups = append(p.groups, group)
+	return group
+}
+
+// accepted resolves cross-check dependencies without filing group requirements.
+// A cycle with no independent judgment stays open rather than enabling a group.
+func (p *settingProblems) accepted() func(string) bool {
+	const (
+		taken = iota + 1
+		open
+		refused
+	)
+	states := make(map[string]int, len(p.restsOn))
+	checks := make(map[string][]settingProblem)
+	for name, bases := range p.restsOn {
+		states[name] = 0
+		for _, base := range bases {
+			states[base] = 0
+		}
 	}
-	return needed
+	for _, problem := range p.found {
+		if len(problem.bases) == 0 {
+			states[problem.Name] = refused
+		} else {
+			checks[problem.Name] = append(checks[problem.Name], problem)
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for name, state := range states {
+			if state != 0 {
+				continue
+			}
+			pendingRefusal, rejected := false, false
+			for _, check := range checks[name] {
+				allTaken, possible := true, true
+				for _, base := range check.bases {
+					switch states[base] {
+					case 0:
+						allTaken = false
+					case taken:
+					default:
+						allTaken, possible = false, false
+					}
+				}
+				if allTaken {
+					rejected = true
+					break
+				}
+				pendingRefusal = pendingRefusal || possible
+			}
+			if rejected {
+				states[name], changed = refused, true
+				continue
+			}
+			if pendingRefusal {
+				continue
+			}
+			next, pending := taken, false
+			for _, base := range p.restsOn[name] {
+				switch states[base] {
+				case 0:
+					pending = true
+				case taken:
+				default:
+					next = open
+				}
+			}
+			if !pending {
+				states[name], changed = next, true
+			}
+		}
+	}
+	return func(name string) bool {
+		state, known := states[name]
+		return !known || state == taken
+	}
+}
+
+// settle derives every group's requirements from the same completed judgment.
+func (p *settingProblems) settle() {
+	isAccepted := p.accepted()
+	kept := make([]settingProblem, 0, len(p.found))
+	for _, problem := range p.found {
+		if !slices.ContainsFunc(problem.bases, func(base string) bool { return !isAccepted(base) }) {
+			kept = append(kept, problem)
+		}
+	}
+	filed := func(names ...string) bool {
+		return slices.ContainsFunc(kept, func(problem settingProblem) bool { return slices.Contains(names, problem.Name) })
+	}
+	var requirements []settingProblem
+	for _, group := range p.groups {
+		if !group.needed(isAccepted) {
+			continue
+		}
+		var unset []string
+		for _, member := range group.members {
+			name := strings.Join(member.names, " or ")
+			if len(member.set) == 0 && !filed(member.names...) && !slices.ContainsFunc(requirements, func(problem settingProblem) bool { return problem.Name == name }) {
+				unset = append(unset, name)
+			}
+		}
+		if len(unset) > 0 {
+			err := group.why(unset)
+			for _, name := range unset {
+				requirements = append(requirements, settingProblem{Name: name, Class: "required", err: err})
+			}
+		}
+	}
+	p.found = append(kept, requirements...)
+	p.groups = nil
 }
 
 func (p *settingProblems) group(class string, err error, names ...string) {
@@ -127,20 +309,13 @@ func printCommandOutput(out io.Writer, format string, args ...any) bool {
 	return true
 }
 
-// printConfigCheck reports at most one problem per setting. A parse or file error takes precedence
-// over a conflict involving that setting. Never print a problem's underlying error.
+// Never print a problem's underlying error: it may hold a value or credential path.
 func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool {
 	if len(problems) == 0 {
 		return printCommandOutput(stdout, "config check: OK\n")
 	}
-	byName := make(map[string]settingProblem, len(problems))
-	for _, problem := range problems {
-		if prior, exists := byName[problem.Name]; !exists || prior.Class == "conflict" && problem.Class != "conflict" {
-			byName[problem.Name] = problem
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(byName)) {
-		problem := byName[name]
+	for _, problem := range reported(problems) {
+		name := problem.Name
 		if strings.ContainsAny(name, "\r\n\t\x1b") {
 			name = strconv.Quote(name)
 		}
@@ -155,18 +330,39 @@ func printConfigCheck(problems []settingProblem, stdout, stderr io.Writer) bool 
 	return false
 }
 
+// Own-value refusals precede cross-checks and requirements so operators see the cause first.
+func reported(problems []settingProblem) []settingProblem {
+	byName := make(map[string]settingProblem, len(problems))
+	for _, problem := range problems {
+		prior, exists := byName[problem.Name]
+		if !exists || problem.rank() < prior.rank() || problem.rank() == prior.rank() && prior.Class == "conflict" && problem.Class != "conflict" {
+			byName[problem.Name] = problem
+		}
+	}
+	ordered := slices.Collect(maps.Values(byName))
+	slices.SortFunc(ordered, func(a, b settingProblem) int {
+		return cmp.Or(cmp.Compare(a.rank(), b.rank()), strings.Compare(a.Name, b.Name))
+	})
+	return ordered
+}
+
 // collectConfig checks the settings and the local files the boot reads, without starting a client.
 // Migrate uses the resulting configuration rather than reading those settings and files twice.
 func collectConfig(env settingValues, names []string) (bootConfig, *config.EnvoyConfig, []settingProblem) {
-	problems := settingProblems{logger: slog.New(slog.DiscardHandler)}
+	return collectConfigLogged(env, names, slog.New(slog.DiscardHandler))
+}
+
+func collectConfigLogged(env settingValues, names []string, logger *slog.Logger) (bootConfig, *config.EnvoyConfig, []settingProblem) {
+	problems := settingProblems{logger: logger}
 	for _, name := range names {
 		if _, known := env[name]; !known && strings.HasPrefix(name, "DISPATCH_") {
-			problems.found = append(problems.found, settingProblem{Name: name, Class: "unknown"})
+			problems.found = append(problems.found, settingProblem{Name: name, Class: "unknown", err: fmt.Errorf("%s is unknown", name)})
 		}
 	}
 	for _, removed := range removedSettings {
 		if removed.isSet(env) {
-			problems.found = append(problems.found, settingProblem{Name: removed.Name, Class: "removed", replacement: removed.Replacement})
+			problems.found = append(problems.found, settingProblem{Name: removed.Name, Class: "removed", replacement: removed.Replacement,
+				err: fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)})
 		}
 	}
 	boot := collectBootConfig(env, &problems)
@@ -192,7 +388,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 			}
 		}
 	}
-	if !problems.has("DATABASE_URL") {
+	if boot.DatabaseURL != "" && pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL) == nil {
 		pg, err := store.ConnConfig(boot.DatabaseURL)
 		if err == nil {
 			if _, declared := pg.RuntimeParams["pool_max_conns"]; declared {
@@ -218,20 +414,18 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	// The sites that may frame the conversation page are judged beside the same addresses, as the
 	// boot judges them once the canonical origin resolves (checkAddresses).
 	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
-		problems.add(conversationFrameSetting, "conflict", checkConversationFrameOrigins(boot, serverURL))
+		problems.beside(conversationFrameSetting, "conflict", checkConversationFrameOrigins(boot, serverURL), "DISPATCH_SERVER_URL", "XDG_CONFIG_HOME", "DISPATCH_SERVED_ORIGINS", "DISPATCH_FORMER_ORIGINS")
 	}
-	if boot.DevSignIn && cfg != nil && !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
-		_, err := routes.DevSignInOrigin(serverURL)
-		problems.invalid("DISPATCH_SERVER_URL", err)
+	var originErr error
+	if boot.DevSignIn && cfg != nil {
+		_, originErr = routes.DevSignInOrigin(serverURL)
 	}
-	// Check the cancel key before the primary App can add its own API-base conflict.
-	if boot.DevSignIn && !problems.has("DISPATCH_GITHUB_API_BASE", "DISPATCH_CANCEL_APP_PEM_B64") {
-		problems.add("DISPATCH_CANCEL_APP_PEM_B64", "conflict", devSignInCancelAppFence(boot))
-	}
+	problems.beside("DISPATCH_SERVER_URL", "invalid", originErr, "DISPATCH_DEV_SIGNIN", "XDG_CONFIG_HOME")
 	collectAppCredentials(boot, env, &problems)
 	if !boot.NATSDisabled {
 		collectNATSSettings(env, cfg, &problems)
 	}
+	problems.settle()
 	return boot, cfg, problems.found
 }
 
@@ -291,18 +485,22 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 	for originalLoad := true; ; originalLoad = false {
 		app, source, err := loadAppCredentials(env, dataDir)
 		if err == nil {
+			name := "DISPATCH_APP_CLIENT_ID"
+			bases := []string{"DISPATCH_DEV_SIGNIN", "DISPATCH_APP_PEM_B64"}
+			if source.Path == "" {
+				name = "DISPATCH_APP_PEM_B64"
+				bases = []string{"DISPATCH_DEV_SIGNIN", "DISPATCH_GITHUB_API_BASE"}
+			}
+			var fenceErr error
 			if boot.DevSignIn && !problems.has("DISPATCH_APP_PEM_B64") {
-				name := "DISPATCH_APP_CLIENT_ID" // Set this to use an environment App instead of app.json.
-				if source.Path == "" {
-					name = "DISPATCH_GITHUB_API_BASE"
-				}
-				if !problems.has(name) {
-					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
-				}
+				fenceErr = devSignInAppFence(boot, app, source)
 			}
-			if originalLoad {
-				problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, boot.ResultsGitHubTokenSource))
+			problems.beside(name, "conflict", fenceErr, bases...)
+			var mixedErr error
+			if originalLoad && app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
+				mixedErr = errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
 			}
+			problems.beside(gitHubReadProfileSetting, "conflict", mixedErr, "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_ID")
 			return
 		}
 		name := settingErrorPrefix(err, "load app from env: ", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_ID")

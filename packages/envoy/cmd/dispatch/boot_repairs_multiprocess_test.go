@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -359,7 +358,6 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 	if err != nil {
 		t.Fatal("the database URL does not parse")
 	}
-	network, address := pgconn.NetworkAddress(database.Host, database.Port)
 	for _, row := range []struct {
 		name  string
 		shape func(t *testing.T, target *url.URL, query url.Values)
@@ -372,26 +370,22 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			acceptPostgres(t, listener, func(client net.Conn) { forwardPostgres(client, nil, network, address) })
+			servePostgresProxy(t, listener, func(client net.Conn) { forwardToDatabase(client, database, nil) })
 			target.Host = ""
 			query.Set("host", filepath.Dir(socket))
 		}},
 		{"a URL with sslmode=require, to a server that takes TLS alone", func(t *testing.T, target *url.URL, query url.Values) {
-			target.Host = tlsOnlyPostgres(t, network, address)
+			target.Host = tlsOnlyPostgres(t, database)
 			query.Set("sslmode", "require")
 		}},
 		{"a URL with no sslmode, to a server without TLS", func(t *testing.T, target *url.URL, query url.Values) {
-			listener, err := testport.ListenLoopback()
-			if err != nil {
-				t.Fatal(err)
-			}
-			target.Host = acceptPostgres(t, listener, func(client net.Conn) {
+			target.Host = listenPostgresProxy(t, func(client net.Conn) {
 				startup, _, err := restoreStartup(client)
 				if err != nil {
 					_ = client.Close()
 					return
 				}
-				forwardPostgres(client, startup, network, address)
+				forwardToDatabase(client, database, startup)
 			})
 			query.Del("sslmode")
 		}},
@@ -429,67 +423,35 @@ func TestTheBackendRelayReachesTheServerAsPgxReadsItsURL(t *testing.T) {
 	}
 }
 
-// acceptPostgres serves each connection listener accepts with serve, on a goroutine of its own,
-// until the test ends and closes listener, and answers listener's address.
-func acceptPostgres(t *testing.T, listener net.Listener, serve func(client net.Conn)) string {
-	t.Helper()
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go serve(client)
-		}
-	}()
-	return listener.Addr().String()
-}
-
-// forwardPostgres sends first, then each byte client sends, to the server at network and address,
-// and each byte the server answers back to client, until either side closes.
-func forwardPostgres(client net.Conn, first []byte, network, address string) {
+// forwardToDatabase sends first, then what client sends, to the server database names, and pumps
+// both ways until a connection ends. It reaches the server as the relay does (dialBackend), so the
+// relay's rows run against a server that takes TLS alone too.
+func forwardToDatabase(client net.Conn, database *pgconn.Config, first []byte) {
 	defer func() { _ = client.Close() }()
-	server, err := net.Dial(network, address)
+	server, err := dialBackend(database)
 	if err != nil {
 		return
 	}
-	defer func() { _ = server.Close() }()
-	if _, err := server.Write(first); err != nil {
-		return
-	}
-	go func() {
-		_, _ = io.Copy(server, client)
-		_ = server.Close()
-	}()
-	_, _ = io.Copy(client, server)
+	pumpPostgresStartup(client, server, first)
 }
 
-// tlsOnlyPostgres starts a server on loopback, until the test ends, in front of the database at
-// network and address, and answers its address. It takes a connection only under TLS, as a server
-// whose pg_hba.conf lists hostssl lines alone does: it agrees to an SSLRequest, serves TLS with a
+// tlsOnlyPostgres starts a server on loopback, until the test ends, in front of the server database
+// names, and answers its address. It takes a connection only under TLS, as a server whose
+// pg_hba.conf lists hostssl lines alone does: it agrees to an SSLRequest, serves TLS with a
 // certificate of its own and forwards what the connection carries under it, and closes a
 // connection whose first message is anything else.
-func tlsOnlyPostgres(t *testing.T, network, address string) string {
+func tlsOnlyPostgres(t *testing.T, database *pgconn.Config) string {
 	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, _, err := net.SplitHostPort(listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
 	authority, err := proxyrulestest.NewAuthority("backend relay test authority")
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf, _, err := authority.Leaf([]string{host})
+	leaf, _, err := authority.Leaf([]string{"127.0.0.1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	config := &tls.Config{Certificates: []tls.Certificate{*leaf}}
-	return acceptPostgres(t, listener, func(client net.Conn) {
+	return listenPostgresProxy(t, func(client net.Conn) {
 		var first [8]byte
 		if _, err := io.ReadFull(client, first[:]); err != nil {
 			_ = client.Close()
@@ -504,7 +466,7 @@ func tlsOnlyPostgres(t *testing.T, network, address string) string {
 			_ = client.Close()
 			return
 		}
-		forwardPostgres(tls.Server(client, config), nil, network, address)
+		forwardToDatabase(tls.Server(client, config), database, nil)
 	})
 }
 
