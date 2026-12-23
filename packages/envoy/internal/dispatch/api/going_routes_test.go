@@ -773,7 +773,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	request = withDecodedV2(request, &v2Request{bodyRead: true, body: createGoingRequestInput{Words: "who holds the connection?"}})
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
-	rig.server.createGoingRequest(response, request)
+	rig.server.createGoingRequestV2(response, request)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -808,7 +808,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	request = withDecodedV2(request, &v2Request{bodyRead: true, body: createGoingRequestInput{Words: "who answers a run nothing can detach?"}})
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
-	rig.server.createGoingRequest(response, request)
+	rig.server.createGoingRequestV2(response, request)
 
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("ask: status=%d body=%s, want 500, the refusal of a second connection, and not a run nothing answers", response.Code, response.Body.String())
