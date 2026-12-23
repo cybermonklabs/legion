@@ -36,7 +36,6 @@ func TestAMergersReportRecoversADroppedMergeDelivery(t *testing.T) {
 			if broker == "" {
 				t.Parallel()
 			} else if tc.deliver {
-				// The delivered control must not leave events on the live proof's broker.
 				broker = testnats.InProcessURL(t)
 			}
 			r := newDoneByChecksRigWith(t, doneByChecksOptions{natsURL: broker, issues: []doneByChecksIssueSpec{
