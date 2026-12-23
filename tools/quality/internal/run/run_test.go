@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// fakeTool is a Tool whose Plan and Run do what each test sets, and which records each call. Its
-// name is one of census.ToolNames, whose classes select it.
 type fakeTool struct {
 	name     string
 	pin      string
@@ -85,7 +83,6 @@ func shellTool() *fakeTool {
 	return &fakeTool{name: "shellcheck", pin: "0.11.0"}
 }
 
-// classesBy is an Env.Classes that answers each path of a batch with of.
 func classesBy(of func(side, path string) string) func(string, []string) (map[string]string, error) {
 	return func(side string, paths []string) (map[string]string, error) {
 		out := make(map[string]string, len(paths))
@@ -96,12 +93,10 @@ func classesBy(of func(side, path string) string) func(string, []string) (map[st
 	}
 }
 
-// noConfig is the ConfigSource of an Env that holds no configuration file.
 func noConfig(name string) (string, bool, error) {
 	return "", false, fmt.Errorf("the fake Env holds no configuration file %s", name)
 }
 
-// fakeEnv is an Env with no repository: Classes reads classes, the same at both sides.
 func fakeEnv(t *testing.T, classes map[string]string) Env {
 	t.Helper()
 	return Env{
@@ -238,7 +233,6 @@ func TestSelectNoClassChangeSelectsNothing(t *testing.T) {
 
 func TestSelectReadsEachSidesClass(t *testing.T) {
 	env := fakeEnv(t, nil)
-	// The change reclassifies x: shell at the base, sql at the head.
 	env.Classes = classesBy(func(side, _ string) string {
 		if side == "base" {
 			return "shell"
@@ -270,7 +264,6 @@ func TestTriggerSetsWhole(t *testing.T) {
 	if !tool.ran("base") || !tool.ran("head") {
 		t.Fatalf("a trigger change ran %v, want both sides", tool.calls)
 	}
-	// A renamed path's old name is a changed path too.
 	_, _, whole, err = Select(tool, env, []gitx.Change{{Status: 'R', Path: "packages/x/other.txt", OldPath: "packages/x/package.json"}})
 	if err != nil || !whole {
 		t.Fatalf("a rename away from package.json: whole %v, %v; want whole", whole, err)
@@ -293,7 +286,6 @@ func TestZeroInputsOnASideWithChangedFilesIsFailed(t *testing.T) {
 }
 
 func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
-	// A file the change adds: the base side holds no input, so it is never called.
 	tool := shellTool()
 	tool.run = func(_ context.Context, _ Env, side Side, _ Plan) (Result, error) {
 		return Result{Version: "0.11.0", Inputs: len(side.Files), Findings: []diag.Finding{shFinding("new.sh", 0, "echo $1")}}, nil
@@ -308,7 +300,6 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 		t.Fatalf("Inputs %v, %d new; want [0 1] and 1 new", row.Inputs, len(row.Delta.New))
 	}
 
-	// A whole-tree tool whose units do not exist on the base side (a new module) reads 0 there.
 	module := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	module.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
 		return Plan{Units: []string{"newmod/..."}}, nil
@@ -495,8 +486,6 @@ func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 					if !tool.ran("base") {
 						t.Fatalf("the base side did not run: %v", tool.calls)
 					}
-					// Execute has returned, so within has cancelled the Run's context, and the Run has
-					// sent or is about to send.
 					if ended := <-reportEnded; ended != order.reportFirst {
 						t.Fatalf("the report's context had ended (%v) when the Run's context ended, want %v", ended, order.reportFirst)
 					}
@@ -542,7 +531,6 @@ func TestUnreadableIsFailedWithItsReason(t *testing.T) {
 	requireStatus(t, row, StatusFailed)
 	requireReason(t, row, "shellcheck exited 3: unknown option")
 
-	// Any other error is FAILED with its text, and so is a Plan's.
 	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
 		return Result{}, errors.New("exec: docker: not found")
 	}
@@ -662,8 +650,6 @@ func TestWholeTreeToolWithoutABaseWorktreeIsFailed(t *testing.T) {
 	}
 }
 
-// ryl's configuration in these tests: the fake ryl reports truthy only while its configuration
-// enables the rule, as the real one does.
 const (
 	truthyOn  = "[lint.rules]\ntruthy = \"enable\"\n"
 	truthyOff = "[lint.rules]\ntruthy = \"disable\"\n"
@@ -698,8 +684,6 @@ func fakeRyl(t *testing.T) *fakeTool {
 	}
 }
 
-// gitEnv commits base and then head into a new repository and returns the Env NewEnv makes for
-// them, with the changes between the two.
 func gitEnv(t *testing.T, base, head map[string]string, remove []string) (Env, []gitx.Change) {
 	t.Helper()
 	repo := testgit.Init(t, base)
@@ -719,7 +703,6 @@ func gitEnv(t *testing.T, base, head map[string]string, remove []string) (Env, [
 const yamlClass = "*.yaml quality-class=yaml\n*.toml quality-class=toml\n"
 
 func TestConfigurationIsReadFromTheBase(t *testing.T) {
-	// The head turns off the rule that its own new line breaks.
 	env, changes := gitEnv(t,
 		map[string]string{".gitattributes": yamlClass, ".ryl.toml": truthyOn, "a.yaml": "a: 1\n"},
 		map[string]string{".ryl.toml": truthyOff, "a.yaml": "a: 1\non: yes\n"}, nil)
@@ -749,7 +732,6 @@ func TestConfigurationNewInTheHeadIsUsedAndNamed(t *testing.T) {
 	if !reflect.DeepEqual(row.ConfigNew, []string{".ryl.toml"}) {
 		t.Fatalf("ConfigNew = %q, want [.ryl.toml]", row.ConfigNew)
 	}
-	// Both sides read the head's copy, so the finding both hold is unchanged.
 	if len(row.Delta.Unchanged) != 1 || len(row.Delta.New)+len(row.Delta.Fixed) != 0 {
 		t.Fatalf("Delta = %+v; want one unchanged finding", row.Delta)
 	}

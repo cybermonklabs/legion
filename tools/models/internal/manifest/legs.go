@@ -9,9 +9,6 @@ import (
 // QuintStages are a Quint model's stages, in the order a run reports them.
 var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
 
-// quintStagesAt returns the stages a Quint model runs at a depth: typecheck always, test where it
-// has Quint tests, its own or an input the depth reads (InputAt), a search stage where the depth
-// has its bounds and a property it checks, and go-tests where a property it checks names a Go test.
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	stages := []string{"typecheck"}
 	inputs, _ := m.get("inputs").([]any)
@@ -31,17 +28,6 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	return stages
 }
 
-// legs checks each depth's legs: at the depth ci each leg is a Bazel test target of its own
-// (tests/models/matrix-leg.sh), so the legs must split the depth's checks without dropping one
-// or running one twice. Every stage the depth
-// runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and of the stages the depth runs, those that decide one property
-// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
-// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
-// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
-// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
-// so neither ties two legs. A planted fault is checked against its property's results, so it goes
-// with them.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
