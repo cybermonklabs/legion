@@ -8,10 +8,8 @@ palette).
 
 --- a/packages/dispatch/web/src/styles.css
 +++ b/packages/dispatch/web/src/styles.css
-@@ -1390,3 +1390,6 @@
- .dispatch-doc code::after {
-   content: none;
- }
+@@ -1962,0 +1963,4 @@
++/* Planted fault (INFRA-8839 B5): every page's main text is too faint to read in light. */
 +main, main * {
 +  color: #e5e5e5 !important;
 +}
