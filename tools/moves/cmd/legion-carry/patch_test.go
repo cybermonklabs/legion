@@ -313,9 +313,11 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 
 func TestPatchConflictGit(t *testing.T) {
 	bin := patchBinary(t)
+	template := newPatchFixture(t, bin, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
-			c.check(t, c.carryGit(t, bin))
+			t.Parallel()
+			c.check(t, c.carryGit(t, bin, template))
 		})
 	}
 	for _, tc := range []struct {
@@ -326,7 +328,8 @@ func TestPatchConflictGit(t *testing.T) {
 		{"later patch in same map renames conflict below default similarity", "--find-renames=1%", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newPatchFixture(t, bin, "")
+			t.Parallel()
+			f := template.copy(t)
 			const destination = "renamed.go"
 			testrepo.Git(t, f.dir, "mv", patchFile, destination)
 			renamed := strings.Replace(testrepo.Read(t, f.dir, destination), "side-token: BASEONLY", "side-token: second-patch", 1)
@@ -391,6 +394,7 @@ func TestPatchConflictGit(t *testing.T) {
 		})
 	}
 	t.Run("later patch in same map reverses conflicting line", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, patchFile)
 		testrepo.Write(t, f.dir, map[string]string{
 			patchFile: strings.Replace(testrepo.Read(t, f.dir, patchFile), "const Choice = \"patch-line\"", "const Choice = \"base-line\"", 1),
@@ -408,7 +412,8 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("target agrees with head probe", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		t.Parallel()
+		f := template.copy(t)
 		source := strings.Replace(testrepo.Read(t, f.dir, patchFile), "patch-line", "branch-line", 1)
 		source = strings.Replace(source, "main-slot: base", "main-slot: final-target", 1)
 		testrepo.Commit(t, f.dir, map[string]string{patchFile: source, "target.txt": "independent target\n"}, nil, "target agrees on conflicting line")
@@ -424,6 +429,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("base deletion mismatch stays an error", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, "delete.txt")
 		f.deletionPatch(t)
 		f.branch(t, false)
@@ -437,6 +443,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("settled real path keeps companion", func(t *testing.T) {
+		t.Parallel()
 		checkPatchSettleCompanion(t, bin, false)
 	})
 }
@@ -471,12 +478,15 @@ func (f *patchFixture) patch(t *testing.T, name string, paths ...string) {
 func TestPatchConflictJJ(t *testing.T) {
 	testrepo.RequireJJ(t)
 	bin := patchBinary(t)
+	template := newPatchFixture(t, bin, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
-			c.check(t, c.carryJJ(t, bin))
+			t.Parallel()
+			c.check(t, c.carryJJ(t, bin, template))
 		})
 	}
 	t.Run("settled real path keeps companion", func(t *testing.T) {
+		t.Parallel()
 		checkPatchSettleCompanion(t, bin, true)
 	})
 }
@@ -717,13 +727,24 @@ func (c patchCase) exit() int {
 	return 2
 }
 
-func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
+func (f patchFixture) copy(t *testing.T) patchFixture {
 	t.Helper()
-	var seeds []func(*testing.T, string)
-	if c.seed != nil {
-		seeds = append(seeds, c.seed)
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(f.dir)); err != nil {
+		t.Fatalf("copy the patch repository fixture: %v", err)
 	}
-	f := newPatchFixture(t, bin, "", seeds...)
+	f.dir = dir
+	return f
+}
+
+func (c patchCase) fixture(t *testing.T, bin string, template patchFixture) patchFixture {
+	t.Helper()
+	var f patchFixture
+	if c.seed != nil {
+		f = newPatchFixture(t, bin, "", c.seed)
+	} else {
+		f = template.copy(t)
+	}
 	if c.target != nil {
 		c.target(t, &f)
 	}
@@ -734,9 +755,9 @@ func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
 	return f
 }
 
-func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
+func (c patchCase) carryGit(t *testing.T, bin string, template patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, bin, template)
 	clone := origin.fresh(t)
 	if c.checkout != nil {
 		c.checkout(t, clone.dir)
@@ -746,9 +767,9 @@ func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
 	return r
 }
 
-func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
+func (c patchCase) carryJJ(t *testing.T, bin string, template patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, bin, template)
 	remote := testrepo.Git(t, origin.dir, "show-ref")
 	dir := filepath.Join(t.TempDir(), "jj")
 	testrepo.JJ(t, filepath.Dir(dir), "git", "clone", origin.dir, dir)
