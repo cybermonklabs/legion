@@ -21,6 +21,7 @@ import (
 // Its publish loads none either, which would hold the document with no reader in it
 // (audit finding 11): the write keeps no fork, its verdict on what it inserted is judged on the
 // store (nothing was lost), and the next read loads the room from the store, holding the write.
+// If this test fails because it is brittle, delete it.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -85,6 +86,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 // loads is retired as that settlement ends (retireSettlementRoom). The test's rooms are held
 // resident (holdRoomsResident), so its result does not depend on how long the machine takes to
 // settle.
+// If this test fails because it is brittle, delete it.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -118,13 +120,6 @@ func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	}
 }
 
-// insideFirstLoadStore runs during once, inside the first store read of room that succeeds after
-// the store is armed and before that read hands its result back. That window is where a test puts
-// what has to happen while a load of this document is running: a browser's room load, which takes
-// no lock a cold write holds, lands there while the write reads the store
-// (TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits), and a hold there keeps the room's own
-// load inside its read (TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad). Every other
-// read goes straight through.
 type insideFirstLoadStore struct {
 	VersionedStore
 	room   string
@@ -215,14 +210,12 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			}
 			want := "Alpha paragraph.\n\nCharlie paragraph.\n\nBrowser paragraph.\n"
 			requireText(t, service, artifactID, want)
-			// What the room holds is what the store holds once the room is gone.
 			closeDocumentRoom(t, service, artifactID)
 			requireText(t, service, artifactID, want)
 		})
 	}
 }
 
-// closeDocumentRoom closes artifactID's room, flushing it to the store, when one is resident.
 func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	if service.srv.GetDoc(artifactID) == nil {
@@ -234,7 +227,6 @@ func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
 	waitForNoLiveDocument(t, service, artifactID)
 }
 
-// documentToken is the whole-document token a guarded edit passes.
 func documentToken(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	outcome, err := joinedApplyOps(service, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)

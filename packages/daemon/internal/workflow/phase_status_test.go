@@ -79,8 +79,6 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	// The child is recorded where the line finds it, and nothing of its own status is written
-	// until the slot comes.
 	applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V"})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
@@ -88,8 +86,6 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	}
 	assertQueuedStatusWrites(t, pool)
 
-	// The promotion the slot brings, as admission makes it: the child stands in planning (seedAt)
-	// with in_progress written. From here the transitions are the workflow's own again.
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Planning)
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-209", claim.RolePlanner)})

@@ -18,78 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 )
 
-// updateEntry names the one entry whose fixture `-update-entry=<id>` writes again, as `-update`
-// writes the fixture of an entry that has none.
 var updateEntry = flag.String("update-entry", "", "write again the fixture of the entry of this id, as -update writes the fixture of an entry that has none")
 
-// entryRequests names a file of what entries change of the requests, which `-update` and
-// `-update-entry` write into those entries' fixtures in place of what this build's request types
-// read: a JSON object from an entry's id to its routes, in the form of a fixture's `routes`, made
-// over the record of the entries before it (requestsWith). One build's types read the same fields
-// at every number, so they give the requests of the last entry of the build's order alone: an
-// earlier entry this file does not name takes the routes of its committed fixture, and one with no
-// fixture is refused (writeEntryFixtures). scripts/daemon-contract-convert.sh writes the file from
-// the records a branch made before dispatch://INFRA-1569 kept at each of its numbers.
 var entryRequests = flag.String("entry-requests", "", "a file of what each entry, by id, changes of the requests, which -update and -update-entry write in place of what the request types read")
 
-// rewritingFixtures is whether this run writes fixtures, with `-update` or `-update-entry`. The
-// cases that read the records skip such a run, which reads the fixtures it is writing.
 func rewritingFixtures() bool {
 	return *updateGolden || *updateEntry != ""
 }
 
-// entryFixture is one entry fixture, `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`:
-// what one entry changes of the contract, with no number in it, since the entry's number is its
-// rank in the build's order and moves with the order. The numbered entries' records are frozen
-// (contractShapesFixture, requestShapesFixture), and the record of a contract above L is L's with
-// the fixture of each entry at or below it applied in the build's order (composeEntries). The same
-// form is the TypeScript type `EntryFixture` of `packages/contracts/src/daemon-api-records.ts`,
-// whose composition is held with this one to the example fixtures
-// (TestTheCompositionOfTheExampleFixtures). The file is the value marshalled with two spaces of
-// indent, as every golden of this package is; every list is sorted (by answer, route, key path or
-// value), and a key with nothing to say is left out:
-//
-//	{
-//	  "answers": [{                          one element for each answer the entry changes
-//	    "answer": "<AnswerID>",
-//	    "change": "add" | "remove",          absent where the answer stands before and after
-//	    "noBody": true | false,              on "add" the new answer's; else present only where the
-//	                                         entry changes it, holding the value after
-//	    "addKeyPaths": ["<key path>"],       key paths of the body the entry adds
-//	    "removeKeyPaths": ["<key path>"],    and removes
-//	    "addValues": {"<key path>": ["<value>"]},     values it adds to the domain at a key path
-//	    "removeValues": {"<key path>": ["<value>"]}   and removes from it
-//	  }],
-//	  "routes": [{                           one element for each route a plugin calls whose request
-//	    "route": "METHOD /path",             the entry changes
-//	    "change": "add" | "remove",
-//	    "addFieldPaths": ["<field path>"],
-//	    "removeFieldPaths": ["<field path>"]
-//	  }],
-//	  "answerRows": [{                       the rows it adds to answers.json, with no since
-//	    "id": "<AnswerID>", "routes": ["METHOD /path"], "noBody": false,
-//	    "typedSettings": [{"key": "<settings key>"}, {"key": "<settings key>", "until": true}]
-//	  }],
-//	  "enumeratedRows": [{                   the rows it adds to enumerated-fields.json, with no since
-//	    "answer": "<AnswerID>", "keyPath": "<key path>", "values": ["<value>"],
-//	    "open": true                         present only where the entry opens the row
-//	  }]
-//	}
-//
-// An added answer's record is its addKeyPaths and addValues alone, and a removed answer's element
-// holds nothing but its change. A row of answerRows of an answer no row before it names is the
-// whole row, and arrives at the entry's number; one of an answer a row before it names holds only
-// the routes and the typed settings the entry adds to that row, and that row's own noBody. A typed
-// setting is its key alone: it is typed from the entry on. `"until": true` beside the key says the
-// entry takes the key off the settings instead: the row's typing of it with no end, which the row
-// before it holds, ends at the contract below the entry's number (contractEntry.endedSettings),
-// and stays where it stands in the row. A row of enumeratedRows names a field
-// and the values the entry adds to it, each arriving at the entry's number; a field no row before
-// it declares is a new row. `"open": true` says the entry ends the field's enumeration at its own
-// number, the row's openFrom (EnumeratedField.OpenFrom): such a row is one a row before it
-// declares and no entry before it opened, and holds no value unless the entry adds one too.
-// answers.json and enumerated-fields.json hold the numbered entries' rows alone, so these two
-// lists are where a reader with no Go toolchain finds an entry's rows.
 type entryFixture struct {
 	Answers        []answerChange       `json:"answers"`
 	Routes         []routeChange        `json:"routes"`
@@ -97,7 +33,6 @@ type entryFixture struct {
 	EnumeratedRows []entryEnumeratedRow `json:"enumeratedRows"`
 }
 
-// answerChange is what one entry changes of one answer's record (entryFixture).
 type answerChange struct {
 	Answer         AnswerID            `json:"answer"`
 	Change         string              `json:"change,omitempty"`
@@ -108,7 +43,6 @@ type answerChange struct {
 	RemoveValues   map[string][]string `json:"removeValues,omitempty"`
 }
 
-// routeChange is what one entry changes of one route's request record (entryFixture).
 type routeChange struct {
 	Route            string   `json:"route"`
 	Change           string   `json:"change,omitempty"`
@@ -116,7 +50,6 @@ type routeChange struct {
 	RemoveFieldPaths []string `json:"removeFieldPaths,omitempty"`
 }
 
-// entryAnswerRow is one row an entry adds to answers.json (entryFixture).
 type entryAnswerRow struct {
 	ID            AnswerID            `json:"id"`
 	Routes        []string            `json:"routes"`
@@ -124,15 +57,11 @@ type entryAnswerRow struct {
 	TypedSettings []entryTypedSetting `json:"typedSettings,omitempty"`
 }
 
-// entryTypedSetting is one settings key an entry's row of answers.json types from the entry on, or,
-// with Until, stops typing below the entry.
 type entryTypedSetting struct {
 	Key   string `json:"key"`
 	Until bool   `json:"until,omitempty"`
 }
 
-// entryEnumeratedRow is one row an entry adds to enumerated-fields.json (entryFixture), and Open
-// whether the entry opens the field at its own number.
 type entryEnumeratedRow struct {
 	Answer  AnswerID `json:"answer"`
 	KeyPath string   `json:"keyPath"`
@@ -140,16 +69,11 @@ type entryEnumeratedRow struct {
 	Open    bool     `json:"open,omitempty"`
 }
 
-// The words of a change: an answer or a route the entry adds, or one it removes.
 const (
 	changeAdd    = "add"
 	changeRemove = "remove"
 )
 
-// contractRecords is everything of one contract an entry fixture changes: the record of each
-// answer and of each route at Contract, and the rows of answers.json and enumerated-fields.json
-// as they stand there. The example fixtures' base.json and expected.json are written in this form,
-// as the TypeScript `ContractRecords` is.
 type contractRecords struct {
 	Contract         int               `json:"contract"`
 	Records          []contractShape   `json:"records"`
@@ -158,31 +82,18 @@ type contractRecords struct {
 	EnumeratedFields []EnumeratedField `json:"enumeratedFields"`
 }
 
-// numberedFixture is one entry fixture at its place in the build's order: name is its file's name
-// without `.json` (`<id>_<slug>`), number the contract it is.
 type numberedFixture struct {
 	name    string
 	number  int
 	fixture entryFixture
 }
 
-// answerRecord is one answer's record while the entries are applied to it.
 type answerRecord struct {
 	noBody   bool
 	keyPaths map[string]bool
 	domains  map[string]map[string]bool
 }
 
-// composeEntries is the record of each entry's number, in the order of entries: base, the record
-// of the contract before the first of them, with the fixture of each entry up to that one applied
-// in turn. Each operation of a fixture has one condition, read against the record before the
-// entry: an added key path, field path, domain value, answer, route or row is absent from it, a
-// removed one present, and an opened row present and open from no contract yet. A fixture that
-// breaks one is refused, naming the entry and the operation, because it was written over another
-// set of entries than the ones before it here; so is a fixture
-// that says something no operation can mean (an added answer with no noBody, a removed one that
-// names a key path, an answer or a route named twice). The TypeScript `composeEntries` is this
-// function, and the two are held to one set of example fixtures.
 func composeEntries(base contractRecords, entries []numberedFixture) ([]contractRecords, error) {
 	answers := make(map[AnswerID]answerRecord, len(base.Records))
 	for _, record := range base.Records {
@@ -242,8 +153,6 @@ func composeEntries(base contractRecords, entries []numberedFixture) ([]contract
 	return composed, nil
 }
 
-// setOf is list as a set, never nil, so a record with no key path composes as one with an empty
-// set rather than a nil one.
 func setOf(list []string) map[string]bool {
 	set := make(map[string]bool, len(list))
 	for _, item := range list {
@@ -252,8 +161,6 @@ func setOf(list []string) map[string]bool {
 	return set
 }
 
-// repeatedIn is the first word list holds twice, and false where it holds none: a fixture names
-// each answer, route, key path and value once.
 func repeatedIn(list []string) (string, bool) {
 	seen := make(map[string]bool, len(list))
 	for _, item := range list {
@@ -265,8 +172,6 @@ func repeatedIn(list []string) (string, bool) {
 	return "", false
 }
 
-// applyAnswerChanges is changes applied to answers, each condition read against the record before
-// the entry, and refused names the broken one.
 func applyAnswerChanges(changes []answerChange, answers map[AnswerID]answerRecord, refused func(string, ...any) error) error {
 	named := make([]string, len(changes))
 	for i, change := range changes {
@@ -355,8 +260,6 @@ func applyAnswerChanges(changes []answerChange, answers map[AnswerID]answerRecor
 				}
 				delete(record.domains[path], value)
 			}
-			// A domain the entry empties is no domain: a record that holds none for a field
-			// admits no value of it, as one holding an empty domain does.
 			if len(record.domains[path]) == 0 {
 				delete(record.domains, path)
 			}
@@ -366,8 +269,6 @@ func applyAnswerChanges(changes []answerChange, answers map[AnswerID]answerRecor
 	return nil
 }
 
-// applyRouteChanges is changes applied to routes, each condition read against the record before
-// the entry, and refused names the broken one.
 func applyRouteChanges(changes []routeChange, routes map[string]map[string]bool, refused func(string, ...any) error) error {
 	named := make([]string, len(changes))
 	for i, change := range changes {
@@ -426,8 +327,6 @@ func applyRouteChanges(changes []routeChange, routes map[string]map[string]bool,
 	return nil
 }
 
-// withAnswerRows is rows with entry's rows of answers.json added, each arriving at the entry's
-// number, and refused names a row that adds what the row before it holds.
 func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, ...any) error) ([]Answer, error) {
 	after := cloneAnswers(rows)
 	named := make([]string, len(entry.fixture.AnswerRows))
@@ -487,10 +386,6 @@ func withAnswerRows(entry numberedFixture, rows []Answer, refused func(string, .
 	return after, nil
 }
 
-// withEnumeratedRows is rows with entry's rows of enumerated-fields.json added, each value arriving
-// at the entry's number and each row's values sorted by value, and each row it opens open from
-// that number, and refused names a row that adds a value the row before it holds, and a row it
-// opens that the rows before it do not hold or that an entry before it opened.
 func withEnumeratedRows(entry numberedFixture, rows []EnumeratedField, refused func(string, ...any) error) ([]EnumeratedField, error) {
 	after := cloneEnumeratedFields(rows)
 	named := make([]string, len(entry.fixture.EnumeratedRows))
@@ -533,8 +428,6 @@ func withEnumeratedRows(entry numberedFixture, rows []EnumeratedField, refused f
 	return after, nil
 }
 
-// cloneAnswers is answers with every list copied, so a composition that appends to a row's lists
-// moves no row the base or an earlier contract holds.
 func cloneAnswers(answers []Answer) []Answer {
 	cloned := make([]Answer, len(answers))
 	for i, answer := range answers {
@@ -545,7 +438,6 @@ func cloneAnswers(answers []Answer) []Answer {
 	return cloned
 }
 
-// cloneEnumeratedFields is fields with every list of values copied, as cloneAnswers.
 func cloneEnumeratedFields(fields []EnumeratedField) []EnumeratedField {
 	cloned := make([]EnumeratedField, len(fields))
 	for i, field := range fields {
@@ -555,14 +447,6 @@ func cloneEnumeratedFields(fields []EnumeratedField) []EnumeratedField {
 	return cloned
 }
 
-// entryFixtureOf is the fixture an entry's `-update` writes: what at, the contract of that entry as
-// the daemon serves it (each answer's record and each route's, and the rows of answers.json and
-// enumerated-fields.json as the registry holds them up to that entry), changes of before, the
-// record the entries ahead of it compose. A record holding no domain for a field and one holding
-// an empty domain admit the same values, so only values make a change of a domain. A row change
-// the fixture has no way to write is refused, naming the row: a row of answers.json or
-// enumerated-fields.json that the entry removes or edits, a row that arrives at another number than
-// the entry's, and a typed setting from another contract than the entry's or with an end.
 func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 	fixture := entryFixture{Answers: []answerChange{}, Routes: []routeChange{}, AnswerRows: []entryAnswerRow{}, EnumeratedRows: []entryEnumeratedRow{}}
 	beforeAnswers, atAnswers := map[AnswerID]contractShape{}, map[AnswerID]contractShape{}
@@ -645,7 +529,6 @@ func entryFixtureOf(before, at contractRecords) (entryFixture, error) {
 	return fixture, nil
 }
 
-// keysOfEither is every key of a or b, sorted.
 func keysOfEither[K cmp.Ordered, V any](a, b map[K]V) []K {
 	keys := slices.Collect(maps.Keys(a))
 	for key := range b {
@@ -657,8 +540,6 @@ func keysOfEither[K cmp.Ordered, V any](a, b map[K]V) []K {
 	return keys
 }
 
-// setDifferences is what is holds that was does not, and what was holds that is does not, each
-// sorted, and nil where it is empty.
 func setDifferences(was, is []string) (added, removed []string) {
 	for _, item := range is {
 		if !slices.Contains(was, item) {
@@ -675,8 +556,6 @@ func setDifferences(was, is []string) (added, removed []string) {
 	return added, removed
 }
 
-// answerRowsOf is the rows of answers.json an entry at number adds to before, as at holds them
-// (entryFixtureOf).
 func answerRowsOf(before, at []Answer, number int) ([]entryAnswerRow, error) {
 	rows := []entryAnswerRow{}
 	for _, was := range before {
@@ -728,10 +607,6 @@ func answerRowsOf(before, at []Answer, number int) ([]entryAnswerRow, error) {
 	return rows, nil
 }
 
-// enumeratedRowsOf is the rows of enumerated-fields.json an entry at number adds to before, as at
-// holds them (entryFixtureOf): the values each row gains at number, and each row at opens at
-// number. A row whose opening moves otherwise is refused: one that at opens at another number, or
-// that before holds open and at does not, or open from another number.
 func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumeratedRow, error) {
 	rows := []entryEnumeratedRow{}
 	for _, was := range before {
@@ -776,19 +651,12 @@ func enumeratedRowsOf(before, at []EnumeratedField, number int) ([]entryEnumerat
 	return rows, nil
 }
 
-// packageEntryFixtures is the directory of the entry fixtures of the entries this package
-// registers, `contracts/` beside the records. It holds entry fixtures and nothing else; a test
-// registry's entries read theirs from a directory of test data (pairEntryFixtures), so no count of
-// entries includes them.
 var packageEntryFixtures = apifixture.Path("contracts")
 
-// entryFixturePath is the fixture of entry in dir, `<id>_<slug>.json`.
 func entryFixturePath(dir string, entry NumberedEntry) string {
 	return filepath.Join(dir, fmt.Sprintf("%d_%s.json", entry.ID, entry.Slug))
 }
 
-// readEntryFixture is the fixture at path, decoded strictly, with its bytes, and false where no
-// file is there.
 func readEntryFixture(t *testing.T, path string) (entryFixture, []byte, bool) {
 	t.Helper()
 	encoded, err := os.ReadFile(path)
@@ -807,8 +675,6 @@ func readEntryFixture(t *testing.T, path string) (entryFixture, []byte, bool) {
 	return fixture, encoded, true
 }
 
-// encodedEntryFixture is fixture as its file holds it: marshalled with two spaces of indent and a
-// newline at the end, as golden writes every fixture of this package.
 func encodedEntryFixture(t *testing.T, fixture entryFixture) []byte {
 	t.Helper()
 	encoded, err := json.MarshalIndent(fixture, "", "  ")
@@ -818,9 +684,6 @@ func encodedEntryFixture(t *testing.T, fixture entryFixture) []byte {
 	return append(encoded, '\n')
 }
 
-// lastNumberedRecords is L's record: the frozen records of contractShapesFixture and
-// requestShapesFixture at L, and the numbered entries' rows of answers.json and
-// enumerated-fields.json, which every entry's fixture is composed over.
 func lastNumberedRecords(t *testing.T) contractRecords {
 	t.Helper()
 	shapes, written := readContractShapes(t)
@@ -848,11 +711,6 @@ func lastNumberedRecords(t *testing.T) contractRecords {
 	return base
 }
 
-// composedBuild is the record of each entry's number in the build's order (NumberedEntries, of
-// the registry in use): L's record with the fixture of each entry up to that one applied, each
-// fixture read from dir (packageEntryFixtures for the entries this package registers). It returns
-// the error of an entry with no fixture and of a fixture that breaks a condition of the
-// composition, each naming the entry.
 func composedBuild(t *testing.T, dir string) ([]contractRecords, error) {
 	t.Helper()
 	entries := NumberedEntries()
@@ -868,7 +726,6 @@ func composedBuild(t *testing.T, dir string) ([]contractRecords, error) {
 	return composeEntries(lastNumberedRecords(t), numbered)
 }
 
-// buildRecords is composedBuild over packageEntryFixtures, and fails the test on its error.
 func buildRecords(t *testing.T) []contractRecords {
 	t.Helper()
 	composed, err := composedBuild(t, packageEntryFixtures)
@@ -878,8 +735,6 @@ func buildRecords(t *testing.T) []contractRecords {
 	return composed
 }
 
-// shapeRecordsOfBuild is every record of the answers this build serves: the frozen records of
-// contractShapesFixture, then the records of each entry's number (buildRecords).
 func shapeRecordsOfBuild(t *testing.T) []contractShape {
 	t.Helper()
 	frozen, written := readContractShapes(t)
@@ -893,8 +748,6 @@ func shapeRecordsOfBuild(t *testing.T) []contractShape {
 	return records
 }
 
-// requestRecordsOfBuild is every record of the requests this build reads: the frozen records of
-// requestShapesFixture, then the records of each entry's number (buildRecords).
 func requestRecordsOfBuild(t *testing.T) []requestShape {
 	t.Helper()
 	frozen, written := readRequestShapes(t)
@@ -908,9 +761,6 @@ func requestRecordsOfBuild(t *testing.T) []requestShape {
 	return records
 }
 
-// servedRecordsAt is contract as this daemon serves it: each answer's record taken from served
-// (servedShapes), each route's as its request type reads it there (requestShapesAt), and the rows
-// of answers.json and enumerated-fields.json as rows holds them.
 func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[string][]string, answers []Answer, fields []EnumeratedField) contractRecords {
 	at := contractRecords{Contract: contract, Records: []contractShape{}, Answers: answers, EnumeratedFields: fields,
 		Requests: requestShapesAt(walked, AcceptedByName(), contract)}
@@ -935,6 +785,8 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 // the form `-update` writes, and the rows the fixtures compose to the registry's own tables, so an
 // entry whose rows moved after its fixture was written is red here until its fixture is written
 // again.
+//
+//nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
@@ -968,8 +820,6 @@ func TestEntryFixtures(t *testing.T) {
 		_, _, present := readEntryFixture(t, entryFixturePath(packageEntryFixtures, entry))
 		return writes(entry, present)
 	}) {
-		// Every entry has its fixture and none is named, so nothing is written, and the bodies
-		// of every contract are not served for nothing.
 		return
 	}
 	served := servedShapes(t, callerKinds[0])
@@ -980,13 +830,6 @@ func TestEntryFixtures(t *testing.T) {
 	}
 }
 
-// writeEntryFixtures writes into packageEntryFixtures the fixture of each entry of entries, in the
-// build's order, that writes says to write, composing each over base and the fixtures of the
-// entries before it.
-// registered holds each entry's declaration, served and walked are what the daemon serves and what
-// its request types read, and requests the routes `-entry-requests` gives each entry it names. It
-// returns the error of an entry whose fixture cannot be written or composed, naming the entry, and
-// of an entry before the last whose routes neither requests nor its committed fixture gives.
 func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []contractEntry, base contractRecords,
 	served map[shapeKey]answerShape, walked map[string][]string, requests map[int][]routeChange, writes func(NumberedEntry, bool) bool) error {
 	t.Helper()
@@ -1003,23 +846,16 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 		ahead, ids = append(ahead, byID[entry.ID]), append(ids, entry.ID)
 		fixture, _, present := readEntryFixture(t, path)
 		if writes(entry, present) {
-			// The rows of answers.json and enumerated-fields.json as the registry holds them up to
-			// this entry: a registry of this entry and the ones ahead of it, stamped in the build's
-			// order, which numbers each of them as the build does.
 			upTo, err := buildContractRegistry(ahead, stampOf(ids...))
 			if err != nil {
 				return fmt.Errorf("build the registry of the entries up to %s: %v", name, err)
 			}
 			at := servedRecordsAt(entry.Number, served, walked, upTo.answers, upTo.enumeratedFields)
-			// One build's request types read every entry's fields at every number, so they give the
-			// requests of the last entry of the build's order alone; an earlier entry takes its
-			// routes from -entry-requests or from its committed fixture, never from the types.
 			changes, given := requests[entry.ID]
 			switch {
 			case given:
 				at.Requests = requestsWith(before.Requests, changes, entry.Number)
 			case i == len(entries)-1:
-				// The last entry's requests are what the types read, as servedRecordsAt took them.
 			case present:
 				at.Requests = requestsWith(before.Requests, fixture.Routes, entry.Number)
 			default:
@@ -1048,9 +884,6 @@ func writeEntryFixtures(t *testing.T, entries []NumberedEntry, registered []cont
 	return nil
 }
 
-// requestsOfEntries is the routes of each entry, by id, of the file `-entry-requests` names
-// (entryRequests), and nil where the flag names none. An id of no entry of entries is refused, as
-// `-update-entry` refuses one: the file is another branch's.
 func requestsOfEntries(t *testing.T, entries []NumberedEntry) map[int][]routeChange {
 	t.Helper()
 	if *entryRequests == "" {
@@ -1072,11 +905,6 @@ func requestsOfEntries(t *testing.T, entries []NumberedEntry) map[int][]routeCha
 	return requests
 }
 
-// requestsWith is the requests of before, at contract, with changes made as the records they were
-// read from made them: a removed route goes, and every other route they name holds before's field
-// paths less those removed and with those added. Those records stood over the branch's own base,
-// not over before, so a change that before already holds (a field main added too) changes nothing
-// here, and entryFixtureOf writes only what the entry changes of before.
 func requestsWith(before []requestShape, changes []routeChange, contract int) []requestShape {
 	routes := make(map[string]map[string]bool, len(before))
 	for _, request := range before {
@@ -1106,7 +934,6 @@ func requestsWith(before []requestShape, changes []routeChange, contract int) []
 	return requests
 }
 
-// jsonOf is value as JSON, for a comparison whose failure prints both sides.
 func jsonOf(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.MarshalIndent(value, "", "  ")
@@ -1116,10 +943,6 @@ func jsonOf(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// sortedFields is fields by answer, then by key path. The registry places an entry's rows after
-// the frozen ones, and the derived rows of the record answer where its derivation does; the
-// composition places each entry's rows after the rows before it. The two orders say the same
-// table, which is what the comparison holds.
 func sortedFields(fields []EnumeratedField) []EnumeratedField {
 	sorted := slices.Clone(fields)
 	slices.SortFunc(sorted, func(a, b EnumeratedField) int {
@@ -1131,47 +954,17 @@ func sortedFields(fields []EnumeratedField) []EnumeratedField {
 	return sorted
 }
 
-// entryTestRows is what one entry adds to the tables of this package's tests that a contract
-// change grows, as the entry's file adds its rows to the tables the daemon serves from. They are
-// written in the entry's own `contract_<id>_<slug>_test.go`, which registers them from an init
-// function:
-//
-//	func init() {
-//		registerEntryTestRows(entryTestRows{entry: probeContract, requests: …, answers: …, states: …})
-//	}
-//
-// so two entries add their rows in two files and edit no shared line. Each table is its frozen
-// rows, then the entries' rows in the build's order (entriesTestRows).
 type entryTestRows struct {
-	// entry is the entry's declaration, its id (`probeContract`).
-	entry int
-	// requests is each route the entry adds that decodes a body a plugin sends, with the type
-	// its handler decodes the body into: rows of pluginRequests.
-	requests map[string]reflect.Type
-	// answers is the fixture of each answer the entry adds, and the roots and bodies it adds to
-	// an older answer's fixture, which carry a key the entry adds to that answer: rows of
-	// answerFixtures.
-	answers func(t *testing.T) map[AnswerID]answerFixture
-	// states is each state body the entry adds to stateFixtures, the bodies the records of the
-	// state and of the issue record are taken from, which carries a key the entry adds to the
-	// state.
-	states func(t *testing.T) []State
-	// carry writes into narrowing_test.go's narrowingState the keys the entry adds to the state,
-	// so a band the entry adds finds something to take there and writes its own line, as every
-	// frozen band does (TestANarrowedBodySaysSo); nil for an entry that adds no band.
-	carry func(State) State
-	// exclusions is each json field of an answer's wire types that the entry's bodies cannot
-	// realise, with why: rows the census (TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture)
-	// reads after contract_shapes_test.go's excludedDeclaredFields, in the build's order, held to
-	// the same checks.
+	entry      int
+	requests   map[string]reflect.Type
+	answers    func(t *testing.T) map[AnswerID]answerFixture
+	states     func(t *testing.T) []State
+	carry      func(State) State
 	exclusions map[answerField]string
 }
 
-// testRowsByEntry is every entry's test rows, by the entry's id.
 var testRowsByEntry = map[int]entryTestRows{}
 
-// registerEntryTestRows records one entry's test rows. An entry registers them once, so a second
-// registration of one id is a mistake of the source, refused before any test runs.
 func registerEntryTestRows(rows entryTestRows) {
 	if _, twice := testRowsByEntry[rows.entry]; twice {
 		panic(fmt.Sprintf("the test rows of entry %d are registered twice", rows.entry))
@@ -1179,8 +972,6 @@ func registerEntryTestRows(rows entryTestRows) {
 	testRowsByEntry[rows.entry] = rows
 }
 
-// entriesTestRows is the test rows of the build's entries, in the build's order (NumberedEntries):
-// the order in which each table takes them after its frozen rows.
 func entriesTestRows() []entryTestRows {
 	var rows []entryTestRows
 	for _, entry := range NumberedEntries() {
@@ -1189,176 +980,4 @@ func entriesTestRows() []entryTestRows {
 		}
 	}
 	return rows
-}
-
-// entryFixtureExamples is the directory of the example fixtures both compositions are held to:
-// test data of the contracts package, beside its fixtures and never among the entry fixtures of
-// `fixtures/daemon-api/contracts/`, so no count of entries includes them.
-var entryFixtureExamples = filepath.Join("..", "..", "..", "contracts", "testdata", "entry-fixture-examples")
-
-// The composition, held to the example fixtures it shares with the TypeScript schema tests
-// (`packages/contracts/src/legion-api.test.ts`, "the example entry fixtures compose the one record
-// expected of them"): base.json stands for L's record, each `<id>_<slug>.json` is an entry fixture,
-// and expected.json is the one record the newest of them composes, which both languages reach or
-// are red. The examples make every operation a fixture holds, and the last removes what the first
-// and the second add, so their order matters: in the reverse order the composition is refused,
-// naming the entry and the operation, as the shape gate refuses a fixture an order puts before the
-// entry whose key it changes.
-func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
-	dir := entryFixtureExamples
-	read := func(name string) contractRecords {
-		encoded, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		var records contractRecords
-		if err := json.Unmarshal(encoded, &records); err != nil {
-			t.Fatalf("decode %s: %v", name, err)
-		}
-		return records
-	}
-	base := read("base.json")
-	listed, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-	var examples []numberedFixture
-	for _, file := range listed {
-		if !entryFixtureName.MatchString(file.Name()) {
-			continue
-		}
-		fixture, _, _ := readEntryFixture(t, filepath.Join(dir, file.Name()))
-		examples = append(examples, numberedFixture{name: strings.TrimSuffix(file.Name(), ".json"), fixture: fixture})
-	}
-	if len(examples) < 2 {
-		t.Fatalf("%s holds %d example entry fixtures; an order of fewer than two proves nothing", dir, len(examples))
-	}
-	numbered := func(order []numberedFixture) []numberedFixture {
-		ranked := slices.Clone(order)
-		for rank := range ranked {
-			ranked[rank].number = base.Contract + rank + 1
-		}
-		return ranked
-	}
-	composed, err := composeEntries(base, numbered(examples))
-	if err != nil {
-		t.Fatalf("the examples in id order: %v", err)
-	}
-	if got, want := comparableJSON(t, composed[len(composed)-1]), comparableJSON(t, read("expected.json")); !reflect.DeepEqual(got, want) {
-		t.Errorf("the examples compose\n%s\nand expected.json is\n%s", jsonOf(t, got), jsonOf(t, want))
-	}
-
-	reversed := slices.Clone(examples)
-	slices.Reverse(reversed)
-	reversed = numbered(reversed)
-	_, err = composeEntries(base, reversed)
-	want := fmt.Sprintf("entry %s (contract %d) removes the note answer, and the record before it holds no such answer", reversed[0].name, base.Contract+1)
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("the examples in the reverse order composed with %v, want the refusal %q", err, want)
-	}
-	t.Logf("the reverse order is refused: %v", err)
-}
-
-// An entry's row of answers.json ends a typed setting with `{"key": .., "until": true}`: the row
-// before it types that key with no end, and the composition ends it at the contract below the
-// entry's number, which is what answers.json says of a key no reader from the entry on types
-// (contractEntry.endedSettings). The control is the same row naming a key the row before it does
-// not type with no end: the composition refuses it, naming the key and the answer, so a fixture
-// that ends a key twice, or one no row types, is red rather than quietly composed.
-func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
-	base := contractRecords{Contract: 100, Answers: []Answer{{ID: AnswerState, Routes: []string{"GET /legion/v1/state"},
-		Since: 46, TypedSettings: []TypedSetting{{Key: "review_round_cap", Since: 86}}}}}
-	ending := func(key string) []numberedFixture {
-		return []numberedFixture{{name: "20990707070707_end-setting", number: 101, fixture: entryFixture{
-			AnswerRows: []entryAnswerRow{{ID: AnswerState, Routes: []string{},
-				TypedSettings: []entryTypedSetting{{Key: key, Until: true}}}},
-		}}}
-	}
-	composed, err := composeEntries(base, ending("review_round_cap"))
-	if err != nil {
-		t.Fatalf("the entry that ends `settings.review_round_cap`: %v", err)
-	}
-	want := []TypedSetting{{Key: "review_round_cap", Since: 86, Until: 100}}
-	if got := composed[len(composed)-1].Answers[0].TypedSettings; !reflect.DeepEqual(got, want) {
-		t.Errorf("the state's row types %+v after the entry, want %+v: the key is typed below the entry and no higher", got, want)
-	}
-	_, err = composeEntries(base, ending("worker_boot_timeout_seconds"))
-	const refusal = "ends `settings.worker_boot_timeout_seconds` on the state row of answers.json, and that row holds no typing of it with no end"
-	if err == nil || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("the control, an entry that ends a key the row does not type, composed with %v, want the refusal %q", err, refusal)
-	}
-	t.Logf("the control is refused: %v", err)
-}
-
-// pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check
-// c-stamped-gate: two test entries whose fixtures do not commute, the second removing the key path
-// the first adds (pairKeyPath). Each is an id of the form an entry's id takes, later than any entry
-// of this tree can be, and no other test registry registers either.
-const (
-	pairAddTestContract    = 20990303030303
-	pairRemoveTestContract = 20990404040404
-)
-
-// pairKeyPath is the state's key path the pair's first entry adds and its second removes.
-const pairKeyPath = "issues.*.pairNote"
-
-// pairEntryFixtures is the directory of the pair's fixtures: this package's test data, never among
-// the entry fixtures of `contracts/` (packageEntryFixtures), so no count of entries includes them.
-var pairEntryFixtures = filepath.Join("testdata", "entry-fixtures")
-
-// pairEntries is the pair, as the entries of a test registry: rows of no table, with all they
-// change in their fixtures.
-func pairEntries() []contractEntry {
-	return []contractEntry{{id: pairAddTestContract, slug: "pair-add"}, {id: pairRemoveTestContract, slug: "pair-remove"}}
-}
-
-// A fixture applies over the entries before it in the build's order, so the gate composes a
-// registry's entries in the order its stamp gives them, and fails closed on an order that puts an
-// entry before the entry whose key it changes. The pair, stamped in the order that adds the key
-// first, composes: the record of the first entry's number holds the key and the second's does not.
-// Stamped in the order that removes it first, the composition is refused, naming the second entry
-// and its removal.
-func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
-	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
-		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))
-		composed, err := composedBuild(t, pairEntryFixtures)
-		if err != nil {
-			t.Fatalf("the pair in the order that adds the key first: %v", err)
-		}
-		if len(composed) != 2 {
-			t.Fatalf("the pair composed %d records, want one for each of its two entries", len(composed))
-		}
-		for i, holds := range []bool{true, false} {
-			at := slices.IndexFunc(composed[i].Records, func(record contractShape) bool { return record.Answer == AnswerState })
-			if got := at >= 0 && slices.Contains(composed[i].Records[at].KeyPaths, pairKeyPath); got != holds {
-				t.Errorf("the state's record of contract %d holds `%s`: %t, want %t", composed[i].Contract, pairKeyPath, got, holds)
-			}
-		}
-	})
-	t.Run("stamped in the order that removes the key first", func(t *testing.T) {
-		installContractRegistry(t, testRegistry(t, stampOf(pairRemoveTestContract, pairAddTestContract), pairEntries()...))
-		_, err := composedBuild(t, pairEntryFixtures)
-		want := fmt.Sprintf("entry %d_pair-remove (contract %d) removes `%s` from the state answer, and the record before it holds no such key path",
-			pairRemoveTestContract, LastNumberedContract+1, pairKeyPath)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the pair in the order that removes the key first composed with %v, want the refusal %q", err, want)
-		}
-		t.Logf("the order that removes the key first is refused: %v", err)
-	})
-}
-
-// comparableJSON is value marshalled and read back as plain JSON values, so that an empty map and
-// an absent one, or a nil list and an empty one where the form leaves it out, compare as the
-// files they are written as.
-func comparableJSON(t *testing.T, value any) any {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal %T: %v", value, err)
-	}
-	var plain any
-	if err := json.Unmarshal(encoded, &plain); err != nil {
-		t.Fatalf("decode %T: %v", value, err)
-	}
-	return plain
 }

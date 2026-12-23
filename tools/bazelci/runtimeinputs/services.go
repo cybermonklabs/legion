@@ -17,15 +17,12 @@ import (
 // json.Decoder.UseNumber.
 type Inspect func(containerID string) (map[string]any, error)
 
-// resourceKeys are the HostConfig keys that bound what a service may use, in Docker's case.
 var resourceKeys = [...]string{
 	"ShmSize", "Memory", "MemorySwap", "NanoCpus", "CpuQuota", "CpuPeriod",
 	"PidsLimit", "CapAdd", "CapDrop", "SecurityOpt", "Privileged", "ReadonlyRootfs",
 }
 
 var (
-	// pinnedReference is an image reference that ends in a digest; like Python's $, its $ allows
-	// one final newline.
 	pinnedReference = regexp.MustCompile(`@sha256:[0-9a-f]{64}\n?$`)
 	pinnedImage     = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
@@ -96,8 +93,6 @@ func Services(services map[string]any, inspect Inspect, extraImages, extraSettin
 	return map[string]any{"schema": 1, "images": imageInputs}, map[string]any{"schema": 1, "settings": settingInputs}, nil
 }
 
-// valueOr returns object[key], or fallback when the key is absent: a key present with null stays
-// null.
 func valueOr(object map[string]any, key string, fallback any) any {
 	if value, ok := object[key]; ok {
 		return value
@@ -105,11 +100,6 @@ func valueOr(object map[string]any, key string, fallback any) any {
 	return fallback
 }
 
-// canonicalReference is reference with an explicit :443 taken off its registry host. CI names
-// each service and job container image ghcr.io:443/…, so that the runner pulls it with no login
-// (rule 4 of .github/scripts/check-ci-images.sh), and that port names the registry ghcr.io/…
-// names, so an image's identity is the same under either spelling. A first path element with a
-// port is always a host: a repository's path components hold no colon.
 func canonicalReference(reference string) string {
 	host, rest, found := strings.Cut(reference, "/")
 	if bare, ok := strings.CutSuffix(host, ":443"); found && ok {
@@ -118,7 +108,6 @@ func canonicalReference(reference string) string {
 	return reference
 }
 
-// sortedEnvironment returns a container's environment sorted, and [] for none.
 func sortedEnvironment(env any) ([]string, error) {
 	if isFalse(env) {
 		return []string{}, nil
@@ -137,8 +126,6 @@ func sortedEnvironment(env any) ([]string, error) {
 	return sorted, nil
 }
 
-// isFalse reports whether Python reads a decoded JSON value as false: null, false, a zero, "",
-// [] or {}.
 func isFalse(value any) bool {
 	switch v := value.(type) {
 	case nil:
@@ -200,9 +187,6 @@ func DockerInspect(containerID string) (map[string]any, error) {
 	return container, nil
 }
 
-// decode rejects ill-formed Unicode before encoding/json can replace it with U+FFFD, then reads
-// exactly one JSON value, numbers as json.Number, so an integer keeps all its digits and stays
-// apart from a float. JSON syntax and trailing data are checked by the standard decoder.
 func decode(text string) (any, error) {
 	if !utf8.ValidString(text) {
 		return nil, errors.New("JSON contains invalid UTF-8")

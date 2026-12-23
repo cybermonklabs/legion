@@ -14,19 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// mergeStateSubscribers answers mergestate's question, which sessions are subscribed to a pull
-// request's topics, from the interest registry of every machine. The webhook routes open
-// before the registry (main), so until set gives it one no pull request has a subscriber: a delivery
-// then owes no read, and the listener's scan finds each subscribed pull request with no record once
-// the registry is up. A stopped row's session is gone, so its kept topics owe no read until the
-// session registers again.
 type mergeStateSubscribers struct {
 	registry atomic.Pointer[store.Registry]
 	renames  ghrename.Renames
-	// aliases maps each configured former name, spelled as its subjects are, to the current name
-	// lowercased: a subject is case-sensitive and a GitHub name is not. set fills it before it
-	// publishes the registry, which every reader loads first.
-	aliases map[[2]string][2]string
+	aliases  map[[2]string][2]string
 }
 
 func (s *mergeStateSubscribers) set(registry *store.Registry) {
@@ -128,8 +119,6 @@ func (s *mergeStateSubscribers) MovedRepository(p mergestate.PullRequest) (merge
 	return mergestate.PullRequest{}, false
 }
 
-// The optional merge-state store must not keep webhook routes from serving during startup.
-// Once it opens, refresh subscribed records before starting publication to cover earlier triggers.
 type mergeStateReadiness struct {
 	listener atomic.Pointer[mergestate.Listener]
 }
@@ -146,7 +135,6 @@ func (s *mergeStateReadiness) run(ctx context.Context, listener *mergestate.List
 	for {
 		err := open(ctx)
 		if err == nil {
-			// Record new deliveries before refreshing, so none can fall between the two steps.
 			s.listener.Store(listener)
 			err = listener.RefreshSubscribed(ctx)
 		}

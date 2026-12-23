@@ -44,9 +44,8 @@
  *  builder's own output goes to stderr as it runs, so it never reaches the last line.
  *
  *  The builder is `packages/envoy/scripts/build-dispatch-build.sh` unless `--builder` names
- *  another, which takes the same two arguments and lays out `<out>/<commit>` the same way; the
- *  tests of `e2e/__tests__/retention-pair.test.ts` hand it a stand-in. Git runs in the working
- *  directory's repository.
+ *  another, which takes the same two arguments and lays out `<out>/<commit>` the same way. Git
+ *  runs in the working directory's repository.
  */
 
 import { mkdirSync, renameSync, rmSync, symlinkSync } from "node:fs";

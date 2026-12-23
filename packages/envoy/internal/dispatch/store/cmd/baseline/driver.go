@@ -117,18 +117,17 @@ var driverBuildMu sync.Mutex
 // buildDriver builds the driver of commit, a commit of the checkout repo, in dir, and answers the
 // binary's path. It builds from git archive of the commit's packages/envoy, as
 // packages/envoy/scripts/build-dispatch-build.sh builds an earlier commit, so it makes no worktree
-// and changes no ref, with GOTOOLCHAIN=auto, so a commit that needs another Go toolchain gets it,
-// and with no workspace, since the module needs nothing outside packages/envoy. The archive is
-// removed once the binary is built.
+// and changes no ref. Go selects the needed toolchain and builds with the historical module's
+// dependencies, with no workspace. The archive is removed once the binary is built.
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, driverMain)
+	return buildDriverMain(ctx, repo, commit, dir, driverMain, "auto")
 }
 
 func buildSourceDriver(ctx context.Context, repo, commit, dir string) (string, error) {
-	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain)
+	return buildDriverMain(ctx, repo, commit, dir, sourceDriverMain, "auto")
 }
 
-func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (string, error) {
+func buildDriverMain(ctx context.Context, repo, commit, dir, main, toolchain string) (string, error) {
 	driverBuildMu.Lock()
 	defer driverBuildMu.Unlock()
 	src := filepath.Join(dir, "src")
@@ -146,7 +145,10 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (strin
 	binary := filepath.Join(dir, "baselinedriver")
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+strings.TrimPrefix(driverPath, "packages/envoy/"))
 	build.Dir = filepath.Join(src, "packages", "envoy")
-	build.Env = append(build.Environ(), "GOTOOLCHAIN=auto", "GOWORK=off")
+	if toolchain == "" {
+		toolchain = "auto"
+	}
+	build.Env = append(build.Environ(), "GOTOOLCHAIN="+toolchain, "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build of the driver of %s: %w\n%s", commit, err, out)
 	}

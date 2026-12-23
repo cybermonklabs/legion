@@ -120,7 +120,6 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
 	}
-	// r's join reads a at head-a again and r's own head at head-r.
 	joined := intake.TaskJoined{Issue: waitRoot, Generation: r.Generation, Task: "r", Branch: r.BranchOf(waitRoot), Needs: r.Needs,
 		Attempt: r.JoinAttempt, Head: "head-r", SourceHeads: map[string]string{"a": "head-a"}, Inputs: map[string]string{"a": "head-a"}}
 	mustTake(t, "r's join after the restart", applyFactsRaw(t, rig.pool, rig.engine)("r-rejoined", joined))
@@ -173,7 +172,6 @@ func TestARestartWaitingForItsNeedDoesNotEndVerifying(t *testing.T) {
 			}
 			mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
 			if !verifies {
-				// With its pull request open, m still runs and must stop for the root to be held.
 				mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
 			}
 			stopped := rig.issue(waitRoot)
@@ -261,12 +259,10 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 	}
 }
 
-// restartAttester stops r, restarts it by a person's todo, and takes the answer to its new join.
 func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	t.Helper()
 	apply := applyFactsRaw(t, rig.pool, rig.engine)
 	if !merged {
-		// The open merging task would otherwise keep the root out of held.
 		mustTake(t, "the owner's stop of m", apply("stop-m", ownersStop(t, rig.issue(waitRoot), "m")))
 	}
 	mustTake(t, "the owner's stop of r", apply("stop-r", ownersStop(t, rig.issue(waitRoot), "r")))
@@ -546,10 +542,6 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 	}
 }
 
-// walkedReviewerBesideA walks m into its merge beside a, passed at head-a with its pull request #44
-// open, and r, a reviewer of a with its own pull request #45 open at head-r, passed with its join
-// holding a at head-a and its pass of a at head-a (walkedMergeBesideTasks). Where merged, m's own
-// pull request merges and its retro reports, so m verifies.
 func walkedReviewerBesideA(t *testing.T, merged bool) (*waitRig, uint64) {
 	return walkedAttesterBesideA(t, merged, []string{"reviewer"}, []claim.Agent{"rev-r"})
 }
@@ -586,8 +578,6 @@ func walkedAttesterBesideA(t *testing.T, merged bool, steps []string, agents []c
 	return rig, gen
 }
 
-// reviewerBesideA is walkedReviewerBesideA with the record main's unguarded rejoin of r seeded:
-// r running again at its review step, its start taken, no wait.
 func reviewerBesideA(t *testing.T, merged bool) *waitRig {
 	t.Helper()
 	rig, gen := walkedReviewerBesideA(t, merged)

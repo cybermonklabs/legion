@@ -8,14 +8,11 @@ import (
 	"testing"
 )
 
-// authorityEnvelopes is the envelopes the listener publishes for body, a delivery of event.
 func authorityEnvelopes(t *testing.T, event string, body map[string]any) []Envelope {
 	t.Helper()
 	return GithubEnvelopes(GithubEnvelopeInput{Body: body, Delivery: "00000000-3130-4000-8000-00000000aaaa", Event: event, EventID: "e", TraceID: "t"}, "@legion")
 }
 
-// authorityAction is the delivery body of testdata/github-events/name with its action set to
-// action.
 func authorityAction(t *testing.T, name, action string) map[string]any {
 	t.Helper()
 	body := readGitHubEvent(t, name)
@@ -23,18 +20,12 @@ func authorityAction(t *testing.T, name, action string) map[string]any {
 	return body
 }
 
-// authorityCase is one delivery the listener publishes, and the event its envelope decodes to,
-// with neither its action nor its delivery.
 type authorityCase struct {
 	event, action string
 	body          map[string]any
 	want          GitHubAuthorityEvent
 }
 
-// The listener publishes every repository action that can end a repository's authority, and
-// each installation and authorization action that ends coverage or a grant: one envelope, on the
-// kind's topic, whose payload decodes to the action it carries. The actions with no fixture of
-// their own (created, archived, unarchived) are the privatized example with that action.
 func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *testing.T) {
 	t.Parallel()
 	cases := []authorityCase{
@@ -77,10 +68,6 @@ func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *t
 	}
 }
 
-// An action that ends no authority is published nowhere: a repository's edit, an installation
-// made, unsuspended or given new permissions, repositories added to an installation, and an
-// authorization action GitHub does not send. So is an authority delivery that names no id of what
-// it would end, since the intake could end nothing by it.
 func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	t.Parallel()
 	noRepositoryID := readGitHubEvent(t, "repository.privatized.provider-example.json")
@@ -113,10 +100,6 @@ func TestGitHubAuthorityEventNormalizerPublishesNoOtherAction(t *testing.T) {
 	}
 }
 
-// An installation delivery whose repository ids do not fit one field's text bound
-// (maxEnvelopeTextRunes) is published with repositories_truncated in place of the list, as a flat
-// object of strings, and decodes to an event that names every repository, so the intake ends
-// more and never less than the delivery named.
 func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryRepository(t *testing.T) {
 	t.Parallel()
 	body := readGitHubEvent(t, "installation.deleted.provider-example.json")
@@ -143,10 +126,6 @@ func TestGitHubAuthorityEventInstallationListPastTheFieldBoundNamesEveryReposito
 	}
 }
 
-// The decoder passes by every envelope that is not an authority event, with no error: one of
-// another source, one whose payload is no JSON object, one with no kind or a kind that is not a
-// string, and one of another kind. It refuses, with an error, a payload of an authority kind that
-// does not hold what the kind needs, and an unknown field a newer listener adds changes nothing.
 func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPayloads(t *testing.T) {
 	t.Parallel()
 	envelope := func(source string, payload map[string]any) Envelope {

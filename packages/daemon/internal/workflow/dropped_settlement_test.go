@@ -17,14 +17,10 @@ import (
 )
 
 const (
-	// standsForNoHeadLine is checks' line for a settlement of a head the record does not hold.
 	standsForNoHeadLine = "workflow: a checks settlement stands for no head the record holds"
-	// headNotAppliedLine is checks' line for a settlement of the head the fence does not take.
-	headNotAppliedLine = "workflow: a checks settlement of the head was not applied"
+	headNotAppliedLine  = "workflow: a checks settlement of the head was not applied"
 )
 
-// droppedSettlementLines is every line of logged that names a checks settlement as dropped, in
-// the order they were written.
 func droppedSettlementLines(logged string) []string {
 	var lines []string
 	for line := range strings.SplitSeq(logged, "\n") {
@@ -35,7 +31,6 @@ func droppedSettlementLines(logged string) []string {
 	return lines
 }
 
-// roleMessageCount is how many role messages the outbox holds.
 func roleMessageCount(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var count int
@@ -45,8 +40,6 @@ func roleMessageCount(t *testing.T, pool *pgxpool.Pool) int {
 	return count
 }
 
-// laterHandlerFails is a handler that runs after the engine in a fact's transaction and fails it,
-// so the transaction rolls back after the engine has done its part.
 type laterHandlerFails struct{}
 
 func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
@@ -84,13 +77,9 @@ func (laterHandlerFails) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Res
 func TestADroppedSettlementLogsWhy(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
-	// replacedHead is the head the pull request held until a push replaced it with nextHead, and
-	// earlyHead a head whose synchronize has not arrived.
 	const replacedHead, nextHead, earlyHead = "7b52b7c1", "fe771e3a", "3c9e0d7f"
 	reachedReplaced := []intake.Fact{sentPush("head1", replacedHead, dev), namedSync("head1", replacedHead, dev, wakeAt.Add(-2*time.Hour))}
-	// The push that replaced it arrived: the record is at nextHead with no head run open.
 	replacedNoRun := slices.Concat(reachedReplaced, []intake.Fact{sentPush(replacedHead, nextHead, dev), namedSync(replacedHead, nextHead, dev, wakeAt.Add(-time.Hour))})
-	// Its synchronize arrived before its push: the record is at nextHead with a head run open.
 	replacedRunOpen := slices.Concat(reachedReplaced, []intake.Fact{namedSync(replacedHead, nextHead, dev, wakeAt.Add(-time.Hour))})
 	ofAnother := settledAt("head1", 1).(intake.PullRequestChecks)
 	ofAnother.Number = 99
@@ -143,11 +132,6 @@ func TestADroppedSettlementLogsWhy(t *testing.T) {
 			for i := range max(tc.times, 1) {
 				rig.apply(fmt.Sprintf("settlement-%d", i), tc.deliver)
 			}
-			// No dropped settlement tells a role or wakes the released implementer: a settlement
-			// wakes only where checks applies it for the record's head (wakeOnSettlement). Where
-			// the facts before it woke the implementer, its resume is still open, so those rows
-			// would wake nobody either way; the rows of a head the record does not hold are the
-			// ones this rule alone holds.
 			if got := roleMessageCount(t, rig.pool); got != told {
 				t.Fatalf("the dropped settlement queued %d role messages, want none", got-told)
 			}

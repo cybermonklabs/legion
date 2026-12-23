@@ -69,9 +69,7 @@ export function expandedState(what: string, control: Locator): Promise<"open" | 
 }
 
 /** The bounds the click helpers below keep, in milliseconds. `clickBounds` holds the suite's, which
- *  every helper takes unless its caller passes others: `e2e/issue-details.diagnostic.stub.e2e.ts`
- *  passes shorter ones, so each of its rows meets the failure a bound ends in seconds rather than
- *  waits out the suite's. */
+ *  every helper takes unless its caller passes others. */
 export interface ClickBounds {
   /** A real click's own action timeout. */
   readonly clickActionTimeoutMs: number;

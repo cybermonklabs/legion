@@ -159,6 +159,11 @@ func (startup *startupState) configureRuntime() {
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
+	// What the process's github_rate messages carry (githubRatePass): every call the counter counts
+	// and every 304 it leaves out, by installation, caller kind, resource and status class, set
+	// before the first GitHub client is built so no call escapes it. Dispatch's holds come from its
+	// ledger of limits (ratelimit.Store), not from the counter's secondary-limit notes.
+	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
@@ -242,6 +247,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
+	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
 	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
@@ -263,11 +269,10 @@ func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*do
 // documentDeps is built with every setting the document service takes from boot filled in, and
 // its origins: serverURL, the canonical origin, then boot's served addresses and former addresses,
 // built by the constructor api.NewDeps builds the API's with (text.ServerOrigins), so the document
-// service and the API read one list and a server URL ending in `//` alike. The settings tests read
-// its answer, as they build the router through appContextOptions, so dropping a hand-off here
-// fails a case (TestDocumentDepsCarryEveryBootSetting, TestDocumentDepsReadLinksAsTheAPIDoes).
+// service and the API read one list and a server URL ending in `//` alike.
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
+	built.SettlementResumePeriod = boot.SettlementResumePeriod
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
@@ -317,6 +322,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
@@ -324,6 +330,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -333,7 +340,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
-	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM

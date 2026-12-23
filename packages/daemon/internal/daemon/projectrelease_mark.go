@@ -92,9 +92,10 @@ func (r *projectRelease) recorded(hook releaseAskHook) {
 // topic no live session holds waits for one; and reached, which tells the release that its ask to
 // a claim reached a session of the claim's role (releaseRun.reach).
 type releaseAskHook struct {
-	id      int64
-	bound   time.Time
-	reached func(claim.Token)
+	id       int64
+	bound    time.Time
+	clockNow func() time.Time
+	reached  func(claim.Token)
 }
 
 // recordedHook is the release's hook once its record committed (recorded), nil on a nil mark,

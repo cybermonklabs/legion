@@ -26,9 +26,8 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
 	admin := adminDatabaseURL(t)
-	// Both passes apply the same immutable set.
-	load := func() ([]pgmigrate.Migration, error) { return migrations, nil }
 	var store *Store
+	var next int
 	for i, migration := range migrations {
 		if migration.DownName == "" {
 			continue
@@ -38,15 +37,17 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 			predecessor = migrations[i-1].Version
 		}
 		if store == nil {
-			// The version-zero template contains only the version table, which both dumps
-			// must include. The up file under test is never part of the starting clone.
 			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
-		} else if err := store.migrateSet(ctx, load, predecessor); err != nil {
-			t.Fatalf("migrate the rolled-back database through the migration before %s: %v", migration.Name, err)
+		} else {
+			for _, pending := range migrations[next:i] {
+				if err := store.applyMigration(ctx, migrations, pending); err != nil {
+					t.Fatalf("apply %s after the preceding down migration: %v", pending.Name, err)
+				}
+			}
 		}
 		databaseURL := store.Pool.Config().ConnString()
 		before := schemaDump(t, databaseURL)
-		if err := store.migrateSet(ctx, load, migration.Version); err != nil {
+		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
 		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
@@ -67,6 +68,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 			if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = $1", migration.Version); err != nil {
 				t.Fatalf("delete the version row of %s after its down file: %v", migration.Name, err)
 			}
+			next = i
 			continue
 		}
 		store.Pool.Close()
@@ -88,7 +90,7 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	ran, failures := checkDownFiles(t, context.Background(), migrations, migratedTemplates)
+	ran, failures := checkDownFiles(t, t.Context(), migrations, migratedTemplates)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}

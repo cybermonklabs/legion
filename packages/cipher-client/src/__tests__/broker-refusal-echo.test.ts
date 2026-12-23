@@ -1,11 +1,3 @@
-// A failing test for #4140 at aeb4d42f09, found by the acceptance (AcceptE2-2): a broker refusal
-// prints the broker's error_description whole (BrokerRefusedError), and a broker can put there the
-// subject token the client traded, the machine's own identity token. On the real stack, with
-// AGENT_SECRETS_URL naming such a broker, pi-envoy's notice and the Claude Code channel server's
-// failure line both carried that token. The error code is printed by its code alone (a broker
-// that echoes into `error` printed nothing); the description is not. Put it in
-// packages/cipher-client/src/__tests__/ and run `bun test src/__tests__/broker-refusal-echo.test.ts`
-// in packages/cipher-client.
 import { describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { newDpopKey } from "../dpop";
@@ -40,7 +32,6 @@ describe("a broker refusal", () => {
         () => "traded",
         (error: unknown) => (error instanceof Error ? error.message : String(error))
       );
-      // The row can fail for the leak: the broker was sent the token, and the trade failed.
       expect(received).toContain(subject);
       expect(failure).not.toBe("traded");
       const signature = subject.split(".")[2] as string;

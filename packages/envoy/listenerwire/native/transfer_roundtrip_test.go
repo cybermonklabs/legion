@@ -34,8 +34,6 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 	ctx := testnats.Context(t)
 	kv, err := js.KeyValue(ctx, native.TransfersBucket)
 	require.NoError(t, err)
-	// roundTrip puts value under key and returns the entry the bucket holds there once every copy
-	// stores it.
 	roundTrip := func(t *testing.T, key string, value []byte) jetstream.KeyValueEntry {
 		t.Helper()
 		revision, err := kv.Put(ctx, key, value)

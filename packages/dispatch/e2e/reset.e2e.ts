@@ -1,7 +1,6 @@
 /** @stack real
- *  The row stays on the real stack for the reason its exemption in e2e/no-browser-rows.ts gives:
- *  its claim is `resetDatabase()` itself, on the harness's real Dispatch, the database that
- *  server migrated and the psql session a worker holds. */
+ *  The row stays on the real stack: its claim is `resetDatabase()` itself, on the harness's real
+ *  Dispatch, the database that server migrated and the psql session a worker holds. */
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 

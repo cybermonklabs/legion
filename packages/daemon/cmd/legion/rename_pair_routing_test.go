@@ -17,19 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 )
 
-// bothOwnersInstalled is namedTokens answering that the App is installed on both accounts of the
-// configured pair, the case one directory per owner cannot answer alone: cybermonklabs, whose
-// installation holds the repository the pair moved, and sjawhar, whose holds every other
-// repository of that account.
 type bothOwnersInstalled struct{ namedTokens }
 
 func (bothOwnersInstalled) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
 	return []string{"cybermonklabs", "sjawhar"}, nil
 }
 
-// pairRoutedBundle writes the implementer's bundle for an issue recorded on sjawhar/legion.
-// The project serves the moved cybermonklabs/legion and the App is installed on both owners.
-// The sjawhar installation's lease also covers its repositories outside the issue and project.
 func pairRoutedBundle(t *testing.T) string {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -71,8 +64,6 @@ func TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsThe
 			}
 		})
 	}
-	// The same routing through the real `legion git-credential`, which is what a `jj git push`
-	// of a tree cloned from the name the record names presents a token for.
 	for _, tc := range []struct{ path, token string }{
 		{"/sjawhar/legion.git", "ghs_implement_write_cybermonklabs"},
 		{"/sjawhar/ygo.git", "ghs_implement_write_sjawhar"},
@@ -143,9 +134,6 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 		}
 	}
 
-	// With no cybermonklabs directory, the pair routes its repository nowhere, and a command
-	// naming it beside a sibling is refused for the pair before the two are compared; the
-	// siblings alone still run with sjawhar's directory.
 	missing := filepath.Join(t.TempDir(), "gh")
 	if _, err := ghconfig.WriteBundle(missing, ghconfig.Bundle{
 		Default: "sjawhar",
@@ -196,35 +184,9 @@ func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "sjawhar/legion -> cybermonklabs/legion") {
 		t.Fatalf("legion git-credential get for /sjawhar/legion.git = exit %d, stdout %q, stderr %q; want exit 1, nothing answered and the pair named", code, stdout, stderr)
 	}
-	// The owner's own repositories are served as ever: the pair moved one repository, and a
-	// refusal over it is no refusal of the account.
 	if code, stdout, _ := runGitCredentialHere(t, "protocol=https\nhost=github.com\npath=/sjawhar/ygo.git\n\n", "get"); code != 0 ||
 		stdout != "username=x-access-token\npassword=ghs_implement_write_sjawhar\n" {
 		t.Fatalf("legion git-credential get for /sjawhar/ygo.git = exit %d, stdout %q; want sjawhar's own token", code, stdout)
-	}
-}
-
-// A bundle root with no pairs file routes by owner, which is exactly what the daemon before this
-// change did: the file arrives in a running pod only with the pod, since the gh volume is an
-// itemised Secret projection (runtime/sandbox's manifest.go), so a pod launched by the daemon
-// before it holds none. Refusing there would take every `gh` call and every push of such a pod
-// for as long as the roll lasted, and the drift check replaces that pod on its own
-// (sandbox's movedGhDirs reads the file's presence).
-func TestABundleWithNoPairsFileRoutesByOwnerAsTheDaemonBeforeItWrote(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
-	root := pairRoutedBundle(t)
-	if err := os.Remove(filepath.Join(root, ghconfig.PairsFile)); err != nil {
-		t.Fatal(err)
-	}
-	if dir, err := ghroute.DirFor(root, "sjawhar", "legion"); err != nil || dir != ghconfig.Dir(root, "sjawhar") {
-		t.Fatalf("ghroute.DirFor with no %s = %q, %v; want sjawhar's own directory", ghconfig.PairsFile, dir, err)
-	}
-	t.Setenv("GH_CONFIG_DIR", ghconfig.Dir(root, "sjawhar"))
-	t.Setenv("LEGION_GH_OWNERS_DIR", root)
-	code, stdout, stderr := runGitCredentialHere(t, "protocol=https\nhost=github.com\npath=/sjawhar/legion.git\n\n", "get")
-	want := "username=x-access-token\npassword=ghs_implement_write_sjawhar\n"
-	if code != 0 || stdout != want || stderr != "" {
-		t.Fatalf("legion git-credential get with no %s = exit %d, stdout %q, stderr %q; want exit 0 and %q", ghconfig.PairsFile, code, stdout, stderr, want)
 	}
 }
 

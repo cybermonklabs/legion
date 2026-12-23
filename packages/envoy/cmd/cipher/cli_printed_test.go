@@ -366,7 +366,6 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		{[]string{"cancel", secret}, "POST %s/v1/requests/(the request id, not printed)/cancel"},
 		{[]string{"revoke", secret}, "POST %s/v1/grants/(the grant id, not printed)/revoke"},
 		{[]string{"machine", "revoke", secret}, "POST %s/v1/operator/machines/(the machine id, not printed)/revoke"},
-		// In a session (the key dir here holds one), grant revoke is the session's own revoke.
 		{[]string{"grant", "revoke", secret}, "POST %s/v1/grants/(the grant id, not printed)/revoke"},
 	}
 	cutOff := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -375,7 +374,6 @@ func TestAnIdAPersonTypedIsLeftOutOfAFailedCallsRoute(t *testing.T) {
 		_, _ = w.Write([]byte(`{"partial":`))
 	}))
 	t.Cleanup(cutOff.Close)
-	// refused is a port this test holds that refuses each dial.
 	refused := "http://" + testport.Refused(t)
 	for _, broker := range []struct{ name, url, says string }{
 		{"nothing answers", refused, "the connection was refused"},

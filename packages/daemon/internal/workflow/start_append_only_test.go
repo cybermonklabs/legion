@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// appendOnlyIssue is the issue whose two transitions land before its slot does.
 const appendOnlyIssue = "LEGION-208"
 
-// owedStart is one supervise start row of an issue as the transition that wrote it left the
-// table: the row's own identity, when it entered the outbox, and what it asks for.
 type owedStart struct {
 	id        int64
 	createdAt time.Time
@@ -28,9 +25,6 @@ type owedStart struct {
 	entry     int64
 }
 
-// owedStartsOf is every supervise start row of issue, oldest first by the pair the waiting line
-// orders them on (record.OwedStart). It reads the table directly, so what it reports is the rows
-// as the transitions left them.
 func owedStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []owedStart {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select id, created_at, coalesce(payload->>'role', ''), coalesce(payload->>'task', ''),
@@ -54,10 +48,6 @@ func owedStartsOf(t *testing.T, pool *pgxpool.Pool, issue string) []owedStart {
 	return starts
 }
 
-// seedAppendOnlyRoot records a root of its own standing in planning (seedAt) whose planner has
-// finished, so the fact below moves it into implementing, with the pull request its implementing
-// round ends over: the implementer's completion moves the issue on only while its change is open on
-// GitHub (record.LetsImplementationMove).
 func seedAppendOnlyRoot(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -68,8 +58,6 @@ func seedAppendOnlyRoot(t *testing.T, pool *pgxpool.Pool, key string, number int
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RolePlanner, Claim: wakeTokenOf(t, key, claim.RolePlanner)})
 }
 
-// plannerDone is the planner's completion of key, under the claim of the planner's run (seedAt),
-// which starts the implementer.
 func plannerDone(t *testing.T, key string) intake.HandoffComplete {
 	t.Helper()
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner, Claim: wakeTokenOf(t, key, claim.RolePlanner),
@@ -97,8 +85,6 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 		t.Fatalf("the start rows after the planner's completion = %+v, want the one the implementer is owed", first)
 	}
 
-	// The implementer completes before the slot comes, which sends the issue to testing and
-	// writes the tester's start over the one the issue owes.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: appendOnlyIssue, Role: claim.RoleImplementer,
 		Claim: wakeTokenOf(t, appendOnlyIssue, claim.RoleImplementer), Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 
@@ -190,8 +176,6 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 		seedAppendOnlyRoot(t, pool, key, 40+i)
 	}
 
-	// Each issue comes to wait in its own transaction, so the three creation times run in the
-	// order their work came back.
 	applyRefusingNothing(t, pool, engine, plannerDone(t, ahead))
 	applyRefusingNothing(t, pool, engine, plannerDone(t, appendOnlyIssue))
 	applyRefusingNothing(t, pool, engine, plannerDone(t, behind))
@@ -210,10 +194,6 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 	}
 }
 
-// waitingLine is the keys of the admission waiting line, built by record.Waiting over
-// record.ReadLineFacts from the stored state. The real pass judges the line through
-// blockers.JudgeLine, which also fills the held set and the waits (record.LineFacts.Held,
-// ChildWaits and Waits); this leaves them empty.
 func waitingLine(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 	t.Helper()
 	var keys []string

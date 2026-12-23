@@ -5,12 +5,13 @@
 // bundle, as the broker's sslrootcert does. The second count is the check's control: a probe that
 // found none of the bundle's certificates in the bundle's own pool could find none anywhere.
 //
-// Usage: systemroots <bundle.pem>. It prints "system=<n> bundle=<n> total=<n>" and exits 0, or
-// exits 1 naming what it could not read.
+// Usage: systemroots <bundle.pem>. It prints a JSON object with the system, bundle, and
+// total certificate counts and exits 0, or exits 1 naming what it could not read or write.
 package main
 
 import (
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"os"
@@ -46,7 +47,19 @@ func main() {
 	}
 	bundle := x509.NewCertPool()
 	bundle.AppendCertsFromPEM(data)
-	fmt.Printf("system=%d bundle=%d total=%d\n", holds(system, certs), holds(bundle, certs), len(certs))
+	report := struct {
+		System int `json:"system"`
+		Bundle int `json:"bundle"`
+		Total  int `json:"total"`
+	}{
+		System: holds(system, certs),
+		Bundle: holds(bundle, certs),
+		Total:  len(certs),
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+		fmt.Fprintf(os.Stderr, "write the certificate counts: %v\n", err)
+		os.Exit(1)
+	}
 }
 
 // holds counts the certificates pool already holds: adding one it holds leaves the pool equal to

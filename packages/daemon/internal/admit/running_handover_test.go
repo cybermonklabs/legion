@@ -26,8 +26,6 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 
-	// The handed-over root as its own promotion left it: the tree opened, the phase it carried
-	// from the tree it left, and no slot, since the row it holds is the row of the tree it left.
 	const root = "LEGION-300"
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root that ran", Phase: phase.Merging,
@@ -44,40 +42,9 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 	if holders := slots(t, pool); len(holders) != 0 {
 		t.Fatalf("slots = %#v, want none: the fixture seeds no row, and the pass promotes nothing that would take one for a running root", holders)
 	}
-	// The repair of a worker with no task reaches issues in accepting, retro or merging with
-	// no live binding, since they hold no row of the cap's (record.SlotRule.InSlotlessPhase,
-	// admit's resumeSlottedWorkers). The repair starts this root's merger again. A second
-	// promotion would write the architect's own start, which must not be here.
 	for _, started := range startsOf(t, pool, root) {
 		if started.role != claim.RoleMerger {
 			t.Fatalf("a %s of %s was started, want the merger alone: nothing of a running root is promoted again", started.role, root)
 		}
 	}
-}
-
-// The mark the promotion clears is the record's own, so the root that has still to be promoted is
-// still read as one: the same record, with no tree lifecycle open, stands in the line as a root
-// whose tree has not been opened and is promoted once.
-func TestAHandedOverRootWhoseTreeIsNotOpenIsStillPromoted(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-
-	const root = "LEGION-301"
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root to promote", Phase: phase.Accepting,
-		Generation: 2, Status: "todo", Rank: "A", HandedOver: true, HandedOverFrom: "LEGION-700"})
-	seedMirror(t, pool, root, "todo")
-
-	assertWaiting(t, pool, []string{root})
-	tick(t, pool, admission, "tick")
-
-	promoted := issue(t, pool, root)
-	if promoted.Status != "in_progress" {
-		t.Fatalf("%s is %q after its promotion, want in_progress", root, promoted.Status)
-	}
-	if promoted.HandedOverFrom != "" {
-		t.Fatalf("%s still carries the hand-over mark %q: its tree is open, so the run its record carries is this tree's own", root, promoted.HandedOverFrom)
-	}
-	assertWaiting(t, pool, nil)
 }

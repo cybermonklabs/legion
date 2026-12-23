@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/launcher_other.go
 //go:build !linux
 
 // On a platform with no /proc, no session launcher can be named and no root a helper answers can

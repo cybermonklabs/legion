@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -15,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 const acceptingCheck = "ci"
 
-// seedAccepting seeds LEGION-208 in accepting on an open pull request at head, its implementer's,
-// reviewer's and merger's phase rows as the review round left them: the reviewer's round completed
-// and approved at head.
 func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Accepting)
@@ -73,6 +72,9 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	}
 	if architectRows != 0 {
 		t.Fatalf("the move into accepting wrote %d architect phase rows, want none: nothing starts the architect, so nothing raises its entry", architectRows)
+	}
+	if back := ownerStepSendBack(t, pool, "LEGION-208"); back != (workerevent.Event{}) {
+		t.Fatalf("the publication of the owner-step of a forward entry records the send_back %+v, want none", back)
 	}
 }
 
@@ -179,9 +181,6 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != tc.status {
 				t.Fatalf("status = %q, %v; want %s", status, err, tc.status)
 			}
-			// A backward move reaches the daemon's API, not Dispatch. The workflow core posts who
-			// asked and why in a separate issue message. The status write carries no reason, so
-			// the issue shows the reason once.
 			var posted string
 			if err := pool.QueryRow(context.Background(),
 				"select coalesce(payload->>'reason', '') from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&posted); err != nil {
@@ -281,7 +280,11 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 }
 
 // A backward move onto accepting from a later phase writes needs_review, the status the board shows
-// for the phase, and starts nobody.
+// for the phase, and starts nobody. It tells the owner its acceptance with one owner-step, and the
+// move is the one send_back the publication of that owner-step records: the daemon's record of the
+// listener's acceptance of it takes the move bound to the run the owner-step tells
+// (record.TakeOwnerSendBack), naming the role that sent the work back, both phases and the move's
+// trigger, and a second owner-step of the run takes nothing.
 func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
@@ -303,12 +306,40 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 			if started := superviseRequests(t, pool, "start"); len(started) != 0 {
 				t.Fatalf("the move onto accepting started %v, want nobody", started)
 			}
+			want := workerevent.Event{Kind: workerevent.SendBack, Issue: "LEGION-208", Role: string(role), From: string(from),
+				To: string(phase.Accepting), Reason: "backward"}
+			if back := ownerStepSendBack(t, pool, "LEGION-208"); back != want {
+				t.Fatalf("the publication of the owner-step records the send_back %+v, want %+v", back, want)
+			}
+			if again := ownerStepSendBack(t, pool, "LEGION-208"); again != (workerevent.Event{}) {
+				t.Fatalf("a second owner-step of the run records the send_back %+v, want none: the move is taken once", again)
+			}
 		})
 	}
 }
 
-// seedAcceptingChild seeds an issue of LEGION-208's tree under parent, in the phase and status
-// given.
+func ownerStepSendBack(t *testing.T, pool *pgxpool.Pool, key string) workerevent.Event {
+	t.Helper()
+	ctx := context.Background()
+	var notice record.Notice
+	if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and issue = $1 and payload->>'kind' = $2",
+		key, string(record.OwnerStepNotice)).Scan(&notice); err != nil {
+		t.Fatalf("read the owner-step of %s: %v", key, err)
+	}
+	if notice.OwnerStep == nil {
+		t.Fatalf("the owner-step of %s names no run: %+v", key, notice)
+	}
+	var back workerevent.Event
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		back, err = record.TakeOwnerSendBack(ctx, tx, key, notice.Role, *notice.OwnerStep)
+		return err
+	}); err != nil {
+		t.Fatalf("take the move bound to the owner-step of %s: %v", key, err)
+	}
+	return back
+}
+
 func seedAcceptingChild(t *testing.T, pool *pgxpool.Pool, key, parent string, at phase.Phase, status string) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: at, Generation: 1, Status: status, Rank: "U"}, at)

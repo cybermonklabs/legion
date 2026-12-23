@@ -52,12 +52,6 @@ type DefectWithdrawResponse struct {
 	State  string `json:"state"`
 }
 
-// defectCheckInvalid answers why check can be no block id of a Verification document, or "" where
-// it can be one. A check is a typed block's id, which Dispatch holds to its bytes and to holding
-// no control character and to nothing else (dispatchbody.MaxBlockIDBytes, BlockIDHoldsControl), so
-// `q:1`, `décision` and `a b` are each an id a role may name. close-wait.md writes it in a code
-// span whose fence is longer than any run of backticks in it, so no id reaches the document's own
-// markup.
 func defectCheckInvalid(check string) string {
 	switch {
 	case len(check) > dispatchbody.MaxBlockIDBytes:
@@ -68,16 +62,6 @@ func defectCheckInvalid(check string) string {
 	return ""
 }
 
-// reportDefect is report_defect: a role reports a defect of its issue's change once the task's
-// last step passed, which the workflow records and moves no phase for (workflow's defectReport).
-// The route refuses what it can judge from the body alone, before anything is recorded: a blank
-// defect (DEFECT_TEXT_REQUIRED), one Dispatch would refuse in a message, by the rule a backward
-// move's reason is held to (DEFECT_TEXT_TOO_LONG, DEFECT_TEXT_DECISION_BLOCK), a head that is no
-// full commit id, 40 lowercase hex digits or a SHA-256 repository's 64 (commitid.Valid,
-// DEFECT_HEAD_REQUIRED), and a check that is no block id (DEFECT_CHECK_INVALID).
-// The controller reports nothing, and a phase worker reports only on its own issue
-// (DEFECT_CALLER_NOT_ALLOWED). Who may report and when is judged under the fact lock
-// (DEFECT_BEFORE_LAST_STEP, DEFECT_CALLER_NOT_ALLOWED, DEFECT_ISSUE_CLOSED, TREE_LINGERING).
 func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectReportRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -130,12 +114,6 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 		Defect: strconv.FormatInt(answer.Defect, 10), State: string(answer.State), NextChange: answer.NextChange})
 }
 
-// withdrawDefect is withdraw_defect: the owning architect ends a reported defect with a reason
-// (workflow's defectWithdrawal). The route refuses a blank reason (DEFECT_REASON_REQUIRED), one
-// close-wait.md could not carry, by the rule the defect's text is held to (DEFECT_REASON_TOO_LONG,
-// DEFECT_REASON_DECISION_BLOCK), an id that is no number (DEFECT_NOT_FOUND) and a grant that is no
-// architect's (DEFECT_WITHDRAW_NOT_OWNER); the workflow judges the rest under the fact lock, the
-// refusal of a request a person made among them (DEFECT_REQUEST_OF_A_PERSON).
 func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectWithdrawRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) ||
@@ -182,9 +160,6 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerDefectWithdraw, http.StatusOK, DefectWithdrawResponse{Defect: strconv.FormatInt(answer.Defect, 10), State: string(answer.State)})
 }
 
-// applyDefectFact applies fact, a report or a withdrawal of a defect, and answers what the
-// workflow answered of it, or writes the refusal it committed. A fact the workflow took and
-// answered nothing of is a fault of the daemon's wiring, not of the call.
 func (s *server) applyDefectFact(w http.ResponseWriter, r *http.Request, route string, fact intake.Fact) (intake.DefectAnswer, bool) {
 	if s.pool == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")

@@ -57,7 +57,6 @@ func (v inheritedAnswerVector) native() native.InheritedReadAnswer {
 	return a
 }
 
-// catchupRefusalVector is a form its decoder refuses, for its reason where it names one.
 type catchupRefusalVector struct {
 	Name    string      `json:"name"`
 	Encoded string      `json:"encoded"`
@@ -354,9 +353,6 @@ func TestInheritedReadVectors(t *testing.T) {
 		inheritedReadPageCountsItsNext)
 }
 
-// inheritedReadPageCountsItsNext holds the page to the budget with its next counted: covered entries
-// that fit the budget exactly with no next leave their last entry to the next page, since naming the
-// entry after them as next carries that answer past the budget.
 func inheritedReadPageCountsItsNext(t *testing.T) {
 	const sourceLimit = 87197
 	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"
@@ -772,8 +768,6 @@ func TestCatchupAnswerRestoredThroughVectors(t *testing.T) {
 	}
 }
 
-// inheritedReadPageOneBytePastTheBudget holds the page to R5's stored-read page budget itself: a
-// chain whose whole answer is one byte past the budget leaves its last entry to the next page.
 func inheritedReadPageOneBytePastTheBudget(t *testing.T) {
 	const sourceLimit = 87197
 	const request = "0f1e2d3c4b5a69788796a5b4c3d2e1f0"

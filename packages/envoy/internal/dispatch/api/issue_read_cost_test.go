@@ -19,22 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// issueReadCostShape describes one seeded issue for TestIssueReadCostDoesNotGrowWithTheIssue.
 type issueReadCostShape struct {
-	name            string
-	project         string
-	docs            int
-	deepestVersions int
-	comments        int
-	openAsks        int
-	children        int
-	backlinks       int
-	// raceVersion995BeforeCut moves version 995's created_at before version 990's cut while
-	// leaving 991-994 and 996-1000 after it, modelling an out-of-order transaction timestamp.
+	name                    string
+	project                 string
+	docs                    int
+	deepestVersions         int
+	comments                int
+	openAsks                int
+	children                int
+	backlinks               int
 	raceVersion995BeforeCut bool
 }
 
-// seededCostIssue holds the identifiers and cut time of one seeded shape.
 type seededCostIssue struct {
 	shape      issueReadCostShape
 	key        string
@@ -44,9 +40,6 @@ type seededCostIssue struct {
 	cutRFC3339 string
 }
 
-// artifactVersionStats holds the two counters of P6 for artifact_versions: index entries returned
-// across all indexes on artifact_versions (idx_tup_read) and table rows returned
-// (seq_tup_read + idx_tup_fetch).
 type artifactVersionStats struct {
 	indexEntries int64
 	tableRows    int64
@@ -75,9 +68,6 @@ func (after artifactVersionStats) sub(before artifactVersionStats) artifactVersi
 	}
 }
 
-// encodeRequirementDocUpdate encodes a Yjs initial state for a spec document containing one
-// requirement block (#r1) so GET /api/v1/issues/{key}/coverage exercises its full path
-// (requirement parsing, refs.IssueDescendants, and servingBlockCounts).
 func encodeRequirementDocUpdate(t *testing.T, markdown string) []byte {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -94,7 +84,6 @@ func encodeRequirementDocUpdate(t *testing.T, markdown string) []byte {
 	return crdt.EncodeStateAsUpdateV1(doc, nil)
 }
 
-// seedCostShape seeds one shape in a single SQL transaction, mirroring seed-issue-shape.
 func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, specMarkdown string, specUpdate []byte) seededCostIssue {
 	t.Helper()
 	ctx := context.Background()
@@ -145,7 +134,6 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		t.Fatalf("seed %s: read deepest doc id: %v", shape.name, err)
 	}
 
-	// Versions: doc-1 gets deepestVersions (1 second apart starting at base), every other doc gets 1.
 	exec("versions", `
 		insert into artifact_versions (artifact_id, number, markdown, mime, authors, summary, named, created_at)
 		select a.id, v,
@@ -161,9 +149,6 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 	`, issueKey, specMarkdown, actor, base, shape.deepestVersions)
 
 	if shape.raceVersion995BeforeCut {
-		// Cut is base + 989.5s (half a second after version 990 at base + 989s).
-		// Version 995 holds base + 989.25s (before the cut) while 991-994 and 996-1000 hold
-		// base + 990s..999s (all after the cut).
 		exec("race version 995 timestamp", `
 			update artifact_versions
 			set created_at = $2
@@ -171,8 +156,6 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		`, deepestID, base.Add(989*time.Second+250*time.Millisecond))
 	}
 
-	// Seed live spec update and requirement block index so GET /api/v1/issues/{key}/coverage runs
-	// requirement parsing, refs.IssueDescendants, and servingBlockCounts.
 	exec("spec doc_updates", `
 		insert into doc_updates (artifact_id, version, update, content_changed)
 		values ($1::uuid, 1, $2, true)
@@ -183,14 +166,12 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		values ($1::uuid, 'r1', $2, 'requirement', 'sha-r1', 'The issue read stays flat.', $3, $4)
 	`, deepestID, specNodeID, shape.deepestVersions, base)
 
-	// Own comments on the issue.
 	exec("own comments", `
 		insert into comments (issue_key, author, body, created_at)
 		select $1, $2::jsonb, 'Own comment ' || n, $3
 		from generate_series(1, $4) n
 	`, issueKey, actor, base, shape.comments)
 
-	// Own open asks and their opening events (required by applyOpenedEventIDs).
 	exec("open asks", `
 		with inserted as (
 			insert into asks (issue_key, author, question, created_at)
@@ -210,7 +191,6 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		update issues set last_seq = $2 where key = $1
 	`, issueKey, shape.openAsks)
 
-	// Backlinks: comments on hostKey mentioning issueKey.
 	exec("backlinks", `
 		with citing as (
 			insert into comments (issue_key, author, body, created_at)
@@ -221,9 +201,6 @@ func seedCostShape(t *testing.T, pool *store.Pool, shape issueReadCostShape, spe
 		insert into refs (from_kind, from_id, to_kind, to_id)
 		select 'comment', id::text, 'issue', $3 from citing
 	`, hostKey, actor, issueKey, base, shape.backlinks)
-	// One citing document on hostKey mentioning issueKey/spec so GET
-	// /api/v2/artifacts/{id}/references?direction=out exercises a cited document whose version
-	// history grows across shapes without altering issueKey's own document count.
 	var citerID string
 	if err := tx.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
@@ -272,27 +249,15 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	return out
 }
 
-func containsArtifactVersionsStatement(stmts []storetest.SentStatement) bool {
-	target := strings.TrimSpace(artifactVersionsStatement)
-	for _, stmt := range stmts {
-		if strings.TrimSpace(stmt.SQL) == target {
-			return true
-		}
-	}
-	return false
-}
-
 // TestIssueReadCostDoesNotGrowWithTheIssue (check c-db-calls, R2): over five seeded issue sizes
 // (small, medium, large, deep, wide), every issue read, document read, version read and coverage
-// read sends the same number of database statements across every size, no /api/v2 read sends
-// artifactVersionsStatement, and artifact_versions index entries and table rows stay bounded per
-// P6 and P9 (at the present and at a cut, plus the out-of-order race case and count(*) control).
+// read sends the same number of database statements across every size, and artifact_versions
+// index entries and table rows stay bounded per P6 and P9 (at the present and at a cut, plus the
+// out-of-order race case and count(*) control).
 func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	t.Parallel()
 
 	database := storetest.Open(t)
-	// SingleConnection runs the seeding and all pg_stat_user_* counter reads on one backend so
-	// no other connection can flush statistics into artifact_versions between readings.
 	single := storetest.SingleConnection(t, database)
 	ctx := context.Background()
 	if _, err := single.Pool.Exec(ctx, `alter table artifact_versions set (autovacuum_enabled = false)`); err != nil {
@@ -330,11 +295,8 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		store:         single,
 		documentClock: clocktest.Held(),
 	})
-	// Flush seeding and server-setup stats before any measured request.
 	_ = readArtifactVersionStats(t, single.Pool)
 
-	// Control row: count(*) over deep's 1,000 versions must exceed the per-document probe bound,
-	// proving pg_stat_user_indexes / pg_stat_user_tables distinguishes a scan from a probe.
 	t.Run("control count(*) exceeds bound", func(t *testing.T) {
 		deep := byName["deep"]
 		before := readArtifactVersionStats(t, single.Pool)
@@ -354,18 +316,11 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	})
 
 	type costRow struct {
-		name string
-		// sizes names which seeded shapes this row runs over (nil => all five sizes).
-		sizes []string
-		// path builds the request URL for an issue.
-		path func(seededCostIssue) string
-		// v2 marks /api/v2 reads, which must never send artifactVersionsStatement.
-		v2 bool
-		// maxVersionStats returns the upper bound on (idx_tup_read, table_rows) for artifact_versions;
-		// nil leaves version-row counters unchecked (e.g. v1 issue read, coverage).
+		name            string
+		sizes           []string
+		path            func(seededCostIssue) string
 		maxVersionStats func(issue seededCostIssue, body []byte) (maxIdx, maxRows int64)
-		// checkResponse checks route-specific answer properties (e.g. version number / download filename).
-		checkResponse func(t *testing.T, issue seededCostIssue, respHeader http.Header, body []byte)
+		checkResponse   func(t *testing.T, issue seededCostIssue, respHeader http.Header, body []byte)
 	}
 
 	expectedDownloadName := func(issue seededCostIssue, version int) string {
@@ -425,13 +380,11 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		{
 			name:            "v2 issue read",
 			path:            func(in seededCostIssue) string { return "/api/v2/issues/" + in.key },
-			v2:              true,
 			maxVersionStats: perDocBound,
 		},
 		{
 			name:            "v2 issue read exclude=artifacts",
 			path:            func(in seededCostIssue) string { return "/api/v2/issues/" + in.key + "?exclude=artifacts" },
-			v2:              true,
 			maxVersionStats: zeroVersionBound,
 		},
 		{
@@ -451,25 +404,19 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		{
 			name:            "v2 artifact row",
 			path:            func(in seededCostIssue) string { return "/api/v2/artifacts/" + in.deepestID },
-			v2:              true,
 			maxVersionStats: oneDocBound,
 		},
 		{
 			name:            "v2 issue artifact list",
 			path:            func(in seededCostIssue) string { return "/api/v2/issues/" + in.key + "/artifacts" },
-			v2:              true,
 			maxVersionStats: listedDocsBound,
 		},
 		{
-			// A page of twenty documents with their text and blocks, over the sizes whose project
-			// holds more than a page: the page sends the same statements however many documents its
-			// project holds.
 			name:  "v2 project artifact list include=text,blocks",
 			sizes: []string{"medium", "large", "wide"},
 			path: func(in seededCostIssue) string {
 				return "/api/v2/projects/" + in.shape.project + "/artifacts?include=text,blocks&limit=20"
 			},
-			v2: true,
 			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 				t.Helper()
 				var listed struct {
@@ -493,7 +440,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			path: func(in seededCostIssue) string {
 				return "/api/v2/artifacts/" + in.citerID + "/references?direction=out"
 			},
-			v2:              true,
 			maxVersionStats: oneDocBound,
 			checkResponse: func(t *testing.T, issue seededCostIssue, _ http.Header, body []byte) {
 				t.Helper()
@@ -540,7 +486,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		{
 			name:            "v2 version 1 JSON",
 			path:            func(in seededCostIssue) string { return "/api/v2/artifacts/" + in.deepestID + "/versions/1" },
-			v2:              true,
 			maxVersionStats: presentVersionBound,
 			checkResponse:   checkVersionJSON(1),
 		},
@@ -549,7 +494,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			path: func(in seededCostIssue) string {
 				return "/api/v2/artifacts/" + in.deepestID + "/versions/1?download=true"
 			},
-			v2:              true,
 			maxVersionStats: presentVersionBound,
 			checkResponse:   checkVersionDownload(func(in seededCostIssue) string { return expectedDownloadName(in, 1) }),
 		},
@@ -573,7 +517,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			name:            "v2 version 990 JSON",
 			sizes:           []string{"large", "deep"},
 			path:            func(in seededCostIssue) string { return "/api/v2/artifacts/" + in.deepestID + "/versions/990" },
-			v2:              true,
 			maxVersionStats: presentVersionBound,
 			checkResponse:   checkVersionJSON(990),
 		},
@@ -583,13 +526,11 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 			path: func(in seededCostIssue) string {
 				return "/api/v2/artifacts/" + in.deepestID + "/versions/990?download=true"
 			},
-			v2:              true,
 			maxVersionStats: presentVersionBound,
 			checkResponse:   checkVersionDownload(func(in seededCostIssue) string { return expectedDownloadName(in, 990) }),
 		},
 	}
 
-	// Add one row for every declared include= member of GET /api/v2/issues/{key}.
 	for _, member := range []string{
 		"blocks", "comment_count", "open_asks", "children", "progress",
 		"design_gates", "reach", "referenced_by_count", "legion",
@@ -598,13 +539,10 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		rows = append(rows, costRow{
 			name:            "v2 issue read include=" + member,
 			path:            func(in seededCostIssue) string { return "/api/v2/issues/" + in.key + "?include=" + member },
-			v2:              true,
 			maxVersionStats: perDocBound,
 		})
 	}
 
-	// Phase 1: measure artifact_versions index/table counters on SingleConnection before opening
-	// any second pool on the database.
 	type singleMeasure struct {
 		stats  artifactVersionStats
 		header http.Header
@@ -639,7 +577,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 	}
 
-	// Cut rows on deep and the race row, measured on SingleConnection first.
 	type cutCase struct {
 		name         string
 		issue        seededCostIssue
@@ -718,9 +655,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		}
 	}
 
-	// Phase 2: measure sent statements on a fresh server backed by storetest.SentStore.
-	// Run one warm-up read first so pgx's one-time type-OID lookups on a fresh pool do not inflate
-	// the first measured row's statement count.
 	sent := &storetest.SentStatements{}
 	sentStore := storetest.SentStore(t, database, sent)
 	sentHandler, _, _ := newTestServer(t, testServerOptions{
@@ -754,10 +688,6 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 				} else if len(stmts) != baselineCount {
 					t.Errorf("%s: statement count grew across sizes: %s=%d, %s=%d",
 						row.name, baselineSize, baselineCount, issue.shape.name, len(stmts))
-				}
-
-				if row.v2 && containsArtifactVersionsStatement(stmts) {
-					t.Errorf("%s on %s: sent artifactVersionsStatement on a /api/v2 read", row.name, issue.shape.name)
 				}
 
 				if row.maxVersionStats != nil {

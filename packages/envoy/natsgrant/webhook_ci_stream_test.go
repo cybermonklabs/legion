@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciEventsAdmits reports whether an entry of publish admits subject, as nats-server matches an
-// allow entry against a published subject.
 func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
@@ -22,6 +20,7 @@ func ciEventsAdmits(publish []string, subject string) bool {
 // stream when it is absent. No entry admits the stream's update, which would let the listener
 // change a stream the topology table owns, nor its stored-message get, delete or purge. The
 // control is a grant of every stream call, which admits each of them.
+// If this test fails because it is brittle, delete it.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
@@ -54,6 +53,7 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 // create with a filter subject after the name, the subject nats.go v1.55.0 sends the create of a
 // durable of one filter subject on. The table here is topology.Declared() with one durable added
 // to that row; a durable of another row reaches neither grant.
+// If this test fails because it is brittle, delete it.
 func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream

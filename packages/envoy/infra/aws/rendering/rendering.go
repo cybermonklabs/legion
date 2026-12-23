@@ -14,9 +14,9 @@ import "github.com/sjawhar/envoy/infra/core"
 
 // Owner is what an OwnedInput belongs to: a webhook, or a NatsService's authorization.
 type Owner struct {
-	Name    string // as a refusal names it: `webhook "github"`, `authorization`
-	Present bool   // the webhook is listed; the authorization is given
-	Absent  string // what a refusal says of the owner when it is not present
+	Name    string
+	Present bool
+	Absent  string
 }
 
 // OwnedInput is one input that belongs to an Owner: the component reads it only while its owner is
@@ -24,7 +24,7 @@ type Owner struct {
 type OwnedInput struct {
 	Owner      Owner
 	Field      string
-	Given, Set bool // given at all; given with a value the component can use
+	Given, Set bool
 }
 
 // CheckOwnedInputs refuses, in order, each input whose owner is present and that is not set, and
