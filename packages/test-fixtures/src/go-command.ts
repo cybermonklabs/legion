@@ -60,10 +60,12 @@ export async function goOutput(
   return out;
 }
 
-/** A synchronous go command's directory, environment and standard input (goSpawnSync). */
+/** A synchronous go command's directory, environment and standard input (goSpawnSync), and
+ * whether go's standard error stays off this process's own (`quiet`). */
 export type GoCommandSync = GoCommand & {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly stdin?: Uint8Array;
+  readonly quiet?: boolean;
 };
 
 /**
@@ -86,8 +88,9 @@ export type GoRun = { readonly stdout: string; readonly stderr: string } & (
 
 /**
  * Runs `go <args>` and answers how it ended, its standard output and its standard error, without
- * throwing; go's standard error also reaches this process's as go writes it. `command.stdin` is
- * go's standard input, which is none when it is left out or empty.
+ * throwing; go's standard error also reaches this process's as go writes it, unless
+ * `command.quiet`, for a caller whose own standard error is part of what it answers. `command.stdin`
+ * is go's standard input, which is none when it is left out or empty.
  * `command.env`, when set, is go's whole environment; left out, go inherits this process's.
  *
  * A synchronous spawn hands back a pipe's bytes only once go exits, so a bun child (go-tee.ts) runs
@@ -125,7 +128,13 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
         resolve(command.cwd),
         ...args,
       ],
-      { cwd: scratch, stdin: frame, stdout: "pipe", stderr: "inherit", env: {} }
+      {
+        cwd: scratch,
+        stdin: frame,
+        stdout: "pipe",
+        stderr: command.quiet ? "ignore" : "inherit",
+        env: {},
+      }
     );
     const stdout = run.stdout.toString();
     const stderr = existsSync(kept) ? readFileSync(kept, "utf8") : "";
