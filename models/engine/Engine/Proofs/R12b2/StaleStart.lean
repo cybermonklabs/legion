@@ -440,6 +440,101 @@ theorem nativeSendForkWithActualCancellation (merge : OpaqueMerge.State) :
     rfl, rfl, uncheckedSend merge, rfl⟩
 
 #print axioms nativeSendForkWithActualCancellation
+
+private def refusedStale (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := applied merge
+  let t := { s.fleet with
+    fleet := s.fleet.afterFailure 3 ticket .runtimeRefused
+    results := put s.fleet.results 3 (some (.runtimeRefused s.fleet.now)) }
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.runtimeRefused 3) t }
+
+private theorem refuseStaleRuntime (merge : OpaqueMerge.State) :
+    RuleRunner.Step unchecked (applied merge) .daemon (.fleet (.runtimeRefused 3)) (refusedStale merge) := by
+  let s := applied merge
+  let t := (refusedStale merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon (.runtimeRefused 3) t :=
+    .runtimeRefused s.fleet 3 ticket ⟨rfl, rfl, rfl⟩ rfl
+  have timing : unchecked.permitsNativeFleet s (.runtimeRefused 3) t := by
+    refine ⟨trivial, ?_⟩
+    rintro ⟨_, frame, _⟩
+    cases frame
+  have drain : unchecked.permitsDrainFleet s (.runtimeRefused 3) t := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  exact .fleet s (.native actual) (by intro _ no; cases no) rfl trivial (Or.inl rfl) timing drain
+
+private def disposeNativeRow (s : RuleRunner.State) (addr : NativeDrain.Addr) (d : OpaqueModeDrain.Disposition) :
+    RuleRunner.State :=
+  { s with native := { s.native with drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose addr d) } }
+
+private theorem completesNativeRow (rules : Rules) {s : RuleRunner.State} {addr effect stamp}
+    (unattached : s.modeIssue = none) (inDrain : NativeDrain.InDrain s.native.drain s.fleet 0)
+    (openRow : NativeDrain.Open s.native.drain 0 addr effect)
+    (receipt : (s.native.drain.rows 0).receipts addr = some stamp)
+    (old : stamp < (s.native.drain.ledger s.fleet 0).epoch) :
+    RuleRunner.Step rules s .dispatch (.drain (.complete 0 addr)) (disposeNativeRow s addr .completed) := by
+  have step : NativeDrain.Step s.native.drain s.fleet .dispatch (.complete 0 addr)
+      (disposeNativeRow s addr .completed).native.drain s.fleet :=
+    .complete _ _ 0 addr effect stamp inDrain openRow receipt old
+  exact .drain s rfl step (by intro _ no; rw [unattached] at no; cases no) (Or.inr (Or.inl rfl))
+
+private theorem cancelsNativeRow (rules : Rules) {s : RuleRunner.State} {addr effect}
+    (unattached : s.modeIssue = none) (inDrain : NativeDrain.InDrain s.native.drain s.fleet 0)
+    (openRow : NativeDrain.Uncommitted s.native.drain 0 addr effect)
+    (noStart : addr.1 = .start → ∀ t, s.fleet.pending addr.2 t → t.key.issue ≠ 0)
+    (noGrant : ∀ gen, addr.1 = .admissionGrant gen → ¬ NativeDrain.HeldPendingGrant s.fleet 0 addr.2) :
+    RuleRunner.Step rules s .dispatch (.drain (.cancel 0 addr)) (disposeNativeRow s addr .cancelled) := by
+  have step : NativeDrain.Step s.native.drain s.fleet .dispatch (.cancel 0 addr)
+      (disposeNativeRow s addr .cancelled).native.drain s.fleet :=
+    .cancel _ _ 0 addr effect inDrain openRow noStart noGrant
+  exact .drain s rfl step (by intro _ no; rw [unattached] at no; cases no) (Or.inr (Or.inl rfl))
+
+private def afterBadStart (merge : OpaqueMerge.State) : RuleRunner.State :=
+  disposeNativeRow (refusedStale merge) (.start, 3) .completed
+
+private def afterBadExecution (merge : OpaqueMerge.State) : RuleRunner.State :=
+  disposeNativeRow (afterBadStart merge) (.executionGrant, 3) .cancelled
+
+private def grantEffect : OpaqueModeDrain.Effect := ⟨3, .admissionGrant 0, .a2, 0⟩
+private def grantAddress : NativeDrain.Addr := (.admissionGrant 0, 3)
+
+private def afterBadGrant (merge : OpaqueMerge.State) : RuleRunner.State :=
+  disposeNativeRow (afterBadExecution merge) grantAddress .completed
+
+private def afterGoodGrant (merge : OpaqueMerge.State) : RuleRunner.State :=
+  disposeNativeRow (cancelledStart merge) grantAddress .completed
+
+/-- The actual late start is not silently dropped from the mutant ledger:
+record its failed runtime result, complete that consumed start, and cancel
+its distinct derived execution grant. Both arms also settle the existing
+admission grant with the same numeric ID at its separate generation address. -/
+theorem nativeStaleBothArmsDispose (merge : OpaqueMerge.State) :
+    RuleRunner.Step unchecked (applied merge) .daemon (.fleet (.runtimeRefused 3)) (refusedStale merge) ∧
+    RuleRunner.Step unchecked (refusedStale merge) .dispatch (.drain (.complete 0 (.start, 3)))
+      (afterBadStart merge) ∧
+    RuleRunner.Step unchecked (afterBadStart merge) .dispatch (.drain (.cancel 0 (.executionGrant, 3)))
+      (afterBadExecution merge) ∧
+    RuleRunner.Step unchecked (afterBadExecution merge) .dispatch (.drain (.complete 0 grantAddress))
+      (afterBadGrant merge) ∧
+    RuleRunner.Step Original (cancelledStart merge) .dispatch (.drain (.complete 0 grantAddress))
+      (afterGoodGrant merge) := by
+  refine ⟨refuseStaleRuntime merge, ?_, ?_, ?_, ?_⟩
+  · exact completesNativeRow unchecked (effect := intent) (stamp := 0) rfl
+      ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
+      ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
+  · exact cancelsNativeRow unchecked (effect := { intent with kind := .executionGrant }) rfl
+      ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro impossible; cases impossible)
+      (by intro _ impossible; cases impossible)
+  · exact completesNativeRow unchecked (effect := grantEffect) (stamp := 0) rfl
+      ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
+      ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
+  · exact completesNativeRow Original (effect := grantEffect) (stamp := 0) rfl
+      ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
+      ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
+
+#print axioms nativeStaleBothArmsDispose
 #print axioms bootedStaleStartGrantQueue
 #print axioms bootedNativeStaleSendFork
 #print axioms bootedNativeStaleSendRefutesModeFence

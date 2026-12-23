@@ -1043,7 +1043,9 @@ private theorem nativeRefuseStep (v : Variant) (fault : Bool) (merge : OpaqueMer
     have cfg : s.native.limits = some {} := by cases fault <;> rfl
     unfold RuleRunner.Rules.permitsDrainFleet
     rw [cfg]
-    refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
+    refine ⟨?_, ?_, ?_⟩
+    · intro i x h
+      cases fault <;> exact ⟨x, h, rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible
     · rintro i ⟨kind, id⟩ impossible
@@ -1193,8 +1195,8 @@ theorem indexedNativeCrashDrain (merge : OpaqueMerge.State) :
     rcases n with _ | _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl⟩ | omega
   · intro n early
     rcases n with _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
-  · change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0)
-      .dispositions nativeAddress = none
+  · change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0).dispositions
+      nativeAddress = none
     rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)] <;> rfl
 
 #print axioms indexedNativeCrashDrain
@@ -1509,8 +1511,8 @@ theorem exactNativeCrashDrain (merge : OpaqueMerge.State) : r12_26_nativeDrain r
   have missing : ((project b nativeScript).modeLedger 6 0).nativeDispositions nativeAddress = none := by
     change ((b.state 6).native.drain.rows 0).dispositions nativeAddress = none
     rw [toB]
-    change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0)
-      .dispositions nativeAddress = none
+    change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0).dispositions
+      nativeAddress = none
     rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)] <;> rfl
   have rejects : ¬ ModeFence b (project b nativeScript) := by
     apply Engine.V7.Proofs.R12b2.unfinishedNativeAttachedDrainRefutesModeFence
