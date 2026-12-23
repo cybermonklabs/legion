@@ -11,15 +11,11 @@ import (
 	"time"
 )
 
-// The window of the cgroup tests: 10 minutes from 12:00:00.
 var (
 	curveCGStart = time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	curveCGEnd   = curveCGStart.Add(10 * time.Minute)
 )
 
-// cgSeries is a role's samples as the cluster sampler writes them: every 5 s from `from` to `to`
-// (offset from the window's grid, so the window's ends fall between samples), usage at a constant
-// cores rate from usage0, and a constant working set.
 type cgSeries struct {
 	role, pod     string
 	from, to      time.Time
@@ -29,8 +25,6 @@ type cgSeries struct {
 	memory, inact int64
 }
 
-// lines is the series as cgroup.jsonl lines, in the sampler's exact shape; skip drops the samples
-// for which it is true and fail turns them into failed reads.
 func (c cgSeries) lines(skip, fail func(time.Time) bool) []string {
 	var out []string
 	for at := c.from; !at.After(c.to); at = at.Add(5 * time.Second) {
@@ -47,13 +41,11 @@ func (c cgSeries) lines(skip, fail func(time.Time) bool) []string {
 	return out
 }
 
-// cgLine is one good sample line.
 func cgLine(at time.Time, role, pod string, usage, throttled int64, cpuMax string, memory, inactive int64) string {
 	return fmt.Sprintf(`{"at":"%s","role":"%s","pod":"%s","container":"%s","usage_usec":%d,"throttled_usec":%d,"cpu_max":"%s","memory_current":%d,"inactive_file":%d}`,
 		at.Format(time.RFC3339Nano), role, pod, role, usage, throttled, cpuMax, memory, inactive)
 }
 
-// cgStepDir is a step directory whose meta.json holds the test window, and a samples file of lines.
 func cgStepDir(t *testing.T, lines []string) (dir, samples string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -71,7 +63,6 @@ func cgStepDir(t *testing.T, lines []string) (dir, samples string) {
 	return dir, samples
 }
 
-// mergeLines runs loadgen cgroup-merge on lines and reads back cgroup.json.
 func mergeLines(t *testing.T, lines []string) (cgroupFile, string) {
 	t.Helper()
 	dir, samples := cgStepDir(t, lines)
@@ -85,7 +76,6 @@ func mergeLines(t *testing.T, lines []string) (cgroupFile, string) {
 	return *cf, dir
 }
 
-// The default series: from 2 minutes before the window, 3 s off its grid, to 7 s after it.
 func defaultSeries(role string, cores float64) cgSeries {
 	return cgSeries{role: role, pod: role + "-0", from: curveCGStart.Add(-123 * time.Second), to: curveCGEnd.Add(7 * time.Second),
 		cores: cores, usage0: 5e9, cpuMax: "1600000 100000", memory: 3 << 30, inact: 1 << 30}

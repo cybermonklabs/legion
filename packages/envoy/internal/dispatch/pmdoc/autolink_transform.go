@@ -9,14 +9,6 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-// This file is the second of the engine's two readers of bare addresses that linkifyGuard
-// describes: mdast-util-gfm-autolink-literal's transform, which links the addresses it finds in
-// each run of a block's text nodes, decoded, at the block's close (linkTextAddresses). linkify.go
-// holds the first, the tokenizer.
-
-// decodedLabelAttr is the attribute holding the decoded text of an autolink the transform made
-// (linkTextAddresses), which its source spells with escapes and references; a tokenizer's autolink
-// shows its source as written.
 const decodedLabelAttr = "pmdocDecodedLabel"
 
 func autolinkText(link *ast.AutoLink, source []byte) (label, href string) {
@@ -37,14 +29,6 @@ func emailHref(address string) string {
 	return "mailto:" + address
 }
 
-// linkTextAddresses links what mdast-util-gfm-autolink-literal's transform links in parent's
-// text: each run of goldmark's text nodes between other nodes, outside a link, an image, a code
-// span or an autolink, is one of the engine's text nodes (textRuns, linkRun). Then it puts back as
-// text each literal autolink either reader started inside a `dispatch://` address
-// (keepAddressesWhole), over each run of those texts and the literal autolinks between them. A
-// block inside parent is left to its own CloseBlock, which goldmark calls on every block after its
-// children's: the engine searches each text once, and a second search would read the text beside
-// a link it made alone.
 func linkTextAddresses(parent ast.Node, source []byte) {
 	var run []ast.Node
 	for node := parent; node != nil; {
@@ -69,11 +53,6 @@ func linkTextAddresses(parent ast.Node, source []byte) {
 	}
 }
 
-// textRuns calls each with each run of container's children that stand in a run of text
-// (inTextRun): its texts and strings, which are one of the engine's text nodes, and with links the
-// literal autolinks between them too. A hard break ends a run, as the engine's break node ends its
-// text. each may change the run's nodes, never the node after it; run is scratch space, returned
-// for reuse.
 func textRuns(container ast.Node, source []byte, links bool, run []ast.Node, each func(run []ast.Node, source []byte)) []ast.Node {
 	for child := container.FirstChild(); child != nil; {
 		run = run[:0]
@@ -172,8 +151,6 @@ func runText(run []ast.Node, source []byte, withOffsets bool) (string, []textPie
 	return value.String(), pieces
 }
 
-// rawValue is node's text as the source spells it: a text's segment, its padding included, or a
-// string's value.
 func rawValue(node ast.Node, source []byte) []byte {
 	if text, ok := node.(*ast.Text); ok {
 		return text.Segment.Value(source)
@@ -181,8 +158,6 @@ func rawValue(node ast.Node, source []byte) []byte {
 	return node.(*ast.String).Value
 }
 
-// mayHoldAddress reports whether raw holds what an address needs once decoded: an `@`, a `:`, a
-// `www`, or a character reference, which may spell either.
 func mayHoldAddress(raw []byte) bool {
 	if bytes.ContainsAny(raw, "@:&") {
 		return true
@@ -195,10 +170,6 @@ func mayHoldAddress(raw []byte) bool {
 	return false
 }
 
-// findURLs is the URLs the transform's URL pattern, `(https?://|www(?=\.))([-.\w]+)([^ \t\r\n]*)`
-// in any case, links in value (findUrl): a match after the value's start, whitespace or
-// punctuation (transformPrevious), whose domain is a correct one, less its trail (splitURL). A
-// refused match is searched again one character after where it began, a taken one after its end.
 func findURLs(value string) []foundLink {
 	var found []foundLink
 	var domain urlDomain
@@ -228,8 +199,6 @@ func findURLs(value string) []foundLink {
 	return found
 }
 
-// nextURLPattern is where the URL pattern next matches in value from at, and where its domain
-// begins (a www URL's `www` among it), or -1.
 func nextURLPattern(value string, at int) (start, domain int) {
 	for ; at < len(value); at++ {
 		switch value[at] | 0x20 {
@@ -252,12 +221,9 @@ func urlWordCharacter(c byte) bool {
 	return c == '.' || emailDomainCharacter(c)
 }
 
-// urlDomain is the run of the URL pattern's domain characters last read, from where a domain began
-// in it to its end, with its last two dots and whether the dot-separated parts after each are
-// correct: every domain beginning inside the run ends where it does, so a run is read once.
 type urlDomain struct {
 	from, end            int
-	lastDot, dotBefore   int // -1 where there is none
+	lastDot, dotBefore   int
 	lastOK, beforeLastOK bool
 }
 
@@ -306,9 +272,6 @@ func domainPart(part string) bool {
 	return false
 }
 
-// splitURL is where the URL whose domain begins at start and whose match ends at after ends
-// (splitUrl): before its trail, a run of `!"&'),.:;<>?]}` ending it, but through each `)` of the
-// trail that closes a `(` the URL left open.
 func splitURL(value string, start, after int) int {
 	end := after
 	for end > start && strings.IndexByte(`!"&'),.:;<>?]}`, value[end-1]) >= 0 {
@@ -333,18 +296,10 @@ func transformPrevious(value string, at int, email bool) bool {
 	return !(email && char == '/') && transformBoundary(char)
 }
 
-// transformBoundary reports whether char is one the transform takes a match after: whitespace, or
-// punctuation or a symbol, judged by one UTF-16 code unit, so a character outside the Basic
-// Multilingual Plane is neither.
 func transformBoundary(char rune) bool {
 	return literalEnd(char) || literalPunctuation(char)
 }
 
-// findEmails is found with the emails the transform's email pattern,
-// `([-.\w+]+)@([-\w]+(?:\.[-\w]+)+)` after the text's start, whitespace, punctuation or a symbol,
-// links in value[from:to], one of the text nodes the URLs left (findEmail): its previous character
-// no `/`, its domain ending in no `-`, digit or `_`. A refused match is searched again one
-// character after where it began.
 func findEmails(found []foundLink, value string, from, to int) []foundLink {
 	var local emailRun
 	for at := from; at < to; at++ {
@@ -361,8 +316,6 @@ func findEmails(found []foundLink, value string, from, to int) []foundLink {
 	return found
 }
 
-// emailRun is the run of local-part characters last read, and the email domain after its `@`:
-// every match beginning inside the run reaches the same `@` and domain, so a run is read once.
 type emailRun struct {
 	from, end, domainEnd int
 }
@@ -402,14 +355,10 @@ func (r *emailRun) read(value string, at, to int) int {
 	return r.domainEnd
 }
 
-// linkFound replaces the text of pieces, which decode to value, where each link found stands with
-// an autolink holding its decoded text, splitting the text nodes around it at the source offsets
-// that decode to its edges. A link whose edge falls inside what one escape or character reference
-// decodes to, or that would split a string, which no source spells, is left as text.
 func linkFound(pieces []textPiece, found []foundLink, value string) {
 	type placed struct {
 		first, last *ast.Text
-		start, end  int // source offsets
+		start, end  int
 		label       string
 		kind        ast.AutoLinkType
 		www         bool
@@ -455,8 +404,6 @@ func linkFound(pieces []textPiece, found []foundLink, value string) {
 	}
 }
 
-// sourceAt is the text piece is, and the source offset that decodes to offset in its decoded text,
-// or false for a string or an offset inside what one escape or reference decodes to.
 func (piece textPiece) sourceAt(offset int) (*ast.Text, int, bool) {
 	text, ok := piece.node.(*ast.Text)
 	if !ok {
