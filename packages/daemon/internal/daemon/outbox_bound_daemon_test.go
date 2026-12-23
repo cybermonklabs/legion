@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,6 +236,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			g.mu.Unlock()
 			enqueueBoundRows(t, pool, records, mustOutboxRow(t, issues[i], record.MessagePost{Body: issues[i]}, clock.Now()))
 		}
+		slices.Sort(issues)
 		sweepLanes(t, runner, clock)
 		if got := testwait.Receive(t, "the first lane to reach its row", g.started); got != issues[0] {
 			t.Fatalf("first lane = %s, want %s", got, issues[0])
