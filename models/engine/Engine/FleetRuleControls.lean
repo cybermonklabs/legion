@@ -77,24 +77,13 @@ theorem releasedRegisteredSlotNotAdmitted (s : State) (reservation : Admission.R
   subst other
   simpa using kept.2
 
-structure PendingRecoveryDecision (s : State) (request obligation : Nat) (d : AuthoredDecision) : Prop where
-  queued : s.fleet.workRequests request = some (.commit obligation d)
-  unanswered : s.fleet.workReplies request = none
-  owed : ∃ clock, s.fleet.engine.world.dispatch.obligations obligation = some clock ∧ clock.key = d.key
-  authored : s.fleet.engine.world.agents.decisions obligation = some d
-  undecided : s.fleet.engine.world.dispatch.decided obligation = none
-  freshWork : s.fleet.engine.world.dispatch.work d.key.issue d.request = none
-
-/-- Arm a fault from the durable record visible at the actual reboot, never
-from an unrelated action submitted afterward. -/
-inductive RecoveryArm : Variant → State → RecoveryCut → Prop where
-  | decision {s request obligation d} (pending : PendingRecoveryDecision s request obligation d) :
-      RecoveryArm (.dropsRecoveredDecision request) s (.decision request obligation d)
-  | split {s request obligation d} (pending : PendingRecoveryDecision s request obligation d) :
-      RecoveryArm (.splitsRecoveredDecision request) s (.decision request obligation d)
-  | terminal {s request intent} (queued : s.fleet.finalRequests request = some intent)
-      (unanswered : s.fleet.finalReplies request = none) :
-      RecoveryArm (.dropsRecoveredTerminalReceipt request) s (.terminal request intent)
+structure PendingRecoveryDecision (s : Fleet.State) (request obligation : Nat) (d : AuthoredDecision) : Prop where
+  queued : s.workRequests request = some (.commit obligation d)
+  unanswered : s.workReplies request = none
+  owed : ∃ clock, s.engine.world.dispatch.obligations obligation = some clock ∧ clock.key = d.key
+  authored : s.engine.world.agents.decisions obligation = some d
+  undecided : s.engine.world.dispatch.decided obligation = none
+  freshWork : s.engine.world.dispatch.work d.key.issue d.request = none
 
 def omitWorkIntent (before after : State) (d : AuthoredDecision) : State :=
   let w := after.fleet.engine.world
@@ -347,21 +336,24 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
             obligations := put t.fleet.engine.world.dispatch.obligations id
               (some { owed with deadline := s.now + 1 }) } } } } }
 
-  | armRecovery (s t : State) (cut : RecoveryCut) (selected : RecoveryArm variant s cut)
-      (actual : Step s .daemon (.base (.engine (.engine .reboot))) t) :
-      MoveWith variant s .daemon (.base (.engine (.engine .reboot))) { t with recoveryCut := some cut }
   | dropsRecoveredDecision (s t : State) (request obligation : Nat) (d : AuthoredDecision)
       (selected : variant = .dropsRecoveredDecision request)
-      (armed : s.recoveryCut = some (.decision request obligation d))
-      (pending : PendingRecoveryDecision s request obligation d)
+      (snapshot : Fleet.State) (observed : s.recoverySnapshot = some snapshot)
+      (atReboot : PendingRecoveryDecision snapshot request obligation d)
+      (pending : PendingRecoveryDecision s.fleet request obligation d)
+      (sameClock : snapshot.engine.world.dispatch.obligations obligation =
+        s.fleet.engine.world.dispatch.obligations obligation)
       (actual : Step s .dispatch (.base (.work (.answer request))) t)
       (committed : t.fleet.workReplies request = some .committed)
       (decided : t.fleet.engine.world.dispatch.decided obligation = some d.work) :
       MoveWith variant s .dispatch (.base (.work (.answer request))) s
   | splitsRecoveredDecision (s t : State) (request obligation : Nat) (d : AuthoredDecision)
       (selected : variant = .splitsRecoveredDecision request)
-      (armed : s.recoveryCut = some (.decision request obligation d))
-      (pending : PendingRecoveryDecision s request obligation d)
+      (snapshot : Fleet.State) (observed : s.recoverySnapshot = some snapshot)
+      (atReboot : PendingRecoveryDecision snapshot request obligation d)
+      (pending : PendingRecoveryDecision s.fleet request obligation d)
+      (sameClock : snapshot.engine.world.dispatch.obligations obligation =
+        s.fleet.engine.world.dispatch.obligations obligation)
       (actual : Step s .dispatch (.base (.work (.answer request))) t)
       (committed : t.fleet.workReplies request = some .committed)
       (decided : t.fleet.engine.world.dispatch.decided obligation = some d.work)
@@ -369,7 +361,9 @@ inductive MoveWith (variant : Variant) : State → Part → Event → State → 
       MoveWith variant s .dispatch (.base (.work (.answer request))) (omitWorkIntent s t d)
   | dropsRecoveredTerminalReceipt (s t : State) (request : Nat) (intent : TerminalRequest)
       (selected : variant = .dropsRecoveredTerminalReceipt request)
-      (armed : s.recoveryCut = some (.terminal request intent))
+      (snapshot : Fleet.State) (observed : s.recoverySnapshot = some snapshot)
+      (atReboot : snapshot.finalRequests request = some intent)
+      (missingAtReboot : snapshot.finalReplies request = none)
       (queued : s.fleet.finalRequests request = some intent) (unanswered : s.fleet.finalReplies request = none)
       (actual : Step s .dispatch (.base (.terminal (.answer request))) t)
       (committed : t.fleet.finalReplies request = some .committed) :
@@ -380,7 +374,18 @@ theorem originalStep {s t : State} {p : Part} {e : Event} (move : MoveWith .orig
   | assumption
   | contradiction
   | cases ‹CloseEvidenceWith .original _ _›
-  | cases ‹RecoveryArm .original _ _›
+
+/-- The same lawful reboot edge records the same prestate on every
+profile; none of the fault selectors participates in this step. -/
+theorem sharedRecoveryReboot (v : Variant) (s : State) (next : Fleet.State)
+    (edge : Fleet.Step s.fleet .daemon (.engine (.engine .reboot)) next) :
+    let t := s.afterBase (.engine (.engine .reboot)) next
+    MoveWith .original s .daemon (.base (.engine (.engine .reboot))) t ∧
+      MoveWith v s .daemon (.base (.engine (.engine .reboot))) t ∧
+      t.recoverySnapshot = some s.fleet ∧ t.fleet = next :=
+  ⟨.native (.base _ _ _ _ edge trivial trivial), .native (.base _ _ _ _ edge trivial trivial), rfl, rfl⟩
+
+#print axioms sharedRecoveryReboot
 
 structure Run (variant : Variant) where
   state : Nat → State
@@ -560,16 +565,27 @@ theorem skipArchitectStartControl :
         ∀ n, bad.event n = .start root 8 ∧
           (∀ id, (bad.state n).fleet.engine.world.daemon.attempts id = none) ∧
           (∀ id, (bad.state n).sent id = none) := by
-  have reboot : Step (start granted) .daemon (.base (.engine (.engine .reboot))) (start granted) :=
+  let before := start granted
+  let snapshot := some before.fleet
+  let after := { before with recoverySnapshot := snapshot }
+  have reboot : Step before .daemon (.base (.engine (.engine .reboot))) after :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  obtain ⟨issued, startAfter, sameIssue⟩ := nativeStart.rebaseRecovery snapshot
+  obtain ⟨sent, sendAfter, sameSent⟩ := nativeSend.rebaseRecovery issued.recoverySnapshot
+  have startsAtIssued : { issued.eraseRecovery with recoverySnapshot := issued.recoverySnapshot } = issued := by
+    cases issued
+    rfl
+  have sendFromIssued : Step issued .daemon (.send 8) sent := by
+    rwa [← startsAtIssued, sameIssue]
   let bad : Run .skipsArchitectRecovery := {
     state _ := start granted
     owner _ := .daemon
     event _ := .start root 8
     valid _ := .skipsArchitectRecovery _ _ _ _ rfl nativeStart }
-  exact ⟨_, _, reachedGranted, grantWanted,
-    .next (.next (.next .initial (.native reboot)) (.native nativeStart)) (.native nativeSend), rfl,
-    bad, rfl, fun _ => ⟨rfl, fun _ => rfl, fun _ => rfl⟩⟩
+  refine ⟨_, _, reachedGranted, grantWanted,
+    .next (.next (.next .initial (.native reboot)) (.native startAfter)) (.native sendFromIssued),
+    (congrArg (fun t : State => t.sent 8) sameSent).trans rfl, ?_⟩
+  exact ⟨bad, rfl, fun _ => ⟨rfl, fun _ => rfl, fun _ => rfl⟩⟩
 
 theorem workerIntentUsesRequestedWork {s t : State} {key : EscalationKey} {id : SessionId}
     (step : Step s .daemon (.worker key id) t) :
@@ -815,10 +831,11 @@ private theorem liftWorld {s : State} {p : Part} {e : V6.Event} {w : World}
     (move : Move s.fleet.engine.world p e w) (current : V7.Event.currentV7 e = true)
     (allowed : Fleet.allowCore (V7.Action.engine e))
     (gate : s.fleet.engineGate (V7.Action.engine e)) (ordinary : regular (.engine (.engine e)))
-    (guard : s.baseGuard (.engine (.engine e))) :
+    (guard : s.baseGuard (.engine (.engine e))) (notReboot : e ≠ .reboot := by intro h; cases h) :
     Step s p (.base (.engine (.engine e))) { s with fleet := { s.fleet with engine := { s.fleet.engine with world := w } } } := by
-  cases e <;>
-    exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+  cases e <;> first
+  | exact .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current) allowed gate) ordinary guard
+  | exact (notReboot rfl).elim
 
 private def humanAsk : PersonAsk := ⟨root, 4, .workDecision 7⟩
 private def withWorld (s : State) (world : World) : State :=
