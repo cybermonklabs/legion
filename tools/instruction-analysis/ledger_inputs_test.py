@@ -381,7 +381,7 @@ class LedgerInputsTest(unittest.TestCase):
                         context(2, 'system-prompt-digest', 'd', entry_id='prompt')]
         store = Store(context_rows=context_rows, messages=[turn(3), turn(5)])
         with tempfile.TemporaryDirectory() as root:
-            for raw_summary in (summary, '[shaken tool result]'):
+            for raw_summary in (summary, '', '[shaken tool result]'):
                 local_journal(root, [header(), raw_prompt(), assistant('before', 'prompt'),
                                      entry('compaction', 'compact', 'before',
                                            firstKeptEntryId='prompt', summary=raw_summary),
@@ -389,8 +389,8 @@ class LedgerInputsTest(unittest.TestCase):
                 reader = Store(messages=store.messages) if raw_summary == summary else store
                 [local] = reader.sessions(target_files={KEY}, local_host=HOST, local_root=root)
                 [compaction] = [e for e in local['events'] if e['kind'] == 'compaction']
-                if raw_summary == summary:
-                    self.assertEqual(compaction['retained_instruction_text'], summary)
+                if raw_summary != '[shaken tool result]':
+                    self.assertEqual(compaction['retained_instruction_text'], raw_summary)
                 else:
                     self.assertNotIn('retained_instruction_text', compaction)
                 self.assertEqual(compaction['first_kept_line'], 2)

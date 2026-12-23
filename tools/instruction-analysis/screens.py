@@ -580,9 +580,23 @@ def _observation_runs(spans):
         yield start, revisions, git_date
 
 
-def _slot_changes(revisions, by_host, undated):
+def _slot_changes(revisions, by_host, undated, session_switches):
     changes = {}
     unclear = set().union(*undated.values())
+
+    def record(previous, previous_seen, current, observed, commit_at):
+        if commit_at is not None and previous_seen < commit_at:
+            boundary, basis = commit_at, 'git_commit'
+        else:
+            boundary, basis = observed, DATE_BASIS
+        transition = boundary, previous, current, basis
+        changes[transition] = min(changes.get(transition, observed), observed)
+
+    # Earlier ambiguity on a host cannot erase a later switch observed in
+    # one session. The comparison still checks the complete host window.
+    for left, right in session_switches:
+        record(left[1], left[0], right[1], right[0], right[3])
+
     for host, spans in by_host.items():
         if host in undated:
             unclear.update(revision for _, revision, _, _ in spans)
@@ -597,14 +611,7 @@ def _slot_changes(revisions, by_host, undated):
             if current == previous:
                 continue
             if previous is not None:
-                # A commit before the outgoing run cannot date the switch
-                # from that run. It may be an older revision observed again.
-                if commit_at is not None and previous_seen < commit_at:
-                    boundary, basis = commit_at, 'git_commit'
-                else:
-                    boundary, basis = observed, DATE_BASIS
-                transition = boundary, previous, current, basis
-                changes[transition] = min(changes.get(transition, observed), observed)
+                record(previous, previous_seen, current, observed, commit_at)
             previous, previous_seen = current, observed
     ordered = [VersionChange(previous, current, boundary, basis, observed)
                for (boundary, previous, current, basis), observed in sorted(changes.items())]
@@ -640,14 +647,19 @@ def _slot_history(slots, origins, catalog, ledger):
             else:
                 sessions[key[:2]].append((turn.number, turn.ts, versions))
         spans = defaultdict(list)
+        session_switches = []
         for (host, _), turns in sessions.items():
             turns.sort()
             if any(left[1] > right[1] for left, right in zip(turns, turns[1:])):
                 for _, _, versions in turns:
                     undated[host].update(versions)
             else:
-                spans[host].extend(_session_spans(turns))
-        changes, unclear = _slot_changes(revisions, spans, undated)
+                observed = list(_session_spans(turns))
+                spans[host].extend(observed)
+                if host not in undated:
+                    session_switches.extend((left, right) for left, right in zip(observed, observed[1:])
+                                            if left[1] != right[1] and left[2] < right[0])
+        changes, unclear = _slot_changes(revisions, spans, undated, session_switches)
         histories[slot] = revisions, changes, unclear
         if changes:
             covered[slot] = presence
@@ -679,7 +691,7 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
 
     by_action = defaultdict(lambda: {period: [] for period in periods})
     for case in cases:
-        missing = case.turn is NO_LEDGER_TURN
+        missing = case.turn.ts is None
         ts = case.action.ts if missing else case.turn.ts
         if ts is not None and start <= ts < end:
             host = case.identity[0]

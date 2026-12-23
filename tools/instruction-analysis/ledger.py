@@ -145,8 +145,12 @@ class GitHistory:
 
     def match(self, file, version, first_observed):
         candidates = self.versions(file).get(version, ())
-        return next(((commit, ts) for ts, commit in candidates
-                     if instant(ts) <= instant(first_observed)), (None, None))
+        observed = instant(first_observed)
+        eligible = [(instant(ts), commit, ts) for ts, commit in candidates if instant(ts) <= observed]
+        if not eligible:
+            return None, None
+        _, commit, ts = max(eligible)
+        return commit, ts
 
 
 def entry_key(row):
@@ -250,12 +254,10 @@ def replay(session, catalog, overrides, donors, select_turn):
     skills = ()
     gaps = ()
     branch_states = {}
-    last_entry, last_entry_line = None, None
+    last_entry = None
     turns = 0
     complete = session['complete']
     sparse_store = not complete and session['source'] == 'transcript-store'
-    missing_parents = set()
-    branch_seen = False
     for event in session['events']:
         line = event['line']
         kind = event['kind']
@@ -265,20 +267,11 @@ def replay(session, catalog, overrides, donors, select_turn):
         if eid := event.get('entry_id'):
             parent = event.get('parent_id')
             if parent != last_entry and 'parent_id' in event:
-                if parent in branch_states:
-                    branch_seen = True
-                    base, prompt_since_turn, skills, gaps = branch_states[parent]
-                else:
-                    # The normalized store omits entries. A missing parent alone
-                    # does not contradict a prompt on a still-possible linear chain.
-                    branch_seen = (branch_seen or parent is None or parent in missing_parents
-                                   or last_entry_line == line - 1)
-                    if not sparse_store or branch_seen:
-                        base, prompt_since_turn = None, False
-                    else:
-                        missing_parents.add(parent)
-                    skills, gaps = (), (line,) if parent else ()
-            last_entry, last_entry_line = eid, line
+                # A missing parent could be the prompt's sibling, not its
+                # successor. Line order does not establish ancestry.
+                base, prompt_since_turn, skills, gaps = branch_states.get(
+                    parent, (None, False, (), (line,) if parent else ()))
+            last_entry = eid
         if kind == 'prompt':
             base = catalog.prompt(event['blocks'], ts)
             snapshots.add(event.get('digest'), event['blocks'])
@@ -321,7 +314,8 @@ def replay(session, catalog, overrides, donors, select_turn):
             if select_turn(line, at):
                 if override := overrides.get((*entry_key(session), line)):
                     prompt = catalog.prompt(override['blocks'], ts)
-                elif event.get('experiment_unresolved'):
+                elif event.get('experiment_unresolved') or (
+                        sparse_store and (not event.get('entry_id') or 'parent_id' not in event)):
                     prompt = None
                 else:
                     prompt = base if complete or prompt_since_turn else None

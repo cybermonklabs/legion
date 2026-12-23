@@ -147,7 +147,7 @@ def _store(keys, end, query, registered):
     collect(f'''SELECT {context_fields}, multiIf(
                 kind = 'compaction', toJSONString(map('firstKeptEntryId',
                                                     JSONExtractString(payload,'firstKeptEntryId'),
-                                                    'summary', ifNull({summary}, ''))),
+                                                    'summary', if(JSONType(payload,'summary') = 'String', {summary}, NULL))),
                 kind = 'experiments', {_field('payload')}, NULL) AS payload
             FROM omp_context_entries FINAL WHERE {where} AND {_before('ts', end)}
             AND kind IN ('compaction', 'experiments', 'assistant-tools', '{_RESET}')''', contexts)
@@ -229,7 +229,7 @@ def _redact_blocks(blocks):
 
 
 def _retained_summary(summary):
-    if (not isinstance(summary, str) or not summary or len(summary) > _MAX_STORE_FIELD or
+    if (not isinstance(summary, str) or len(summary) > _MAX_STORE_FIELD or
             incomplete_instruction_text(summary) or _PRUNED.search(summary)):
         return {}
     try:

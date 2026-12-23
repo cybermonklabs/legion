@@ -415,6 +415,26 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(after['unknown_outcome'], 1)
         self.assertEqual(change['hosts']['comparison'], [f.selected[1][0]])
 
+        f.case(0, turn=4, ts=LATE, outcome='UNKNOWN')
+        f.turns[-1]['ts'] = None
+        report, _, _ = f.run()
+        [undated] = result(report, 'new')['version_changes']['comparisons']
+        self.assertEqual(undated['coverage']['unclassified']['after']['unknown'], 2)
+
+    def test_earlier_overlap_does_not_hide_a_later_observed_switch(self):
+        f = fixture()
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, ts='2026-01-01T00:00:00Z', states=[('new', 'loaded')])
+        f.case(0, turn=3, ts='2026-01-03T00:00:00Z', states=[('new', 'loaded')])
+        f.case(1, ts='2026-01-02T00:00:00Z', states=[('old', 'loaded')])
+        f.case(1, turn=3, ts='2026-01-11T00:00:00Z', states=[('old', 'loaded')])
+        f.case(1, turn=4, ts='2026-01-13T00:00:00Z', states=[('new', 'loaded')])
+        report, _, _ = f.run()
+        observed = [c for c in result(report, 'new')['version_changes']['comparisons']
+                    if c.get('boundary_at') == '2026-01-13T00:00:00Z']
+        self.assertEqual([(c['previous_version'], c['current_version']) for c in observed],
+                         [('hash-old', 'hash-new')])
+
     def test_version_changes_include_return_to_an_already_observed_version(self):
         f = fixture()
         returned = '2026-01-05T00:00:00Z'

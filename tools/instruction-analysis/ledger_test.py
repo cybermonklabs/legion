@@ -434,7 +434,7 @@ class LoadedLedgerTest(unittest.TestCase):
                                  [('unknown', False), ('unknown', True)])
                 self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {2})
 
-    def test_store_prompt_survives_unrepresented_chain_without_branch_evidence(self):
+    def test_store_prompt_requires_a_proven_active_chain(self):
         ledger = module(self)
         one = dict(next(planted()), source='transcript-store', complete=False)
         one['events'] = [
@@ -449,8 +449,8 @@ class LoadedLedgerTest(unittest.TestCase):
             ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02', recorded_prompts=[stored])
             turns = rows(root / 'turns.jsonl')
             self.assertEqual([(t['prompt_default'], t['prompt_text_observed']) for t in turns],
-                             [('unknown', True), ('unknown', True)])
-            self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {1, 2})
+                             [('unknown', False), ('unknown', True)])
+            self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {2})
 
     def test_store_prompt_is_unknown_when_missing_parent_cannot_descend_from_it(self):
         ledger = module(self)
@@ -467,6 +467,18 @@ class LoadedLedgerTest(unittest.TestCase):
                 [turn] = rows(root / 'turns.jsonl')
                 self.assertEqual((turn['prompt_default'], turn['prompt_text_observed']), ('unknown', False))
                 self.assertEqual(rows(root / 'observations.jsonl'), [])
+
+    def test_git_revert_keeps_latest_matching_edit_before_observation(self):
+        ledger = module(self)
+        history = ledger.GitHistory([])
+        same = ledger.digest(PROMPT)
+        first = ('2026-01-01T00:00:00Z', 'a' * 40)
+        restored = ('2026-01-03T00:00:00Z', 'b' * 40)
+        with patch.object(history, 'versions', return_value={same: [first, restored]}):
+            self.assertEqual(history.match('/fixture/AGENTS.md', same, '2026-01-02T00:00:00Z'),
+                             (first[1], first[0]))
+            self.assertEqual(history.match('/fixture/AGENTS.md', same, '2026-01-04T00:00:00Z'),
+                             (restored[1], restored[0]))
 
     def test_clear_drops_skill_without_changing_the_recorded_base(self):
         ledger = module(self)
