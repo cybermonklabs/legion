@@ -453,10 +453,10 @@ private theorem answerDecisionAuthored (merge : OpaqueMerge.State) :
           have stamped : (⟨8, .workDecision, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj wrote
           subst effect
           exact ⟨rfl, rfl, singleRow, rfl, (by intro no; cases no), rfl, rfl, rfl, rfl⟩
-        · change (if decide (8 = 8 ∧ _) && (some answerDecision).any
+        · change (if decide (8 = 8 ∧ (world s).agents.decisions 8 = none) && (some answerDecision).any
               (fun d => decide (d.key.issue = i)) then _ else none) = some effect at wrote
           simp [answerDecision, key, Ne.symm exactIssue] at wrote
-      · change (if decide (8 = id ∧ _) && _ then _ else none) = some effect at wrote
+      · change (if decide (8 = id ∧ (world s).agents.decisions id = none) && _ then _ else none) = some effect at wrote
         simp [Ne.symm exactId] at wrote
     · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
   exact nativeCore (.decideWork _ 8 ⟨key, 0, 1⟩ singleRow answerDecision rfl rfl rfl
@@ -536,7 +536,7 @@ private theorem commitsAnswerWork (merge : OpaqueMerge.State) :
       intro effect found
       have stamped : (⟨8, .workDecision, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
-      exact ⟨singleRow, rfl, Or.inl ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨singleRow, rfl, Or.inl ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
   exact nativeBase (s := s) (.work _ _ _ _ (.execute _ 21 workTicket _ rfl rfl move) trivial)
     trivial trivial rfl rfl ⟨trivial, trivial⟩ drain
 
@@ -563,10 +563,10 @@ private theorem submitsUnreadyClose (merge : OpaqueMerge.State) :
           have stamp : (⟨22, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj wrote
           subst effect
           exact ⟨rfl, rfl, singleRow, rfl, (by intro no; cases no), rfl, rfl, rfl, rfl⟩
-        · change (if decide (22 = 22 ∧ _) && (some deferredClose).any
+        · change (if decide (22 = 22 ∧ (fleet s).finalRequests 22 = none) && (some deferredClose).any
               (fun req => decide (req.key.issue = i)) then _ else none) = some effect at wrote
           simp [deferredClose, TerminalRequest.key, key, Ne.symm exactIssue] at wrote
-      · change (if decide (22 = id ∧ _) && _ then _ else none) = some effect at wrote
+      · change (if decide (22 = id ∧ (fleet s).finalRequests id = none) && _ then _ else none) = some effect at wrote
         simp [Ne.symm exactId] at wrote
     · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
   exact nativeBase (s := s) (.terminal _ _ _ _ (.submit _ 22 deferredClose rfl
