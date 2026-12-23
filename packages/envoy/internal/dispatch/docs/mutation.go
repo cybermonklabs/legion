@@ -1019,21 +1019,35 @@ func (s *Service) logUnspelledLosses(w writeSearches, artifactID string, tree *p
 	if len(losses) == 0 {
 		return
 	}
-	type lossNode struct{ blockID, writer, shape string }
-	nodeOf := func(loss pmdoc.Loss) lossNode { return lossNode{loss.BlockID, loss.Writer, loss.Shape} }
-	staged := make(map[lossNode]bool)
+	var stagedLosses []pmdoc.Loss
 	if spelled != nil {
-		for _, loss := range spelled.spelling.Losses {
-			staged[nodeOf(loss)] = true
-		}
+		stagedLosses = spelled.spelling.Losses
 	}
-	for _, loss := range losses {
-		if staged[nodeOf(loss)] {
-			continue
-		}
+	for _, loss := range unstagedLosses(losses, stagedLosses) {
 		s.log().Error("dispatch: a write stored a tree its writer did not spell, in its nearest spelling",
 			"artifact", artifactID, "writer", loss.Writer, "shape", loss.Shape, "block", loss.BlockID)
 	}
+}
+
+// unstagedLosses is each loss of losses that no loss of staged covers. A loss is the node's
+// (block, writer, shape), and inline nodes share their block's id, so one paragraph can lose two
+// nodes of the same writer and shape: each staged loss covers one of them.
+func unstagedLosses(losses, staged []pmdoc.Loss) []pmdoc.Loss {
+	type lossNode struct{ blockID, writer, shape string }
+	nodeOf := func(loss pmdoc.Loss) lossNode { return lossNode{loss.BlockID, loss.Writer, loss.Shape} }
+	covered := make(map[lossNode]int, len(staged))
+	for _, loss := range staged {
+		covered[nodeOf(loss)]++
+	}
+	var unstaged []pmdoc.Loss
+	for _, loss := range losses {
+		if covered[nodeOf(loss)] > 0 {
+			covered[nodeOf(loss)]--
+			continue
+		}
+		unstaged = append(unstaged, loss)
+	}
+	return unstaged
 }
 
 // admitPastTheBound is what a refusal of op's rendering of after, the tree its write left, by the

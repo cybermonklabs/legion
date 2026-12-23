@@ -1304,3 +1304,27 @@ func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
 		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
 }
+
+// A write whose spelling staged one loss of a writer and shape in a paragraph, and whose tree
+// loses two nodes of that writer and shape there, logs the second as one its writer did not spell.
+func TestEachUnstagedLossOfAParagraphIsLoggedOnce(t *testing.T) {
+	t.Parallel()
+	title := pmdoc.Loss{BlockID: "p1", Writer: "link-title", Shape: "blank-line"}
+	other := pmdoc.Loss{BlockID: "p2", Writer: "link-title", Shape: "blank-line"}
+	for _, test := range []struct {
+		name           string
+		losses, staged []pmdoc.Loss
+		want           []pmdoc.Loss
+	}{
+		{name: "one staged of two in a paragraph", losses: []pmdoc.Loss{title, title}, staged: []pmdoc.Loss{title}, want: []pmdoc.Loss{title}},
+		{name: "both staged", losses: []pmdoc.Loss{title, title}, staged: []pmdoc.Loss{title, title}},
+		{name: "staged in another paragraph", losses: []pmdoc.Loss{title}, staged: []pmdoc.Loss{other}, want: []pmdoc.Loss{title}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := unstagedLosses(test.losses, test.staged); !slices.Equal(got, test.want) {
+				t.Fatalf("unstaged %v, want %v", got, test.want)
+			}
+		})
+	}
+}
