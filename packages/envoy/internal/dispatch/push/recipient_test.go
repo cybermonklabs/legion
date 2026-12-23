@@ -18,7 +18,6 @@ func TestSenderSkipsADeviceThatChangedHands(t *testing.T) {
 	f.reconcile()
 	const newLogin = "other@example.test"
 	f.exec(`insert into people (email, last_request_at) values ($1, $2)`, newLogin, f.clock.Now())
-	// Move the device without the store's normal delivery cleanup to test the sender's own fence.
 	f.exec(`update push_subscriptions set login = $1 where endpoint = $2`, newLogin, device.Endpoint)
 	f.send()
 	f.requests(0)

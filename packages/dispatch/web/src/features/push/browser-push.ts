@@ -89,7 +89,6 @@ interface PushEnrollment {
 }
 
 async function enrollmentStorage() {
-  // The classic worker and page load the same public script, outside Vite's module graph.
   await import(/* @vite-ignore */ labelModule);
   const browser: typeof globalThis & {
     dispatchPushLabel?: {
@@ -121,7 +120,6 @@ async function withPushLock<T>(work: () => Promise<T>): Promise<T> {
 async function registerPushWorker(): Promise<ServiceWorkerRegistration> {
   await navigator.serviceWorker.register("/sw.js", {
     scope: "/",
-    // Chromium omits the session cookie on module worker script requests.
     type: "classic",
     updateViaCache: "none",
   });
@@ -151,7 +149,6 @@ export const pushDeviceQuery = (login: string) =>
           const enrollment = await storage.read();
           if (!enrollment && !registration) return off;
           if (enrollment?.login !== login) {
-            // Do not let a stale tab for another login unsubscribe the signed-in account.
             const identity = await api.whoAmI();
             if (identity.login === login && !identity.former) {
               await (await registration?.pushManager.getSubscription())?.unsubscribe();
@@ -178,7 +175,6 @@ export const pushDeviceQuery = (login: string) =>
   });
 
 export async function enablePush(publicKey: string, login: string): Promise<PushDevice> {
-  // Ask in the click handler, not after waiting for the cross-tab lock.
   if ((await Notification.requestPermission()) !== "granted") throw new Error(permissionRefused);
   return withPushLock(async () => {
     const registration = await registerPushWorker();
@@ -247,7 +243,6 @@ export function disablePush(
   login: string
 ): Promise<PushDevice> {
   return withPushLock(async () => {
-    // The worker may have replaced the endpoint since Settings read it.
     const current = await registration.pushManager.getSubscription();
     await (await enrollmentStorage()).write(null);
     await current?.unsubscribe();
@@ -272,7 +267,6 @@ export function logoutWithPushCleanup(
 
 async function removePushForLogout(login: string): Promise<void> {
   const storage = await enrollmentStorage();
-  // A sign-in from another tab may have replaced this enrollment while cleanup was queued.
   if ((await storage.read())?.login !== login) return;
   await storage.write(null);
   const registration = await navigator.serviceWorker?.getRegistration("/").catch(() => undefined);

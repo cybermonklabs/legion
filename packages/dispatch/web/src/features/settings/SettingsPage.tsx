@@ -48,7 +48,6 @@ function fragmentId(hash: string): string | undefined {
  * 6. Delivery timeline: its heading, its line, and its form (`DeliverySettingsForm`).
  * 7. The issue page (`IssuePagePreference`).
  * 8. Legion daemons (`LegionDaemonsSection`).
- * 9. Phone notifications (`PhoneNotifications`), shown only when the server has a push key.
  *
  * Each section lays out its own rows; none sits beside another. An address that names a section
  * by its `#` part (`/settings#architecture-sources-heading`, which an issue's Components line

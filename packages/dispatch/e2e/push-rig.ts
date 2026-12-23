@@ -35,7 +35,6 @@ async function startCookieGate(): Promise<CookieGate> {
     if (path.split("?", 1)[0] === "/sw.js") {
       workerLoads.push(signedIn);
     }
-    // The dev sign-in route is this fixture's issuer. Dispatch receives no anonymous app request.
     if (!signedIn && !path.startsWith("/auth/_dev/signin?")) {
       outgoing.writeHead(302, { location: "/needs-session-cookie" }).end();
       return;
@@ -164,7 +163,6 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
             logDir,
           });
         server = await start(webDistOf("a"));
-        // Pay for launching psql and connecting during fixture setup, once per private database.
         queries = openPsql(database);
         if ((await queries.query("select current_database()")) !== name) {
           throw new Error(`The push fixture did not connect to ${name}`);
@@ -205,7 +203,6 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
           },
           restart: async (webDist) => {
             if (!cookieGate) throw new Error("Restarting requires a stable front door");
-            // A rolling deploy keeps the browser's origin, not its backend listener.
             await server?.stop();
             server = await start(webDist);
             cookieGate.forwardTo(server.env.DISPATCH_E2E_PORT);

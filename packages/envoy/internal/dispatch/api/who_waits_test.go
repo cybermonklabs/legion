@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// inboxsql.AskedOfPersonExpression resolves the person an ask was handed to, then the issue's
-// assignee, then the project's default. The analyzer holds all nine read sites to this expression;
-// TestOneExpressionDecidesWhoWaits also checks that the reads agree on the person they name.
-// Keep the test name used by the verification selector.
-
 // inboxFor reads one person's Inbox rows through the person filter `dispatch inbox` sends
 // (?assignee=me), or through filter where the test names another.
 func inboxFor(t *testing.T, handler http.Handler, login, filter string) []inboxAsk {

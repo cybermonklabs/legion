@@ -71,7 +71,6 @@ async function decrypt(body: ArrayBuffer, receiver: Receiver): Promise<PushPlain
     receiver.privateKey,
     256
   );
-  // RFC 8291 orders the receiver key before the sender key in the first derivation.
   const info = new Uint8Array([
     ...encoder.encode("WebPush: info\0"),
     ...receiver.publicKey,

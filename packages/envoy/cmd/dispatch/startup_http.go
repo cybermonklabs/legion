@@ -262,8 +262,6 @@ func (state *startupState) prepareServer() {
 	}()
 	waitCounts := func() { <-countsStopped }
 	waitPush := state.startPush()
-	// Boot refusal must cancel and wait for workers to release their holds before exiting.
-	// The deferred intake and GitHub rate stops do not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -401,7 +399,6 @@ func (state *startupState) serve() {
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
-	// The process can serve: the outbox, keyword fill, coverage counts and push sender begin.
 	close(serving)
 	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
 	// optional indexes with every other migration before readiness let this process in.
@@ -420,7 +417,6 @@ func (state *startupState) serve() {
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool.
-	// The held duties also release before the pool closes.
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()

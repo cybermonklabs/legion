@@ -136,8 +136,6 @@ func validTopics(values []string) bool {
 	return len(values) == 0 || len(values) == 1 && topicPattern.MatchString(values[0])
 }
 
-// The receiver derives the keys from the wire header and its own private key,
-// without using the sender's encoding or derivation helpers.
 func (r receiver) decrypt(body []byte) ([]byte, error) {
 	const headerSize = 86
 	if len(body) < headerSize+17 || body[20] != 65 {

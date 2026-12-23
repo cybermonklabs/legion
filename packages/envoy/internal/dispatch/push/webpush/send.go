@@ -32,10 +32,8 @@ func Send(ctx context.Context, client *http.Client, endpoint string, body []byte
 		if cause := ctx.Err(); cause != nil {
 			return 0, cause
 		}
-		// Even nested transport errors can contain subscription or authorization credentials.
 		return 0, errTransportFailure
 	}
-	// Let the transport reuse the connection after a small response.
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 	_ = response.Body.Close()
 	return response.StatusCode, nil

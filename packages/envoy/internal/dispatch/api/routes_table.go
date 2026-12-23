@@ -19,8 +19,6 @@ import (
 	"golang.org/x/text/message"
 )
 
-// routeAuth names who may call a route. The browser-only gate uses it to refuse API tokens
-// before the request body is read; the other checks are held by the handlers.
 type routeAuth string
 
 const (
@@ -31,13 +29,10 @@ const (
 	// person's credential holds and a credential the deployment configured holds none of.
 	authAny routeAuth = "any"
 	// authBearer accepts a bearer token only.
-	authBearer routeAuth = "bearer"
-	// authBrowser accepts the deployment's browser sign-in, not an API token.
+	authBearer  routeAuth = "bearer"
 	authBrowser routeAuth = "browser"
 )
 
-// writeScope names what a mutating route may write with a project-scoped credential.
-// Register wraps every mutating route in that check.
 type writeScope string
 
 const (

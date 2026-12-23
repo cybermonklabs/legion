@@ -21,7 +21,6 @@ import {
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
 
-// Chromium's headless shell cannot show persistent notifications, even with permission granted.
 pushTest.use({ channel: "chromium" });
 
 pushTest.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "this row starts its own keyed server");
@@ -164,7 +163,6 @@ async function deliverRacing(page: Page, worker: Worker, first: unknown, second:
     await deliver(page, first);
     await worker.evaluate((key) => (Reflect.get(self, key) as PushRaceGate).firstShow, key);
     await deliver(page, second);
-    // CDP returns before waitUntil settles. The second event must not read before the first show.
     expect(
       await worker.evaluate(
         (key) => (Reflect.get(self, key) as PushRaceGate).readsAtSecondEvent,
@@ -180,7 +178,6 @@ async function deliverRacing(page: Page, worker: Worker, first: unknown, second:
 }
 
 async function leaveAppForSyntheticPushes(page: Page, origin: string): Promise<void> {
-  // These asks only exist in the payload: the app would correctly close them after an Inbox read.
   await page.goto(`${origin}/push-label.js`);
   await expect
     .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL))
@@ -276,7 +273,6 @@ function deliverProposed(
       };
     };
     const show = registration.showNotification.bind(registration);
-    // Chromium can make a real Notification but doesn't always expose PushEventInit.notification.
     const stagingTag = "fixture-proposed";
     await show(title, { body, data, tag: stagingTag, silent: false });
     const [proposal] = await registration.getNotifications({ tag: stagingTag });

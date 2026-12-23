@@ -10,7 +10,6 @@ import type { WhoamiAgent, WhoamiUser } from "./dispatch-api.generated";
 /** `GET /auth/whoami`'s answer for a person signed in to the dashboard. */
 export interface AuthenticatedUser {
   readonly kind: "user";
-  /** A former address serves no sign-in and accepts no browser writes. */
   readonly former?: true;
   readonly login: string;
   /** The server's origins: the canonical one (`DISPATCH_SERVER_URL`) first, then each served

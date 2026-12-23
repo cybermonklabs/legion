@@ -23,7 +23,6 @@ async function signIn(context: BrowserContext, origin: string) {
 }
 
 async function waitForRegistration(page: Page): Promise<void> {
-  // Playwright's waitForFunction treats the predicate's Promise as truthy, not its result.
   await expect
     .poll(
       () =>
@@ -36,7 +35,6 @@ async function waitForRegistration(page: Page): Promise<void> {
     .toBe(true);
 }
 
-// Push delivery addresses an active registration even when no document is controlled.
 async function registered(page: Page): Promise<Worker> {
   await waitForRegistration(page);
   const context = page.context();
@@ -59,7 +57,6 @@ async function optInOnDevice(page: Page): Promise<void> {
 async function controlledPage(page: Page): Promise<void> {
   await waitForRegistration(page);
   if (!(await page.evaluate(() => navigator.serviceWorker.controller !== null))) {
-    // An active worker without clients.claim() needs a fresh document to control it.
     const url = page.url();
     await page.goto("about:blank");
     await page.goto(url);
@@ -293,8 +290,6 @@ const subscriptionCount = (rig: PushRig) => rig.sql("select count(*) from push_s
 
 async function deliverRaw(worker: Worker, payload: unknown): Promise<void> {
   await worker.evaluate(async (data) => {
-    // CDP acknowledges injection before the browser dispatches the event. Await this
-    // worker's actual completion when the next assertion depends on the result.
     const { PushEvent } = self as unknown as {
       PushEvent: new (type: string, init: { data: string }) => Event;
     };

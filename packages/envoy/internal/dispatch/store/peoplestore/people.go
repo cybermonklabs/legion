@@ -50,7 +50,6 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	// ON CONFLICT DO UPDATE would lock a fresh row on every authenticated request.
 	if _, err := s.pool.Exec(ctx, `
 		with stale as (
 			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`

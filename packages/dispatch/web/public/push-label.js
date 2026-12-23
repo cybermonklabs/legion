@@ -1,7 +1,6 @@
 const storeName = "settings";
 const labelKey = "device-label";
 
-// The worker can renew a subscription without an open page or access to its localStorage.
 function openPushSettings() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open("dispatch-push", 1);

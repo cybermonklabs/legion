@@ -167,7 +167,6 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		var lastRequest *time.Time
 		var found time.Time
 		var attempts int
-		// A transfer or renewal must not change the recipient or keys between this read and send.
 		err := tx.QueryRow(ctx, `
 			select s.p256dh, s.auth, s.origin, s.session_generation,
 			       p.last_request_at, d.found_at, d.attempts
@@ -182,7 +181,6 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 		if err != nil {
 			return fmt.Errorf("read push delivery's subscription: %w", err)
 		}
-		// A signed-out generation must not race a request still being sent to the device.
 		err = tx.QueryRow(ctx, `select generation from user_sessions where login = $1 for share`, d.login).Scan(&current)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the push recipient's session generation: %w", err)

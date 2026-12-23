@@ -89,8 +89,6 @@ func Encrypt(plaintext, p256dh, auth []byte, random io.Reader) ([]byte, error) {
 }
 
 func ephemeralKey(random io.Reader) (*ecdh.PrivateKey, error) {
-	// Go's GenerateKey no longer takes entropy from the supplied reader.
-	// NewPrivateKey rejects a sample outside P-256's scalar range without reducing it.
 	var scalar [32]byte
 	for {
 		if _, err := io.ReadFull(random, scalar[:]); err != nil {

@@ -23,8 +23,6 @@ type WaitingPair struct {
 	AsOf                       time.Time
 }
 
-// The Inbox and its waiting count are sightUntilPrivate: both refuse restricted viewers.
-// Use the same resolved membership bit in the scan and the pre-send recheck.
 var pushWaitsScope = `
 	left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = viewer.login
 	where ` + access.OpenClause("viewer.visibility") + ` and ` + inboxsql.InboxListedAsks("$1", "viewer.visibility")

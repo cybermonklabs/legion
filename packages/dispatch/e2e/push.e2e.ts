@@ -24,7 +24,6 @@ import {
 } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
 
-// Chromium's headless shell cannot show persistent notifications, even with permission granted.
 pushTest.use({ channel: "chromium" });
 
 pushTest.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "this row starts its own keyed server");
@@ -91,7 +90,6 @@ pushTest(
       });
       await expect.poll(() => tags(worker)).toEqual([tag]);
       expect(await page.evaluate(() => navigator.serviceWorker.controller === null)).toBe(true);
-      // A synthetic click cannot focus a window, but navigation itself is Chromium's real operation.
       expect(await tap(worker, tag, true)).toEqual(["focus"]);
       await expect(page).toHaveURL(navigate);
       expect(context.pages()).toEqual([page]);

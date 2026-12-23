@@ -328,8 +328,6 @@ export interface PsqlConnection {
   close(): void;
 }
 
-/** A persistent session for a fixture's own database. Run one query at a time and close it before
- *  dropping the fixture database. */
 export function openPsql(url: string): PsqlConnection {
   const open = startSession(url);
   return {

@@ -4,7 +4,6 @@ import { createAsk, createIssue, createProject } from "./api";
 import { alice, newSubscription, pushFor, received, signInAt } from "./push-browser-fixture";
 import { pushTest } from "./push-rig";
 
-// Chromium's headless shell cannot show persistent notifications, even with permission granted.
 pushTest.use({ channel: "chromium" });
 
 pushTest.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "this row starts its own keyed servers");
@@ -46,7 +45,6 @@ pushTest(
         (await received(rig.push)).map((row) => row.plaintext.notification.data.ask_id)
       ).toEqual([first.id]);
 
-      // KEY SHARE permits insertion of the due row, while the send waits for NO KEY UPDATE.
       const block = rig.openDatabaseSession();
       let secondID: string;
       try {

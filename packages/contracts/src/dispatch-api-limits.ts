@@ -21,7 +21,6 @@ import type {
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
 
-/** Maximum number of Unicode code points in a push subscription's device label. */
 export const PUSH_DEVICE_LABEL_MAX_RUNES = 64;
 
 /** Response header on both GitHub snippet API versions when the answer contains lines.

@@ -157,7 +157,6 @@ func (s *Sender) runHeld(ctx context.Context, hold *duty.Hold) {
 		if !sendAt.IsZero() && sendAt.Before(at) {
 			at = sendAt
 		}
-		// Once a compare is due on a wake, subsequent notices need no read until it starts.
 		wake := events
 		if !compareAt.After(lastCompare.Add(compareGap)) {
 			wake = nil
@@ -177,7 +176,6 @@ func (s *Sender) runHeld(ctx context.Context, hold *duty.Hold) {
 	}
 }
 
-// Delivery errors cross the device-credential path, so log only recognized error classes.
 func deliveryErrorClass(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled):

@@ -21,7 +21,6 @@ import {
 import { pushTest } from "./push-rig";
 import { failBuildScript } from "./shell";
 
-// Chromium's headless shell cannot show persistent notifications, even with permission granted.
 pushTest.use({ channel: "chromium" });
 
 pushTest.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL), "this row starts its own keyed server");
@@ -36,7 +35,6 @@ for (const owner of [alice, "bob"]) {
         const replacement = await newSubscription(rig.push);
         await stubSubscribe(context, replacement);
         const prepare = await context.newPage();
-        // Load the deployed script into this browser's origin, not the Playwright runner.
         await prepare.goto(`${rig.origin}/push-label.js`);
         await prepare.evaluate(async (login) => {
           const script = "/push-label.js";
@@ -200,7 +198,6 @@ pushTest(
         maxRedirects: 0,
       });
       expect(response.status(), await response.text()).toBe(302);
-      // Exercise the old enrollment under Bob's cookie before his page can clear it.
       await renewInWorker(worker, replaced);
       expect(await rig.sql("select login || '|' || endpoint from push_subscriptions")).toBe(
         `alice|${original.endpoint}`
@@ -668,7 +665,6 @@ pushTest.describe("behind a cookie gate", () => {
         }
         await symlink(join(source, "sw.js"), join(dest, "sw.js"));
         await symlink(join(source, "push-label.js"), join(dest, "push-label.js"));
-        // Dispatch reads the entry name at boot. The tab keeps running A until the failed chunk reloads it.
         await rig.restart(dest);
         await page.clock.setFixedTime(Date.now() + 61_000);
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));

@@ -6,7 +6,6 @@ self.addEventListener("push", (event) => {
   const notification = event.data ? event.data.json()?.notification : event.notification;
   if (!notification) return;
   const handling = pushHandled.then(() => showPush(notification));
-  // A failed push must not prevent the next one from running.
   pushHandled = handling.catch(() => {});
   event.waitUntil(handling);
 });
@@ -49,7 +48,6 @@ async function showPush(notification) {
         existing.data?.found_at !== data.found_at,
     });
   }
-  // Some versions of WebKit leave multiple notifications with the same tag.
   if (existing) {
     const copies = await self.registration.getNotifications({ tag });
     for (const old of copies.slice(0, -1)) old.close();
@@ -76,7 +74,6 @@ self.addEventListener("notificationclick", (event) => {
 async function openAsk(navigate) {
   const address = new URL(navigate, self.location.origin);
   if (address.protocol !== "https:" && address.protocol !== "http:") return;
-  // The tab that registered the worker cannot be navigated until the worker controls it.
   await self.clients.claim();
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const current = windows.find((client) => new URL(client.url).origin === self.location.origin);
@@ -97,7 +94,6 @@ self.addEventListener("pushsubscriptionchange", (event) => {
 });
 
 async function saveSubscription(subscription) {
-  // A network stall must not hold the page's device-management lock indefinitely.
   const signal = AbortSignal.timeout(15_000);
   const identity = await fetch("/auth/whoami", {
     credentials: "same-origin",

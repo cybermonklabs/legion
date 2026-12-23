@@ -160,7 +160,6 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		{"empty login list", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// No recipient means no database read, even if other asks are waiting.
 			pairs, err := WaitingPairs(ctx, nil, tc.logins, clock.Now())
 			if err != nil || len(pairs) != 0 {
 				t.Errorf("WaitingPairs(%q) = %+v, %v; want no pairs and no error", tc.logins, pairs, err)
@@ -187,8 +186,6 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	personRequest(http.MethodPatch, "/api/v1/issues/"+reopened.Key, map[string]any{"assignee": "bob"}, "alice", http.StatusOK)
 	check("issue.updated from changing the assignee", reopenedAsk, "bob")
 
-	// Closing through the route also withdraws the ask. Keep this ask open to test the
-	// separate closed-issue filter.
 	seedExec(t, database, "close the issue without withdrawing its ask",
 		`update issues set status = 'done', closed_at = now() where key = $1`, reopened.Key)
 	check("open ask on a closed issue", reopenedAsk, "")
@@ -237,8 +234,6 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	ctx, now := testwait.Context(t), time.Now()
 
-	// The write routes do not open asks on conversation files. Seed a stored ask and
-	// the opening event the Inbox needs to identify it.
 	var askID string
 	if err := database.Pool.QueryRow(ctx, `
 		with file as (

@@ -40,7 +40,6 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 		if err := LockWaits(ctx, tx); err != nil {
 			return err
 		}
-		// Concurrent devices for the same person must each trim the set left by the last registration.
 		if _, err := tx.Exec(ctx, `select 1 from people where email = $1 for no key update`, s.Login); err != nil {
 			return err
 		}
@@ -65,7 +64,6 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 		if err != nil {
 			return err
 		}
-		// An in-flight request from a revoked session cannot overwrite the newer registration.
 		if changed.RowsAffected() == 0 {
 			return nil
 		}
@@ -167,8 +165,6 @@ func DeleteForLogin(ctx context.Context, q store.Queryer, login string) error {
 	return subscriptionDBError("remove push subscriptions", err)
 }
 
-// A driver error can contain a subscription's endpoint or device keys. Keep only the
-// operation, the database error code, and cancellation sentinels, never the driver message.
 func subscriptionDBError(operation string, err error) error {
 	switch {
 	case err == nil:

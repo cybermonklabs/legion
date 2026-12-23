@@ -48,8 +48,7 @@ type CookieIdentity struct {
 	// and ends their session when the sign-in issuer no longer says so. It is nil only on the local
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
-	Membership *Membership
-	// RecordRequest updates request activity on a successful cache miss when Membership is nil.
+	Membership    *Membership
 	RecordRequest func(context.Context, string) error
 	// Cache is the process's identity cache, which keeps the generation a cookie resolved under
 	// and how long its confirmation stands; nil keeps nothing.

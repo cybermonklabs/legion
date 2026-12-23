@@ -56,8 +56,6 @@ export function PushBrowser({ login }: { login: string }): null {
     if (count !== undefined) void navigator.setAppBadge?.(count).catch(() => undefined);
   }, [count]);
 
-  // Refresh the Inbox while an ask notification is shown even if the count stayed the same:
-  // one ask may have ended and another may have started.
   useEffect(() => {
     if (!registration || dataUpdatedAt === 0) return;
     const abort = new AbortController();

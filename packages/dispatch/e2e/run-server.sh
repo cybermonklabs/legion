@@ -637,7 +637,6 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
-# Only a row that starts a dedicated push service supplies these. Never take a deployment's key.
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 

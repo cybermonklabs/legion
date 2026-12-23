@@ -98,7 +98,6 @@ func (s *Sender) payload(pair WaitingPair, person *waitingForPerson, origin stri
 	if err != nil || len(payload) <= webpush.MaxPlaintextSize {
 		return payload, err
 	}
-	// The database supplies UUIDs, so every omitted id removes its bytes and JSON punctuation.
 	over := len(payload) - webpush.MaxPlaintextSize
 	data := &m.Notification.Data
 	if data.Complete {

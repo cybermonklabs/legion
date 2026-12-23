@@ -104,9 +104,6 @@ init=$dir/data.init
 log=${LEGION_TESTPG_LOG:-$dir/server.log}
 superuser=$(id -un)
 
-# max_connections is testlimits.FullSizeServerConnections plus the three default superuser
-# reservations: eight Dispatch processes with full pools and their test listeners, and the
-# suite's own clients. A shell script cannot read the Go constant, so it holds the sum.
 max_connections=1087
 
 # printf, not echo: dash's echo reads a backslash sequence in its text, and a message may name a

@@ -56,8 +56,6 @@ func TestFirstEnrollmentKeepsItsBaselineAcrossAConcurrentSenderPass(t *testing.T
 		enrollmentErr = f.storeDevice(ctx, device)
 		close(enrolled)
 	}()
-	// With both locks, enrollment must be queued. Without either lock, let it commit
-	// while the sender still holds its old list, so the comparison deletes its baseline.
 	testwait.Until(t, "enrollment queued or committed", func() (bool, bool) {
 		select {
 		case <-enrolled:
