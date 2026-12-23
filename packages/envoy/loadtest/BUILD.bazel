@@ -184,6 +184,7 @@ go_test(
     name = "loadtest_test",
     srcs = [
         "cloudsqlcpu_test.go",
+        "events_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",

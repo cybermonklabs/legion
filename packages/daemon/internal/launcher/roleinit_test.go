@@ -571,7 +571,7 @@ func runStage(t *testing.T, plan stagePlan) error {
 	// A terminal of the container's own, held open while the role runs, and, where the machine
 	// has a /dev/mqueue, a message queue of the container's IPC namespace: neither may reach the
 	// role, and nothing the role opens may reach the container.
-	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	pty, err := openStageTerminal()
 	if err != nil {
 		return err
 	}

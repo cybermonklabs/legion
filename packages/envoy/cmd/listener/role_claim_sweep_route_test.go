@@ -27,6 +27,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
@@ -72,6 +74,7 @@ const (
 // otherwise report.
 type sweepRouteRoleKV struct {
 	natsgo.KeyValue
+	base bus.KeyValue
 
 	mu          sync.Mutex
 	gets        map[string]int
@@ -93,12 +96,18 @@ func (kv *sweepRouteRoleKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// deleting counts a delete of key through this handle or its jetstream twin (sweepRouteRoleJS).
+// deleting counts a delete of key through this handle (Delete, DeleteWithHeader) or its jetstream
+// twin (sweepRouteRoleJS).
 func (kv *sweepRouteRoleKV) deleting(key string) {
 	kv.mu.Lock()
 	kv.deletes[key]++
 	kv.deleteTotal++
 	kv.mu.Unlock()
+}
+
+func (kv *sweepRouteRoleKV) DeleteWithHeader(ctx context.Context, key string, revision uint64, header natsgo.Header) error {
+	kv.deleting(key)
+	return kv.base.DeleteWithHeader(ctx, key, revision, header)
 }
 
 // totals is how many Gets and Deletes the role bucket has taken through this handle.
@@ -122,10 +131,18 @@ func (kv *sweepRouteRoleKV) callsOn(key string) (gets, deletes int) {
 // the counting one is installed, so no fixture write is counted as a request's.
 func countRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRoleKV {
 	t.Helper()
-	base := registryRoleKV(t, registry)
-	handle := &sweepRouteRoleKV{KeyValue: base, gets: map[string]int{}, deletes: map[string]int{}}
-	setRegistryRoleKV(t, registry, handle)
-	t.Cleanup(func() { setRegistryRoleKV(t, registry, base) })
+	var (
+		previous bus.KeyValue
+		handle   *sweepRouteRoleKV
+	)
+	swapRegistryRoleHandle(t, registry, func(base bus.KeyValue) bus.KeyValue {
+		previous = base
+		handle = &sweepRouteRoleKV{KeyValue: base.Legacy(), base: base, gets: map[string]int{}, deletes: map[string]int{}}
+		return bus.NewKeyValue(handle, base.WatchHandle(), base.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return previous })
+	})
 	return handle
 }
 
@@ -284,7 +301,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
 		claim := store.RoleClaimRequest{SessionID: testCase.sessionID, MachineID: "test-machine", ClientInstanceID: holdingProcess, Role: testCase.onRecordRole}
-		if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
+		if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
 			t.Fatalf("claim %s for %s: %v", testCase.onRecordRole, testCase.sessionID, err)
 		}
 		// The view-only claim is written straight to the bucket, so the session's interest record

@@ -10,31 +10,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// fetchesAtLocalRemote is a recordingRunner whose every fetch reaches each of urls at the
-// runner's local bare remote, by a url.<remote>.insteadOf pair in the command's own environment, as
-// fromOrigin reaches origin from a fixture. The clone's configuration, and the remotes gh reads of
-// it, stay as provisioning wrote them, and no fetch reaches a network.
+// fetchesAtLocalRemote is a recordingRunner whose every fetch and ls-remote reaches each of urls at
+// the runner's local bare remote, by a url.<remote>.insteadOf pair in the command's own environment
+// (reachLocalRemote), as fromOrigin reaches origin from a fixture. The clone's configuration, and
+// the remotes gh reads of it, stay as provisioning wrote them, and no fetch reaches a network.
 type fetchesAtLocalRemote struct {
 	*recordingRunner
 	urls []string
 }
 
 func (r fetchesAtLocalRemote) Run(ctx context.Context, command Command) (Result, error) {
-	if slices.Contains(command.Argv, "fetch") {
-		count := 0
-		for _, entry := range command.Env {
-			if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
-				count, _ = strconv.Atoi(value)
-			}
-		}
-		pairs := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(count+len(r.urls))}
-		for i, url := range r.urls {
-			index := strconv.Itoa(count + i)
-			pairs = append(pairs, "GIT_CONFIG_KEY_"+index+"=url.file://"+r.remote+".insteadOf", "GIT_CONFIG_VALUE_"+index+"="+url)
-		}
-		command.Env = merge(command.Env, pairs)
+	return r.recordingRunner.Run(ctx, reachLocalRemote(command, r.remote, r.urls))
+}
+
+// reachLocalRemote is command with, where it is a fetch or a read of a remote's refs (ls-remote),
+// as recordingRunner rewrites GitHub's for both, a url.<remote>.insteadOf pair for each of urls
+// added after every pair its environment already counts, so it reaches each of urls at the local
+// bare remote.
+func reachLocalRemote(command Command, remote string, urls []string) Command {
+	if !slices.Contains(command.Argv, "fetch") && !slices.Contains(command.Argv, "ls-remote") {
+		return command
 	}
-	return r.recordingRunner.Run(ctx, command)
+	count := 0
+	for _, entry := range command.Env {
+		if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
+			count, _ = strconv.Atoi(value)
+		}
+	}
+	pairs := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(count+len(urls))}
+	for i, url := range urls {
+		index := strconv.Itoa(count + i)
+		pairs = append(pairs, "GIT_CONFIG_KEY_"+index+"=url.file://"+remote+".insteadOf", "GIT_CONFIG_VALUE_"+index+"="+url)
+	}
+	command.Env = merge(command.Env, pairs)
+	return command
 }
 
 // remoteFetchURLs are the URLs of the fetch lines `git remote -v` prints in dir, the read gh makes

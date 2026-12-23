@@ -821,7 +821,7 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 	t.Helper()
 	// The arm table declares a kind for each node kind the registry resolves and for no other, so
 	// its kinds are the node kinds this build reads, the list refs binds where the statement
-	// binds $3, read from refstest's copy of the table's keys, which refs' own test holds to it.
+	// binds $3, read from refstest's copy of the table's keys.
 	kinds := refstest.BacklinkKinds()
 	counts := make(map[string]map[string]int, len(kinds))
 	for _, kind := range kinds {
