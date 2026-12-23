@@ -348,9 +348,7 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the known-session cache did not become ready: %v", err)
-	}
+	cacheReady(t, known)
 	return known
 }
 
@@ -661,9 +659,7 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	t.Cleanup(known.StopWatch)
 	defer gate.open()
 	known.watcher.Start()
-	if err := known.WaitForCacheReady(ctx); err != nil {
-		t.Fatal(err)
-	}
+	cacheReady(t, known)
 
 	record, err := json.Marshal(KnownSession{
 		SessionID: id, Topics: kvchunktest.Topics("stalled", 400), LastSeen: clock.Now().UnixMilli(),

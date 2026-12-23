@@ -58,6 +58,16 @@ func givenUpClient(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	return setupNATS(t, append(givenUpOptions(t), options...)...)
 }
 
+// jetStreamUntilGiveUp is the raw JetStream context through which a row creates, deletes or reads
+// its session bucket outside a registry: agelessSessionBucket's create, and a bucket a row deletes
+// and creates again under its registry's watcher, whose records recordCreated reads. Each request
+// through it, and through a KeyValue it creates, waits until the test's give-up (untilGiveUp)
+// rather than nats.go's own five seconds, which a loaded runner can pass.
+func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
+	t.Helper()
+	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))
+}
+
 // newJetStreamUntilGiveUp is jetStreamUntilGiveUp for a jetstream handle: each request through it
 // whose context names no deadline waits until the test's give-up (jetstream.WithDefaultTimeout),
 // not nats.go's own 5 s, which a loaded runner can pass.
@@ -126,7 +136,9 @@ type watcherOwner interface {
 // rather than stopped, its in-flight work waited for until the test's give-up (testwait.Context),
 // before the rebuilt one takes its place. It returns once the rebuilt watcher follows the bucket:
 // the bucket can already hold records the row wrote, and a scan the idle timer ended releases
-// readiness too (kvwatch.Watcher.WaitReady).
+// readiness too (kvwatch.Watcher.WaitReady). A first read that ends in the rebuilt watcher's
+// terminal error, or a stop, fails the test at once with that error (kvwatch.Watcher.WaitFollowing)
+// rather than at the give-up.
 func rebuildWatcher(t *testing.T, owner watcherOwner, kv bus.KeyValue, cache kvwatch.Cache, options ...kvwatch.Option) {
 	t.Helper()
 	previous := owner.watch()
@@ -134,10 +146,9 @@ func rebuildWatcher(t *testing.T, owner watcherOwner, kv bus.KeyValue, cache kvw
 	rebuilt := kvwatch.New(previous.Name(), kv, cache, append([]kvwatch.Option{kvwatch.WithRequestWait(previous.RequestWait())}, options...)...)
 	owner.installWatcher(rebuilt)
 	rebuilt.Start()
-	testwait.Until(t, "the rebuilt watcher's first read to complete", func() (bool, bool) {
-		following := rebuilt.Following()
-		return following, following
-	})
+	if err := rebuilt.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("the rebuilt watcher's first read: %v", err)
+	}
 }
 
 // watch is r's watcher, read under r.mu, which installWatcher writes it under.

@@ -59,7 +59,7 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	}
 
 	grant.Grant(t, knownBucketGrant()...)
-	awaitKnown(t, "the store to answer again once its retry had moved the watcher", known.Opened)
+	waitFor(t, "the store to answer again once its retry had moved the watcher", known.Opened)
 	if _, ok := known.Get(stale); !ok {
 		t.Error("the repaired store answers no record of the session written before the failed move")
 	}
@@ -68,7 +68,7 @@ func TestAStaleStoreLeavesTheCountsOutPastItsBound(t *testing.T) {
 	// so the two are not ordered: a count read when Opened turns true can find no line yet. The
 	// retry retires at an attempt after the one that wrote the line, both under repairMu, so its
 	// retirement is what the count waits for, and no attempt after it writes a second line.
-	awaitKnown(t, "the repair to retire once it had nothing left to repair", func() bool {
+	waitFor(t, "the repair to retire once it had nothing left to repair", func() bool {
 		return !repairRunning(known)
 	})
 	if lines := strings.Count(logged(), knownBackLine); lines != 1 {

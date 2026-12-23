@@ -37,6 +37,11 @@ const (
 	reapStoredReadBudget = 5 * time.Second
 )
 
+const (
+	reaperAgeWarning    = "session reaper could not settle the session bucket's maximum age"
+	reaperDeleteWarning = "session reaper kept a record it could not delete"
+)
+
 // SessionReaper is what a pass of the session reaper reads the stream through, counts on, and
 // deletes a reaped session's consumer with. A zero value counts nothing, reads nothing and
 // deletes no consumer: the pass still deletes and logs, which is what a test that cares only
@@ -174,7 +179,7 @@ func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper
 	err := r.applyMaxAge(ageCtx)
 	cancelAge()
 	if err != nil {
-		r.logger().Warn("session reaper could not settle the session bucket's maximum age", slog.String("error", err.Error()))
+		r.logger().Warn(reaperAgeWarning, slog.String("error", err.Error()))
 	}
 	now := r.now()
 	candidates := r.goneCandidates(now)
@@ -193,7 +198,7 @@ func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper
 			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
 		})
 		if err != nil {
-			r.logger().Warn("session reaper kept a record it could not delete",
+			r.logger().Warn(reaperDeleteWarning,
 				slog.String("session_id", candidate.sessionID),
 				slog.String("error", err.Error()),
 			)

@@ -81,8 +81,9 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 	t.Cleanup(known.StopWatch)
 	warned := logs.Lines("the known-session bucket is not open")
-	if refused, lost := strings.Contains(warned, bus.ErrReconnecting.Error()), strings.Contains(warned, bus.ErrRequestLostWithConnection.Error()); refused == lost {
-		t.Fatalf("the start's WARN reads %q, want it to name exactly one of %q and %q", warned, bus.ErrReconnecting, bus.ErrRequestLostWithConnection)
+	reconnecting := bus.Reconnecting(nats.ErrConnectionReconnecting).Error()
+	if refused, lost := strings.Contains(warned, reconnecting), strings.Contains(warned, bus.ErrRequestLostWithConnection.Error()); refused == lost {
+		t.Fatalf("the start's WARN reads %q, want it to name exactly one of %q and %q", warned, reconnecting, bus.ErrRequestLostWithConnection)
 	}
 }
 

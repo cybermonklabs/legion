@@ -11,10 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -894,12 +896,18 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	if err != nil {
 		t.Fatalf("Get seeded entry: %v", err)
 	}
-	rebuildWatcher(t, reg, wrappedHandle(reg, &historyFailSessionKeyValue{
-		KeyValue: reg.watcher.KV().Legacy(),
-		err:      errors.New("injected history failure"),
-	}), sessionCache{reg})
+	base := reg.watch().KV()
+	history := &historyFailSessionJS{KeyValue: base.WatchHandle(), key: sessionID, err: errors.New("injected history failure")}
+	held := &holdingCache{Cache: sessionCache{reg}}
+	rebuildWatcher(t, reg, bus.NewKeyValue(base.Legacy(), history, base.Streams()), held)
+	// The delete's own marker, delivered, would fence the stale update by itself, so its delivery
+	// waits until the row has read the copy: the fence the row reads is the one the delete leaves.
+	held.holdApply(t, sessionID)
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
+	}
+	if history.failed.Load() == 0 {
+		t.Fatal("the injected history failure never reached Delete's read of the key's history; the row says nothing about a history read that failed")
 	}
 
 	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
@@ -1002,13 +1010,23 @@ func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
 	return kv.firstGot
 }
 
-type historyFailSessionKeyValue struct {
-	natsgo.KeyValue
+// historyFailSessionJS is a bucket's jetstream handle whose watch of key alone fails with err,
+// counted in failed: that watch is the read of key's history (bus.KeyValue.ReadHistory) a delete
+// makes as it reconciles its copy (reconcileDeleted). A watch of any other keys, the watcher's own
+// of the whole bucket among them, is the handle's.
+type historyFailSessionJS struct {
+	jetstream.KeyValue
 
-	err error
+	key    string
+	err    error
+	failed atomic.Int32
 }
 
-func (kv *historyFailSessionKeyValue) History(string, ...natsgo.WatchOpt) ([]natsgo.KeyValueEntry, error) {
+func (kv *historyFailSessionJS) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	if keys != kv.key {
+		return kv.KeyValue.Watch(ctx, keys, opts...)
+	}
+	kv.failed.Add(1)
 	return nil, kv.err
 }
 
@@ -1030,25 +1048,6 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 		entries, listErr := reg.List()
 		return getErr != nil && listErr == nil && len(entries) == 0
 	})
-}
-
-// jetStreamUntilGiveUp is the raw JetStream context through which a row creates, deletes or reads
-// its session bucket outside a registry: agelessSessionBucket's create, and a bucket a row deletes
-// and creates again under its registry's watcher, whose records recordCreated reads. Each request
-// through it, and through a KeyValue it creates, waits until the test's give-up (untilGiveUp)
-// rather than nats.go's own five seconds, which a loaded runner can pass.
-func jetStreamUntilGiveUp(t testing.TB, conn *natsgo.Conn) (natsgo.JetStreamContext, error) {
-	t.Helper()
-	return conn.JetStream(natsgo.MaxWait(untilGiveUp(t)))
-}
-
-// requestWaitUntilGiveUp is the request wait of each registry whose legacy handle a row reads or
-// writes through itself (recordCreated, deliverFiller), or whose watcher a row moves (Rewatch),
-// whose lookup and the legacy handle it opens wait it: until the test's give-up (untilGiveUp)
-// rather than the registry's own 10 s (WithSessionRequestWait), which a loaded runner can pass.
-func requestWaitUntilGiveUp(t testing.TB) SessionRegistryOption {
-	t.Helper()
-	return WithSessionRequestWait(untilGiveUp(t))
 }
 
 // The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers

@@ -327,12 +327,15 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 	if errors.Is(rawWrongLastSeq, nats.ErrKeyExists) || !bus.IsCASConflict(rawWrongLastSeq) {
 		t.Fatalf("the fault %v: errors.Is(nats.ErrKeyExists) = %t, bus.IsCASConflict = %t; want false, true", rawWrongLastSeq, errors.Is(rawWrongLastSeq, nats.ErrKeyExists), bus.IsCASConflict(rawWrongLastSeq))
 	}
+	// A timeout of the leader read DeleteAt makes after a refusal also answers EntryUnanswered with
+	// an error, so the second row names the error its fault injects.
+	serverWriteFailed := errors.New("the bucket did not answer the server-written delete")
 	for _, tc := range []struct {
-		name      string
-		key       string
-		fault     func(n int) error
-		want      DeleteOutcome
-		wantError bool
+		name    string
+		key     string
+		fault   func(n int) error
+		want    DeleteOutcome
+		wantErr error
 	}{
 		{
 			name: "a raw wrong last sequence over a server-written record re-reads and deletes it",
@@ -350,12 +353,12 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 			key:  "ses_q6_server_write_fails",
 			fault: func(n int) error { // the fenced delete refuses (ErrKeyExists), the server-written delete fails
 				if n%2 == 0 {
-					return errors.New("the bucket did not answer the server-written delete")
+					return serverWriteFailed
 				}
 				return nil
 			},
-			want:      EntryUnanswered,
-			wantError: true,
+			want:    EntryUnanswered,
+			wantErr: serverWriteFailed,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -379,8 +382,8 @@ func TestSessionRegistryDeleteIf_Q6ChangedOutcomes(t *testing.T) {
 			rebuildWatcher(t, r, wrappedHandle(r, faulty), sessionCache{r})
 			faulty.armFault(tc.fault)
 			outcome, err := r.DeleteIf(ctx, tc.key, DeleteConditions{ClientInstanceID: "instance-victim"})
-			if tc.wantError != (err != nil) {
-				t.Fatalf("DeleteIf(%s) error = %v, want an error: %t", tc.key, err, tc.wantError)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("DeleteIf(%s) error = %v, want %v", tc.key, err, tc.wantErr)
 			}
 			if outcome != tc.want {
 				t.Errorf("DeleteIf(%s) = %s, want %s", tc.key, outcome, tc.want)

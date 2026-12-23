@@ -80,16 +80,11 @@ func reapingRegistry(t *testing.T, client *bus.Client, now func() time.Time, opt
 	return r
 }
 
-// The pass logs a bucket call it gave up on and goes on (ReapSessions): a maximum age it could not
-// settle, and a record it could not delete. Its counts alone can then read as though the call
-// answered, so a row whose calls wait until the test's shared give-up (WithSessionRequestWait,
-// bus.WithRequestWait) also checks that the pass logged neither.
-const (
-	reaperAgeWarning    = "session reaper could not settle the session bucket's maximum age"
-	reaperDeleteWarning = "session reaper kept a record it could not delete"
-)
-
-// requireNoReaperWarning fails t when logs hold warning.
+// requireNoReaperWarning fails t when logs hold warning, one of the lines a pass logs for a bucket
+// call it gave up on and went on past (ReapSessions): a maximum age it could not settle, and a
+// record it could not delete. Its counts alone can then read as though the call answered, so a row
+// whose calls wait until the test's shared give-up (WithSessionRequestWait, bus.WithRequestWait)
+// also checks that the pass logged neither.
 func requireNoReaperWarning(t *testing.T, logs *logtest.Buffer, warning string) {
 	t.Helper()
 	if warned := logs.Lines(warning); warned != "" {
@@ -551,6 +546,8 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			case "caller-cancel":
 				fake.Set(deadline.Add(-time.Nanosecond))
 				cancel()
+			default:
+				t.Fatalf("no move for the %q boundary", tc.name)
 			}
 
 			if got := testwait.Receive(t, "the reaper pass to finish at the "+tc.name+" boundary", reaped); got != 1 {

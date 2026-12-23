@@ -65,6 +65,11 @@ func TestStopWatchMakesNoRequestOfTheServer(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	registry := openWatchedRegistry(t, bustest.Fixture(conn))
+	// A registry with no watcher reading its bucket has nothing for StopWatch to stop, and would
+	// pass the row with any StopWatch. The wait ends at once on the watcher's terminal error.
+	if err := registry.watch().WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("inconclusive: the registry's watcher does not follow its bucket (%v), so StopWatch has no watch to stop", err)
+	}
 
 	hold.HoldWriteLock(t, conn)
 	reading := make(chan struct{})
