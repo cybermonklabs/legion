@@ -2337,7 +2337,7 @@ test("a server restarted after the cannot-tell reply posts the bridge's withdraw
   try {
     const sent = await answeredUnread(first, inbox)
     expect(await first.savedLateWrites()).toEqual([
-      { key: KEY, uuid: sent.uuid, row: false, take: false },
+      { key: KEY, uuid: sent.uuid, actor: SESSION, row: false, take: false },
     ])
   } finally {
     await first.close()
