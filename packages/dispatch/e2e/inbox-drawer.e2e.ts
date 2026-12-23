@@ -148,7 +148,6 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     held.release();
     await savesEnded(page, held);
-    // The save names alice: its event reads her asks again, and the issue's row joins the drawer.
     await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
 
     expectReadWhileHeld(detailReads, held, renamedAt);

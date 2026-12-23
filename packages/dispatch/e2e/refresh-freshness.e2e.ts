@@ -330,7 +330,6 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
-    // The Inbox number's read: the one Inbox read's counts, the only form an issue page sends.
     expect(gets, "the page's opening reads").toContain("/api/v2/me/inbox");
     gets.length = 0;
 

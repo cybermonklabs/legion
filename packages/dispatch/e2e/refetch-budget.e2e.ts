@@ -633,8 +633,6 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    // Every read of alice's threads: the one Inbox read (its counts, on this page) and an owner's
-    // unread set (`GET /api/v1/me/replies?issue=`).
     let repliesReads = 0;
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());

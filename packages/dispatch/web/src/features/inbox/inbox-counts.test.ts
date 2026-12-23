@@ -55,7 +55,6 @@ for (const row of INBOX_COUNT_CASES) {
       expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
         row.sidebar
       );
-      // The one read's `needs_you` is the asks waiting on the reader plus their unread threads.
       expect(inboxNumber(row.waiting_count + row.unread, row.credential_requests)).toBe(
         row.sidebar
       );

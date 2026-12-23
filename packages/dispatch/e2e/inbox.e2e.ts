@@ -73,7 +73,6 @@ const session = {
   as: "agent" as const,
 };
 
-/** Take the full server answer: the client rejects a list response without Dispatch-As-Of. */
 async function inboxSnapshot(reader: BrowserContext, waitingOn?: "anyone") {
   const query = waitingOn === undefined ? "" : `?waiting_on=${waitingOn}`;
   const response = await reader.request.get(`/api/v2/me/inbox${query}`);
@@ -337,8 +336,6 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
-  // bob's ask is in every answer of it, and off screen until the filter widens.
   const listed = "/?assignee=alice&assignee=carol";
   const alice = await asUser(browser, "alice");
   const snapshot = await inboxSnapshot(alice, "anyone");
@@ -1514,8 +1511,6 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  // The list of two people's asks reads every open ask (`waiting_on=anyone`) and keeps theirs:
-  // bob's ask is in every answer of it, and off screen until the filter widens.
   const alice = await asUser(browser, "alice");
   const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();

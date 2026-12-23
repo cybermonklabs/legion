@@ -259,7 +259,6 @@ test("the compact header's one Inbox link counts the unread threads too, opens t
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
-  // The Inbox number counts the agent replies already: no second count of them stands beside it.
   expect(screen.queryByRole("link", { name: "New reply 1" })).toBeNull();
 });
 

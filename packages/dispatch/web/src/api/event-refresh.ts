@@ -49,7 +49,6 @@ import type {
 } from "./types";
 import { isViewer } from "./write-events";
 
-
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
@@ -1802,11 +1801,6 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
-  // The Inbox count (`myInboxKey`) moves with the reader's ask counts and thread reads: it is read
-  // again on each event with a target that has no test of rows and refreshes every read under
-  // `myAsksKey` or `myRepliesKey` (`ASK_COUNTS`, every thread read of the reader's), and on no
-  // other. A target that tests rows (`inboxRowsOf`, `inboxThreadRowsOf`) tests rows a count does
-  // not hold; the list read it sets off writes the counts it answers (`readMyInbox`).
   const movesCounts = targets.some(
     ({ exact, queryKey, when }) =>
       when === undefined &&

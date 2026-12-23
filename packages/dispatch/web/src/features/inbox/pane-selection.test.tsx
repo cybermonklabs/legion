@@ -95,7 +95,6 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   return {
     addAskC: async () => {
       getInbox.mockResolvedValue([askA, askB, askC]);
-      // Every list of the asks the page has drawn: this one reads every open ask.
       await act(() => queryClient.invalidateQueries({ queryKey: inboxKey }));
     },
     end: () => {

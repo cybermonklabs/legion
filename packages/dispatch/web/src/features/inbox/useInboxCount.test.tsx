@@ -8,9 +8,6 @@ import { useInboxCount } from "./useInboxCount";
 
 let rerender: (() => void) | undefined;
 
-/** A read no Inbox rule reads, with an inline option, so each of its renders hands TanStack
- *  options that are not equal to the last and sends `observerOptionsUpdated` for it. It holds the
- *  state that draws it again, so its renders draw nothing else. */
 function UnrelatedRead() {
   const [renders, setRenders] = useState(0);
   rerender = () => setRenders((count) => count + 1);
@@ -27,9 +24,6 @@ function NumberReader() {
   return null;
 }
 
-// Whether the Inbox's list is drawn is read from four reads alone (`useInboxListDrawn`), so a
-// render of any other read - and a read with an inline option sends `observerOptionsUpdated` on
-// each one, across the whole app - looks none of them up again.
 test("a render of a read the Inbox number does not read looks up none of the Inbox's reads", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { enabled: false, retry: false } },
@@ -42,8 +36,6 @@ test("a render of a read the Inbox number does not read looks up none of the Inb
       </MemoryRouter>
     </QueryClientProvider>
   );
-  // The mount's own effects subscribe the number's reads, which sends events of theirs; those
-  // settle first, and only the unrelated read's renders are counted.
   await act(async () => {});
   const find = spyOn(client.getQueryCache(), "find");
   try {

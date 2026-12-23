@@ -224,7 +224,6 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
   return { card, page, row };
 }
 
-/** Whether a list answer of the one Inbox read holds no ask `askId`. */
 function omitsAsk(body: unknown, askId: string): boolean {
   return !inboxAnswerAsks(body).some((ask) => ask.id === askId);
 }

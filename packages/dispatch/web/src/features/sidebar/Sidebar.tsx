@@ -181,8 +181,6 @@ export function Sidebar({
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
       ? undefined
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
-  // Each pinned agent's own unread replies, beside its row; the Agents entry carries no count,
-  // since the Inbox number counts them already.
   const agentState = useQuery(userAgentStateQuery()).data;
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();

@@ -122,10 +122,8 @@ for (const view of VIEWS) {
           message: `${view}: a refused thread read says so over its rows and draws no empty state`,
         })
         .toEqual({ empty: [], refused: true, rows });
-      // The first read and `queryRetry`'s two retries: the line came after the retries ran.
       expect(inboxReads, "the refused thread reads").toBeGreaterThanOrEqual(3);
 
-      // The server answers again, and the session's next reply starts a read that answers.
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await createComment(
         seeded.thread.issueKey,

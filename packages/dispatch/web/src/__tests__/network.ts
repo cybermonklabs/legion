@@ -186,24 +186,9 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
-/**
- * The one Inbox read (`api.getMyInbox`, `GET /api/v2/me/inbox`), answered from the reads it
- * stands for as a test answers them: its asks from `api.getInbox`, its threads from
- * `api.listMyReplies` with `state: "inbox"`, and its counts from `api.getAsksWaitingCount` and the
- * unread total `api.listMyReplies` answers for one row. So a test written against those reads -
- * a spy on any of them, or the shell's answers below - answers the page's one read, field for
- * field, which is the read's own contract (`TestMeInboxAskEntriesEqualTheInboxRead`,
- * `TestMeInboxThreadEntriesEqualTheThreadsRead`). Every member is asked for before the first
- * `await`, by the mocks that stand as the page reads. `waiting_on` narrows nothing here: the asks
- * are every ask the test answers, which the page narrows by its Assignee choice. A test
- * about the one read itself spies `api.getMyInbox`, which goes over this.
- */
 async function answerMyInbox(
   query: Parameters<typeof api.getMyInbox>[0] = {}
 ): Promise<MyInboxRead> {
-  // Each member is asked for here, in this task - the list's before the counts', as the page
-  // asked for its list before its count - and all are awaited at once, so a refusal of one is the
-  // read's refusal and none is left unhandled.
   const [list, waiting, unread] = await Promise.all([
     query.shape === "counts"
       ? undefined
@@ -220,8 +205,6 @@ async function answerMyInbox(
     needs_you: waiting.count + unread.total,
     threads_unread: unread.total,
   };
-  // The counts alone carry the time the unread page was read at, as the server's answer carries
-  // the time it read at in its `Dispatch-As-Of` header.
   if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };
   const [asks, threads] = list;
   const items: MeInboxEntry[] = [

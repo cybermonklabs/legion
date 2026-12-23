@@ -20,15 +20,6 @@ import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
 import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "./one-read";
 
-/**
- * Puts `asks` in `client` as the asks an earlier read of the Inbox left, for the reader's own list
- * and for every open ask (`waiting_on` `me` and `anyone`), and keeps them until a row invalidates
- * them: no mount reads them again. The Inbox draws them at once, and its first read of the
- * threads goes out alone. A cold load reads the asks and the threads in one request
- * (`readMyInbox`), so this is how the page stands with its asks drawn and its first thread read
- * out or refused: Done reads the asks and not the threads, so a reader who opened Done and then
- * the Inbox list stands here.
- */
 export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
   client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });
   for (const waitingOn of [INBOX_WAITING_ON_ME, INBOX_WAITING_ON_ANYONE]) {

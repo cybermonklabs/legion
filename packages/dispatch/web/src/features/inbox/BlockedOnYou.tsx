@@ -49,15 +49,6 @@ export function needsYou(
   return { count: since.length, oldest };
 }
 
-/** What the Inbox switch's **Blocked on you** counts beside the list read for `waitingOn`, or
- *  undefined where it draws no number: before the credential requests are listed, while nothing
- *  waits, and beside one other person's asks until a read has answered the reader's count. The
- *  reader's own list and every open ask both hold each ask waiting on the reader, so that list is
- *  counted (`needsYou`). A list of one other person's asks (`readsOnePerson`) holds none of them,
- *  so the reader's asks are counted by the one read's count of them (`asksWaiting`, by the same
- *  rule, `inbox-counts.test.ts`), which every read answers whoever the list is of, plus the
- *  requests they may decide; the oldest comes from the reader's own asks the cache still holds
- *  (`ownAsks`, none on a load straight onto such a list) and the requests. */
 export function blockedOnYouCount({
   asksWaiting,
   credentials,

@@ -44,9 +44,6 @@ const v2DocumentPath = fileURLToPath(
 );
 const v2Document = JSON.parse(readFileSync(v2DocumentPath, "utf8")) as OpenApiDocument;
 
-/** One generated document a recorded `/api` path is held to, with the ids it is registered under:
- *  `id` as generated, `trees` with the display-tree demand added (`demandingTrees`). Each is
- *  registered apart, so every `$ref` resolves into its own components. */
 interface Contract {
   readonly document: OpenApiDocument;
   readonly id: string;
@@ -650,8 +647,6 @@ describe("every committed recording answers the display tree of every stored tex
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       ...TREE_PAIRS,
     ]);
-    // The v2 document's pairs are its own schemas', which no list beside it names; a walk that
-    // found none would leave every v2 answer demanded nothing.
     expect(demandedV2Pairs.length, "the pairs the v2 document declares").toBeGreaterThan(0);
   });
 

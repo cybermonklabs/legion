@@ -92,8 +92,6 @@ test("the sidebar's number, the margin's open asks and the project's pill read n
       .toBeDefined();
     if (counted !== undefined) {
       console.log(`c-count step 2: the count read\n${describeReads([counted])}`);
-      // The two open questions waiting on alice (the anchored one waits on its agent, since she
-      // replied last), and the side thread's unread reply; the credential request is the shell's.
       expect.soft(await reads.body(counted), "step 2: the count read's body").toMatchObject({
         counts: { asks_waiting: 2, needs_you: 3, threads_unread: 1 },
         items: [],

@@ -2038,7 +2038,6 @@ test("an agent's unread reply shows on its row until its conversation is opened,
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
-    // The test viewport is compact: the shell's header draws the Inbox link and no second count.
     expect(screen.getByRole("link", { name: /^Inbox/ })).toBeTruthy();
     expect(screen.queryByRole("link", { name: /^New repl/ })).not.toBeInTheDocument();
     const releaseReads = page.holdAgentStateReads();

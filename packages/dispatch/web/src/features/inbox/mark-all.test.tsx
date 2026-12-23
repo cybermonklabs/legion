@@ -303,8 +303,6 @@ test("a read of the list asked before Mark all read does not put back the rows t
   const listMyReplies = spyOn(api, "listMyReplies")
     .mockImplementationOnce(() => asked.promise)
     .mockImplementation(async (page) => repliesAnswer(page, after));
-  // The one read answers its threads from the Inbox list read (`state: "inbox"`) and its counts
-  // from a one-row page in this suite (`__tests__/network.ts`): the list reads are those.
   const listReads = () =>
     listMyReplies.mock.calls.filter(([page]) => page.state === "inbox").length;
   try {

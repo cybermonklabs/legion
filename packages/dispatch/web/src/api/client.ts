@@ -943,8 +943,6 @@ function statesOfList(
     });
 }
 
-/** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at, which
- *  bounds a write over what it listed (Mark all read, a Select-all dismiss). */
 export interface MyInboxRead {
   readonly answer: MeInbox;
   readonly asOf: string;

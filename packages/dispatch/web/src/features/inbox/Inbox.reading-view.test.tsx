@@ -1713,7 +1713,6 @@ test("below 1280 px the list drawn again while the first thread read is out keep
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
   const { queryClient, unmount } = renderInbox("/", { asksReadBefore: rows });
-  /** Reads the asks again: its own Inbox read, answered while the first thread read stays out. */
   const readAsksAgain = async () => {
     const read = threads.nextRead();
     let refetched = Promise.resolve();
@@ -3109,8 +3108,6 @@ test.each([
     });
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
-      // A refused thread read beside asks that answered: a cold load reads both in one request, so
-      // the refused row starts from asks an earlier read left, and only its thread read goes out.
       await timesFirstScreenOfLoad(
         `credential-requests-${width}-${threads}`,
         "/",
@@ -3189,9 +3186,6 @@ test.each([
           paint(target, PRESS_LIMIT_MS + 300);
           expect(mark).not.toHaveBeenCalled();
         },
-        // A refused asks read is the one Inbox read refused, asks and threads together. A thread
-        // read that fails or is held beside asks that answered starts from asks an earlier read
-        // left, so only the thread read goes out (`seedAsksReadBefore`).
         failure === "asks" ? {} : { asksReadBefore: [] }
       );
     } finally {

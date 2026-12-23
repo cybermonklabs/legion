@@ -60,15 +60,11 @@ export const myInboxCountQuery = () =>
   queryOptions({
     queryKey: [...myInboxKey, "count"],
     queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
-    // TanStack fetches on focus for `true` only where the query is stale, which this one never is.
     refetchOnWindowFocus: (query) =>
       query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime) ? "always" : false,
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-/** The reads of the one Inbox read one turn of the event loop asks for, not sent yet: the asks'
- *  and the threads' halves of a list (`inboxQuery`, `inboxThreadsQuery`) start their fetches in
- *  the same commit, and are answered by one request. */
 interface PendingInboxReads {
   readonly callers: {
     readonly waitingOn: string | undefined;
@@ -78,22 +74,8 @@ interface PendingInboxReads {
 
 const pendingInboxReads = new WeakMap<QueryClient, PendingInboxReads>();
 
-/** The refusal of a read naming a person nobody has signed in with (`readMyInbox`). */
 const UNKNOWN_PERSON: ReadonlySet<string> = new Set(["ASSIGNEE_NOT_ALLOWED"]);
 
-/**
- * One read of the one Inbox read for each `waitingOn` the reads asked for in this turn of the
- * event loop, sent once the turn ends: so the list's two halves, which fetch together, send one
- * request, and a half fetched alone - a write's refresh of its own key - sends one of its own,
- * read after that write. A threads half names no `waitingOn` (the threads and the
- * counts are always the reader's own) and takes whichever read the turn sends, the reader's own
- * where none other is asked for. A person nobody has signed in with (400
- * `ASSIGNEE_NOT_ALLOWED`: an address naming somebody the people list does not hold) waits on
- * nothing, so their read answers no asks, with the reader's own threads and counts. Each
- * answer's counts are written to the count read (`myInboxCountQuery`), so the Inbox number moves
- * with the list, unless the count read changed after the request left - a write's own optimistic
- * count, or a newer read - which is newer than what the answer knows.
- */
 function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRead> {
   let pending = pendingInboxReads.get(client);
   if (pending === undefined) {
@@ -124,7 +106,6 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
         reads.set(who, read);
         return read;
       };
-      // A threads half takes the first read an asks half asks for, or the reader's own.
       const anyWho = batch.callers.find(({ waitingOn: who }) => who !== undefined)?.waitingOn;
       for (const { settle, waitingOn: who } of batch.callers) {
         settle(readOf(who ?? anyWho ?? INBOX_WAITING_ON_ME));
@@ -138,16 +119,8 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
   });
 }
 
-/** The prefix of the Inbox's asks, one read for each `waiting_on` the page has drawn: a write
- *  that moves an ask edits every one of them, and a refresh of the prefix reads each again. The
- *  reader's own list is the prefix itself. */
 export const inboxKey = ["inbox"] as const;
 
-/** The asks the Inbox lists for `waitingOn` (`inboxWaitingOn`: `me` by default, one person, or
- *  `anyone`), each with its thread, from the one read (`readMyInbox`). The reader's own list keeps
- *  the key `["inbox"]` the Inbox's one list always had, and another `waiting_on` reads under
- *  `["inbox", waitingOn]`. The Inbox page and its drawer read it, and nothing else does: a surface
- *  that counts asks reads a count read. */
 export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
   queryOptions({
     queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],

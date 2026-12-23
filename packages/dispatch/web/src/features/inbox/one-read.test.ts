@@ -19,13 +19,6 @@ import type { DispatchEvent, InboxRow } from "../../api/types";
 import { replyRow } from "../threads/replies-fixture";
 import { issueAsk } from "./inbox-fixture";
 
-/**
- * The Inbox keeps its asks (`inboxQuery`) and its threads (`inboxThreadsQuery`) as two cache
- * entries in the shapes the page and its writes read, and both are filled from the one read,
- * `GET /api/v2/me/inbox`: one response fills both, and the refresh an answer's event makes reads
- * both again in one request, so neither half shows what the other no longer does.
- */
-
 const restores: { mockRestore(): void }[] = [];
 afterEach(() => {
   for (const spy of restores.splice(0)) spy.mockRestore();
@@ -165,15 +158,12 @@ test.each([
       { updatedAt: Date.now() - ageMs }
     );
     const stop = new QueryObserver(client, myInboxCountQuery()).subscribe(() => {});
-    // A client hears focus once mounted, as `QueryClientProvider` mounts the page's.
     client.mount();
     try {
       await Promise.resolve();
       expect(getMyInbox).not.toHaveBeenCalled();
       focusManager.setFocused(false);
       focusManager.setFocused(true);
-      // The client hears a focus after it resumes paused writes; a resume asked now settles after
-      // its own, so the focus has been handled and its fetch, if any, started.
       await client.resumePausedMutations();
       expect(client.isFetching({ queryKey: myInboxCountQuery().queryKey })).toBe(reads);
       await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -236,8 +226,6 @@ test("an answer's event reads both halves again in one request, and both show th
   }
 });
 
-// Two separately started reads have different cooldowns even if they both settled before the
-// event or visibility change. Offset only their start clock; no real sleep sets up the pair.
 async function readInboxHalvesApart(client: QueryClient) {
   const asks = inboxQuery("bob");
   const threads = inboxThreadsQuery();

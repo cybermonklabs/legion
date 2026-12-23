@@ -46,10 +46,7 @@ const session = {
 
 const PHONE_SCREEN = { height: 844, width: 390 };
 const CONTENT_STARTS_BY = 56;
-/** The most of a phone's screen the Inbox may hold still, top and foot together: one strip of one
- *  control's height. */
 const FROZEN_AT_MOST = 44;
-/** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
 
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {
