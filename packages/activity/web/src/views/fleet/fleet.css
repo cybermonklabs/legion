@@ -1,0 +1,29 @@
+@media (max-width: 767px) {
+  .fleet-scroll {
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+  }
+
+  .fleet-table,
+  .fleet-table tbody {
+    display: block;
+  }
+
+  .fleet-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .fleet-table tbody td {
+    padding-block: 0.25rem;
+  }
+
+  .fleet-table tbody td:first-child {
+    grid-column: 1 / -1;
+    padding-top: 0.75rem;
+  }
+
+  .fleet-table tbody td:nth-last-child(-n + 2) {
+    padding-bottom: 0.75rem;
+  }
+}
