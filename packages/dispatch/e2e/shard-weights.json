@@ -1658,7 +1658,7 @@
       },
       "document-table-edit.e2e.ts": {
         "insert: Escape and unmatched queries keep their text and leave the reference picker usable": 2.88,
-        "insert: Table is offered in a callout but not in a cell or a requirement": 2.98,
+        "insert: Table is offered in a callout and a requirement but not in a cell": 2.98,
         "insert: pointer adds and undoes a table on the Plan tab": 5.29,
         "insert: pointer adds and undoes a table on the Spec tab": 5.47,
         "insert: pointer adds and undoes a table on the Verification tab": 4.91,
