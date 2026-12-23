@@ -36,16 +36,25 @@ private theorem finalDispositionFrame {s t : RuleRunner.State} {p e} (move : Rul
     cases ‹OpaqueModeDrain.Event› <;> first | exact prior | exact afterDutyDrainKeepsFinal _ _ _ _ _ _ _ prior
   case drain =>
     expose_names
-    cases ‹NativeDrain.Event› <;> first | exact prior | exact afterDutyDrainKeepsFinal _ _ _ _ _ _ _ prior
-    case transfer => unfold RuleRunner.Rules.afterNativeDutyDrain; split <;> exact prior
+    cases e <;> try exact prior
+    case fence | finishSwitch | abortSwitch => exact afterDutyDrainKeepsFinal _ _ _ _ _ _ _ prior
+    case transfer =>
+      cases move
+      cases identified
+      simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] using prior
   case dutyDrain =>
     expose_names
     have noPrior := allowed.2.2.2.1
     by_cases touches : address = (i, epoch, duty)
-    · rw [touches, prior] at noPrior
+    · rw [← touches, prior] at noPrior
       cases noPrior
     · cases kind : disposition.conclusion <;>
         simpa only [NativeDutyDrain.State.record, kind, put, ite_eq_right touches] using prior
+  case gap =>
+    unfold RuleRunner.NativeState.captureGap
+    split
+    · exact prior
+    · cases ‹GapControls.Event› <;> exact prior
   case ingress => cases ‹RuleRunner.Ingress› <;> exact prior
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact prior
 
@@ -156,10 +165,10 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
     induction k with
     | zero => exact Or.inl initial
     | succ k prior =>
+      change ((r.state (n+k+1)).native.dutyDrain.proposals (issue, epoch, duty) = none) ∨
+        ((r.state (n+k+1)).native.dutyDrain.proposals (issue, epoch, duty) = some ⟨debt, .carry⟩)
       cases sender : r.senderEvent (n+k) with
       | some a =>
-        change ((r.state (n+k+1)).native.dutyDrain.proposals (issue, epoch, duty) = none) ∨
-          ((r.state (n+k+1)).native.dutyDrain.proposals (issue, epoch, duty) = some ⟨debt, .carry⟩)
         rwa [((r.senderMoveAt (n+k) a).mp sender).2.1]
       | none =>
         have valid := r.valid (n+k)
@@ -206,10 +215,12 @@ theorem frozenTypedDutyEventuallySettles (r : Runner Original) (boot : Boots r) 
       obtain ⟨noFinal, noProposal⟩ := empty m past
       have allowed : (r.state m).dutyDrainMayRecord issue epoch duty record := by
         refine ⟨by rw [configured m]; rfl, live, stamp m past, noFinal, target, active, Or.inl ⟨noProposal, can⟩⟩
+      have offered : RuleRunner.Step Original (r.state m) .dispatch (.dutyDrain issue epoch duty record) _ :=
+        .dutyDrain _ _ _ _ _ allowed
+      have urgency : RuleRunner.NativeUrgency.permits Original (r.state m) (.dutyDrain issue epoch duty record) :=
+        Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
       have pinned : r.policy m = Original := by simp [Runner.policy]
-      rw [pinned]
-      exact ⟨m, later, _, _, ⟨record, rfl, allowed⟩, .dutyDrain _ _ _ _ _ allowed,
-        Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩)
+      exact ⟨m, later, _, _, ⟨record, rfl, allowed⟩, pinned.symm ▸ offered, pinned.symm ▸ urgency⟩)
     have edge := r.nativeStepAt k _ label (by intro _ impossible; cases impossible)
     have pinned : r.policy k = Original := by simp [Runner.policy]
     rw [pinned, owner] at edge

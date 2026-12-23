@@ -34,7 +34,7 @@ private theorem concludeKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedF
     by_cases same : i = owner ∧ scope = epoch
     · obtain ⟨a,b⟩ := same
       subst i scope
-      have unresolved := NativeDutyDrain.State.resolveWithoutProposal noFinal noProposal
+      have unresolved := NativeDutyDrain.State.resolveWithoutProposal (f := f) noFinal noProposal
       simp [NativeDutyDrain.State.conclude, noProposal, noFinal, noSuccessor, unresolved]
     · simp [NativeDutyDrain.State.conclude, same, noProposal, noFinal, noSuccessor]
 
@@ -79,9 +79,6 @@ private theorem recordKeepsTypedOrigin {s : RuleRunner.State} {i epoch duty reco
     have old := before issue stamp picked absent
     cases kind : record.conclusion <;> simpa [NativeDutyDrain.State.record, kind, put, same] using old
 
-private theorem inheritedKeepsTypedOrigin (s : NativeDutyDrain.State) (f : TimedFleet.State)
-    (i epoch id : Nat) (addr : NativeDrain.Addr) (before : TypedOrigin s) :
-    TypedOrigin (s.inherit f i epoch id addr) := before
 
 private theorem nativeFrame {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p event t)
@@ -91,13 +88,13 @@ private theorem nativeFrame {s t : RuleRunner.State} {p event}
   case mode =>
     cases ‹OpaqueModeDrain.Event› <;> first | exact before | exact phaseChangeKeepsTypedOrigin _ _ _ _ _ before
   case drain =>
-    cases ‹NativeDrain.Event› <;> first | exact before | exact phaseChangeKeepsTypedOrigin _ _ _ _ _ before
+    expose_names
+    cases e <;> try exact before
+    case fence | finishSwitch | abortSwitch => exact phaseChangeKeepsTypedOrigin _ _ _ _ _ before
     case transfer =>
-      cases ‹NativeDrain.Step _ _ _ _ _ _›
-      expose_names
+      cases move
       cases identified
-      unfold RuleRunner.Rules.afterNativeDutyDrain
-      split <;> exact before
+      simpa [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit] using before
   case dutyDrain => exact recordKeepsTypedOrigin (frozen _ _) (by assumption) before
   case gap =>
     unfold RuleRunner.NativeState.captureGap
@@ -158,9 +155,8 @@ private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p even
     case fence =>
       cases move
       expose_names
-      unfold RuleRunner.Rules.afterAttachedDutyDrain RuleRunner.Rules.afterDutyDrain
-      rw [active]
-      split <;> cases old <;> rfl
+      cases old <;> simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
+        NativeDutyDrain.State.fence, active]
     case finishSwitch generation target =>
       have other : query ≠ issue := fun same =>
         noExit (Or.inr (Or.inr ⟨same.symm ▸ bound, Or.inl ⟨generation, target, rfl⟩⟩))
@@ -176,24 +172,22 @@ private theorem withoutConclusionKeepsSuccessor {s t : RuleRunner.State} {p even
       cases move
       expose_names
       cases identified
-      unfold RuleRunner.Rules.afterNativeDutyDrain RuleRunner.Rules.afterDutyDrain
-      rw [active]
-      split <;> cases old <;> rfl
+      cases old <;> simp [RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
+        NativeDutyDrain.State.fence, active]
     case finishSwitch owner generation target =>
       cases identified
-      have other : query ≠ owner := fun same =>
+      have other : query ≠ issue := fun same =>
         noExit (Or.inl ⟨generation, target, congrArg (fun x => RuleRunner.Event.drain (.finishSwitch x generation target)) same.symm⟩)
       exact otherConclusionKeepsSuccessor _ _ _ _ _ _ _ _ other
     case abortSwitch owner generation =>
       cases identified
-      have other : query ≠ owner := fun same =>
+      have other : query ≠ issue := fun same =>
         noExit (Or.inr (Or.inl ⟨generation, congrArg (fun x => RuleRunner.Event.drain (.abortSwitch x generation)) same.symm⟩))
       exact otherConclusionKeepsSuccessor _ _ _ _ _ _ _ _ other
     case transfer =>
       cases move
       cases identified
-      unfold RuleRunner.Rules.afterNativeDutyDrain
-      split <;> rfl
+      simp [RuleRunner.Rules.afterNativeDutyDrain, NativeDutyDrain.State.inherit]
   case dutyDrain => expose_names; cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]
   case gap =>
     unfold RuleRunner.NativeState.captureGap
