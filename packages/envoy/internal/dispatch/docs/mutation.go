@@ -43,6 +43,7 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
+	deferBlockIndex  bool
 	keptEditor       *model.Actor
 	// kept for one release: decisions-step
 	steps decisionStepCases
@@ -3277,7 +3278,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := recordVersionRows(ctx, tx, artifactID, version.Number, markdown, tree, rendered.layout, rendered.state); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled)
+	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
