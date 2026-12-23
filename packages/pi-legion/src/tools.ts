@@ -1126,6 +1126,8 @@ export function createLegionTool(deps: {
     name: "legion",
     label: "legion",
     // Keep the shared phase operations in the same description as the role-specific operations.
+    // Keep the child termination guidance consistent with EndChildRule and StatusNotTakenYet
+    // in packages/daemon/internal/record/project.go.
     description: legionToolDescription({
       envoyPublish: "envoy_publish",
       before:

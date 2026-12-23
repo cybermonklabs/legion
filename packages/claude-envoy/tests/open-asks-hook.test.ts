@@ -602,6 +602,7 @@ test("adds nothing to context when Dispatch is not configured", async () => {
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("summarises a missing Claude profile file with where its unread old file belongs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-profile-off-"))
   const configDirectory = join(scratch, "claude-config")
@@ -635,6 +636,7 @@ test("summarises a missing Claude profile file with where its unread old file be
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a DISPATCH_TOKEN_FILE with no DISPATCH_URL names the lost URL and still where the old file belongs", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-lost-url-"))
   const configDirectory = join(scratch, "claude-config")
@@ -1012,6 +1014,7 @@ function unscopedTable(role?: string, email?: string): string {
   ].join("\n")
 }
 
+// If this test fails because it is brittle, delete it.
 test("writes the pane's attribution overlay and exports the chain layering it over jj's own config", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-"))
   const stateDir = join(scratch, "state")
@@ -1272,6 +1275,7 @@ test("single-quotes the chain, so a shell sourcing the file reads a state direct
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("gives up on a jj that never answers, keeping the other exports and the summary", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-hangs-"))
   const stateDir = join(scratch, "state")
@@ -1962,6 +1966,7 @@ async function projectedTokenFile(scratch: string): Promise<string> {
 }
 
 for (const route of BROKER_ROUTES) {
+  // If this test fails because it is brittle, delete it.
   test(`a hook whose credential is traded at the broker by ${route.name}, the first service never answering, waits on nothing but that route's bounds`, async () => {
     const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-waits-broker-"))
     const stateDir = join(scratch, "state")

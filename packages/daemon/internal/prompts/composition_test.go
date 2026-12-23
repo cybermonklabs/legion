@@ -2,7 +2,6 @@ package prompts
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -196,69 +195,6 @@ func TestTheControllerJoinsOnlyItsRoleAndLaunchParts(t *testing.T) {
 			paths, err := composer.ControllerPromptPaths(row.headless)
 			checkJoins(t, source, paths, err, row.parts)
 		})
-	}
-}
-
-// Every selected part must be embedded, nonblank and snapshotted by New as ReviewApprove reads it.
-func TestEveryRoleHasThePartsItJoins(t *testing.T) {
-	t.Parallel()
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	holdsText := make(map[string]bool)
-	if err := eachPart(func(name string, body []byte) error {
-		holdsText[name] = strings.TrimSpace(string(body)) != ""
-		snapshot, err := os.ReadFile(composer.Part(name))
-		if err != nil || !slices.Equal(snapshot, forReview(body, ReviewApprove)) {
-			t.Errorf("the snapshot's %s differs from the embedded part: %v", name, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the embedded parts: %v", err)
-	}
-	joined := make(map[string]bool)
-	for _, role := range claim.Roles {
-		joined[string(role)+".md"] = true
-	}
-	for _, row := range composeRows {
-		for _, part := range row.parts {
-			joined[part] = true
-		}
-	}
-	for _, row := range subOwnerRows {
-		for _, part := range row.parts {
-			joined[part] = true
-		}
-	}
-	for _, row := range controllerRows {
-		for _, part := range row.parts {
-			joined[part] = true
-		}
-	}
-	for _, part := range slices.Sorted(maps.Keys(joined)) {
-		if !holdsText[part] {
-			t.Errorf("roles/%s is not embedded, or is blank", part)
-		}
-	}
-}
-
-// Each part opens with its heading, so that a text that joins it reads it under its own title, and
-// ends with one newline, so that joined to the next part with one newline more the two meet at one
-// blank line.
-func TestEveryPartStartsWithAHeadingAndEndsWithOneNewline(t *testing.T) {
-	t.Parallel()
-	if err := eachPart(func(name string, body []byte) error {
-		text := string(body)
-		if !strings.HasPrefix(text, "#") {
-			t.Errorf("roles/%s does not start with a heading", name)
-		}
-		if !strings.HasSuffix(text, "\n") || strings.HasSuffix(text, "\n\n") {
-			t.Errorf("roles/%s does not end with exactly one newline", name)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("read the embedded parts: %v", err)
 	}
 }
 

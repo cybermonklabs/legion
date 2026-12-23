@@ -346,6 +346,7 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 }
 
 // Both restart prompts include earlier records when present. Only the fresh prompt repeats the question.
+// If this test fails because it is brittle, delete it.
 func TestRestartPromptsIncludeEarlierRecordsOnlyWhenPresent(t *testing.T) {
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}

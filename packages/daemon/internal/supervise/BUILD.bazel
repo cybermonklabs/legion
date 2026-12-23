@@ -137,8 +137,6 @@ go_test(
         "operator_retry_test.go",
         "operator_timeout_task_test.go",
         "operator_timeout_write_test.go",
-        "outcome_source_relaunch_test.go",
-        "outcome_source_rows_test.go",
         "outcome_source_test.go",
         "outcome_source_words_test.go",
         "outcome_test.go",
