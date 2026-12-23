@@ -29,8 +29,8 @@ private theorem liftDrain (s : State) {next : NativeDrain.State}
     (unattached : s.modeIssue = none) (scope : event.cutoverIssue = some issue)
     (move : NativeDrain.Step s.native.drain s.fleet p event next t)
     (duties : ({} : Rules).permitsNativeDutyDrain s issue event) :
-    Step {} s p (.drain event) (afterDrain s issue move) :=
-  .drain s scope move (by simp [State.keepsMode, unattached])
+    Step {} s p (.drain event) (afterDrain s issue move) := by
+  cases event <;> exact .drain s scope move (by simp [State.keepsMode, unattached])
     (Or.inr (Or.inr (by simp [unattached]))) duties
 
 /-- The first issue is still draining after the second switches. Both use the
@@ -59,9 +59,9 @@ theorem twoIssueRunnerDrain (merge : OpaqueMerge.State) :
     | work id =>
       by_cases same : id = 8
       · subst id
-        simp [c, b, a, first, afterDrain, Rules.afterNativeDutyDrain, Rules.afterDutyDrain,
-          NativeDutyDrain.State.cut, NativeDutyDrain.State.inherit, NativeDutyDrain.State.fence,
-          NativeDutyDrain.eligible, NativeDutyDrain.source] at present
+        have inherited : c.native.dutyDrain.cut c.fleet 1 .a2 0 (.work 8) = none :=
+          NativeDutyDrain.State.inheritedExcluded (prior := (.wait 42, 7)) rfl rfl rfl
+        exact False.elim (by rw [inherited] at present; cases present)
       · have noneThere : NativeDutyDrain.source c.fleet (.work id) = none := by
           change ((put (fun _ => none) 8 (some _)) id).map _ = none
           simp [put, same]

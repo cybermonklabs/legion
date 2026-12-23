@@ -600,6 +600,31 @@ def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Nat)
   | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, d.deadline)
   | .refusal id => ((timed s).refusalDuties id).map fun d => (0, d.nextBy)
 
+/-- A mode fence does not dispose of a duty by itself. The same typed source
+must be handled, lawfully cancelled or carried with its clock at the CAS. -/
+def DutyModeDisposition {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ m ≥ n, ∃ old record,
+    r.event m = .dutyDrain key.issue old duty.native record ∧
+    record.debt.key = key ∧ DutyClock (r.state n) duty = some (record.debt.since, record.debt.deadline) ∧
+    (r.state m).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
+    (r.state (m + 1)).native.dutyDrain.dispositions (key.issue, old, duty.native) = some record ∧
+    (record.conclusion = .carry → ∃ installed > m, ∃ owner epoch,
+      (r.state installed).native.dutyDrain.successors (key.issue, old, duty.native) =
+        some ⟨record.debt, owner, epoch⟩ ∧
+      ∃ row, (world (r.state installed)).dispatch.issues key.issue = some row ∧
+        row.key key.issue = key ∧ row.modeEpoch = epoch ∧ NativeDrain.issueMode row = owner)
+
+/-- A sent attempt's drain record names its real execution grant, not its
+start ID reinterpreted as a different kind or another attempt's receipt. -/
+def SentAttemptModeDisposition {rules : Rules} (r : Runner rules) (send : Nat)
+    (key : EscalationKey) (id : SessionId) : Prop :=
+  ∃ old disposition m, send < m ∧
+    ((r.state (send + 1)).native.drain.rows key.issue).effects (.executionGrant, id) =
+      some ⟨id, .executionGrant, .a2, old⟩ ∧
+    ((r.state m).native.drain.rows key.issue).dispositions (.executionGrant, id) = none ∧
+    ((r.state (m + 1)).native.drain.rows key.issue).dispositions (.executionGrant, id) = some disposition
+
 def DeliveryOpportunity {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
     (duty : DutyId) (attempt : SessionId) : Prop :=
   DutyExecutable (r.state n) key duty ∧ (world (r.state n)).currentArchitect key attempt ∧
@@ -638,7 +663,7 @@ def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
 
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
-    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt
+    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty
 
 def RuntimeAvailable {rules : Rules} (r : Runner rules) (b : Boundary) (send : Nat)
     (id : SessionId) (ticket : StartClock) : Prop :=
@@ -665,7 +690,8 @@ def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ticket.key = key → ticket.role = .architect →
       (¬ ∃ a, (world (r.state send)).currentArchitect key a) →
       DutyOpen (r.state send) key duty → RuntimeAvailable r b send id ticket →
-      DeliveryOutcome r b n key duty ∨ ∃ accepted > send,
+      DeliveryOutcome r b n key duty ∨ (DutyModeDisposition r n key duty ∧ SentAttemptModeDisposition r send key id) ∨
+      ∃ accepted > send,
         Seen r accepted (.connected id) ∧ (world (r.state (accepted + 1))).currentArchitect key id ∧
         DutyClock (r.state (accepted + 1)) duty = DutyClock (r.state n) duty ∧
         DepartedDuty r b (accepted + 1) key duty id

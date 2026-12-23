@@ -38,6 +38,13 @@ theorem eligibleSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {d
     simp [stored] at found
     exact ⟨congrArg some found.1, found.2⟩
 
+theorem eligibleOfSource {f : TimedFleet.State} {issue : IssueId} {duty : Duty} {debt : Debt}
+    (stored : source f duty = some debt) (keys : debt.key.issue = issue)
+    (openDuty : NativeDuties.Open f debt.key duty) : eligible f issue duty = some debt := by
+  unfold eligible
+  rw [stored]
+  simp [keys, openDuty]
+
 inductive Conclusion where
   | handled | cancelled | carry
   deriving DecidableEq, Repr
@@ -88,6 +95,20 @@ noncomputable def State.cut (s : State) (f : TimedFleet.State) (issue : IssueId)
 the target. It is not a late arrival for the old decider to transfer again. -/
 def State.inherit (s : State) (f : TimedFleet.State) (issue epoch id : Nat) (old : NativeDrain.Addr) : State :=
   { s with inherited := put s.inherited (issue, epoch, .work id) ((source f (.work id)).map (old, ·)) }
+
+theorem State.inheritedExcluded {s : State} {f : TimedFleet.State} {i epoch : Nat} {duty : Duty}
+    {prior : NativeDrain.Addr} {debt : Debt}
+    (missing : s.snapshots (i, epoch, duty) = none)
+    (inherited : s.inherited (i, epoch, duty) = some (prior, debt))
+    (stored : source f duty = some debt) : s.cut f i .a2 epoch duty = none := by
+  unfold State.cut
+  rw [missing, inherited]
+  cases found : eligible f i duty with
+  | none => rfl
+  | some actual =>
+    have equal := Option.some.inj ((eligibleSource found).1.symm.trans stored)
+    subst actual
+    simp
 
 private def sameClock (old now : Debt) : Prop :=
   old.key = now.key ∧ old.since = now.since ∧ old.deadline = now.deadline ∧
@@ -149,6 +170,8 @@ theorem State.carriedClock {s : State} {f issue old epoch duty record}
   · exact ⟨_, by assumption, by assumption, by assumption⟩
 
 #print axioms eligibleSource
+#print axioms eligibleOfSource
+#print axioms State.inheritedExcluded
 #print axioms State.carriedClock
 
 end Engine.V7.NativeDutyDrain

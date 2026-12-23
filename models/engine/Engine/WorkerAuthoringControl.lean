@@ -260,4 +260,6 @@ theorem workerAuthorizationAfterRoundTrip (merge : OpaqueMerge.State) :
 
 #print axioms workerAuthorizationAfterRoundTrip
 
+end
+
 end Engine.V7.RuleRunner.WorkerAuthoringControl
