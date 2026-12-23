@@ -674,16 +674,23 @@ go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
 
-# The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
-# go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
-# repository of its own. The go.mod of each nats-server release under
-# bazel/tools/nats-server-modules says in its header why that release is there.
+# These repositories fetch the checksummed modules of the named workspace or module files and provide a local GOPROXY.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
 go_module_proxy_repository(
     name = "go_module_proxy",
     srcs = [
-        "@@//:go_work",
+        "@@//:go.work",
+        "@@//:go.work.sum",
+        "@@//packages/daemon:go.mod",
+        "@@//packages/daemon:go.sum",
+        "@@//packages/daemon/stockgit:go.mod",
+        "@@//packages/envoy:go.mod",
+        "@@//packages/envoy:go.sum",
+        "@@//packages/envoy/infra:go.mod",
+        "@@//packages/envoy/infra:go.sum",
+        "@@//tools:go.mod",
+        "@@//tools:go.sum",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
         "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
@@ -717,7 +724,10 @@ go_module_proxy_repository(
 # neither carries their zips nor changes its key when go-licenses is raised.
 go_module_proxy_repository(
     name = "go_module_proxy_go_licenses",
-    srcs = ["@@//tools:pinned_go_licenses"],
+    srcs = [
+        "@@//tools:pinned/go-licenses/go.mod",
+        "@@//tools:pinned/go-licenses/go.sum",
+    ],
 )
 
 # The module lists of the root workspace, the worker image's workspace and each module alone,

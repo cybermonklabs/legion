@@ -1,4 +1,4 @@
-load("@rules_go//go:def.bzl", _go_test = "go_test")
+load("@rules_go//go:def.bzl", "go_binary", _go_test = "go_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
@@ -131,6 +131,11 @@ go_sdk_command(
         "//.github/scripts:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
+)
+
+go_binary(
+    name = "go_action_driver",
+    srcs = ["go_action_driver.go"],
 )
 
 # The test each go_test with services runs inside its service_test (defs.bzl): a src of the

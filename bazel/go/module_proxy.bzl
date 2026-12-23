@@ -5,11 +5,9 @@ every module a go command of such a test downloads comes from this tree, which B
 workspace and module files that name the modules and on the SDK (the host programs it also runs
 are named below).
 
-The tree is a build action's output, not a repository rule's. A repository is fetched while its
-BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`
-again, some hundreds of MB, even for a test the remote cache serves. An action's output is keyed by
-its inputs, so a leg whose go.sum files match an earlier run's reads the tree from the remote
-cache, and only where a test that holds it runs.
+Pinned proxies fetch modules in a repository rule. A build action then unpacks
+the fetched archive with Bazel's declared zipper tool. The workspace graph check
+has a separate build input because its import skeleton is a generated target.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
 their workspace paths and runs module-proxy.sh over it, this repository's one Go
@@ -47,10 +45,51 @@ go_import_skeleton: that skeleton, written by tools/go-import-skeleton from srcs
 files, at their paths, with each go.mod whole (a nested module's go.mod marks where its parent's
 packages end). //bazel/go:check_go_work_sum reads it in place of the sources too.
 
-go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
-build action's all the same; it sits in a repository of its own so that its runfiles are outside
-the main repository's, which bazel/sh/harness.sh copies whole into each harness's own tree.
+The proxy lives in an external repository so a shell harness does not copy it
+with the main repository's runfiles.
 """
+
+load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
+
+_PACK_PROXY = """
+import pathlib
+import shutil
+import sys
+import zipfile
+
+root = pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(sys.argv[2], "w") as archive:
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            entry = zipfile.ZipInfo(path.relative_to(root).as_posix())
+            entry.external_attr = 0o100644 << 16
+            entry.file_size = path.stat().st_size
+            with path.open("rb") as source, archive.open(entry, "w") as dest:
+                shutil.copyfileobj(source, dest)
+"""
+
+def _unpack_go_module_proxy_impl(ctx):
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run(
+        executable = ctx.executable._zipper,
+        arguments = ["x", ctx.file.archive.path, "-d", output.path],
+        inputs = [ctx.file.archive],
+        outputs = [output],
+        mnemonic = "UnpackGoModuleProxy",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles([output]))]
+
+unpack_go_module_proxy = rule(
+    implementation = _unpack_go_module_proxy_impl,
+    attrs = {
+        "archive": attr.label(allow_single_file = [".zip"], mandatory = True),
+        "_zipper": attr.label(
+            default = Label("@bazel_tools//tools/zip:zipper"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)
 
 _SCRIPT = """\
 set -euo pipefail
@@ -161,6 +200,8 @@ go_import_skeleton = rule(
 )
 
 def _go_module_proxy_repository_impl(rctx):
+    if not rctx.attr.graph:
+        return _fetch_go_module_proxy(rctx)
     rctx.file("BUILD.bazel", """load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")
 
 go_module_proxy(
@@ -178,6 +219,46 @@ go_module_proxy(
         worker_drops = json.encode(rctx.attr.worker_drops) if rctx.attr.worker_drops else "None",
     ))
 
+def _fetch_go_module_proxy(rctx):
+    if rctx.attr.skeleton or rctx.attr.worker_drops:
+        fail("skeleton and worker_drops take graph = True")
+    for name in rctx.attr.srcs:
+        source = Label(name)
+        if source.repo_name or source.name.split("/")[-1] not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
+            fail("%s: expected a workspace or module file of the main repository, got %s" % (rctx.name, name))
+        relative = source.package + "/" + source.name if source.package else source.name
+        rctx.file("src/" + relative, rctx.read(source), executable = False)
+    go = rctx.path(HOST_COMPATIBLE_SDK.same_package_label("ROOT")).dirname.get_child("bin").get_child("go")
+    downloader = rctx.path(rctx.attr._downloader)
+    pinned = rctx.path(rctx.attr._pinned)
+    for tool in [go, downloader, pinned]:
+        rctx.watch(tool)
+    bash = rctx.which("bash")
+    python = rctx.which("python3")
+    if bash == None or python == None:
+        fail("%s: fetching Go modules requires bash and python3" % rctx.name)
+    rctx.report_progress("Fetching pinned Go modules")
+    result = rctx.execute(
+        [bash, downloader, go, pinned, rctx.path("src"), rctx.path("modules"), rctx.name],
+        environment = {"PATH": "/usr/bin:/bin"},
+    )
+    if result.return_code:
+        fail("%s: module download exited %d\n%s\n%s" % (rctx.name, result.return_code, result.stdout, result.stderr))
+    result = rctx.execute([python, "-I", "-c", _PACK_PROXY, "modules", "modules.zip"])
+    if result.return_code:
+        fail("%s: packaging modules exited %d\n%s" % (rctx.name, result.return_code, result.stderr))
+    rctx.delete("modules")
+    rctx.delete("src")
+    rctx.file("BUILD.bazel", """load("@@//bazel/go:module_proxy.bzl", "unpack_go_module_proxy")
+
+unpack_go_module_proxy(
+    name = "proxy",
+    archive = "modules.zip",
+    visibility = ["//visibility:public"],
+)
+""")
+    return rctx.repo_metadata(reproducible = True)
+
 go_module_proxy_repository = repository_rule(
     implementation = _go_module_proxy_repository_impl,
     attrs = {
@@ -185,6 +266,8 @@ go_module_proxy_repository = repository_rule(
         "graph": attr.bool(doc = "go_module_proxy's graph."),
         "skeleton": attr.string(doc = "go_module_proxy's skeleton, written canonical: @@//bazel/go:workspace_import_skeleton."),
         "worker_drops": attr.string(doc = "go_module_proxy's worker_drops, written canonical: @@//bazel/go:worker_workspace_drops."),
+        "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True),
+        "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True),
     },
     doc = "A repository whose target :proxy is the go_module_proxy of srcs.",
 )
