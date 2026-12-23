@@ -62,6 +62,67 @@ architect_a2_start_dispatch`;
   expect(result.stdout.toString()).toBe("45678\nhttp://127.0.0.1:45678\n");
 });
 
+test("the A2 check gate needs the architect-only refusal after the protected merge", () => {
+  const runDir = mkdtempSync(join(dir, "a2-close-"));
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  // The daemon page shows the merge and second basis, but not the refusal.
+  writeFileSync(
+    join(runDir, "engine-events.json"),
+    JSON.stringify([
+      { type: "pull_request.finalized", event_seq: 37, payload: {} },
+      { type: "issue.close_basis", event_seq: 40, payload: { holds: false, basis_revision: 2 } },
+    ])
+  );
+  writeFileSync(
+    join(runDir, "work-record.json"),
+    JSON.stringify({
+      finalized: [{ outcome: "merged", protected_base: true, in_delivery_set: true }],
+    })
+  );
+  const refusal = (seq: number, unmet: string[]) => ({
+    type: "request.answered",
+    seq,
+    payload: {
+      payload: {
+        request_kind: "work_decision",
+        answer: "refused",
+        reason: "close_basis_unmet",
+        result: { unmet: unmet.map((condition) => ({ condition })) },
+      },
+    },
+  });
+  const merge = {
+    type: "pull_request.finalized",
+    seq: 51,
+    payload: { payload: { protected_base: true } },
+  };
+  const before = refusal(36, ["delivery", "after_merge"]);
+  const after = refusal(60, ["request", "after_merge"]);
+  const script = `set -euo pipefail
+. "$source"
+issue=RIG-1
+architect_a2_records() { :; }
+architect_a2_events() { :; }
+dispatch_human() {
+  test "$1" = GET
+  test "$2" = 'issues/RIG-1/events?after=0&limit=200'
+  cat "$run_dir/architect-page-fixture.json"
+}
+architect_a2_check_still_pending`;
+  for (const [page, status] of [
+    [[before, merge], 1],
+    [[before, merge, refusal(60, ["delivery", "after_merge"])], 1],
+    [[before, merge, after], 0],
+  ] as const) {
+    writeFileSync(join(runDir, "architect-page-fixture.json"), JSON.stringify(page));
+    const result = Bun.spawnSync(["bash", "-c", script], {
+      env: { ...process.env, source, run_dir: runDir, root: join(import.meta.dir, "../..") },
+    });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(status);
+  }
+});
+
 function teardownPart(call: string, settings: Record<string, string>) {
   const records = mkdtempSync(join(dir, "records-"));
   const assigned = Object.entries(settings)

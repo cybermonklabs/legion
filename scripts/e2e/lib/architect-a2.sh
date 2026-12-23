@@ -109,16 +109,22 @@ architect_a2_waits() {
 }
 
 architect_a2_check_still_pending() {
-  architect_a2_records && architect_a2_events &&
-    jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base)' "$run_dir/work-record.json" >/dev/null &&
-    jq -e '([.[] | select(.type == "pull_request.finalized") | .event_seq] | last) as $merged |
-      $merged != null and any(.[]; .type == "request.answered" and .payload.reason == "close_basis_unmet" and
-        .event_seq > $merged and any(.payload.result.unmet[]; .condition == "after_merge") and
-        all(.payload.result.unmet[]; .condition != "delivery"))' "$run_dir/engine-events.json" >/dev/null
+  architect_a2_records &&
+    jq -e 'any(.finalized[]; .outcome == "merged" and .protected_base and .in_delivery_set)' \
+      "$run_dir/work-record.json" >/dev/null &&
+    # The issue audience sees close refusals; the daemon's engine feed does not.
+    dispatch_human GET "issues/$issue/events?after=0&limit=200" >"$run_dir/issue-events-before-check.json.new" &&
+    jq -eL "$root/scripts/e2e/lib" '
+      include "architect-a2-close";
+      select(length < 200) as $page |
+      (issue_events($page; "pull_request.finalized") | last) as $merge |
+      $merge != null and (post_merge_close_refusals($page; $merge) | length > 0)
+    ' "$run_dir/issue-events-before-check.json.new" >/dev/null &&
+    mv "$run_dir/issue-events-before-check.json.new" "$run_dir/issue-events-before-check.json"
 }
 
 architect_a2_judge() {
-  jq -ner --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
+  jq -ner -L "$root/scripts/e2e/lib" --arg repo "$repo" --slurpfile record "$run_dir/work-record.json" \
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
     --slurpfile waits "$run_dir/architect-waits.json" \
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
