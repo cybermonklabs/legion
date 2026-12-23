@@ -11,8 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// Follower sessions share the asks' graph write, so that write must preserve graphstore's
-// ascending node-key lock order even when its input lists the higher session first.
+// TestTheSeedsFollowerWriteTakesTheStoreLockOrder holds writeFollowerNodes, the write of the
+// session nodes of the followers one ask batch copies, to the lock order written on
+// api/inbox_read.go's markInboxReadThreads, against a real Postgres. It takes no owner row and
+// appends no event, and it writes its node rows in one graphstore.Write: it must take them in
+// ascending (kind, id) whatever order the batch lists them in. writeAsks also hands it each
+// follower row's followed_by, which that write appends after the node rows to graph_tuples, a
+// table with no foreign key into graph_nodes, so the relations lock no node row and the test hands
+// it none. The two nodes are new, so each is held as a row another transaction inserted and has
+// not committed, and they are listed with the higher one first.
 func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -39,10 +46,10 @@ func TestTheSeedsFollowerWriteTakesTheStoreLockOrder(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- pgx.BeginFunc(ctx, single.Pool, func(tx pgx.Tx) error {
-			return writeAskAndFollowerNodes(ctx, tx, []graphstore.Node{upper, lower}, nil)
+			return writeFollowerNodes(ctx, tx, []graphstore.Node{upper, lower}, nil)
 		})
 	}()
-	queued := lockstep.Follow(t, database, "writeAskAndFollowerNodes", uint32(pid), done, holds)
+	queued := lockstep.Follow(t, database, "writeFollowerNodes", uint32(pid), done, holds)
 	if len(queued) != 2 || queued[0] != holds[0] {
 		t.Fatalf("the write queued behind %s, want the node row of %s before the one of %s",
 			lockstep.HoldNames(queued), lower.ID, upper.ID)

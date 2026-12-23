@@ -44,24 +44,14 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		followers := make([][]any, 0, len(batch))
-		followed := map[string]struct{}{}
-		for _, row := range batch {
-			ask := row.plan
-			if row.index >= r.sizes.AskFollowers {
-				continue
-			}
-			followers = append(followers, []any{ask.ID, ask.Follower, ask.CreatedAt, graphstore.KindAsk, ask.ID})
-			tuples = append(tuples, asks.FollowedBy(ask.ID, ask.Follower, true, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
-			if _, written := followed[ask.Follower]; !written {
-				followed[ask.Follower] = struct{}{}
-				nodes = append(nodes, graphstore.SessionNode(ask.Follower, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
-			}
-		}
-		if err := writeAskAndFollowerNodes(ctx, tx, nodes, tuples); err != nil {
-			return err
+		if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+			return fmt.Errorf("the asks' nodes: %w", err)
 		}
 		mentions := newMentionRows("ask")
+		followers := make([][]any, 0, len(batch))
+		followerNodes := make([]graphstore.Node, 0, len(batch))
+		followedBy := make([]graphstore.Tuple, 0, len(batch))
+		followed := map[string]struct{}{}
 		opened := make([][]any, 0, len(batch))
 		windowed := make([]string, 0, len(batch))
 		for position, row := range batch {
@@ -109,6 +99,16 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
 			mentions.add(ask.ID, text.Refs(text.ExtractAt(row.question, seedOrigins)), ask.CreatedAt)
+			if index < r.sizes.AskFollowers {
+				followers = append(followers, []any{ask.ID, ask.Follower, ask.CreatedAt, graphstore.KindAsk, ask.ID})
+				followedBy = append(followedBy,
+					asks.FollowedBy(ask.ID, ask.Follower, true, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
+				if _, written := followed[ask.Follower]; !written {
+					followed[ask.Follower] = struct{}{}
+					followerNodes = append(followerNodes,
+						graphstore.SessionNode(ask.Follower, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
+				}
+			}
 			opening := model.Ask{
 				ID:              ask.ID,
 				IssueKey:        issueKey,
@@ -147,6 +147,9 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 		}
 		if err := refs.WriteItemsWindows(ctx, tx, refs.ItemAsk, windowed); err != nil {
 			return fmt.Errorf("the asks' windows: %w", err)
+		}
+		if err := writeFollowerNodes(ctx, tx, followerNodes, followedBy); err != nil {
+			return err
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"ask_followers"},
 			[]string{"ask_id", "session_id", "since", "node_kind", "node_address"}, pgx.CopyFromRows(followers)); err != nil {
@@ -290,14 +293,12 @@ func (r *seedRun) askOwner(ask askPlan) *store.Owner {
 	return store.OwnerOf(issueKey, artifactID)
 }
 
-func writeAskAndFollowerNodes(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node, relations []graphstore.Tuple) error {
+func writeFollowerNodes(ctx context.Context, tx pgx.Tx, nodes []graphstore.Node, relations []graphstore.Tuple) error {
 	for index := range nodes {
-		if nodes[index].Kind == graphstore.KindSession {
-			nodes[index].Restates = true
-		}
+		nodes[index].Restates = true
 	}
 	if err := graphstore.Write(ctx, tx, nodes, relations); err != nil {
-		return fmt.Errorf("the asks' and their followers' nodes: %w", err)
+		return fmt.Errorf("the ask followers' nodes: %w", err)
 	}
 	return nil
 }
@@ -365,7 +366,17 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	insert := commentsInsert(hasAnswers)
+	columns := "id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
+	values := "c.id::uuid, c.issue_key, c.artifact_id::uuid, $1::jsonb, c.body, c.anchor::jsonb, c.reply_to::uuid, c.resolved, " +
+		"c.created_at, c.ask_id::uuid, c.replies_to_block, c.edited_at"
+	arrays := "$3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::boolean[], $10::timestamptz[], " +
+		"$11::text[], $12::text[], $13::timestamptz[]"
+	names := "id, issue_key, artifact_id, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
+	if hasAnswers {
+		columns, values, arrays, names = columns+", answers", values+", c.answers::uuid", arrays+", $14::text[]", names+", answers"
+	}
+	insert := "insert into comments (" + columns + ", node_kind, node_address) select " + values + ", $2, c.id from unnest(" +
+		arrays + ") as c (" + names + ")"
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the comments' author: %w", err)
@@ -463,20 +474,6 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 		}
 		return mentions.write(ctx, tx)
 	})
-}
-
-func commentsInsert(hasAnswers bool) string {
-	columns := "id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
-	values := "c.id::uuid, c.issue_key, c.artifact_id::uuid, $1::jsonb, c.body, c.anchor::jsonb, c.reply_to::uuid, c.resolved, " +
-		"c.created_at, c.ask_id::uuid, c.replies_to_block, c.edited_at"
-	arrays := "$3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::boolean[], $10::timestamptz[], " +
-		"$11::text[], $12::text[], $13::timestamptz[]"
-	names := "id, issue_key, artifact_id, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
-	if hasAnswers {
-		columns, values, arrays, names = columns+", answers", values+", c.answers::uuid", arrays+", $14::text[]", names+", answers"
-	}
-	return "insert into comments (" + columns + ", node_kind, node_address) select " + values + ", $2, c.id from unnest(" +
-		arrays + ") as c (" + names + ")"
 }
 
 type commentRows struct {
