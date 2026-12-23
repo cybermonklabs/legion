@@ -385,7 +385,7 @@ func testHeldRewriteStart(t *testing.T) {
 	id := rig.ask(rewriteQuestion)
 	call, pid := oneConnectionServer(t, rig.served.deps)
 	type answer struct {
-		value   askRewriteAnswer
+		value   askRewriteStart
 		project string
 		found   bool
 		err     error
@@ -395,7 +395,7 @@ func testHeldRewriteStart(t *testing.T) {
 		return answer{value, project, found, err}
 	})
 	samples.RequireOutside(t, store.OwnerHoldStatement)
-	if got.err != nil || !got.found || !got.value.Started {
+	if got.err != nil || !got.found || !got.value.started {
 		t.Fatalf("start rewrite = %+v", got)
 	}
 	if rows := countRows(t, rig.database, `select count(*) from ask_rewrites where ask_id = $1`, id); rows != 1 {

@@ -259,7 +259,7 @@ func (s *server) openAsk(
 
 	var ask model.Ask
 	var advice *writeAdvice
-	var suggestions *model.Suggestions
+	var suggestions *displaymodel.Suggestions
 	var written bool
 	err = s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
 		var stale error
@@ -277,7 +277,7 @@ func (s *server) openAsk(
 // resolved to a signed-in login before the transaction begins. It answers
 // docs.ErrPreparationStale, having written nothing, where the document state prepared before it
 // no longer stands, and nil otherwise, where it has written the response.
-func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, askedOf *string) (model.Ask, *writeAdvice, *model.Suggestions, bool, error) {
+func (s *server) openAskPrepared(w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, actor model.Actor, kind, urgency string, multiple bool, askedOf *string) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool, error) {
 	tx, err := s.beginHolding(r.Context(), owner.hold())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -590,7 +590,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	var written bool
 	err := s.deps.Docs.WithPrepared(r.Context(), nil, func(ctx context.Context) error {
 		var stale error
-		ask, written, stale = s.rewordAskPrepared(w, r.WithContext(ctx), input, readBack, actor, asThePerson, requestedUrgency)
+		ask, written, stale = s.rewordAskPrepared(w, r.WithContext(ctx), input, readBack, actor, holdsPerson, asThePerson, requestedUrgency)
 		return stale
 	})
 	if err != nil {
@@ -604,7 +604,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 // docs.ErrPreparationStale, having written nothing, where the document state prepared before it no
 // longer stands, and the refusal, having written nothing, where a try of its writes was refused
 // (documentWriteRetry); nil otherwise, where it has written the response.
-func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, asThePerson *model.Actor, requestedUrgency string) (model.Ask, bool, error) {
+func (s *server) rewordAskPrepared(w http.ResponseWriter, r *http.Request, input editAskInput, readBack askReadBack, actor model.Actor, holdsPerson bool, asThePerson *model.Actor, requestedUrgency string) (model.Ask, bool, error) {
 	tx, err := s.beginAskHolding(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

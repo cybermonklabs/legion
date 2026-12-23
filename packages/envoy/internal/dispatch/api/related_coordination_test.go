@@ -481,7 +481,7 @@ func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *te
 	answered := make(chan searched, 1)
 	go func() {
 		picked := relatedTerms{Terms: []relatedTerm{{Lexeme: word, IDF: 3}}, TSQuery: "'" + word + "'"}
-		response, err := srv.relatedMeaningSearch(ctx, "RORD", everyProjectViewer, picked, queryVector(), nil)
+		response, err := srv.relatedMeaningSearch(ctx, "RORD", everyProjectViewer, picked, queryVector(), nil, false)
 		answered <- searched{response, err}
 	}()
 	awaitLockWaits(t, ctx, database, "the check's keyword statement to wait on document_search_chunks", func(waiting func(like string) int) bool {
@@ -653,7 +653,7 @@ func newRelatedGateFixture(t *testing.T) relatedGateFixture {
 // checkPastAWalkGate is what a check of relatedGateWord answers whose meaning walks wait on a hold
 // of embeddings (holdMeaningStatements), which no statement of their transaction reads before
 // them, until that transaction is ms old.
-func (f relatedGateFixture) checkPastAWalkGate(t *testing.T, ms int64) *model.Suggestions {
+func (f relatedGateFixture) checkPastAWalkGate(t *testing.T, ms int64) *displaymodel.Suggestions {
 	t.Helper()
 	release := holdMeaningStatements(t, f.database)
 	answered := checkOnTheSide(f.srv, t.Context(), relatedInput{project: "RGATE", text: relatedGateWord, viewer: fixedRelatedViewer(everyProjectViewer)})
@@ -674,7 +674,7 @@ func (f relatedGateFixture) checkPastAWalkGate(t *testing.T, ms int64) *model.Su
 // requireKeywordsOnlyPastTheGate fails the test unless suggestions list the fixture's keyword issue
 // found by keywords alone, marked as a meaning search that did not answer, and the check logged a
 // walk's gate at ms ending its meaning search.
-func (f relatedGateFixture) requireKeywordsOnlyPastTheGate(t *testing.T, suggestions *model.Suggestions, ms int64) {
+func (f relatedGateFixture) requireKeywordsOnlyPastTheGate(t *testing.T, suggestions *displaymodel.Suggestions, ms int64) {
 	t.Helper()
 	if suggestions.Search != relatedKeywordsOnly || suggestions.SearchNote != relatedKeywordsOnlyNote(relatedReasonMeaningTimeout, relatedMeaningAllowance) ||
 		!slices.Contains(relatedOwnerKeys(suggestions.Related), f.keyword) {
@@ -1114,7 +1114,7 @@ const relatedLagWord = "obsidian"
 func relatedLagSearch(t *testing.T, srv *server, comment string) bool {
 	t.Helper()
 	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: relatedLagWord, IDF: 3}}, TSQuery: "'" + relatedLagWord + "'"}
-	response, err := srv.relatedKeywordSearch(t.Context(), "RLAG", everyProjectViewer, picked, nil)
+	response, err := srv.relatedKeywordSearch(t.Context(), "RLAG", everyProjectViewer, picked, nil, false)
 	if err != nil {
 		t.Fatalf("the check's keyword search: %v", err)
 	}

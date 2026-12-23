@@ -139,7 +139,7 @@ func claimSites() []claimSite {
 				seedDeployRun(t, ctx, pool, 4104, claimSiteStart, claimSiteStart.Add(time.Hour), DeliveryJobConclusionSuccess)
 				return claimSiteCall{
 					run: func(ctx context.Context, pool *store.Pool) error {
-						_, err := RecordProductionDeploys(ctx, pool, settings)
+						_, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
 						return err
 					},
 					wrote: func(t *testing.T) bool {

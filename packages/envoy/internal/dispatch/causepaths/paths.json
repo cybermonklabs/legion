@@ -100,7 +100,6 @@
         "api.nameVersionIn",
         "api.openAskPrepared",
         "api.patchProjectV2",
-        "api.planParentStatusFixUnderLocks",
         "api.planStatusChangeUnderLocks",
         "api.putAskSnooze",
         "api.putIssueAttestation",
@@ -325,12 +324,12 @@
     },
     {
       "id": "deploy-program-lock",
-      "title": "a program's deploy lock (delivery.lockDeployProgram, the head's deployProgramKey)",
+      "title": "a program's deploy lock (delivery.lockDeployProgram, the head's deployProgramKey, held with the owners of the projects that name the repository before BEGIN: recordDeployOnce)",
       "role": "moved-wait",
       "wait": "deploy-program",
       "kinds": [],
       "statements": ["hashtextextended\\s*\\(\\s*'deploy:'"],
-      "frames": ["delivery.RecordDeploy", "delivery.RecordProductionDeploys"]
+      "frames": ["delivery.RecordDeploy", "delivery.RecordProductionDeploys", "delivery.recordDeployOnce"]
     },
     {
       "id": "ci-merged-head-lock",
@@ -501,7 +500,7 @@
       "statements": [
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*\\$1\\s*,\\s*hashtext\\s*\\(\\s*\\$2\\s*\\)\\s*\\)"
       ],
-      "frames": ["mergewindow.Evaluator.reservePost", "mergewindow.reserveCheckWrite"],
+      "frames": ["mergewindow.publicationJournal.reserveCheckWrite"],
       "note": "Spelled as the queue and copy locks are in the base, ($1, hashtext($2)), whose paths take the statement first by its text; the first key, \"MWRT\", tells them apart in pg_locks, and the lock-wait phase's waiters take this path by the lock their holder held."
     },
     {
@@ -591,15 +590,15 @@
     },
     {
       "id": "merge-bot-journal-row",
-      "title": "a merge bot landing's journal row or a person order's journal row (merge_bot_merges, merge_bot_person_order_journal: a statement of its own, or the locked read of updateMerge's transaction, at the base; the head's writes are tries, a busy row waited for in tries that roll back)",
+      "title": "a merge bot landing's journal row (merge_bot_merges: a statement of its own, or the locked read of updateMerge's transaction, at the base; the head's writes are tries, a busy row waited for in tries that roll back)",
       "role": "moved-wait",
       "wait": "merge-bot-journal-row",
       "kinds": [],
       "statements": [
-        "\\b(?:into|update)\\s+merge_bot_(?:merges|person_order_journal)\\b",
+        "\\b(?:into|update)\\s+merge_bot_merges\\b",
         "\\bfrom\\s+merge_bot_merges\\b[\\s\\S]*?\\bfor\\s+update\\b"
       ],
-      "frames": ["mergebotstore.Store.tryMergeWrite", "mergebotstore.Store.updateMerge", "mergebotstore.Store.RecordPersonOrder"]
+      "frames": ["mergebotstore.Store.tryMergeWrite", "mergebotstore.Store.updateMerge"]
     },
     {
       "id": "merge-bot-tell-row",
@@ -632,7 +631,7 @@
       "wait": "window-attempt-row",
       "kinds": [],
       "statements": ["\\bupdate\\s+merge_window_post_attempts\\b"],
-      "frames": ["mergewindow.Evaluator.recoverLostCreates", "mergewindow.holdLostCreate"]
+      "frames": ["mergewindow.publicationJournal.recoverLostCreates", "mergewindow.publicationJournal.holdLostCreate"]
     },
     {
       "id": "comment-watermark-row",
@@ -989,11 +988,11 @@
     },
     {
       "id": "publication-write-row",
-      "title": "a merge window publication's journal writes (mergewindow.beginPublication, refusePublication, confirmPublication), which wait for a lost session's receipt (publicationReceipt) with no bound of their own: the receipt's one-statement transaction is their bound",
+      "title": "a merge window publication's journal writes (mergewindow.publicationJournal's beginPublication, refusePublication and confirmPublication), which wait for a lost session's receipt (publicationReceipt) with no bound of their own: the receipt's one-statement transaction is their bound",
       "role": "census",
       "kinds": [],
       "statements": [],
-      "frames": ["mergewindow.beginPublication", "mergewindow.refusePublication", "mergewindow.confirmPublication"]
+      "frames": ["mergewindow.publicationJournal.beginPublication", "mergewindow.publicationJournal.refusePublication", "mergewindow.publicationJournal.confirmPublication"]
     },
     {
       "id": "bm25-compaction",
@@ -1079,7 +1078,6 @@
       "api.openAskPrepared",
       "api.patchPriorityAttempt",
       "api.patchProjectV2",
-      "api.planParentStatusFixUnderLocks",
       "api.planStatusChangeUnderLocks",
       "api.putAskSnooze",
       "api.putIssueAttestation",
@@ -1166,15 +1164,15 @@
       "mergebotstore.Store.ClaimOutcomeStep",
       "mergebotstore.Store.ClaimStagingStep",
       "mergebotstore.Store.RecordGroup",
+      "mergebotstore.Store.recordGroupOnce",
       "mergebotstore.Store.RecordOutcomes",
-      "mergebotstore.Store.RecordPersonOrder",
       "mergebotstore.Store.RecordRunCause",
       "mergebotstore.Store.RetireStagingHalf",
       "mergebotstore.Store.runStaging",
       "mergebotstore.Store.saveHalfCursor",
       "mergebotstore.Store.tryMergeWrite",
       "mergebotstore.Store.updateMerge",
-      "mergewindow.reserveCheckWrite",
+      "mergewindow.publicationJournal.reserveCheckWrite",
       "outbox.inHolderTransactionOnce",
       "outbox.mentionComment.settleAbandonedOnce",
       "prclose.Closer.recordCloseOnce",

@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -139,8 +140,8 @@ func TestTheListingAtACutCountsItsSpecsOnceTheirReadHasEnded(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("the held listing at the cut: status=%d body=%s", response.Code, response.Body.String())
 	}
-	atCut := decodeBody[[]model.IssueSummary](t, response)
-	present, _ := readAsAlice[[]model.IssueSummary](t, handler, listing)
+	atCut := decodeBody[[]displaymodel.IssueSummary](t, response)
+	present, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, listing)
 	for index, spec := range specs {
 		key := issues[index].Key
 		row, listed := listedRow(present, key)
