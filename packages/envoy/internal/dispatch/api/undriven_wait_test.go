@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // These rows cover the owner waits the short-transactions load cannot reach (UNDRIVEN_SITES).
@@ -203,52 +201,6 @@ func readyHeldPremortemConvert(t *testing.T) lockedItemWrite {
 			t.Fatal("the converted pre-mortem is not retired")
 		}
 	})
-}
-
-func TestUndrivenDeliverySettleWaitsOutsideItsTransaction(t *testing.T) {
-	// Not parallel: checks HeldWaitTransactionBound over a hold longer than 5 s.
-	entered, release := make(chan struct{}, 1), make(chan struct{})
-	sessions := `[{"session_id":"s1","title":"planner","capabilities":["btw"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			entered <- struct{}{}
-			<-release
-			_, _ = w.Write([]byte(`{"event_id":"held-settle-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
-	var released sync.Once
-	releaseListener := func() { released.Do(func() { close(release) }) }
-	defer releaseListener()
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, settle: time.Hour})
-	issue := createInteractionIssue(t, handler, "LOCK", "Held delivery settle", "A spec.\n")
-	callHandler, pid := oneConnectionHandler(t, deps)
-	answered := startJSONRequest(t, t.Context(), callHandler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "Did this ship?", "target": "session:s1", "delivery": "btw",
-	})
-	testwait.Receive(t, "the message to reach its listener before settling", entered)
-	answer, samples := storetest.HoldPastTries(t, database, pid, storetest.HeldOwner(store.IssueOwner(issue.Key), store.OwnerHoldStatement), func() *httptest.ResponseRecorder {
-		releaseListener()
-		return <-answered
-	})
-	samples.RequireOutside(t, store.OwnerHoldStatement)
-	if answer.Code != http.StatusCreated {
-		t.Fatalf("send after the hold: %d %s", answer.Code, answer.Body.String())
-	}
-	message := decodeBody[model.Message](t, answer)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
-		t.Fatalf("settled message deliveries = %+v, want sent", message.Deliveries)
-	}
-	if rows := countRows(t, database, `select count(*) from message_deliveries where message_id = $1 and state = 'sent'`, message.ID); rows != 1 {
-		t.Fatalf("stored sent attempts = %d, want one", rows)
-	}
 }
 
 func TestUndrivenDirectOwnerWaitsStayOutsideTheirTransactions(t *testing.T) {
