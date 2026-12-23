@@ -185,42 +185,12 @@ Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build
 host-go tests load the daemon module against. The darwin vet is left out: its darwin
 objects, about 1.65 GB of build cache on a devbox, would ride in an entry every reader downloads.
 
-The fill's x86_64 leg also builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
-internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
-builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
-now, whose objects Bazel's own caches hold. The race build's host-go reader is
-`forced_order_daemon_test` in ci.yaml's test-x86_64 legs: forced-order.sh runs
-`go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a copy of go.work
-with absolute `use` paths and nats-server replaced by a hooked copy in a new temporary directory.
-`forced_order_intake_test` uses the declared Go tool and caches of its own. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
-one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
-odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
-standard library that `go list -race -tags odatrace -deps -test ./internal/testnats/` names, test
-variant and test main included, 37 neither belong to nats-server nor import it: they and the race
-standard library, with their vet facts, are what the reader takes from this fill, and all of them
-are in the five packages' race build (`go list -race -deps -test` of both). That
-race build compiles 1,474 packages outside the standard library, so most of it is read by no host
-go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
-writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves.
-
-Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
-odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
-list names, less nats-server's and its importers, was run in a 2-CPU pod from an empty cache as a
-trial, and is not what the fill runs: it took 40 s and left 147 MiB of build cache. `go build`
-writes no vet facts, which a `go test` leaves for the packages it compiles and their dependencies.
-The reader's run on that cache (`go test -list` of ./internal/testnats/, as forced-order.sh builds
-it) found 267 build actions cached and ran 20 (nats-server's 16 packages, and the four above
-them: the envoy module's internal/testnats, testnatsinprocess, the daemon's internal/testnats and
-its test main), then ran 277 vet actions, 258 of them on packages the trial had compiled, 9.1 s
-of command CPU. Not measured: the same run on a cache the fill left, whose vet facts this text
-reads from go's build and from one run (after a `go test -c` in the checkout that compiled these
-dependencies and failed at internal/testnats itself, 259 of the next run's 278 vet actions were
-cached), and the download the smaller entry would save on a runner. A change to what an entry
-holds waits for a measurement on a runner, so the fill stays the five packages' race build.
+The fill's x86_64 leg also builds the test binary of every package that has tests (`go test -c -o /dev/null ./...`).
+It was a build of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel
+targets now, whose objects Bazel's own caches hold. The test binaries are compiled and never run
+(`go test -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj,
+Oh My Pi, uv, container images and a Postgres service, and the build cache this entry holds is
+what a compile leaves.
 
 ## What the go-envoy fill builds, and why it runs no vet
 
@@ -312,8 +282,7 @@ from the fill's race build, and their vet facts: forced-order.sh runs `go test -
 -race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
 `forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
 `forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
+That `go test` is the one host-go race reader of this family. Go keys a compile on the package's
 directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
 that import one cannot share an entry with a build of the checkout: they compile in each run,
 whatever the fill built.
@@ -374,8 +343,7 @@ in a 2-CPU pod from an empty cache as a trial: it took 166 s and left 736 MiB of
 `go build` writes no vet facts, which a `go test` leaves for the packages it compiles and their
 dependencies. The linked-server run of forced-order.sh on that cache (`go test -list` of hooktest
 and cmd/listener, as the script builds them) found 898 build actions cached and ran 22, then ran
-916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU; the daemon
-module's run (see #what-the-go-daemon-fill-builds-on-each-leg) ran 258 such vet actions, 9.1 s.
+916 vet actions, 896 of them on packages the trial had compiled, 39.1 s of command CPU.
 
 Measured at 61f720e0f08 on a linux/amd64 devbox with `GOMAXPROCS=8`, not a runner, each fill from an empty build cache.
 The broader list took 332 s and left 2,986 MB of build cache in 3,697 output files; the readers' list took 279 s and left 2,188 MB in 3,437.
@@ -574,7 +542,7 @@ again when it is missing, and by `go mod download` and `go mod verify`: a build 
 tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
 and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
 One script ran `go mod download` on a module they hold: packages/envoy/scripts/forced-order.sh,
-which the forced-order targets run in ci.yaml's test legs, the daemon module's over go-daemon and
+which the forced-order targets ran in ci.yaml's test legs, the daemon module's over go-daemon and
 the envoy module's over go-envoy-race. The script took nats-server's tree from
 `go mod download -json`, which fetches the zip whenever the cache holds none
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
@@ -932,18 +900,19 @@ The `-` after a base separates architectures, so one platform's run deletes none
 
 ### The downloader config
 
-`.github/actions/setup-bazel/home-rc.sh`, which the action runs, writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
-Its `rewrite` rules cover the GitHub release asset that the `rules_jvm_external` 6.3 [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names and the Zig 0.15.2 archives that `hermetic_cc_toolchain` 4.3.0 pins.
-For each matched URL, Bazel tries `mirror.bazel.build/<host>/<path>` first, then the original URL. See Bazel's [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg) for that order.
+The workspace `.bazelrc` selects `.github/actions/setup-bazel/downloader.cfg`, so build-cluster jobs use the same public mirrors as GitHub Actions.
+CI's `home-rc.sh` copies that file to `$RUNNER_TEMP/bazel-downloader.cfg` and sets its absolute path in `~/.bazelrc`, so the same rules apply in detached base worktrees.
+The Zig 0.15.2 rule tries two community mirrors before `ziglang.org`. The Zig 0.17.1 archives in `bazel/archives.MODULE.bazel` list community mirrors directly for both Linux architectures. Both versions keep their pinned SHA-256 checksums.
+The `rules_jvm_external` 6.3 rules send the GitHub release asset named by the [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) to `mirror.bazel.build/` first and then to the original GitHub URL.
 This note writes no whole release-asset address, because `.github/scripts/check-ci-tools.sh` reads one under `.github/` as an install that no row of `.github/ci-tools.yaml` names.
-Replacements name no scheme, so Bazel gives them the original URL's scheme (`UrlRewriter.prefixWithProtocol`).
-Every other URL stays as it is.
-The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md) runs `home-rc.sh` with `HOME` and `RUNNER_TEMP` set to its fixture directory on the build worker.
-It passes the printed config path to Bazel when it builds fixtures such as the `cmd/legion` test executables.
-The Job does not use the generated `.bazelrc` or its cache and concurrency settings.
+Bazel gives each replacement the original URL's scheme.
+The configuration tries the URLs in order and leaves unrelated URLs unchanged.
 
-The `rules_jvm_external` registry entry names only its GitHub release asset.
-GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
+The [Go test Job](../../scripts/e2e/docs/daemon-go-job.md) stages both `home-rc.sh` and `downloader.cfg`.
+It uses the tested checkout's direct downloader setting when present, and otherwise passes the staged configuration to fixture builds.
+It requires the staged file in both cases and does not use the generated home `.bazelrc` or its cache and concurrency settings.
+
+The registry names only the GitHub release asset for `rules_jvm_external` 6.3, and GitHub can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
 The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
 Bazel holds the bytes of either URL to that integrity, and a download that succeeds logs nothing.
 A URL that fails logs `Download from <url> failed`, one that serves other bytes logs it with `Checksum was <digest> but wanted <digest>`, and the downloader tries the next URL; a download that no URL serves fails the fetch.
@@ -959,14 +928,9 @@ When a change makes the graph select another version of `rules_jvm_external` and
 Remove the 6.3 rules once `main`'s graph no longer selects 6.3.
 GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serves does not show that the refusals ended.
 
-`ziglang.org` can serve the Zig 0.15.2 archives slowly enough to stall analysis. The mirror holds the archives that `hermetic_cc_toolchain` 4.3.0 pins, and Bazel checks the pinned checksum from either source.
-When the toolchain pin moves, add rules for the new version only if it needs a mirror and the mirror serves every pinned archive with its expected checksum. Keep the 0.15.2 rules until `main` no longer selects those archives.
-
-`//.github/actions/setup-bazel:downloader_config_test` uses the pinned Bazel in a fixture checkout
-and worktree to check mirror-first routing, fallback to the original URL, and rejection of wrong
-bytes for both dependencies. It also checks that other URLs, including Zig 0.17.1, go straight to
-their original hosts. Its pinned registry metadata and archives are declared inputs, and its proxy
-uses loopback, so the test fetches nothing from the internet.
+`//.github/actions/setup-bazel:downloader_config_test` uses the pinned Bazel in a fixture checkout and detached worktree.
+It checks mirror order, fallback to the original URL, rejection of wrong bytes, and that the config does not rewrite other URLs.
+It uses only declared registry files and a loopback proxy.
 
 ### Test-result inputs and execution evidence
 

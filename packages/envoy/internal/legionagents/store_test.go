@@ -442,7 +442,7 @@ func TestListingsFilterByIssueAndRoleToken(t *testing.T) {
 	}
 }
 
-func TestAnEntryOfADeploymentRoleIsValidAndListedAfterTheSix(t *testing.T) {
+func TestAnEntryOfAPlanRoleIsValidAndListedAfterTheSix(t *testing.T) {
 	r := openRegistry(t)
 	if _, err := r.store.Put(ctx(t), agent("infra", "INFRA-448", "checker", "ses-checker", "2026-10-26T01:00:00Z")); err != nil {
 		t.Fatalf("put a checker: %v", err)

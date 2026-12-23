@@ -197,12 +197,12 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "dispatch_token_file", Default: "none: a configured `dispatch_url` is refused without it unless `dispatch_token_broker` is true under `runtime: kubernetes`", RequiredBy: "when `dispatch_url` is configured, unless `dispatch_token_broker` is true under `runtime: kubernetes`",
-			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the panes' bearer alone, and `runtime: kubernetes` refuses it.",
+			Description: "The file holding the bearer token Legion's agents present to Dispatch; the daemon hands each pane or pod that presents it its own copy, and no pane or pod reads the operator's file. Under `dispatch_token_broker: true` the daemon's own calls never present it: `runtime: tmux` takes it there as the bearer each Claude Code pane presents, where each Oh My Pi pane trades a Dispatch session of its own at the secrets broker, and `runtime: kubernetes` refuses it.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.DispatchTokenFile = v }),
 		},
 		{
 			Name: "dispatch_token_broker", Default: "`false`: the daemon's boot refuses a configured `dispatch_url`, since Dispatch takes a step's handoff record only from the issue project's own proven daemon", RequiredBy: "when `dispatch_url` is configured",
-			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` it needs `dispatch_token_file`, the bearer every pane presents, which the daemon's own calls never present.",
+			Description: "Whether the daemon's Dispatch credential is its own machine identity, traded at the secrets broker (`AGENT_SECRETS_URL` and `AGENT_SECRETS_MACHINE_IDENTITY` in its environment) for a token of the session `legion-daemon:<project>`; it needs `dispatch_url`. Under `runtime: kubernetes` a launch then carries no Dispatch token, since each role trades its pod's exchange identity for its own, so it needs `runtime.kubernetes.agent_secrets.exchange_audience` and is refused beside `dispatch_token_file`. Under `runtime: tmux` each Oh My Pi pane trades a Dispatch session of its own, which the daemon registers at the secrets broker before the pane opens, and the setting needs `dispatch_token_file`, the bearer each Claude Code pane presents, which the daemon's own calls never present.",
 			Read:        reads(readBool, func(f *fileConfig, v *bool) { f.DispatchTokenBroker = v }),
 		},
 		{
@@ -325,11 +325,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),
 		},
 		{
-			Name: rolePromptFilesKey, Default: "each step role uses Legion's job text", RequiredBy: "no",
-			Description: "Replace the job text of a built-in step role with a nonblank file. Each key is one of " + codeWords(rolePromptFileRoles) + ". Each value is one path, relative to `legion.yaml` if not absolute. The role keeps Legion's headless mechanics and worker protocol.",
-			Read:        reads(readRolePromptFiles, func(f *fileConfig, v map[claim.Role]string) { f.RolePromptFiles = v }),
-		},
-		{
 			Name: "models", Default: "no model is listed", RequiredBy: "no",
 			Description: "The models a role an owner's plan defines may name, in the order an operator reads them back: each one word, as the role's harness takes it, and each named once; `legion config check`, the served settings and the owner read this one list.",
 			Read:        reads(readModels, func(f *fileConfig, v []string) { f.Models = v }),
@@ -340,8 +335,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readCapabilities, func(f *fileConfig, v *Capabilities) { f.Capabilities = v }),
 		},
 		{
-			Name: "worker_wakes_per_minute", Default: "`8`", RequiredBy: "no",
-			Description: "How many wakes a minute the daemon lets out — the role processes it starts, and the tasks and notices it queues to wake a session that already runs — so that a restart or a plugin wave does not push a provider organization over its per-minute uncached-input cap; `0` turns the pacing off, and a value below 0 is refused.",
+			Name: "worker_wakes_per_minute", Default: "`0`", RequiredBy: "no",
+			Description: "The daemon paces role starts and work that wakes running sessions only if this key sets a positive rate in wakes per minute.",
 			Read:        reads(readInt, func(f *fileConfig, v *int) { f.WorkerWakesPerMinute = v }),
 		},
 		{

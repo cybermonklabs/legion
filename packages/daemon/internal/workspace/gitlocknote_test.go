@@ -73,6 +73,12 @@ func TestStaleGitLockNoteNamesTheLockAndTellsTheRoleToRunTheCommandAgain(t *test
 		wantNoteNaming(t, StaleGitLockNote(output, now), index, ref)
 	})
 
+	t.Run("names the path from a double-quoted jj report", func(t *testing.T) {
+		lock := plantedLock(t, t.TempDir(), "index \"quoted\"\\path\nnext.lock", now)
+		output := fmt.Sprintf(`The lockfile at "%s" might need manual deletion.`, lock)
+		wantNoteNaming(t, StaleGitLockNote(output, now), lock)
+	})
+
 	t.Run("nothing for output that names no lock, or names one already gone", func(t *testing.T) {
 		gone := filepath.Join(t.TempDir(), "index.lock")
 		if note := StaleGitLockNote(`Error: There is no jj repo in "."`, now); note != "" {

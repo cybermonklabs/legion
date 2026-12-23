@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -281,10 +282,14 @@ sys.stdin.read(1)
 const comparisonRef = "a".repeat(40);
 const comparisonBase = "b".repeat(40);
 
+const testedDownloaderPath = ".github/actions/setup-bazel/downloader.cfg";
+
 interface FixtureInputs {
   plantDirectories?: string[];
   fixtureKey?: string;
   env?: Record<string, string>;
+  missingDownloaderConfig?: boolean;
+  testedDownloader?: "file-only" | "configured" | "custom-path";
   laterCommands?: string[];
 }
 
@@ -295,6 +300,8 @@ async function prepareFixtures(
     fixtureKey = "LEGION_TEST_FIXTURE_CLI",
     env = {},
     laterCommands = [],
+    missingDownloaderConfig = false,
+    testedDownloader,
   }: FixtureInputs = {}
 ) {
   if (python === null || bash === null) throw new Error("fixture tool missing");
@@ -308,6 +315,19 @@ async function prepareFixtures(
   mkdirSync(home);
   mkdirSync(join(root, packageDir), { recursive: true });
   writeFileSync(join(root, packageDir, "BUILD.bazel"), "");
+  if (testedDownloader) {
+    const path = testedDownloader === "custom-path" ? "config/mirrors.cfg" : testedDownloaderPath;
+    mkdirSync(join(root, dirname(path)), { recursive: true });
+    writeFileSync(join(root, path), "rewrite (origin\\.example/download) mirror.example/$1\n");
+    const directive =
+      testedDownloader === "custom-path"
+        ? `build --downloader_config "${path}" # checkout-local configuration\n`
+        : `common --downloader_config=${path}\n`;
+    writeFileSync(
+      join(root, ".bazelrc"),
+      testedDownloader === "file-only" ? `# ${directive}` : directive
+    );
+  }
   const config = join(root, "config.json");
   writeFileSync(config, JSON.stringify({ steps: [{ dir: ".", packages: [`./${packageDir}`] }] }));
   const goBinary = innerTest(
@@ -372,6 +392,24 @@ else:
 `,
     { mode: 0o755 }
   );
+  let caller = join(import.meta.dir, "../../../caller");
+  if (missingDownloaderConfig) {
+    const repository = join(import.meta.dir, "../../..");
+    const tools = join(root, "tools");
+    const toolsLib = join(tools, "scripts/e2e/lib");
+    const setupDir = ".github/actions/setup-bazel";
+    mkdirSync(toolsLib, { recursive: true });
+    mkdirSync(join(tools, setupDir), { recursive: true });
+    copyFileSync(fixtureReader, join(toolsLib, "daemon-go-job-fixtures.py"));
+    symlinkSync(
+      join(import.meta.dir, "daemon_go_job_test_selection.py"),
+      join(toolsLib, "daemon_go_job_test_selection.py")
+    );
+    symlinkSync(join(repository, "bazel"), join(tools, "bazel"));
+    symlinkSync(join(repository, ".github/scripts"), join(tools, ".github/scripts"));
+    copyFileSync(join(repository, setupDir, "home-rc.sh"), join(tools, setupDir, "home-rc.sh"));
+    caller = join(tools, "caller");
+  }
   const child = Bun.spawn(
     [
       bash,
@@ -380,7 +418,7 @@ else:
       daemon_go_fixtures "$2" "$3" "" || exit $?
       shift 3
       for operation; do "$BAZEL" --batch "$operation" //:later; done`,
-      join(import.meta.dir, "../../../caller"),
+      caller,
       join(import.meta.dir, "daemon-go-job-run.sh"),
       evidence,
       config,
@@ -412,10 +450,13 @@ else:
     if (child.exitCode === null) child.kill("SIGKILL");
     await child.exited;
   }
-  const calls = readFileSync(join(root, "bazel-calls.ndjson"), "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line): string[] => JSON.parse(line));
+  const callsFile = join(root, "bazel-calls.ndjson");
+  const calls = existsSync(callsFile)
+    ? readFileSync(callsFile, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line): string[] => JSON.parse(line))
+    : [];
   return {
     calls,
     downloader,
@@ -440,7 +481,7 @@ function requestedDownloaderFlags(calls: string[][]) {
 prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
   const scratch = temporaryDirectories("fixture-prepare");
 
-  test("passes the downloader configuration to build and cquery and binds the fixture", async () => {
+  test("passes the staged downloader configuration for an older checkout and binds the fixture", async () => {
     const root = realpathSync(scratch());
     const result = await prepareFixtures(root);
     const flag = `--downloader_config=${result.downloader}`;
@@ -455,15 +496,64 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     expect(result.calls.map(([command]) => command)).toEqual(["query", "build", "cquery", "info"]);
   });
 
-  test("reports a downloader writer failure and still binds the fixture", async () => {
+  test("does not override the tested checkout's own downloader configuration", async () => {
     const root = realpathSync(scratch());
-    const result = await prepareFixtures(root, { plantDirectories: ["bazel-downloader.cfg"] });
+    const result = await prepareFixtures(root, { testedDownloader: "configured" });
     expect(result.status).toBe(0);
     expect(requestedDownloaderFlags(result.calls)).toEqual([["build"], ["cquery"]]);
+    expect(existsSync(result.downloader)).toBe(false);
     expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
-    expect(result.notice).toBe(
-      "The Job could not write the Bazel downloader configuration. It builds fixtures without it.\n"
-    );
+  });
+
+  test("keeps an explicit build downloader rule that uses another path", async () => {
+    const result = await prepareFixtures(realpathSync(scratch()), {
+      testedDownloader: "custom-path",
+    });
+    expect(result.status).toBe(0);
+    expect(requestedDownloaderFlags(result.calls)).toEqual([["build"], ["cquery"]]);
+    expect(existsSync(result.downloader)).toBe(false);
+  });
+
+  test("uses the staged configuration when a checkout's downloader rule is commented out", async () => {
+    const result = await prepareFixtures(realpathSync(scratch()), {
+      testedDownloader: "file-only",
+    });
+    expect(result.status).toBe(0);
+    const flag = `--downloader_config=${result.downloader}`;
+    expect(requestedDownloaderFlags(result.calls)).toEqual([
+      ["build", flag],
+      ["cquery", flag],
+    ]);
+  });
+
+  for (const [tree, testedDownloader] of [
+    ["older checkout", undefined],
+    ["checkout with its own downloader configuration", "configured"],
+  ] as const) {
+    test(`stops setup before Bazel when the staged downloader configuration is missing while testing ${tree}`, async () => {
+      const root = realpathSync(scratch());
+      const result = await prepareFixtures(root, {
+        missingDownloaderConfig: true,
+        testedDownloader,
+      });
+      expect(result.status).toBe(3);
+      expect(result.setupFailed).toBe(true);
+      expect(result.calls).toEqual([]);
+      expect(result.env).toBe("");
+      expect(result.stderr).toContain(
+        join(root, "tools/.github/actions/setup-bazel/downloader.cfg")
+      );
+    });
+  }
+
+  test("stops setup before Bazel when the downloader writer cannot write the config file", async () => {
+    const root = realpathSync(scratch());
+    const result = await prepareFixtures(root, { plantDirectories: ["bazel-downloader.cfg"] });
+    expect(result.status).toBe(3);
+    expect(result.setupFailed).toBe(true);
+    expect(result.calls).toEqual([]);
+    expect(result.env).toBe("");
+    expect(result.stderr).toContain(result.downloader);
   });
 
   test("fails setup if a route cannot be written before the fixture build", async () => {
@@ -507,7 +597,6 @@ const postgresFixture = "//packages/envoy/step2:postgres_fixture";
 const independentFixture = "//packages/envoy/step3:independent_fixture";
 type FixtureFault =
   | "build"
-  | "separate-batches"
   | "output-base"
   | "missing-env"
   | "undeclared-data"
@@ -521,6 +610,7 @@ async function runJobSteps({
   mergeBase = ref,
   requestedBase,
   fixtureFailure = false,
+  step3Fixture = false,
 }: {
   routeDamage?: string;
   fixtureFault?: FixtureFault;
@@ -529,6 +619,7 @@ async function runJobSteps({
   mergeBase?: string | null;
   requestedBase?: string;
   fixtureFailure?: boolean;
+  step3Fixture?: boolean;
 }) {
   if (bash === null || python === null || jq === null) throw new Error("fixture tool missing");
   const root = stepsScratch();
@@ -547,7 +638,7 @@ async function runJobSteps({
     join(import.meta.dir, "daemon_go_job_test_selection.py"),
     join(lib, "daemon_go_job_test_selection.py")
   );
-  const multipleSteps = routeDamage !== undefined || fixtureFault !== undefined;
+  const multipleSteps = routeDamage !== undefined || fixtureFault !== undefined || step3Fixture;
   const graph = [];
   for (const n of multipleSteps ? [1, 2, 3] : [1]) {
     const pkg = `packages/envoy/step${n}`;
@@ -571,7 +662,7 @@ async function runJobSteps({
         attrs.push({ name: "data", stringListValue: [postgresFixture] });
       }
     }
-    if (n === 3 && fixtureFault === "separate-batches") {
+    if (n === 3 && step3Fixture) {
       attrs.push(
         { name: "data", stringListValue: [independentFixture] },
         {
@@ -602,7 +693,7 @@ async function runJobSteps({
     );
   }
   writeFileSync(join(root, "graph.ndjson"), `${graph.join("\n")}\n`);
-  if (fixtureFault) {
+  if (fixtureFault || step3Fixture) {
     mkdirSync(join(root, "bazel-bin"));
     if (fixtureFault === "build") {
       writeFileSync(join(root, "bazel-bin/postgres"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -644,7 +735,7 @@ case "$1" in
     for target; do
       case "$target" in
         '${postgresFixture}')
-          if [[ \${FIXTURE_FAULT:-} == build || \${FIXTURE_FAULT:-} == separate-batches ]]; then exit 1; fi
+          if [[ \${FIXTURE_FAULT:-} == build ]]; then exit 1; fi
           if [[ \${FIXTURE_FAULT:-} == directory-output ]]; then
             mkdir bazel-bin/postgres
           else
@@ -719,7 +810,7 @@ case "$3" in
       esac
       if [[ \${FIXTURE_FAULT:-} == missing-env ]]; then rm "$fixtures/2.env"; fi
     fi
-    if [[ $n == 3 && \${FIXTURE_FAULT:-} == separate-batches ]]; then
+    if [[ $n == 3 ]]; then
       printf '%s\\n' "\${LEGION_TEST_FIXTURE_CLI-unset}" >"$TEST_ROOT/step3-fixture"
     fi
     printf '{"Action":"run","Package":"example.test/job/step%s","Test":"TestStep%s"}\\n' "$n" "$n"
@@ -975,7 +1066,10 @@ for (const [fixtureFault, reason, failStep] of [
 }
 
 stepGate.test("keeps a separately built fixture available when another batch fails", async () => {
-  const { exitCode, root, remote } = await runJobSteps({ fixtureFault: "separate-batches" });
+  const { exitCode, root, remote } = await runJobSteps({
+    fixtureFault: "build",
+    step3Fixture: true,
+  });
   expect(exitCode).toBe(3);
   const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
   expect(run.steps[1]).toMatchObject({ setup_failed: true, tests: ["TestStep2"] });
