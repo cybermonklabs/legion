@@ -504,10 +504,12 @@ func TestARootArchitectDeathNoticeWaitsForTheSameRunsRecovery(t *testing.T) {
 			if outcome == "waiting on a person" {
 				root.Phase = phase.AwaitingPerson
 				root.Awaiting = &record.Awaiting{Ask: "ask-parked-root"}
-				root.ReleasedForWaitAt = &now
 				putOutboxIssue(t, runner.pool, runner.records, root)
-				if _, err := runner.pool.Exec(ctx, `delete from slots where issue = $1`, root.Key); err != nil {
-					t.Fatal(err)
+				tag, err := runner.pool.Exec(ctx, `with released as (
+					delete from slots where issue = $1 returning issue
+				) update issues set released_for_wait_at = $2 from released where issues.key = released.issue`, root.Key, now)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("seed parked root release: %v, %d rows", err, tag.RowsAffected())
 				}
 			}
 			const death = "the architect's process exited"
