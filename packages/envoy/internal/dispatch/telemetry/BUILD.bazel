@@ -250,6 +250,7 @@ _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_3_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_8_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_CLICKHOUSE,
