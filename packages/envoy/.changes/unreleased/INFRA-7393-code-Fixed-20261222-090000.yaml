@@ -5,10 +5,12 @@ body: |-
   posting block near a segment's end; Cloud SQL applies the flag without a restart. The CI
   change-base reader takes the list of Git's repository variables from
   `git rev-parse --local-env-vars` rather than from a copy, so a Git hook's variables cannot point
-  it at another repository. The merge-bot journal route describes each `refused_kind` from
-  `mergebot.Refusals`, the one table of refusal kinds and their meanings. A gitfs read that cannot
-  name the empty tree names the directory and commit it read; it fetches a partial clone's
-  missing blobs with `git diff-tree`, which reads no `diff.orderFile` or `diff.relative`, and a
+  it at another repository, and it fetches a directory's files with `git diff-tree`, so an
+  unreadable `diff.orderFile` no longer fails it. The merge-bot journal route describes each
+  `refused_kind` from `mergebot.Refusals`, the one table of refusal kinds and their meanings. A
+  gitfs read that cannot name the empty tree names the directory and commit it read; it fetches a
+  partial clone's missing blobs with `git diff-tree`, which reads no `diff.orderFile` or
+  `diff.relative`, and a
   blob it cannot read is named by its file. gitfs and ci-report read blobs through one reader,
   which refuses an answer that names another object, is not a blob, has a bad size or lacks the
   newline after the content. The related-item routes' descriptions

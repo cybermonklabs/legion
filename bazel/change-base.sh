@@ -90,7 +90,7 @@ for path in "$@"; do
   fi
   [ "$type" = tree ] || fail "$commit holds $name as a $type of mode $mode, not as a directory"
   empty=$("${store[@]}" hash-object -t tree /dev/null) || fail "could not name the empty tree"
-  "${store[@]}" diff --stat --no-color --no-ext-diff --no-textconv --no-renames "$empty" "$commit:$name" > /dev/null ||
+  "${store[@]}" diff-tree -r --stat "$empty" "$commit:$name" > /dev/null ||
     fail "could not fetch the files below $name at $commit"
   [ -n "$listing" ] || listing=$(mktemp)
   "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "$path" > "$listing" ||

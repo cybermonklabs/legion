@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "gitblob_test",
+    size = "small",
     srcs = ["gitblob_test.go"],
     embed = [":gitblob"],
 )
