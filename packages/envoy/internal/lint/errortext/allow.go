@@ -80,6 +80,8 @@ var allowedOwnErrors = map[ownErrorSite]string{
 	{"api/plans.go", "listProjectPlans", "InvalidQuery"}:                                           "the caller's plan query cannot be parsed",
 	{"api/post_history.go", "writePostHistory", "InvalidQuery"}:                                    "the caller's post-history query cannot be parsed",
 	{"api/priorities.go", "refusePriorityWrite", "RankInput"}:                                      "Dispatch rejected the requested rank neighbor",
+	{"api/project_delivery.go", "getProjectDelivery", "InvalidQuery"}:                              "the caller's project delivery window cannot be parsed",
+	{"api/project_pipeline.go", "getProjectPipeline", "InvalidQuery"}:                              "the caller's project pipeline time cannot be parsed",
 	{"api/related_routes.go", "getRelatedChecks", "InvalidQuery"}:                                  "the caller's related-routes query cannot be parsed",
 	{"api/request_keys.go", "keyedWrites", "RequestBodyUnreadable"}:                                "the caller's keyed request body cannot be read",
 	{"api/results_deploys.go", "createDeploy", "DeployInput"}:                                      "the caller's deployment request cannot be decoded",
