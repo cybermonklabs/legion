@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "natscallout",
@@ -52,6 +54,7 @@ go_test(
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
+        "expiry_image_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
         "hubclock_test.go",
@@ -84,6 +87,7 @@ go_test(
     services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
+        "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
@@ -117,7 +121,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -158,7 +161,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -199,7 +201,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -240,7 +241,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -281,7 +281,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -322,7 +321,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -363,7 +361,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -404,7 +401,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -445,7 +441,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -486,7 +481,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -527,7 +521,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -541,4 +534,20 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The tests of natscallout_test's //go:build natslive files, in its build with that tag. They start
+# none of natscallout_test's servers: as an external target they keep the job's.
+# keep
+go_tagged_test(
+    name = "natscallout_natslive_test",
+    of = "natscallout_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    services = [],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )

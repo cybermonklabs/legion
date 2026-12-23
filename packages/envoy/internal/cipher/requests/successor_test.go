@@ -23,11 +23,11 @@ func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 		requestTypeSecret("AGENT_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""),
 		requestTypeSecret("HUMAN_LOGIN", policy.TypeGoogleLogin, policy.TierHuman, ""),
 	)
-	granted, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 7200, "AGENT_LOGIN"), "")
+	granted, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 7200, "AGENT_LOGIN"), "")
 	if err != nil || granted.GrantID == nil {
 		t.Fatalf("initial grant: %v", err)
 	}
-	pending, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 7200, "HUMAN_LOGIN"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 7200, "HUMAN_LOGIN"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("pending request: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 		requestTypeSecret("AGENT_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, "1h"),
 		requestTypeSecret("HUMAN_LOGIN", policy.TypeGoogleLogin, policy.TierHuman, "1h"),
 	)
-	_, createErr := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 7200, "AGENT_LOGIN"), "")
+	_, createErr := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 7200, "AGENT_LOGIN"), "")
 	var bound *LifetimeBoundError
 	if !errors.Is(createErr, ErrGrantRequiresLifetime) || !errors.As(createErr, &bound) || bound.MaxSeconds != 3600 {
 		t.Fatalf("create error = %v, want typed 3600-second refusal", createErr)
@@ -76,7 +76,7 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 				{"longer lifetime", 1200},
 			} {
 				t.Run(mismatch.name, func(t *testing.T) {
-					_, err := m.CreateReplacing(t.Context(), enrollment, signJudgeable(t, m, key, "INFRA-1353 wants it", mismatch.seconds, "DEEL_API_KEY"), "", first)
+					_, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signJudgeable(t, m, key, "INFRA-1353 wants it", mismatch.seconds, "DEEL_API_KEY"), "", first)
 					var bound *LifetimeBoundError
 					if !errors.Is(err, record.ErrRequestInvalid) || errors.Is(err, ErrGrantRequiresLifetime) || errors.As(err, &bound) {
 						t.Fatalf("mismatched successor = %v; want RequestInvalid without a lifetime bound", err)
@@ -84,7 +84,7 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 				})
 			}
 			t.Run("ordinary over bound", func(t *testing.T) {
-				_, err := m.Create(t.Context(), enrollment, signJudgeable(t, m, key, "INFRA-1353 wants it", 1200, "DEEL_API_KEY"), "")
+				_, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signJudgeable(t, m, key, "INFRA-1353 wants it", 1200, "DEEL_API_KEY"), "")
 				var bound *LifetimeBoundError
 				if !errors.Is(err, ErrGrantRequiresLifetime) || !errors.As(err, &bound) || bound.MaxSeconds != row.bound {
 					t.Fatalf("ordinary request = %v; want a typed %d-second lifetime refusal", err, row.bound)
@@ -97,12 +97,12 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	}
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 600, "")
 	signDefault := func() string { return signRequest(t, m, key, "INFRA-1353 wants it", "DEEL_API_KEY") }
-	ordinary, err := m.Create(t.Context(), enrollment, signDefault(), "")
+	ordinary, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signDefault(), "")
 	if err != nil || ordinary.GrantID == nil || *ordinary.GrantID != first || ordinary.LifetimeSeconds == nil || *ordinary.LifetimeSeconds != 600 {
 		t.Fatalf("ordinary request with no ttl = %+v, %v; want grant %s for 600 seconds", ordinary, err, first)
 	}
 	age(t, m, first, time.Minute)
-	next, err := m.CreateReplacing(t.Context(), enrollment, signDefault(), "", first)
+	next, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signDefault(), "", first)
 	if err != nil || next.State != "pending" || next.RecordID == nil || !next.JudgeDeciding || next.LifetimeSeconds == nil || *next.LifetimeSeconds != 600 {
 		t.Fatalf("successor with no ttl = %+v, %v; want a judge-held request for 600 seconds", next, err)
 	}
@@ -118,7 +118,7 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	if !advances {
 		t.Fatal("the default-lifetime successor did not outlast its live predecessor")
 	}
-	again, err := m.CreateReplacing(t.Context(), enrollment, signDefault(), "", first)
+	again, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signDefault(), "", first)
 	if err != nil || again.GrantID == nil || *again.GrantID != decision.GrantID || again.LifetimeSeconds == nil || *again.LifetimeSeconds != 600 {
 		t.Fatalf("successor retry with no ttl = %+v, %v; want grant %s for 600 seconds", again, err, decision.GrantID)
 	}
@@ -155,13 +155,13 @@ func TestASuccessorMatchesItsGrantsNamesWhateverTheDatabaseOrder(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key, _ := newFixture(t)
 	collateNamesUnlikeGo(t, m, policy.TierAgent)
-	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	first, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
 	if err != nil || first.GrantID == nil {
 		t.Fatalf("initial grant = %+v, %v", first, err)
 	}
 	requireNamesUnlikeGo(t, m, first.ID)
 	age(t, m, *first.GrantID, time.Minute)
-	next, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "", *first.GrantID)
+	next, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "", *first.GrantID)
 	if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID {
 		t.Fatalf("successor of the same names = %+v, %v; want a new grant", next, err)
 	}
@@ -171,12 +171,12 @@ func TestAnIdenticalRequestJoinsThePendingOneWhateverTheDatabaseOrder(t *testing
 	t.Parallel()
 	m, enrollment, key, _ := newFixture(t)
 	collateNamesUnlikeGo(t, m, policy.TierHuman)
-	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	first, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
 	if err != nil || first.State != "pending" || first.RecordID == nil {
 		t.Fatalf("first request = %+v, %v; want it pending", first, err)
 	}
 	requireNamesUnlikeGo(t, m, first.ID)
-	again, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
+	again, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "DB_PASS", "DBT_TOKEN"), "")
 	if err != nil || !again.Coalesced || again.ID != first.ID {
 		t.Fatalf("the identical request = %+v, %v; want it joined to %s", again, err, first.ID)
 	}
@@ -198,9 +198,10 @@ func TestConcurrentSuccessorsOfOtherTargetsEachGetAGrant(t *testing.T) {
 	m.Store.Pool.Close()
 	m.Store.Pool = pool
 	target := func(i int) string { return fmt.Sprintf("https://github.com/ada/r%d", i) }
+	principal := fixturePrincipal(t, m, enrollment)
 	predecessors := make([]string, callers)
 	for i := range callers {
-		first, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target(i)), "")
+		first, err := m.Create(t.Context(), principal, signTargetRequest(t, m, key, "APP_KEY", target(i)), "")
 		if err != nil || first.GrantID == nil {
 			t.Fatalf("grant for %s = %+v, %v", target(i), first, err)
 		}
@@ -227,7 +228,7 @@ func TestConcurrentSuccessorsOfOtherTargetsEachGetAGrant(t *testing.T) {
 	for i := range callers {
 		compact := signTargetRequest(t, m, key, "APP_KEY", target(i))
 		go func() {
-			request, err := m.CreateReplacing(ctx, enrollment, compact, "", predecessors[i])
+			request, err := m.CreateReplacing(ctx, principal, compact, "", predecessors[i])
 			answers <- answer{request, err}
 		}()
 	}
@@ -262,26 +263,26 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 	t.Run("same target and changed target", func(t *testing.T) {
 		t.Parallel()
 		m, enrollment, key := targetFixture(t, policy.TierAgent, profiles)
-		first, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "")
+		first, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signTargetRequest(t, m, key, "APP_KEY", target), "")
 		if err != nil || first.GrantID == nil || first.LifetimeSeconds == nil || *first.LifetimeSeconds != 43200 {
 			t.Fatalf("initial target grant with no ttl = %+v, %v; want the 43200-second default", first, err)
 		}
-		ordinary, err := m.Create(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "")
+		ordinary, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signTargetRequest(t, m, key, "APP_KEY", target), "")
 		if err != nil || ordinary.GrantID == nil || *ordinary.GrantID != *first.GrantID || ordinary.LifetimeSeconds == nil || *ordinary.LifetimeSeconds != 43200 {
 			t.Fatalf("ordinary target request with no ttl = %+v, %v; want grant %s for 43200 seconds", ordinary, err, *first.GrantID)
 		}
 		if _, err := m.Store.Pool.Exec(t.Context(), `update grants set expires_at=clock_timestamp() + interval '10 minutes' where id=$1`, *first.GrantID); err != nil {
 			t.Fatal(err)
 		}
-		next, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
+		next, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
 		if err != nil || next.GrantID == nil || *next.GrantID == *first.GrantID || next.LifetimeSeconds == nil || *next.LifetimeSeconds != 43200 {
 			t.Fatalf("same-target successor with no ttl = %+v, %v; want a new grant for 43200 seconds", next, err)
 		}
-		again, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
+		again, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signTargetRequest(t, m, key, "APP_KEY", target), "", *first.GrantID)
 		if err != nil || again.GrantID == nil || *again.GrantID != *next.GrantID {
 			t.Fatalf("same-target successor again = %+v, %v; want grant %s", again, err, *next.GrantID)
 		}
-		if _, err := m.CreateReplacing(t.Context(), enrollment, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/acme"), "", *first.GrantID); !errors.Is(err, record.ErrRequestInvalid) {
+		if _, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/acme"), "", *first.GrantID); !errors.Is(err, record.ErrRequestInvalid) {
 			t.Fatalf("changed target = %v, want RequestInvalid", err)
 		}
 	})
@@ -386,7 +387,7 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 			}
 			grant := func(location, replaces string) Request {
 				t.Helper()
-				request, err := m.CreateReplacing(t.Context(), enrollment, sign(location), "", replaces)
+				request, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), sign(location), "", replaces)
 				if err != nil {
 					t.Fatalf("create the target grant: %v", err)
 				}
@@ -441,7 +442,7 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 				t.Fatalf("the predecessor's approval chain no longer verifies: %v", err)
 			}
 
-			fresh, err := m.CreateReplacing(t.Context(), enrollment, sign(target), "", *first.GrantID)
+			fresh, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), sign(target), "", *first.GrantID)
 			if err != nil || fresh.ID == first.ID || fresh.ID == candidate.ID || fresh.State != row.wantState {
 				t.Fatalf("successor = %+v, %v; want a fresh %s request, not predecessor %s or candidate %s", fresh, err, row.wantState, first.ID, candidate.ID)
 			}
@@ -469,7 +470,7 @@ func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 	m, enrollment, key, _ := newFixture(t)
 	ask := func(session string) string {
 		t.Helper()
-		r, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), session)
+		r, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), session)
 		if err != nil || r.GrantID == nil {
 			t.Fatalf("%s: create = %+v, %v; want an automatic grant", session, r, err)
 		}
@@ -481,17 +482,17 @@ func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 	// On the base a normal ask reuses B's grant. Stage A's later grant through the existing
 	// successor path in that case, so this test still exercises B's successor rather than Create.
 	if a == b {
-		r, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a", b)
+		r, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a", b)
 		if err != nil || r.GrantID == nil || *r.GrantID == b {
 			t.Fatalf("stage session A's later grant: %+v, %v", r, err)
 		}
 		a = *r.GrantID
 	}
-	next, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
+	next, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
 	if err != nil || next.GrantID == nil || *next.GrantID == a || *next.GrantID == b {
 		t.Fatalf("session B's successor = %+v, %v; want a new grant, not session A's %s or B's original %s", next, err, a, b)
 	}
-	again, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
+	again, err := m.CreateReplacing(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
 	if err != nil || again.GrantID == nil || *again.GrantID != *next.GrantID {
 		t.Fatalf("session B's second successor = %+v, %v; want its own successor %s", again, err, *next.GrantID)
 	}
@@ -500,7 +501,7 @@ func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 func TestTheLockedOrdinaryLookupDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key, _ := newFixture(t)
-	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a")
+	first, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a")
 	if err != nil || first.GrantID == nil {
 		t.Fatalf("session A's request = %+v, %v; want a live grant", first, err)
 	}

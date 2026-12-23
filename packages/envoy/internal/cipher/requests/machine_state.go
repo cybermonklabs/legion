@@ -377,16 +377,30 @@ type Decision struct {
 // error never holds the stored value or a token.
 type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error)
 
+// MetadataReader answers what a release of a type secret would mint from its stored value and the
+// policy's facts about it, without minting it (secrets.GitHubApp.Metadata,
+// secrets.AzureLogin.Metadata): the non-secret metadata a session's release of a name behind the
+// airlock builds its placeholder slots from, with every refusal the type's minter makes before it
+// asks an upstream for a credential. It calls no minter, and its error never holds the stored
+// value.
+type MetadataReader func(ctx context.Context, req secrets.MintRequest) (secrets.Metadata, error)
+
+// TypeMinter registers a type's credential mint and its non-secret metadata read together.
+// Both functions use the same provider settings and account bindings.
+type TypeMinter struct {
+	Mint     Minter
+	Metadata MetadataReader
+}
+
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
-// the mint, or a session's release of a name the airlock holds back, which mints the value only to
-// learn its slots. It is never handed a scope's token (scope_tokens.go), which other releases hand
-// out. form is the value form of the GitHub profile the name is served as, which
+// the mint, a value minted for a check that no pod's proxy took (HandedValues), or a proxy's read
+// that failed after the mint. It is never handed a scope's token (scope_tokens.go), which other
+// releases hand out. form is the value form of the GitHub profile the name is served as, which
 // says what the value holds (releasedName.gitHubValue: githubname.ValueInstallations,
 // githubname.ValueToken or githubname.ValueApp, a JSON Web Token nothing revokes), and "" for a
-// name of any other type. It runs to a bound of its own
-// whatever ctx does, logs what the upstream did not confirm, and answers nothing, since nothing
-// the release answers depends on it.
+// name of any other type. It runs to a bound of its own whatever ctx does, logs what the upstream
+// did not confirm, and answers nothing, since nothing the release answers depends on it.
 type GiveBack func(ctx context.Context, name, value, form string)
 
 // PendingRequest is one credential request Create has just written pending, as it hands it to
@@ -518,14 +532,22 @@ type Machine struct {
 	// nothing, and such a request is listed for everyone. cmd/cipherd wires the judge's read of
 	// Dispatch where BROKER_JUDGE_DISPATCH_URL is set.
 	Assignees Assignees
-	// Minters maps each policy type (policy.Types) to its Minter. A release never returns the
-	// stored value of a type secret.
-	Minters map[string]Minter
+	// Minters registers each policy type's mint and metadata read (policy.Types). A session's
+	// release behind the airlock reads Metadata without minting to discover its placeholder
+	// slots. A release never returns the stored value of a type secret.
+	Minters map[string]TypeMinter
 	// GiveBacks maps a policy type whose minted value the upstream can take back to its GiveBack,
-	// which a release calls for each such value it read and hands to nobody (giveBack, heldBack,
+	// which a release calls for each such value it read and hands to nobody (giveBack,
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse. A
 	// scope's token (scopeTokens) is never given back, since other releases hand it out.
 	GiveBacks map[string]GiveBack
+	// AirlockPod is this pod's airlock proxy (proxy.Server), which a session's release hands each
+	// value it minted for a check that must mint, as the first value generation of the grant on
+	// this pod (HandedValues), and asks whether it already holds a generation of the grant, which
+	// answers the check with no mint at all. nil is a broker with no proxy port: such a release
+	// gives the value it minted back. The hand-off is memory of this process alone, so it never
+	// reaches another pod, which mints its own value at its own first call.
+	AirlockPod AirlockPod
 	// ScopeTokenReleases counts each release a scope's token served (scope_tokens.go), by the
 	// profile and the outcome: hit for a release served the token this machine held, miss for one
 	// that minted it (NewScopeTokenReleases). nil counts nothing.
@@ -816,12 +838,25 @@ type enrollmentRow struct {
 // person now (unmappedPersonPod) is marked too; a service's pod and a machine's own session, made
 // for no person, are never marked.
 func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
+	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
+}
+
+// requesterFor combines the authenticated principal with live withheld names and restriction
+// facts. Policy and request.created audit use the same person and service.
+func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
 	// The roster the pod's row carries is one reading (rosterRead), taken where the decision read
 	// the row and read by the test below and by operatorOf alike. A reading that cannot answer
 	// refuses the decision, which the caller retries; it never decides the request as an account
 	// the roster drops, which no later reading undoes.
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
+	}
+	// Create's principal was normalized at authentication (ProvedSession), from a reading taken
+	// before the one e carries. Where the two name different people the roster moved between
+	// them: the decision is refused as unavailable, which the caller retries, rather than rest on
+	// two readings.
+	if e.roster.taken && deref(m.operatorOf(e)) != principal.Person {
+		return policy.Requester{}, rosterMoved{}
 	}
 	rows, err := q.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, e.ID)
 	if err != nil {
@@ -831,8 +866,21 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	if err != nil {
 		return policy.Requester{}, err
 	}
-	return facts.requester(policy.Requester{Operator: deref(m.operatorOf(e)), Service: m.serviceOf(e), Withheld: withheld, Restricted: e.Restricted}), nil
+	return facts.requester(policy.Requester{Operator: principal.Person, Service: principal.Service, Withheld: withheld, Restricted: e.Restricted}), nil
 }
+
+// rosterMoved is a decision refused because its roster reading names another person than the
+// reading its authentication took (requesterFor). It is podperson.ErrRosterUnavailable, so the
+// call is answered 503 and sent again, but its text says only that the roster moved: the
+// decision's reading was fresh (a stale one is refused before it), and ErrRosterUnavailable's own
+// text says the group has no fresh read.
+type rosterMoved struct{}
+
+func (rosterMoved) Error() string {
+	return "this session's roster group moved between its authentication and this decision"
+}
+
+func (rosterMoved) Is(target error) bool { return target == podperson.ErrRosterUnavailable }
 
 // serviceOf is the service enrollment e asks as: the one the policy decides under (requester)
 // and the answer line of a github_app field names (logGitHubAppAnswer).
@@ -901,6 +949,21 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 	return m.restrictedPerson(ctx, deref(e.Operator))
 }
 
+// Create takes the session principal the authentication adapter proved (ProvedSession), and reads
+// the enrollment row itself. The principal is what the request is decided and audited on: every
+// evaluation of the policy reads its person and service (requesterFor), the project facts are read
+// for its person and named projects (projectFactsFor), and the request.created audit row records
+// its stored actor and the person and service the policy decided under (auditDetail). The live row
+// is read for the checks that must see the enrollment as it is now and for what the principal does
+// not carry: the key the request object must be signed with (its thumbprint); the restricted-member
+// check, which asks about the operator the row recorded (restrictedOperator); the names withheld
+// from it, read by its id inside the transaction (requesterFor); the claim a pod's responsible
+// person is read from (claimAssignee); the enrollment a pending request's record names
+// (createPending); and the request.created grant-log line's session kind, person and claimed
+// service (grantLogEvent), whose person is the operator the row recorded, as on every grant-log
+// line of the enrollment (store.GrantLogEvent.Person). The transaction locks that row live
+// (lockLiveEnrollment).
+//
 // Create verifies the request object (record.VerifyRequestObject, jti replay through the Replay
 // seam), requires iss to be this enrollment's own key and no login_hint (session requests never
 // name their own approver — that's the policy's job) and, on a broker that holds a project-access
@@ -1014,8 +1077,8 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // is held to its profile, so a requester the profile does not list is denied as such and is never
 // told what the profile names. A live grant is handed back, and a pending request joined, only for
 // the same names and the same target, since each grant releases its own request's scope.
-func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sessionID string) (Request, error) {
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil, "")
+func (m *Machine) Create(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string) (Request, error) {
+	return m.create(ctx, principal, compactRequest, sessionID, nil, "")
 }
 
 // CreateReplacing is Create for a successor request: one that asks for the names, the target and
@@ -1033,13 +1096,14 @@ func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sess
 // reuse and again under the request's locks; and one of other names, another target or another
 // lifetime than the request is record.ErrRequestInvalid, even where a lifetime bound would also
 // refuse it.
-func (m *Machine) CreateReplacing(ctx context.Context, enrollmentID, compactRequest, sessionID, replaces string) (Request, error) {
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil, replaces)
+func (m *Machine) CreateReplacing(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID, replaces string) (Request, error) {
+	return m.create(ctx, principal, compactRequest, sessionID, nil, replaces)
 }
 
 // create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go),
 // and with replaces, CreateReplacing.
-func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+	enrollmentID := principal.Enrollment
 	enr, err := m.enrollment(ctx, enrollmentID)
 	if err != nil {
 		return Request{}, err
@@ -1099,14 +1163,14 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	// process publishes where that set is at the head's revision already, and otherwise takes the
 	// request's one catch-up load, its miss-path reread's included, and asks again under the new set.
 	req, err := fenced(ctx, m, func(ctx context.Context) (Request, error) {
-		return m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces)
+		return m.createChecked(ctx, principal, enr, sessionID, obj, names, narrowing, replaces)
 	})
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
 			profile = req.Secrets[0].Name
 		}
-		m.logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
+		m.logGitHubAppAnswer(ctx, "request", names[0], profile, principal, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
 	}
 	return req, err
 }
@@ -1125,15 +1189,16 @@ type requestScope struct {
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
 // judge is refused before it is written. With replaces, the grant a successor request replaces
 // (CreateReplacing), it reads for its reuse as that method says.
-func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
-	return m.createDeciding(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces, false)
+func (m *Machine) createChecked(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+	return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, false)
 }
 
 // createDeciding is createChecked's work. With checkAlways the profile check before a person is
 // asked (checkProfiles) runs whatever is pending; without it, that check makes no mint while a
 // pending request already holds one of the names, and createDeciding starts again with
 // checkAlways where that request turns out to be gone once it holds its locks.
-func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, checkAlways bool) (Request, error) {
+func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, checkAlways bool) (Request, error) {
+	enrollmentID := principal.Enrollment
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -1173,7 +1238,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	// tagged name asks it nothing. Every evaluation of the request reads them: the judge's
 	// pre-evaluation below, the reuse of a live grant, the profile check, the responsible
 	// person's and the transaction's own.
-	facts, err := m.projectFacts(ctx, enr, names, set)
+	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1184,11 +1249,11 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 		// with. The profiles of it carry the tag (policy.Secret.Project), so the choice and
 		// every evaluation after it read the facts of the candidates instead: without them such
 		// a request is refused policy.ErrNoProjectState, the case this choice exists to serve.
-		candidateFacts, err := m.projectFacts(ctx, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		candidateFacts, err := m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
+		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1199,7 +1264,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	judgeBounded := false
 	var judgeLifetimeErr error
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1265,7 +1330,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			}
 			return Request{}, err
 		}
-		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
+		existing, ok, read, err := m.reuseLiveGrant(ctx, principal, enr, scope, sorted, lifetime, named, set, target, facts, narrowing, replaces)
 		if err != nil {
 			return Request{}, err
 		} else if ok {
@@ -1281,11 +1346,11 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			// asked for. A request narrowed by a github_app field is never put to a person
 			// (below), so it needs none.
 			if narrowing == nil {
-				if blocked, err = m.checkProfiles(ctx, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
+				if blocked, err = m.checkProfiles(ctx, principal, enr, scope, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
 					return Request{}, err
 				}
 			}
-			assignee = m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
+			assignee = m.claimAssignee(ctx, principal, enr, set, names, obj.Reason, facts)
 		}
 		if tx, err = m.lockForInsert(ctx, set, scope, sorted, lifetime, named, target, narrowing, replaces, read); err != nil {
 			return Request{}, err
@@ -1297,7 +1362,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			return Request{}, err
 		}
 	}
-	requester, err := m.requester(ctx, tx, enr, facts)
+	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
 	if err != nil {
 		return Request{}, err
 	}
@@ -1358,7 +1423,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 			if err := tx.Rollback(ctx); err != nil {
 				return Request{}, err
 			}
-			return m.createDeciding(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces, true)
+			return m.createDeciding(ctx, principal, enr, sessionID, obj, names, narrowing, replaces, true)
 		}
 	}
 	var refused error
@@ -1406,7 +1471,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	r := newRequest{
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
 		approver: e.approver, rulesVersion: set.Version, sessionID: sessionID, lifetime: lifetime, decisions: e.decisions,
-		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
+		principal: principal, requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
 		policyRevision: set.Head.Revision,
 		narrowing:      narrowing,
 	}
@@ -1459,7 +1524,7 @@ func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollm
 	if judgeHolds {
 		m.Judge(PendingRequest{
 			RecordID: deref(req.RecordID), RequestID: r.id, EnrollmentID: enrollmentID,
-			SessionID: enr.SessionID, Secrets: r.names(), Decided: decidedNames(r.decisions), LifetimeSeconds: r.lifetime,
+			SessionID: principal.Session, Secrets: r.names(), Decided: decidedNames(r.decisions), LifetimeSeconds: r.lifetime,
 			Reason: r.reason, Approver: deref(req.Approver),
 		})
 	}
@@ -1861,9 +1926,12 @@ type newRequest struct {
 	// grant-log line name them apart for the broker's operator (auditDetail).
 	projectMissing []string
 	// requester is the session as the policy saw it when this very request was decided
-	// (Machine.requester), so the request.created audit row names the person and the service the
+	// (Machine.requesterFor), so the request.created audit row names the person and the service the
 	// decision was made under rather than whoever a second read would answer later.
 	requester policy.Requester
+	// principal is the authenticated session the requester was made from, whose actor the
+	// request.created audit row and its grant-log line use (SessionPrincipal.Actor).
+	principal SessionPrincipal
 	// pendingExpiresAt is set only when state == "pending"; it is also the credential-request
 	// record's own ExpiresAt, computed once so the two never drift a few microseconds apart, and
 	// at the microsecond the requests row holds it to, so the request.created detail names the
@@ -1965,10 +2033,15 @@ func (r newRequest) auditDetail() auditDetail {
 // carries is one the decision itself was made with: the requester the policy saw, the request's
 // names and their decisions in name order — the order store.ReadGrantLog answers them in, so the
 // line and the route's event read the same way round — and created, the audit row's own detail
-// object (auditDetail). It is named for the row it carries, as endedRequestLogEvent is, so a
-// reader at the call site tells it from the package-level grantLogEvent it builds on.
+// object (auditDetail). Its person is the operator enr recorded (grantLogEvent), as on every
+// grant-log line of the enrollment (store.GrantLogEvent.Person), and not the requester's: a
+// person's pod that BROKER_POD_OPERATORS no longer maps acts for no person, and its line still
+// names the person whose login enrolled it. It is named for the row it carries, as
+// endedRequestLogEvent is, so a reader at the call site tells it from the package-level
+// grantLogEvent it builds on.
 func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetail) store.GrantLogEvent {
-	ev := grantLogEvent("request.created", "session:"+r.enrollmentID, enr)
+	ev := grantLogEvent("request.created", r.principal.Actor(), enr)
+	ev.Session.SessionID = r.principal.Session
 	ev.RequestID = r.id
 	ev.PolicyRevision = revisionText(r.policyRevision)
 	ev.Service = r.requester.Service
@@ -2014,7 +2087,7 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 			return err
 		}
 	}
-	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, created)
+	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, r.principal.Actor(), created)
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
@@ -2108,7 +2181,7 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID
 	if state != "pending" {
 		return ErrTerminal
 	}
-	actor := "session:" + enrollmentID
+	actor := sessionActor(enrollmentID)
 	detail := "cancelled by the requesting session"
 	if requestEnrollment != enrollmentID {
 		detail = "cancelled by another session of the owner that made it"
@@ -3841,7 +3914,7 @@ func (m *Machine) RevokeGrant(ctx context.Context, grantID, enrollmentID string,
 	if err := checkActionSession(sessionID, enrollmentSession, requestSession); err != nil {
 		return err
 	}
-	actor := "session:" + enrollmentID
+	actor := sessionActor(enrollmentID)
 	tag, err := tx.Exec(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null`, grantID, actor)
 	if err != nil {
 		return err

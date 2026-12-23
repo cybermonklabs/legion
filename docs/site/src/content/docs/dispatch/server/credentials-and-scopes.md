@@ -28,9 +28,14 @@ It is presented under RFC 9449's DPoP scheme
 — `Authorization: DPoP <token>` with a `DPoP:` proof header signed by the key the token is bound to
 — because that RFC refuses a DPoP-bound token presented under any other scheme;
 the server decides a request by its scheme before it reads any token, so such a presentation is never retried as a bearer, and a bearer is never sent to this check.
-The server asks the broker what the token is (RFC 7662 introspection on `/v1/oauth/introspect`, presenting the same projected ServiceAccount token `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names as the approval relays do, one affirmative answer reused for five seconds from the broker's answer) and checks the proof against the `jkt` that answer carries.
-A revoked token therefore stops resolving within five seconds of the introspection that last called it live, not of the revocation:
-an introspection already in flight when the token is revoked is remembered from the moment it completes, and it may take up to five seconds to complete.
+The server asks the broker what the token is (RFC 7662 introspection on `/v1/oauth/introspect`, presenting the same projected ServiceAccount token `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names as the approval relays do) and checks the proof against the `jkt` that answer carries.
+A live answer is reused until its deadline:
+the moment Dispatch sent that introspection, on its monotonic clock, plus the answer's `valid_for`, at most eight seconds.
+Every request is held to that one deadline, whether it opened the introspection, waited on it or found the answer cached, and Dispatch checks it again after the proof's replay record is written, and again after it records the session's tie to its person, which can wait on that person's lock.
+An answer that runs out during either wait has Dispatch ask the broker once more, at most once a request, and the request is decided on that answer, held to its own deadline: the proof is not checked again, the answer must name the same `jkt` (`401 BROKER_TOKEN_KEY_MISMATCH` otherwise), and an answer that is not live is refused as any is.
+An answer that names no `valid_for` (a broker built before it), names a count outside 0 to 8, or runs out before the request is admitted, the answer asked for again included, is `503 BROKER_UNAVAILABLE`;
+an answer whose `valid_for` is 0 is `401 BROKER_TOKEN_NOT_ACTIVE`, or `503 BROKER_UNAVAILABLE` where its person's not-held deadline has passed.
+A revoked token therefore stops resolving at most eight seconds after the last introspection Dispatch sent before the revocation, however long that introspection took to answer.
 The proof's `htu` must name one of the origins Dispatch is reached at, plus the request's path:
 `DISPATCH_SERVER_URL`'s origin, a served address (`DISPATCH_SERVED_ORIGINS` in the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), or one `DISPATCH_PROOF_ORIGINS` adds, a comma-separated list of origins such as the in-cluster address pods and daemons call, since a client signs the URL it calls.
 A proof may name any of them at any `Host`, so an agent whose Dispatch URL is a served address signs for that address.
@@ -234,14 +239,15 @@ The undo is to end the poll, or to end the read-only token, by its kind:
 
 A rate limit GitHub already answered still ends at its own time, whichever undo is taken.
 
-The revocation bound for resolving a read-only broker token is documented at `ciphertoken.AffirmativeCacheTTL` (`internal/ciphertoken/brokertoken.go`).
+Dispatch stops serving a read-only broker token at most eight seconds after the broker ends it: Dispatch reuses a live answer for its `valid_for`, at most eight seconds, counted from its own send of the introspection that gave it, so an introspection in flight when the token ends spends its time from that validity.
+The code documents that bound at `ciphertoken.CacheCapacity` (`internal/ciphertoken/brokertoken.go`) and `ciphertoken.ValidFor` (`internal/ciphertoken/introspect.go`).
 
 The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` naming the socket for one that carries a cut.
 It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
 The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
 The document socket's check, once a second, asks again only of the credential that opened it (`api.documentSocketStillResolves`).
-A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.AffirmativeCacheTTL`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
+A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.ValidFor`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
 So a bearer sent beside a cookie, a read-only personal token among them, cannot keep that socket open once the cookie ends.
 Every 15 seconds, beside those checks, the socket also reads whether that credential still sees the project of its room (`api.documentSocketStillReadsRoom`, `404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)): for a socket that a broker token opened, the token's caller as the upgrade decided it; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
 A check or a project read that has no answer within three seconds closes the socket with the code on which its client reopens it.

@@ -483,7 +483,9 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	}
 }
 
-// openAPIResultsToken is the broker's answer for a workflow token narrowed to recording results.
+// openAPIResultsToken is the broker's answer for a workflow token narrowed to recording results,
+// holding for the broker's whole eight seconds: Dispatch's verifier refuses an answer that names no
+// validity as a broker it could not reach.
 func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const repository = "example-org/example-repo"
 	const workflow = repository + "/.github/workflows/ci-results.yaml"
@@ -491,7 +493,7 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
 		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}

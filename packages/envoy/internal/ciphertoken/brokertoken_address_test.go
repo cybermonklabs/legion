@@ -147,7 +147,7 @@ func TestRequestsArrivingAtOnceWithOneTokenCostOneIntrospection(t *testing.T) {
 
 // The three tests below hold R11 of INFRA-4425, the give-back rule Verifier.known states. Each
 // runs on newRig's default bucket (DefaultAddressLimit) and its held clock, which none of them
-// advances, so the bucket refills nothing and every answer falls inside one AffirmativeCacheTTL.
+// advances, so the bucket refills nothing and every answer falls inside its own validity.
 // Every request comes from one source address, presents a token no request before it presented,
 // and is sent only once the one before it has its answer.
 
@@ -347,7 +347,8 @@ func TestLiveKeptUntilJoinedToARateLimitedFlightGetsTheBrokersAnswer(t *testing.
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, "a-token-that-spends-the-bucket")); !errors.Is(err, ciphertoken.ErrNotActive) {
 		t.Fatalf("the request that spends the bucket answered %v, want ErrNotActive", err)
 	}
-	rig.broker.Says(token, liveToken(caller.jkt, time.Hour))
+	answer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(token, answer)
 	asked := rig.broker.Count()
 
 	verified := make(chan error, 1)
@@ -374,7 +375,7 @@ func TestLiveKeptUntilJoinedToARateLimitedFlightGetsTheBrokersAnswer(t *testing.
 		t.Fatalf("the spending request from the emptied address answered %v, want ErrRateLimited", err)
 	}
 	got := testwait.Receive(t, "the LiveKeptUntil caller to be answered", checked)
-	if want := rig.clock.now().Add(ciphertoken.AffirmativeCacheTTL); got.err != nil || got.caller.Session != "ses_a1b2c3" || !got.until.Equal(want) {
+	if want := rig.clock.now().Add(time.Duration(*answer.ValidFor) * time.Second); got.err != nil || got.caller.Session != "ses_a1b2c3" || !got.until.Equal(want) {
 		t.Fatalf("LiveKeptUntil joined to the rate-limited flight = %+v, %v, %v; want the broker's live answer, kept until %v",
 			got.caller, got.until, got.err, want)
 	}

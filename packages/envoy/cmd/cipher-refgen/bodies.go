@@ -210,6 +210,15 @@ func (g *graph) jsonType(src *source, file *ast.File, e ast.Expr, field *jsonFie
 }
 
 func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) error {
+	return g.writeFieldsBelow(b, ref, path, map[string]string{})
+}
+
+// writeFieldsBelow is writeFields under listed, the path each type above ref on its path is listed
+// at, keyed by its package directory and name. A field whose object is a type already listed above
+// it on its path, as a recursive type's own field is (an RFC 8693 act claim nests an act of the
+// same shape), gets one line naming the table that lists that type's fields: a table of its own
+// would hold the same field again, without end.
+func (g *graph) writeFieldsBelow(b *strings.Builder, ref structRef, path string, listed map[string]string) error {
 	fields, err := g.fields(ref)
 	if err != nil {
 		return err
@@ -218,6 +227,9 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 	for _, f := range fields {
 		fmt.Fprintf(b, "| `%s` | `%s` | %s |\n", f.Name, cellCode(f.Type), cell(capitalize(f.Doc)))
 	}
+	key := ref.src.dir + "." + ref.spec.Name.Name
+	listed[key] = path
+	defer delete(listed, key)
 	for _, f := range fields {
 		if f.Object == nil {
 			continue
@@ -229,8 +241,16 @@ func (g *graph) writeFields(b *strings.Builder, ref structRef, path string) erro
 		if f.Many {
 			sub += "[]"
 		}
+		if at, ok := listed[f.Object.src.dir+"."+f.Object.spec.Name.Name]; ok {
+			table := "the body's table"
+			if at != "" {
+				table = "the table of `" + at + "`"
+			}
+			fmt.Fprintf(b, "\n`%s` holds the fields %s lists.\n", sub, table)
+			continue
+		}
 		fmt.Fprintf(b, "\nFields of `%s`:\n\n", sub)
-		if err := g.writeFields(b, *f.Object, sub); err != nil {
+		if err := g.writeFieldsBelow(b, *f.Object, sub, listed); err != nil {
 			return err
 		}
 	}
