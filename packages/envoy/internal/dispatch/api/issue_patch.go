@@ -1277,7 +1277,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	appended = append(appended, event)
 	engineController := statusAuthority.controller
-	if statusChanged && !engineController && !s.deps.ParentStatusRule.holds(before.Project) {
+	if statusChanged && !engineController && !s.deps.ParentStatusRule.holds(before.Project) &&
+		!personOrStatusRepair(call.writer) && !call.writer.provesProjectDaemon(before.Project) {
 		engineController, err = lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
 		if err != nil {
 			return issueWriteResult{}, err
