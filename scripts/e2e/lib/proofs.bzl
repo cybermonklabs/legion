@@ -32,13 +32,12 @@ _LOOPBACKHOST = "//packages/envoy/internal/testnats/cmd/loopbackhost"
 
 _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-    "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
 }
 
 _DAEMON_PROOF_ENVOY = {
     "left-issue-reads.sh": ["LEGION_TEST_BUILD_DISPATCH"],
-    "retro-after-close.sh": ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"],
+    "retro-after-close.sh": ["LEGION_TEST_BUILD_LISTENER"],
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 

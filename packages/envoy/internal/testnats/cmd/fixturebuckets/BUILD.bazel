@@ -8,7 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "@com_github_nats_io_nats_go//:nats_go",
+        "//packages/envoy/testnatsbuckets",
     ],
 )
 

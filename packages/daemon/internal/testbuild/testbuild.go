@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testgo"
+	"github.com/sjawhar/envoy/testnatsbuckets"
 )
 
 const RootEnv = "LEGION_E2E_REPO_ROOT"
@@ -252,8 +253,11 @@ func envoyModule() (string, error) {
 
 func ProvisionFixtureBuckets(t testing.TB, natsURL string) {
 	t.Helper()
-	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-	if output, err := exec.Command(binary, "-url", natsURL).CombinedOutput(); err != nil {
-		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
+	_, err := testnatsbuckets.Provision(natsURL, testnatsbuckets.Options{
+		Replicas:     1,
+		NkeySeedFile: os.Getenv("FIXTUREBUCKETS_NKEY_SEED_FILE"),
+	})
+	if err != nil {
+		t.Fatalf("fixturebuckets could not provision the listener's buckets: %v", err)
 	}
 }
