@@ -62,33 +62,6 @@ theorem architectStartRoute {e : RuleRunner.Event} {key : EscalationKey} {id : S
 
 #print axioms architectStartRoute
 
-theorem architectLabelHasUnclaimedId (r : Runner Original) (n : Nat) {key : EscalationKey} {id : SessionId}
-    {limits : Limits} (cfg : (r.state n).native.limits = some limits) (label : Seen r n (.start key id)) :
-    (world (r.state n)).workerIdUnclaimed id := by
-  let s := r.state n
-  have configured : s.native.limits = some limits := cfg
-  have unclaimed {t} (allowed : Original.permitsNativeFleet s (.start key id) t) :
-      (world s).workerIdUnclaimed id := by
-    have gate : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
-        Original.permitsEpoch s.fleet key ∧
-        (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) ∧
-        (world s).workerIdUnclaimed id := by simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using allowed
-    exact gate.2.2.2.2
-  have original : r.policy n = Original := by simp [Runner.policy]
-  rcases architectStartRoute label with plain | tracked
-  · have move := r.nativeStepAt n _ plain (by intro a bad; cases bad)
-    rw [original] at move
-    cases move <;> first | exact unclaimed (by assumption) | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-  · have move := r.nativeStepAt n _ tracked (by intro a bad; cases bad)
-    rw [original] at move
-    cases move
-    case gap =>
-      obtain ⟨t, gate⟩ : ∃ t, Original.permitsNativeGap s (.fleet (.start key id)) t := ⟨_, by assumption⟩
-      exact unclaimed (by simpa only [RuleRunner.Rules.permitsNativeGap, configured] using gate)
-    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
-
-#print axioms architectLabelHasUnclaimedId
-
 private theorem ownsPlain {s t : RuleRunner.State} {p label key id role limits}
     (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
     (step : RuleRunner.Step Original s p (.fleet label) t) : OwnsLaunch s key id role := by

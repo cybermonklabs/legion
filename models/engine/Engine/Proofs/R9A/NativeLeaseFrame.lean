@@ -250,6 +250,7 @@ private theorem gapOwnsFrame {s t : RuleRunner.State} {p e limits}
     expose_names
     exact ownsStableUnderControl (by simp [RuleRunner.NativeState.captureGap, cfg]; rfl)
       (sameModeRowsOfEquality (writesOnlyOwnedFacts actual (.core .issue) (by decide)))
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem nativeOwnsFrame {s t : RuleRunner.State} {p e limits}
     (step : RuleRunner.Step Original s p e t) (cfg : s.native.limits = some limits) :
@@ -292,6 +293,7 @@ private theorem nativeOwnsFrame {s t : RuleRunner.State} {p e limits}
       exact ownsStableUnderControl rfl rows
   case finalization => exact ownsStableUnderControl rfl (finalizationModeRows (by assumption))
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem ownsFrameAt (r : Runner Original) (n : Nat) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) :

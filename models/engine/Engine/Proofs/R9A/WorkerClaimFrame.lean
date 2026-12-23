@@ -31,7 +31,7 @@ private theorem coreClaim {s t : World} {p e} (move : Move s p e t) : SameOrFres
     unfold addClaim
     rw [← answers, recordIsInsert]
     funext i
-    by_cases same : i = owed.key.issue <;> simp [same]
+    by_cases same : i = owed.key.issue <;> simp [ClaimTable, same]
 
 private theorem fleetClaim {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) :
     SameOrFreshClaim s.engine.world t.engine.world := by
@@ -119,13 +119,17 @@ private theorem nativeClaim {s t : RuleRunner.State} {p e} (step : RuleRunner.St
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact Or.inl rfl
     case delivery => contradiction
-    case finalized => expose_names; exact Or.inl (finalizationClaim recorded)
+    case finalized =>
+      expose_names
+      have frame := finalizationClaim recorded
+      exact Or.inl frame
   case finalization => exact Or.inl (finalizationClaim (by assumption))
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedClaim (Audit.originalStep (by assumption))
     · exact Or.inl rfl
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem claimStepAt (r : Runner Original) (n : Nat) : SameOrFreshClaim (world (r.state n)) (world (r.state (n+1))) := by
   cases tag : r.senderEvent n with
@@ -250,7 +254,7 @@ theorem acceptedWorkerIdsFinite (r : Runner Original) (boot : Boots r) (n : Nat)
   | succ n old =>
     obtain ⟨ids, covered⟩ := old
     rcases claimStepAt r n with same | ⟨d, _, written⟩
-    · exact ⟨ids, fun i req work found => covered i req work (by rw [← same]; exact found)⟩
+    · exact ⟨ids, fun i req work found => covered i req work ((congrFun (congrFun same i) req).symm.trans found)⟩
     · refine ⟨d.work.worker :: ids, ?_⟩
       intro i req work found
       change ClaimTable (world (r.state (n + 1))) i req = _ at found

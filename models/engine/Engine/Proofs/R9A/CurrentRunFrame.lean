@@ -100,15 +100,18 @@ private theorem moveCurrent {s t : World} {p e} (move : Move s p e t) :
 
 private theorem admissionAnswerCurrent (s : Admission.State) (r : Admission.Reservation) :
     CurrentRows s.world.dispatch.issues (s.answer r).2.dispatch.issues := by
-  unfold Admission.State.answer
-  split
-  · exact sameRows _
-  · split
-    · split
-      · exact sameRows _
-      · exact editRow (by assumption) (grantedRowActive (by assumption)).1 (Nat.le_refl _)
-          (fun _ _ => (grantedRowActive (by assumption)).2)
-    · exact sameRows _
+  cases found : s.world.dispatch.issues r.key.issue with
+  | none => simpa only [Admission.State.answer, found] using (sameRows s.world.dispatch.issues)
+  | some x =>
+    by_cases eligible : s.eligibility r.key.issue = some ⟨x.row.basis, true⟩
+    · cases granted : V3.grantAdmission x.row r.basis true with
+      | none => simpa only [Admission.State.answer, found, if_pos eligible, granted] using (sameRows s.world.dispatch.issues)
+      | some pair =>
+        obtain ⟨row, grant⟩ := pair
+        rw [Admission.State.answer, found, if_pos eligible, granted]
+        obtain ⟨epoch, active⟩ := grantedRowActive granted
+        exact editRow (row := { x with row }) found epoch (Nat.le_refl _) (fun _ _ => active)
+    · simpa only [Admission.State.answer, found, if_neg eligible] using (sameRows s.world.dispatch.issues)
 
 private theorem fleetCurrent {s t : Fleet.State} {p e} (move : Fleet.Step s p e t) :
     CurrentRows s.engine.world.dispatch.issues t.engine.world.dispatch.issues := by

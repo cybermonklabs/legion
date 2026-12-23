@@ -173,6 +173,7 @@ private theorem gapUpdate {s t : RuleRunner.State} {p e} (step : RuleRunner.Step
     exact ⟨rfl, rfl⟩
   case skipSnapshot => contradiction
   case retire => exact .held (by rw [show s.gap = some _ from by assumption]; rfl) (rowsOwned (by assumption) (by decide))
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem changeRunRows {f g : TimedFleet.State} {i : IssueId} {x y : Issue}
     (found : (NativeDrain.world f).dispatch.issues i = some x)
@@ -277,6 +278,7 @@ private theorem originalCursorUpdate {s t : RuleRunner.State} {p e} (step : Rule
     · exact .publish rfl (timedActiveEpochBack (Audit.originalStep (by assumption)))
     · exact .publish rfl (rowsToBack rfl)
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem cursorUpdateAt (r : Runner Original) (n : Nat) : CursorUpdate (r.state n) (r.state (n + 1)) := by
   cases tag : r.senderEvent n with
