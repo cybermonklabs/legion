@@ -1001,8 +1001,9 @@ private theorem answeredRunFrame (merge : OpaqueMerge.State) (n : Nat) (after : 
       exact ⟨rfl, ⟨ask, rfl, rfl, rfl, rfl, row, rfl, rfl, Or.inl rfl⟩,
         rfl, rfl, row, rfl, rfl, rfl, rfl, rfl⟩
   · obtain ⟨k, rfl⟩ : ∃ k, n = 18 + k := ⟨n - 18, by omega⟩
-    unfold wakeRetryRun
-    rw [FairContinuation.Prefix.joinStateAtTail]
+    have same : (wakeRetryRun merge true).state (18 + k) = (wakeRetryTail merge true).state k :=
+      FairContinuation.Prefix.joinStateAtTail (wakeRetryPrefix merge true) (wakeRetryTail merge true) rfl rfl rfl k
+    rw [same]
     exact answeredTailFrame merge k
 
 private theorem noIssueReplaced (merge : OpaqueMerge.State) (n : Nat) (after : 14 ≤ n) :
