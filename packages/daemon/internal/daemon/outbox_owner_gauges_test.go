@@ -14,10 +14,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/ownergauge"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func outboxGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
@@ -414,7 +417,7 @@ func boundStartGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
 			return err
 		}
 		return r.records.BindSlot(ctx, tx, "LEGION-208", record.SlotBinding{
-			Tree: "LEGION-208", Generation: 1, Task: "merge", PullRequest: 1, ReviewEntry: 1, Head: "head", ApprovedAt: *now, Owed: true,
+			Tree: "LEGION-208", Generation: 1, Task: "merge", PullRequest: 1, ReviewEntry: 1, Head: "head", ApprovedAt: *now,
 		})
 	}); err != nil {
 		t.Fatal(err)
@@ -436,6 +439,46 @@ func clearBoundStartAt(t *testing.T, r *outbox) time.Time {
 	return clearedAt
 }
 
+// openedPullClock witnesses the transaction's clock independently of the overdue stamp.
+type openedPullClock struct {
+	*workflow.Engine
+	at time.Time
+}
+
+func (h *openedPullClock) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&h.at); err != nil {
+		return intake.Result{}, err
+	}
+	return h.Engine.Apply(ctx, tx, fact)
+}
+
+func openReplacementPullAt(t *testing.T, r *outbox) time.Time {
+	t.Helper()
+	engine := workflow.New(r.records, workflow.Config{Project: r.dispatchProject, Repositories: testRepositories, Clock: r.now},
+		quietLogger(), workflowtest.Core)
+	clock := &openedPullClock{Engine: engine}
+	applyFact(t, r.pool, "github", "replacement-opened", intake.PullRequestOpened{
+		Repo: "acme/widgets", Number: 2, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "replacement", UpdatedAt: r.now(),
+	}, clock)
+	if clock.at.IsZero() {
+		t.Fatal("pull request fact did not reach the workflow")
+	}
+	return clock.at
+}
+
+func assertBindingState(t *testing.T, r *outbox, held bool) {
+	t.Helper()
+	var bound, owed, slotted bool
+	if err := r.pool.QueryRow(t.Context(), `select slot_binding_pr is not null, coalesce(slot_binding_owed, false),
+		exists(select from slots where issue = key) from issues where key = 'LEGION-208'`).
+		Scan(&bound, &owed, &slotted); err != nil {
+		t.Fatal(err)
+	}
+	if bound != held || owed || slotted {
+		t.Fatalf("binding present = %t, owed = %t, slotted = %t; want binding present = %t without a grant or debt", bound, owed, slotted, held)
+	}
+}
+
 func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -445,6 +488,11 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, now, id := boundStartGaugeFixture(t)
+			if _, err := r.pool.Exec(t.Context(), `update issues set phase = 'merging', repo = 'acme/widgets',
+				github_repo = 'acme/widgets', default_branch = 'main' where key = 'LEGION-208'`); err != nil {
+				t.Fatal(err)
+			}
+			assertBindingState(t, r, true)
 			var failure *time.Time
 			if tc.failed {
 				first := now.Add(-time.Hour)
@@ -454,19 +502,22 @@ func TestAClearedSlotBindingStartsAnUnmaskedRowsOverdueClock(t *testing.T) {
 				}
 			}
 			assertOutboxAge(t, r, 0)
-			*now = clearBoundStartAt(t, r)
-			var waitsForSlot bool
-			var recorded *time.Time
-			if err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot', failing_since from outbox where id = $1`, id).
-				Scan(&waitsForSlot, &recorded); err != nil {
-				t.Fatal(err)
+			clearedAt := openReplacementPullAt(t, r)
+			for _, elapsed := range []time.Duration{0, 20 * time.Second} {
+				*now = clearedAt.Add(elapsed)
+				assertBindingState(t, r, false)
+				var waitsForSlot, unleased bool
+				var recorded *time.Time
+				if err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot',
+					lease_until is null and lease_token = '', failing_since from outbox where id = $1`, id).
+					Scan(&waitsForSlot, &unleased, &recorded); err != nil {
+					t.Fatal(err)
+				}
+				if waitsForSlot || !unleased || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
+					t.Fatalf("start after clear: needsSlot=%t unleased=%t failure=%v, want runnable and pending with failure %v", waitsForSlot, unleased, recorded, failure)
+				}
+				assertOutboxAge(t, r, elapsed.Seconds())
 			}
-			if waitsForSlot || (recorded == nil) != (failure == nil) || failure != nil && !failure.Equal(*recorded) {
-				t.Fatalf("clear left needsSlot=%t and failure %v; want unmasked with failure %v", waitsForSlot, recorded, failure)
-			}
-			assertOutboxAge(t, r, 0)
-			*now = now.Add(20 * time.Second)
-			assertOutboxAge(t, r, 20)
 		})
 	}
 }
