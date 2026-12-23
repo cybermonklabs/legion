@@ -260,9 +260,10 @@ const EVERY_SESSION: readonly LegionToolSession[] = [
   CONTROLLER_SESSION,
 ];
 
-const toolFor = (active: LegionToolSession) =>
+const toolFor = (active: LegionToolSession, env?: NodeJS.ProcessEnv) =>
   createLegionTool({
     pi,
+    ...(env === undefined ? {} : { env }),
     daemon: recordingDaemon({}).daemon,
     controllerGrant: noControllerGrant,
     onUpdateAnswered: () => undefined,
@@ -271,6 +272,95 @@ const toolFor = (active: LegionToolSession) =>
     dispatch: noDispatch,
     session: () => active,
   });
+
+test("an A2 architect can declare a wait and read the build", () => {
+  const tool = toolFor(claimSession("architect"), {
+    LEGION_ISSUE_MODE: "a2",
+    LEGION_ROLE: "architect",
+  });
+  const op = z.toJSONSchema(tool.parameters as z.ZodType).properties?.op;
+  expect(op).toMatchObject({ enum: ["declare_wait", "read_build"] });
+});
+
+test("an A2 worker can report, declare a wait and read the build", () => {
+  const tool = toolFor(claimSession("implementer"), {
+    LEGION_ISSUE_MODE: "a2",
+    LEGION_ROLE: "implementer",
+  });
+  const op = z.toJSONSchema(tool.parameters as z.ZodType).properties?.op;
+  expect(op).toMatchObject({ enum: ["report", "declare_wait", "read_build"] });
+});
+
+test("an A2 report retries the same request under the pane's own Dispatch identity", async () => {
+  const writes: string[] = [];
+  const request = "e115361e-9b32-48bd-a1d2-15ffe72d7132";
+  const attempt = "0149118c-5d06-43bb-8027-50f529d29856";
+  const client = new DispatchClient(
+    "http://dispatch.test",
+    bearerCredential(DISPATCH_TOKEN),
+    Object.assign(
+      async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const url = new URL(String(input));
+        expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${DISPATCH_TOKEN}`);
+        if (init?.method === "GET") {
+          expect(url.pathname).toBe("/api/v1/issues/LEGION-208");
+          return Response.json({ last_seq: 7 });
+        }
+        expect(url.pathname).toBe("/api/v2/issues/LEGION-208/work-record/reports");
+        expect(init?.method).toBe("POST");
+        writes.push(String(init?.body));
+        if (writes.length === 1) throw new TypeError("fetch failed");
+        return Response.json({
+          answer: "committed",
+          result: { report_id: "example-report", late: false, obligation_id: null },
+        });
+      },
+      { preconnect: fetch.preconnect }
+    )
+  );
+  const tool = createLegionTool({
+    pi,
+    daemon: recordingDaemon({}).daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: async () => client,
+    session: () => claimSession("implementer"),
+    env: {
+      LEGION_ISSUE_MODE: "a2",
+      LEGION_ROLE: "implementer",
+      LEGION_SESSION_REQUEST_ID: request,
+      LEGION_SESSION_ATTEMPT: attempt,
+      LEGION_RUN_EPOCH: "3",
+      LEGION_MODE_EPOCH: "2",
+    },
+  });
+  const args = {
+    op: "report",
+    outcome: "done",
+    summary: "Sent the work.",
+    evidence: {
+      end_commit: "1111111111111111111111111111111111111111",
+      link: "https://example.com/proof",
+    },
+  };
+  expect((await tool.execute("", args, undefined, undefined, context())).isError).toBe(true);
+  const answer = await tool.execute("", args, undefined, undefined, context());
+  expect(answer.isError).not.toBe(true);
+  expect(answer.content[0]).toMatchObject({ text: expect.stringContaining("example-report") });
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toBe(writes[1]);
+  expect(JSON.parse(writes[0] ?? "")).toMatchObject({
+    request_id: expect.not.stringContaining(request),
+    session_request_id: request,
+    session_attempt: attempt,
+    expected_revision: 7,
+    run_epoch: 3,
+    mode_epoch: 2,
+    evidence: { start_commit: null, end_commit: args.evidence.end_commit, pull_requests: [] },
+  });
+});
 
 // The daemon's refusals and notices over children carry its rules for ending a child
 // (record.EndChildRule) and its sentence on a status it has not taken yet
@@ -3182,6 +3272,60 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
     session: () => WAITING_TESTER,
   });
 }
+
+test("an A2 architect declares a typed obligation wait", async () => {
+  const active = claimSession("architect");
+  if (active.kind !== "architect") throw new Error("the fixture must hold an architect claim");
+  const golden = waitGolden();
+  const ends_on = [{ type: "work.obligation_opened" }];
+  const wait_id = "wait-for-worker-report";
+  const posted: unknown[] = [];
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: PLUGIN_CONTRACT,
+    fetch: (async (input, init) => {
+      expect(new URL(input.toString()).pathname).toBe("/legion/v1/claims/wait");
+      posted.push(JSON.parse(String(init?.body)));
+      return Response.json({ wait: { id: wait_id, wakeAt: golden.wait.wakeAt, ends_on } });
+    }) as typeof fetch,
+  });
+  const declared: string[] = [];
+  const tool = createLegionTool({
+    pi,
+    daemon: () => client,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    onWaitDeclared: (_context, id) => {
+      declared.push(id);
+    },
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    env: { LEGION_ISSUE_MODE: "a2", LEGION_ROLE: "architect" },
+    session: () => active,
+  });
+  const params = {
+    op: "declare_wait",
+    waiting_on: "a worker report",
+    wake_at: golden.wait.wakeAt,
+    wait_id,
+    ends_on,
+  };
+  expect((tool.parameters as z.ZodType).safeParse(params).success).toBe(true);
+  const answer = await tool.execute("", params, undefined, undefined, context());
+  expect(answer.isError).not.toBe(true);
+  expect(posted).toEqual([
+    {
+      claimToken: active.claimToken,
+      sessionId: active.sessionID,
+      secret: active.secret,
+      waitingOn: "a worker report",
+      wakeAt: golden.wait.wakeAt,
+      wait_id,
+      ends_on,
+    },
+  ]);
+  expect(declared).toEqual([wait_id]);
+});
 
 // The host's declared-wait state quiets the session's reminders, so it may stand only for a wait
 // the daemon recorded. Here the daemon holds its answer to `claims/wait` until the test releases

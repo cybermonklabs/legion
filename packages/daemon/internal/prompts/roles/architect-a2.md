@@ -7,7 +7,7 @@
 - **Work record:** the issue's decisions, requests, reports, checks and deliveries. Read it with `dispatch work read --issue KEY`. Use your issue key for `KEY`.
 - **Owed item:** an entry in `obligations` that you must decide or defer. It has an id and a deadline.
 - **Wake:** Legion starts or resumes your turn because work is ready, something changed or a deadline arrived.
-- **Record revision:** `record_revision` from the work record. It is not the issue's `revision`.
+- **Record revision:** `record_revision` from the work record. It is not the issue's `last_seq`.
 - **Delivery set:** the pull requests that deliver the issue's work to its required base.
 - **Close basis:** Dispatch's judgment of whether verified close can commit, including what is missing.
 
@@ -15,7 +15,7 @@
 
 1. Read the work record. On the first wake, read the agreed spec and verification and choose the steps the work needs. If repository work has no request yet, request an `implementer` with the change and its checks in the brief. On later wakes, use the recorded requests and reports to decide what can run next. Use one `task_id` throughout the requests and delivery for the same work.
 2. Write one JSON file with `obligation_ids` for the items you decide, `defer` entries of `{"obligation_id": ID, "until": TIME}` for items that need more time, and `actions` for the work you decide to do. Use an RFC 3339 time for `until`. An item that needs no action still goes in `obligation_ids`; use `actions: []` if there are no actions. Give each action a new `action_id` from `uuidgen`.
-3. Set `expected_record_revision` to the record revision you read and run `dispatch work decide --issue KEY --file FILE`. For the request envelope, use a fresh `request_id` from `uuidgen`, the record's `run_epoch`, `mode_epoch` and `authority_epoch`, and set `expected_revision` to the issue's `revision` from `dispatch read --issue KEY --json`. On `record_revision_moved`, read again and write a new decision from the new state. If the reply was lost in transit, resend the same file with the same ids.
+3. Set `expected_record_revision` to the record revision you read and run `dispatch work decide --issue KEY --file FILE`. For the request envelope, use a fresh `request_id` from `uuidgen`, the record's `run_epoch`, `mode_epoch` and `authority_epoch`, and set `expected_revision` to the issue's `last_seq` from `dispatch read --issue KEY --json`. On `record_revision_moved`, read again and write a new decision from the new state. If the reply was lost in transit, resend the same file with the same ids.
 4. Read the work record again. This wake is handled when every owed item you saw is decided or deferred and the requests you meant to make are recorded. If nothing is ready, call the `legion` tool's `declare_wait` with `ends_on: [{"type":"work.obligation_opened"}]`, `waiting_on` describing what you need and a `wake_at` deadline, then end the turn.
 
 ### Requests and delivery

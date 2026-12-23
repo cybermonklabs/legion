@@ -63,8 +63,8 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if info, err := os.Stat(location.Dir); err == nil && info.IsDir() {
-					checkout = location.Dir
+				if info, err := os.Stat(location.Clone); err == nil && info.IsDir() {
+					checkout = location.Clone
 				}
 			}
 			preparation := runtime.SessionWork{Prompts: composer, Models: cfg.ListedModels()}
