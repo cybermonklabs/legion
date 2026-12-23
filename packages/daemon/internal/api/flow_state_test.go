@@ -1,10 +1,23 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestFlowFieldsAreServedToEachContract(t *testing.T) {
@@ -54,7 +67,7 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 		}
 		wantFields := []string{"repositories", "runs"}
 		if contract >= limitAdded {
-			wantFields = []string{"holds", "repositories", "runs"}
+			wantFields = []string{"entries", "holds", "repositories", "runs"}
 			if string(fields["holds"]) != "false" {
 				t.Fatalf("contract %d flow holds: got %s, want false", contract, fields["holds"])
 			}
@@ -64,7 +77,7 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 		}
 		repositoryKeys := []string{"delivered", "inFlight", "reasons", "repo"}
 		if contract >= limitAdded {
-			repositoryKeys = []string{"delivered", "inFlight", "limit", "reasons", "repo", "targetHours"}
+			repositoryKeys = []string{"delivered", "holding", "inFlight", "limit", "reasons", "repo", "since", "targetHours"}
 		}
 		for _, tc := range []struct {
 			member string
@@ -88,6 +101,94 @@ func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 					t.Fatalf("contract %d: got target=%s and limit=%s, want 85.5 and 3", contract, repository["targetHours"], repository["limit"])
 				}
 			}
+		}
+	}
+}
+
+type flowSnapshotSource struct {
+	fakeSource
+	records *record.Postgres
+	pool    *store.Pool
+	at      time.Time
+	between func() error
+}
+
+func (s flowSnapshotSource) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+	snapshot, err := s.records.FlowReadingsTx(ctx, tx, testDispatchProject, s.at, nil)
+	if err != nil {
+		return State{}, nil, err
+	}
+	if err := s.between(); err != nil {
+		return State{}, nil, err
+	}
+	runs, err := s.records.FlowRunsTx(ctx, tx, testDispatchProject, s.at)
+	if err != nil {
+		return State{}, nil, err
+	}
+	return State{Admission: Admission{Flow: &FlowAdmission{Holds: true, Repositories: snapshot.Readings, Runs: runs}}}, nil, nil
+}
+
+func TestStateFlowRunsFromOneSnapshot(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	before := now.Add(-time.Hour)
+	const repo = "acme/widgets"
+	keys := []string{testDispatchProject + "-71", testDispatchProject + "-72"}
+	ctx := pg.InClass(t.Context(), pg.ClassFacts)
+	ids := make([]int64, len(keys))
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		for i, key := range keys {
+			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
+				values ($1,$1,$2,$1,'implementing',1,'in_progress','',1,$3,$3,'main')`, key, testDispatchProject, repo); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(ctx, `insert into flow_runs (project, issue, began_at, began_by)
+				values ($1,$2,$3,'admission') returning id`, testDispatchProject, key, before).Scan(&ids[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	between := func() error {
+		if changed {
+			return fmt.Errorf("state called the snapshot source twice")
+		}
+		changed = true
+		return store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `update flow_runs set ended_at=$1, ended_by='done' where id=$2`, now, ids[0]); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `update flow_runs set delivered_at=$1, delivery_repo=$2, delivery_pr_repo=$2,
+				delivery_pr_number=72 where id=$3`, now, repo, ids[1])
+			return err
+		})
+	}
+	src := flowSnapshotSource{records: record.NewStore(), pool: h.store.Pool(), at: now, between: between}
+	server := NewServer("127.0.0.1", 0, Options{State: src, StateTransactions: src.pool, OperatorToken: testOperatorToken}).Handler
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, operatorRead("/legion/v1/state"))
+	if res.Code != http.StatusOK || !changed {
+		t.Fatalf("state around the intervening write: got HTTP %d, write=%t, want 200 and the write committed: %s", res.Code, changed, res.Body)
+	}
+	var got State
+	decodeInto(t, res, &got)
+	flow := got.Admission.Flow
+	if flow == nil || len(flow.Repositories) != 1 || flow.Repositories[0].InFlight != 2 || flow.Repositories[0].Delivered != 0 || len(flow.Runs) != 2 {
+		t.Fatalf("reading and runs disagree after the intervening commit: got %+v, want two in-flight runs and no delivery", flow)
+	}
+	for i, run := range flow.Runs {
+		if run.ID != ids[i] || run.Issue != keys[i] || run.Repo != repo || !run.BeganAt.Equal(before) || run.EndedAt != nil || run.DeliveredAt != nil || run.DeliveryRepo != nil {
+			t.Fatalf("run %d: got %+v, want %s in %s since %s with no end or delivery", ids[i], run, keys[i], repo, before)
 		}
 	}
 }
