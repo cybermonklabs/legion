@@ -21,4 +21,6 @@ import Engine.Proofs.R9.WakeRegistrationOrigin
 import Engine.Proofs.R9.WakePendingResult
 import Engine.Proofs.R9.WorkerRetention
 import Engine.Proofs.R9.NoStrandingLocal
+import Engine.Proofs.R9.WorkingOutcomes
+import Engine.Proofs.R9A.SentPendingProgress
 import Engine.Proofs.FairContinuation.All
