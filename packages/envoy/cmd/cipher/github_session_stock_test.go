@@ -511,8 +511,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("first grant did not carry a read: %d, %v", status, err)
 			}
 			if mode == "revoke" {
-				// The test process must act as the session that started the relay, not the
-				// harness running the Go test.
 				t.Setenv("OMP_SESSION_ID", "receiver-test-session")
 				t.Setenv("CODEX_THREAD_ID", "")
 				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {

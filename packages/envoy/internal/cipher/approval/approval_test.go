@@ -622,7 +622,6 @@ func TestMarkupRendersInert(t *testing.T) {
 	const claim, enrolled = `<i>claimed</i>`, `<em>enrolled</em>`
 	enrollmentID, key := r.enroll(t, "ben-box", runtimeID, "ben-markup")
 	p := r.request(t, enrollmentID, key, reason, nil, "ben-claim", "TEST_SECRET")
-	// Existing rows can contain names the writers now refuse. The page still renders those as text.
 	if _, err := r.st.Pool.Exec(t.Context(), `update enrollments set session_id = $1 where id = $2`, enrolled, enrollmentID); err != nil {
 		t.Fatal(err)
 	}

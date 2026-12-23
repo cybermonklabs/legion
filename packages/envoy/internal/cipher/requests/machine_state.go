@@ -2128,7 +2128,6 @@ func (m *Machine) Cancel(ctx context.Context, id, enrollmentID string, sessionID
 		return ErrNotOwner
 	}
 	if err := checkActionSession(sessionID, callerEnrollmentSession, requestSession); err != nil {
-		// Only callers of the same owner have access to the request's session ID.
 		if requestSession != "" && errors.Is(err, ErrNotYours) {
 			return fmt.Errorf("%w; its requesting session is %s", err, DisplaySessionID(requestSession))
 		}

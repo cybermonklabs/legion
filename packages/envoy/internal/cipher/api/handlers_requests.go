@@ -346,13 +346,6 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
 	case errors.As(err, &pending):
-		// The line names the session_id the refused request reported, as the token route's
-		// invalid_grant line names the session a form reports. It is the value the request
-		// reported, not a verified identity: every session of one sign-in signs with the
-		// enrollment's one key, which proves the sign-in and no session of it. It still tells a
-		// responder which session an honest client says reruns its ask beside a pending request.
-		// An ill-formed value, which an enrollment that records its own session lets through
-		// unstored, is not named.
 		answer.FromWriter(w).NoteRefusal(answer.RefusalNote{Session: reportedSession(body.SessionID)})
 		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
 		return

@@ -1157,8 +1157,6 @@ func printRequester(stdout io.Writer, addr cipheraddr.Address, result RequestSta
 	if result.SessionID != nil {
 		stored := *result.SessionID
 		if result.SessionIDEscaped {
-			// Escaped text can itself be another session's valid ID. Match the stored ID but
-			// keep rendering the safe text, even if the broker sent a malformed escape.
 			decoded, err := strconv.Unquote(stored)
 			if err != nil {
 				decoded = ""
