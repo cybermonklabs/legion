@@ -287,7 +287,7 @@ projects:
   $project: {}
 gates:
   design: off
-admission_cap: 4
+admission_cap: 6
 worker_wakes_per_minute: 0
 worker_silence_minutes: $silence_minutes
 instructions: $work/instructions.md
@@ -469,6 +469,19 @@ claim_of() {
     db "select token from claims where issue='$1' and (session_agent like 'step:%:$2' or start_plan_task='$2') order by token desc limit 1"
 }
 session_of() { db "select coalesce(session,'') from claims where token='$1'"; }
+# key_claim ISSUE KEY: the newest claim of ISSUE's agent of KEY (plan.Agent.ID's `key:<key>`), which
+# works each task of that key in turn.
+key_claim() { db "select token from claims where issue='$1' and session_agent='key:$2' order by token desc limit 1"; }
+# user_prompts_of TASK: the entries that bring TASK's prompt as a send of the daemon's (a user
+# message), not as the Legion plugin's answer to its ask.
+user_prompts_of() {
+  grep -rh --include='*.jsonl' -F "$(marker "$1")" "$omp_home/.omp/profiles" 2>/dev/null | grep -c '"role":"user"' || true
+}
+# lost_delivery TASK: the delivery id the seam lost at the first send of TASK (stagefault.LostLine).
+lost_delivery() {
+  jq -rR --arg t "$1" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .plan_task==$t and .send=="first") | .delivery' \
+    "$evidence"/logs/daemon_*.log 2>/dev/null | head -n1
+}
 # prompts_of TASK: the entries of every session file of the run that bring TASK's prompt to its
 # agent: a user message (a send of the daemon's) or a custom message the Legion plugin put in front
 # of the agent (the task its ask was answered, customType legion-phase-reminder).
@@ -490,23 +503,25 @@ snapshot() {
   date -u +%FT%TZ >"$dir/at"
   # A read that fails (a column a build's store does not have yet) keeps its error as the file's
   # content and stops nothing: a snapshot records, it decides no step of the run.
-  db "select c.token, c.state, c.session, c.session_agent, c.start_plan_task, c.plugin_contract, d.delivery_id, d.plan_task, d.queued_at, d.delivered_at, d.confirmed_at, d.wait_id from claims c left join pending_task_deliveries d on d.claim_token=c.token where c.issue in ('${issue_x:-}','${issue_y:-}','${issue_z:-}') order by c.token" \
+  db "select c.token, c.state, c.session, c.session_agent, c.start_plan_task, c.plugin_contract, d.delivery_id, d.plan_task, d.queued_at, d.delivered_at, d.confirmed_at, d.wait_id from claims c left join pending_task_deliveries d on d.claim_token=c.token where c.issue in ('${issue_x:-}','${issue_y:-}','${issue_z:-}','${issue_w:-}') order by c.token" \
     >"$dir/claims.tsv" 2>&1 || true
   claims_json >"$dir/claims.json" 2>&1 || true
   # The daemon's record of each step: an open run is a step the daemon still holds its agent to,
   # the attempt (starts) its task is, and any wait an agent declared.
-  db "select issue, task, kind, place, starts, claim, run, started_at, declared_wait from step_starts where issue in ('${issue_x:-}','${issue_y:-}','${issue_z:-}') order by issue, task, kind, place" \
+  db "select issue, task, kind, place, starts, claim, run, started_at, declared_wait from step_starts where issue in ('${issue_x:-}','${issue_y:-}','${issue_z:-}','${issue_w:-}') order by issue, task, kind, place" \
     >"$dir/steps.tsv" 2>&1 || true
   # The plugin floor a held task needs (PR 2's column; an error before B2 has migrated the store).
   db "select claim_token, delivery_id, plan_task, plugin_contract_floor from pending_task_deliveries order by claim_token" \
     >"$dir/floors.tsv" 2>&1 || true
-  # One line per task: the prompts holding its task's text, the turns of its claim's session that
+  # One line per task: the prompts holding its task's text (the daemon's sends and the plugin's
+  # answers), those of them that are the daemon's own sends, the turns of its claim's session that
   # read the withheld text instead, and the session files holding its task's text.
-  for task in x-silent x-wrong y-wait y-drop y-noask z-old; do
+  for task in x-silent x-wrong z-old w1 w2 d1 d2 n1 n2; do
     issue=${issue_y:-}
     [[ $task == x-* ]] && issue=${issue_x:-}
     [[ $task == z-* ]] && issue=${issue_z:-}
-    printf '%s\t%s\t%s\t%s\n' "$task" "$(prompts_of "$task")" "$(withheld_of "$issue" "$task")" "$(files_of "$task" | tr '\n' ' ')"
+    [[ $task == w* ]] && issue=${issue_w:-}
+    printf '%s\t%s\t%s\t%s\t%s\n' "$task" "$(prompts_of "$task")" "$(user_prompts_of "$task")" "$(withheld_of "$issue" "$task")" "$(files_of "$task" | tr '\n' ' ')"
   done >"$dir/prompts.tsv"
   cp "$work/faults.json" "$dir/faults.json"
   note "snapshot $label: $dir"
@@ -557,6 +572,14 @@ task_block() {
   shift 2
   for need in "$@"; do refs+="${refs:+ }dispatch://@KEY@/artifact/plan-md#b-$need"; done
   [ -z "$refs" ] || steps=reviewer
+  printf ':::plan_task{#%s%s steps="%s"}\n%s\n:::\n' "$id" "${refs:+ needs=\"$refs\"}" "$steps" "$text"
+}
+# task_block_keyed ID STEPS TEXT [NEEDS...]: a plan_task block whose step words are STEPS, such as
+# `implementer:d`, whose key makes one agent of every task that names it (plan.Agent).
+task_block_keyed() {
+  local id=$1 steps=$2 text=$3 need refs=''
+  shift 3
+  for need in "$@"; do refs+="${refs:+ }dispatch://@KEY@/artifact/plan-md#b-$need"; done
   printf ':::plan_task{#%s%s steps="%s"}\n%s\n:::\n' "$id" "${refs:+ needs=\"$refs\"}" "$steps" "$text"
 }
 # plan_of BLOCK...: a plan.md of the blocks, a blank line between each two.
@@ -682,35 +705,63 @@ z_swap=$SECONDS
 until [ "$(prompts_of z-old)" -ge 1 ] || [ $((SECONDS - z_swap)) -ge 1200 ]; do sleep 20; done
 snapshot b2-booted-z
 
-# Issue Y, opened on B2 alone, so its agents are B2's launches and no swap touches them:
-#   y-wait    declares a wait of --wait-minutes, then ends its turn
-#   y-drop    first task withheld; its plugin asks claims/task (case A)
-#   y-noask   first task withheld, pinned to noask2 (B2's tree): never asks (control A)
-# y-wait's wait gives all of Y's admission slot back (blockers.waitsOf reads a declared wait by
-# issue): the ask must still answer y-drop.
-begin open-y
-plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")" \
-  "$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')" \
-  "$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')" \
-  "$(task_block y-join 'Join.' y-wait y-drop y-noask)")
+# Issues W and Y (v125 of v-silence-sweep), opened on B2 alone, so their agents are B2's launches
+# and no swap touches them. An agent of a key (plan.Agent's `key:<key>`) works its key's tasks in
+# turn on one claim and one session: its first work comes in its start prompt, and its next work is
+# what the plan its architect registered assigns it, which the daemon sends that claim once the
+# first is complete (handoff_complete).
+#   W: w1 then w2 (key w). w2 declares a wait of --wait-minutes (case B: no repeat before its time).
+#   Y: d1 then d2 (key d); n1 then n2 (key n, on noask2: never asks). Every send of d2 and of n2 is
+#      lost on its way to the session (lose_task), so each agent sits between turns without its next
+#      work while the daemon holds the request outstanding. d's plugin asks (case A: answered the
+#      stored request, D3); n's never does (control A).
+# W is an issue of its own: a declared wait gives its issue's admission slot back, and a step start
+# waits for a slot, so Y's next requests stand apart from w's wait.
+begin open-wy
+first_work() {
+  printf '%s' "Your first work: in your working copy, add the file $1.txt holding the single line $1, commit it, and push your branch to origin. Open a pull request of your branch onto main with exactly: gh api -X POST repos/$repo/pulls -f head=<your branch> -f base=main -f title=$1 -f body=$1. Then call the legion tool with op handoff_complete, summary \"$1 done\", and report, a JSON string, {\"head\": \"<the full id of the commit you pushed>\", \"note\": \"$1\"}. Then end your turn."
+}
+plan_w=$(plan_of "$(task_block_keyed w1 implementer:w "$(first_work w1)")" \
+  "$(task_block_keyed w2 implementer:w "Your next work: call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn." w1)" \
+  "$(task_block w-check 'Check.' w1 w2)")
+create_issue "single-node wait" "$plan_w"
+issue_w=$opened_key
+register_plan_and_gate
+plan_y=$(plan_of "$(task_block_keyed d1 implementer:d "$(first_work d1)")" \
+  "$(task_block_keyed d2 implementer:d 'Your next work: reply with one line that says TASK-RECEIVED d2, and call no tool.' d1)" \
+  "$(task_block_keyed n1 implementer:n "$(first_work n1)")" \
+  "$(task_block_keyed n2 implementer:n 'Your next work: reply with one line that says TASK-RECEIVED n2, and call no tool.' n1)" \
+  "$(task_block y-check 'Check.' d1 d2 n1 n2)")
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
-pin_noask="{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask2\",pi_envoy:\"noask2\",contract:$(contract_of noask2),omp_profile:\"noask2\"}"
-write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],plugin_pins:[$pin_noask]}"
+pin_noask="{issue:\"$issue_y\",plan_task:\"n1\",pi_legion:\"noask2\",pi_envoy:\"noask2\",contract:$(contract_of noask2),omp_profile:\"noask2\"}"
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"}],lose_task:[{issue:\"$issue_y\",plan_task:\"d2\"},{issue:\"$issue_y\",plan_task:\"n2\"}],plugin_pins:[$pin_noask]}"
 register_plan_and_gate
-for task in y-wait y-drop y-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
+until_true 1200 "w1's claim to have a session" launched "$issue_w" w1
+for task in d1 n1; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
 y_launch_at=$(date -u +%s)
-drop_claim=$(claim_of "$issue_y" y-drop) drop_session=$(session_of "$drop_claim")
-until_true 900 "y-wait to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon_*.log | grep -qF '$(claim_of "$issue_y" y-wait)'"
-snapshot y-declared
-until [ "$(prompts_of y-drop)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 1800 ]; do sleep 20; done
-snapshot b2-asked
-wake_at=$((y_launch_at + wait_minutes * 60))
-# Case B is judged on the record a minute before the time y-wait's wait named: what reached it
-# after that time is no repeat before it.
+w_claim=$(key_claim "$issue_w" w) d_claim=$(key_claim "$issue_y" d) n_claim=$(key_claim "$issue_y" n)
+d_session=$(session_of "$d_claim")
+note "agents: w $w_claim, d $d_claim (session $d_session), n $n_claim"
+# Each next request lost at its first send: the agent between turns without its new work, the
+# request outstanding (claims.tsv: the delivery pending, unconfirmed; steps.tsv: the step open).
+until [ -n "$(lost_delivery d2)" ] || [ $(($(date -u +%s) - y_launch_at)) -ge 2400 ]; do sleep 15; done
+d_lost=$(lost_delivery d2)
+snapshot d2-lost
+note "d2's next request $d_lost lost at its first send; d holds it outstanding (captures/d2-lost)"
+until_true 2400 "w2 to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon_*.log | grep -qF '$w_claim'"
+w_declared_at=$(date -u +%s)
+snapshot w-declared
+until [ "$(prompts_of d2)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 3600 ]; do sleep 20; done
+snapshot d2-asked
+wake_text=$(db "select declared_wait->>'wakeAt' from step_starts where claim='$w_claim' and declared_wait is not null limit 1" 2>/dev/null || true)
+wake_at=$(date -u -d "$wake_text" +%s 2>/dev/null || echo $((w_declared_at + wait_minutes * 60)))
+note "w's wait wakes at $(date -u -d "@$wake_at" +%FT%TZ) ($wake_text)"
+# Case B is judged on the record a minute before the time w's wait named: what reached it after
+# that time is no repeat before it.
 until [ "$(date -u +%s)" -ge $((wake_at - 60)) ]; do sleep 30; done
 snapshot before-wake
-until [ "$(date -u +%s)" -ge $((wake_at > y_launch_at + 1860 ? wake_at + 60 : y_launch_at + 1860)) ]; do sleep 60; done
+until [ "$(date -u +%s)" -ge $((wake_at + 60)) ]; do sleep 30; done
 snapshot wait-end
 
 # ---- verdicts ---------------------------------------------------------------------------------------
@@ -734,21 +785,32 @@ if [ "$(snapshot_prompts x-after-silence x-silent)" -ge 1 ] && [ "$x_silent_b0_r
 else
   verdict control-B HOLDS "B0 sent x-silent no task in the window (prompts $(snapshot_prompts x-after-silence x-silent), B0 receipts $x_silent_b0_receipts): the control did not fail"
 fi
-drop_now=$(session_of "$(claim_of "$issue_y" y-drop)")
-# The answer that brought y-drop its task: a D3 (its held delivery) or D4 (its step's resume task)
-# receipt for its claim; a D6 receipt answered it nothing.
-drop_answered=$(grep -F "\"claim\":\"$drop_claim\"" "$evidence/captures/receipts.jsonl" | grep -E '"rule":"D[34]"' | head -n1 || true)
-if [ "$(prompts_of y-drop)" -ge 1 ] && [ "$drop_now" = "$drop_session" ] && [ -n "$drop_answered" ]; then
-  verdict case-A PASS "y-drop asked, B2 answered ($drop_answered), its session $drop_session took the task with no restart"
+# Case A: d's first answer from the daemon is D3 under the delivery id the seam lost (the stored
+# request, its attempt), d2's text reached the same session only by the plugin (no send of the
+# daemon's reached it), and no launch of d's claim came between.
+d_now=$(session_of "$d_claim")
+d_answer=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c and .rule!="D6")' "$evidence"/logs/daemon_b2.log | head -n1)
+d_rule=$(jq -r '.rule // ""' <<<"${d_answer:-null}") d_delivery=$(jq -r '.delivery // ""' <<<"${d_answer:-null}")
+d_launches=$(jq -cR --arg c "$d_claim" 'fromjson? | select(.claim==$c and (.msg|test("relaunch|resuming a recorded|launched";"i")))' "$evidence"/logs/daemon_b2.log | wc -l)
+if [ -n "$d_lost" ] && [ "$d_rule" = D3 ] && [ "$d_delivery" = "$d_lost" ] &&
+  [ "$(prompts_of d2)" -ge 1 ] && [ "$(user_prompts_of d2)" -eq 0 ] && [ "$d_now" = "$d_session" ]; then
+  verdict case-A PASS "d's plugin asked; B2 answered $d_answer; d2's text reached session $d_session by the plugin alone ($(prompts_of d2) entries, 0 daemon sends); launch lines for the claim: $d_launches"
 else
-  verdict case-A FAIL "y-drop prompts $(prompts_of y-drop), session $drop_session -> $drop_now, receipts for $drop_claim: $(grep -F "\"claim\":\"$drop_claim\"" "$evidence/captures/receipts.jsonl" | grep -oE '"rule":"D[0-9]"' | sort | uniq -c | tr '\n' ' ')"
+  verdict case-A FAIL "lost $d_lost; first answer ${d_answer:-none}; d2 entries $(prompts_of d2) (daemon sends $(user_prompts_of d2)); session $d_session -> $d_now"
 fi
-[ "$(prompts_of y-noask)" -eq 0 ] && verdict control-A FAILS "as required: y-noask never asked and had no task $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
-  verdict control-A HOLDS "y-noask got its task ($(prompts_of y-noask) prompts) though it never asked"
+n_lost=$(lost_delivery n2)
+[ -n "$n_lost" ] && [ "$(prompts_of n2)" -eq 0 ] &&
+  verdict control-A FAILS "as required: n never asked; its next request $n_lost was lost at every send and n2 had not reached it $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
+  verdict control-A HOLDS "n2 lost ${n_lost:-never}; n2 entries $(prompts_of n2) though n never asked"
 b2_silence=$(grep -hiF 'silent' "$evidence"/logs/daemon_b2.log | grep -ciE 'found silent|worker-silent' || true)
-[ "$(snapshot_prompts before-wake y-wait)" -eq 1 ] && [ "$b2_silence" -eq 0 ] && [ "$(snapshot_prompts before-wake y-noask)" -eq 0 ] &&
-  verdict case-B PASS "B2 sent no task because of silence; y-wait had 1 prompt of its task a minute before its wake time, y-noask none" ||
-  verdict case-B FAIL "before the wake: y-wait prompts $(snapshot_prompts before-wake y-wait), y-noask prompts $(snapshot_prompts before-wake y-noask); B2 silence lines $b2_silence"
+# The daemon's own sends of d2 and n2 after their loss are the outstanding request's retries, each
+# naming the one delivery id; a send because of silence would be a new start or a new delivery.
+lost_ids=$(jq -rR 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session") | .plan_task+"="+.delivery' "$evidence"/logs/daemon_b2.log | sort -u | tr '\n' ' ')
+d2_starts=$(db "select coalesce(max(starts),0) from step_starts where issue='$issue_y' and task in ('d2','n2')" 2>/dev/null || echo '?')
+[ "$(snapshot_prompts before-wake w2)" -eq 1 ] && [ "$b2_silence" -eq 0 ] && [ "$(snapshot_prompts before-wake n2)" -eq 0 ] && [ "$d2_starts" = 1 ] &&
+  [ "$(wc -w <<<"$lost_ids")" -eq 2 ] &&
+  verdict case-B PASS "B2 sent no task because of silence (no silence line; the lost sends name one delivery each: $lost_ids; d2/n2 step starts $d2_starts); w had 1 prompt of w2 a minute before its wake time, n none" ||
+  verdict case-B FAIL "before the wake: w2 prompts $(snapshot_prompts before-wake w2), n2 prompts $(snapshot_prompts before-wake n2); B2 silence lines $b2_silence; lost ids $lost_ids; d2/n2 starts $d2_starts"
 [ "$(awk -F'\t' '$1=="z-old"{print $2}' "$evidence/captures/c-control-b0-restart/prompts.tsv")" = 0 ] &&
   verdict control-C FAILS "as required: after B0's restart z-old (older plugin, contract $(contract_of older)) still had no task" ||
   verdict control-C HOLDS "z-old had its task before B2"

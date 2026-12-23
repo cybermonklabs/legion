@@ -26,7 +26,7 @@ My Pi profile.
 |---|---|---|
 | b0 | B0 tree's pi-envoy and pi-legion, packed as a release packs them | B0's boot gate and launches |
 | b2 | B2 tree's pair | B2's boot gate and launches |
-| noask0, noask2 | b0's and b2's pairs with the plugin's task read and its reminders removed from `phase-reminder.ts`: they never ask, never remind, report no next reminder | x-silent on B0 (noask0) and y-noask on B2 (noask2), pinned; each speaks its own daemon's contract |
+| noask0, noask2 | b0's and b2's pairs with the plugin's task read and its reminders removed from `phase-reminder.ts`: they never ask, never remind, report no next reminder | x-silent on B0 (noask0) and n on B2 (noask2), pinned; each speaks its own daemon's contract |
 | older | the released pair `--older` names (npm), contract below the claim-task entry | the older-plugin agent z-old (pinned) |
 
 ## Cases, controls first
@@ -37,13 +37,17 @@ My Pi profile.
 | control-B | X, B0 (silence 6 min) | FAILS: x-silent, on noask0 (silent: no ask, no reminder, no reported wake), gets its task from the old silence sweep with no ask |
 | control-C | Z, B0 restarted | FAILS: z-old (older plugin, task dropped) still has no task after B0 boots again |
 | case-C | Z, B2 after the swap | B2's boot gives z-old its task on the current plugin; Z holds its slot (a start needs it) |
-| case-A | Y, opened on B2 | y-drop's plugin asks, the daemon answers its step's resume task (D4) although y-wait's wait released Y's slot, and the same session takes the task |
-| control-A | Y, opened on B2 | FAILS: y-noask, which never asks, has no task past the former silence deadline |
-| case-B | Y, opened on B2 | no task because of silence; y-wait has one prompt of its task until a minute before the time its wait named |
+| case-A | Y, opened on B2 | d's first work (d1) comes in its start prompt; its next work (d2, same key, same claim) is lost at every send (`lose_task`), so d sits between turns without it while the request is outstanding; d's plugin asks and is answered the stored request (D3, the lost delivery's id); d2 reaches the same session, no relaunch |
+| control-A | Y, opened on B2 | FAILS: n (noask2, never asks), whose next work n2 is lost the same way, has no task past the former silence deadline |
+| case-B | W and Y, on B2 | no task because of silence (no silence line, no new start; the lost sends retry one delivery id each); w, which declared a wait in its next work (w2), has one prompt of w2 until a minute before the time its wait named |
 
-Issue Y is opened after the swap, so its agents are B2's own launches: a daemon relaunches a
-session whose plugin speaks another contract than its own, which B2 does to B0's launches when
-the two builds' plugins differ (PR 2 raises the contract).
+Issues W and Y are opened after the swap, so their agents are B2's own launches: a daemon
+relaunches a session whose plugin speaks another contract than its own, which B2 does to B0's
+launches when the two builds' plugins differ (PR 2 raises the contract). An agent of a key
+(`steps="implementer:d"`) works each task of its key in turn on one claim and one session; its
+first task completes by a pull request on its branch and `handoff_complete`, and the plan its
+architect registered then gives its claim the next task. W is an issue of its own because a
+declared wait gives its issue's admission slot back and a step start waits for a slot.
 
 ## Evidence
 
