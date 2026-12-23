@@ -51,7 +51,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	// deliver it. Both registries read one held clock, so the follower judges the writer's write
 	// live at the moment it was written.
 	clock := &heldClock{now: time.Now()}
-	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
+	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now), WithSessionTTL(time.Minute))
 	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	cacheReady(t, follower)
 	changes, stop := watchSessionChanges(t, follower)
