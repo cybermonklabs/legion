@@ -258,7 +258,7 @@ private theorem staleFrames (bad : Bool) (n : Nat) (after : 8 ≤ n) :
   rw [← Nat.sub_add_cancel after]
   exact ⟨{ merge := (snapshot (.ready 0) none noEnds 0).merge, limits := {},
            now := n - 8 + 1, release := if bad then 1 else 2, releaseEnds := endBoth,
-           releaseDebt := episodeDebt 2 (if bad then 1 else 2) },
+           releaseDebt := episodeDebt 2 (if bad then 1 else 2), noParent := fun _ => rfl },
     rfl, rfl⟩
 
 private theorem staleTemporal (bad : Bool) : Temporal (staleRun bad) := by

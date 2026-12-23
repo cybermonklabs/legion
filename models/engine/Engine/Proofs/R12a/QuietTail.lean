@@ -18,7 +18,7 @@ structure Frame where
     intro _ _ missing
     cases missing
   parents : Table IssueId IssueId := fun _ => none
-  noParent : ∀ i, parents i = none := fun _ => rfl
+  noParent : ∀ i, parents i = none
   rank : Table IssueId Nat := fun _ => none
   proposedRank : Table IssueId Nat := fun _ => none
   creationOrdinals : Table IssueId Nat := fun _ => none
