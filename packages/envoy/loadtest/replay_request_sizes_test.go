@@ -66,7 +66,7 @@ func TestWholeReplayBundleRequestBodies(t *testing.T) {
 	const daemon = "legion-daemon:ACME"
 	dir := replayRequestBundle(t, text, []int{len(text) - 20, len(text) - 10, len(text), len(text)},
 		captureEvent{"comment.created", `{"id":"C-new","body":"Review this fixture"}`},
-		captureEvent{"comment.created", `{"id":"C-anchor","body":"Anchor this","anchor":{"artifact_id":"D1","quote":"`+phrase+`"}}`},
+		captureEvent{"comment.created", `{"id":"C-anchor","body":"Anchor this","anchor":{"artifact_id":"D1","quote":"` + phrase + `"}}`},
 		captureEvent{"comment.created", `{"id":"C-reply","body":"Reply to the review","reply_to":"C-new"}`},
 		captureEvent{"comment.resolved", `{"id":"C-anchor"}`},
 		captureEvent{"comment.deleted", `{"id":"C-new"}`},
