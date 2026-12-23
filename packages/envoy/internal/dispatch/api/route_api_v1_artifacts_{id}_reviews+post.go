@@ -17,7 +17,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodPost, "/artifacts/{id}/reviews"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	// A review settles what a person settles, so it needs the approve scope beside person.
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{

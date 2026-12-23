@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// sharedBranch is LEGION-208's own branch, from which the tests of two pull requests of one branch
-// open both, and secondBase is the base the second of them is opened onto.
 const (
 	sharedBranch = "legion/LEGION-208"
 	secondBase   = "legion/LEGION-208-ci-base"
 )
 
-// rowStands is what a test holds of one pull request's row: its state, the base it merges into,
-// its head, and the merge commit of a merged one.
 type rowStands struct {
 	state             record.PullRequestState
 	base, head, merge string
@@ -73,8 +69,6 @@ func assertPushReached(t *testing.T, pool *pgxpool.Pool, after string, before, t
 	}
 }
 
-// seedTestingRoot seeds a root in testing (seedAt) with no pull request: on the default plan,
-// or on the plan of its own its caller wrote first, which the seed places it in (planRoot).
 func seedTestingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -85,7 +79,6 @@ func seedTestingRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return root
 }
 
-// mustSpend fails the test if result carries a refusal.
 func mustSpend(t *testing.T, what string, result intake.Result) {
 	t.Helper()
 	if result.Refusal != nil {

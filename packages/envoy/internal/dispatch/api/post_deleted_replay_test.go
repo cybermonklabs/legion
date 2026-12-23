@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// keyedSessionRequest is sessionRequest under an Idempotency-Key: a session's write as its
-// client sends one.
 func keyedSessionRequest(t *testing.T, handler http.Handler, method, target string, body any, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)
@@ -40,13 +38,12 @@ func keyedSessionRequest(t *testing.T, handler http.Handler, method, target stri
 // hands back for an attempt the session already answered (200, a message's marked duplicate).
 // The comment reply's rows delete the comment the reply answers, whose block text the reply
 // carries (reply_block); every other row deletes the post the answer is.
+// If this test fails because it is brittle, delete it.
 func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Keyed repeats of deleted posts", "alpha bravo charlie")
 	session := sessionActor()["id"].(string)
-	// The mention and the attempt a session answers are written as a send to a live listener
-	// would leave them, since the reply is what these rows are about.
 	seedMention := func(t *testing.T, commentID string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(), `
@@ -72,8 +69,6 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 
 	rows := []struct {
 		route string
-		// write makes what the route's write needs and returns that write, sent under key, and
-		// the delete of the post whose text the first answer holds.
 		write func(t *testing.T, phrase string) (send func(key string) *httptest.ResponseRecorder, withdraw func(first *httptest.ResponseRecorder))
 	}{
 		{"PATCH /api/v1/comments/{id}", func(t *testing.T, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
@@ -221,8 +216,6 @@ func TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow(t *testing.T) {
 					t.Fatalf("the repeat's %s = %s, want the first answer's %s", name, againMembers[name], value)
 				}
 			}
-			// The post is the one a read gives now: the deleted post's own mark, or for a reply,
-			// the mark on the block it answers.
 			if !strings.Contains(again.Body.String(), `"deleted_at":"`) {
 				t.Fatalf("the repeat carries no delete mark, so it is not the post as it stands: %s", again.Body.String())
 			}

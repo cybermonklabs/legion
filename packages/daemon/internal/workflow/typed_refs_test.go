@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// openRunOfScope is the run the scope of task of key holds as the engine reads it (Engine.scopeOf,
-// which attaches the open run of the task's place), failing t unless it is the stored, open run 1 of
-// that task at place.
 func openRunOfScope(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, place record.TaskPlace) record.StepRef {
 	t.Helper()
 	var ref record.StepRef

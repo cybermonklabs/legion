@@ -14,18 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A kept copy whose drain never forwarded it must still reach the role's holder. The drain claims
-// a copy by advancing the role's cursor past it and only then forwards it, so a drain that ends
-// between the two - a listener killed mid-drain, or a forward that failed - leaves the cursor past
-// a copy nothing ever delivered, and no later drain offers it again. Its sender was answered 202
-// kept. The rule this pins is the one the architect of dispatch://INFRA-514 set for this tree on
-// 2026-10-31: a message answered 202 kept is never lost, and the accepted worst case is a
-// duplicate the holder drops by its key.
-//
-// The forward is failed rather than the process killed, which is the same point in the drain and
-// is deterministic: the claim has landed and the forward has not happened. The fix the architect
-// settled is claim, forward, confirm - the cursor carries a claimed-but-unconfirmed sequence, and
-// the next drain forwards that copy again under the same stable id.
 func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -43,11 +31,6 @@ func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T)
 	ctx := testwait.Context(t)
 	claimRoleWith(t, harness, holder, role, entry)
 
-	// The drain that ends between its claim and its forward. Its claim has already advanced the
-	// role's cursor past this copy when the forward it never completes is attempted. Its life
-	// ends inside the pause its failed walk earns: a handover whose holder is live walks the lane
-	// again after a pause of its own, waited here on the handover's clock, and this one is gone,
-	// once that pause is armed, before it can.
 	clk := clocktest.New(time.Now())
 	lostCtx, cancelLost := context.WithCancel(ctx)
 	defer cancelLost()
@@ -63,8 +46,6 @@ func TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder(t *testing.T)
 		t.Fatalf("the drain whose forward never completed reported no error, so this test no longer reaches the moment it is about")
 	}
 
-	// The listener that replaces it, draining the same role for the same holder. It has guards of
-	// its own, which is what a second process has.
 	var handed []string
 	replacement := harness.config
 	replacement.roleKeepDrains = newRoleKeepGuards()

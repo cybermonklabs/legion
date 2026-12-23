@@ -32,14 +32,8 @@ func TestARetryQueuedBehindAnEditSendsTheEditedText(t *testing.T) {
 	}
 }
 
-// editedText is the body each row's edit writes while the Retry waits.
 const editedText = "The corrected text the Retry must send."
 
-// sentTheEditedText fails t unless the listener took two sends, the post's first and the Retry's,
-// and the Retry's carries the edited text in its frame and beside it. The Retry commits the
-// attempt's delivery intent and sends nothing itself: the relay sends it after the request has
-// answered (dispatch://INFRA-7343), so this waits for that frame rather than reading the frames
-// the moment the answer arrives.
 func sentTheEditedText(t *testing.T, frames func() []listenedFrame) {
 	t.Helper()
 	taken := testwait.Until(t, "the Retry's frame at the listener (the frames taken)", func() ([]listenedFrame, bool) {
@@ -55,9 +49,6 @@ func sentTheEditedText(t *testing.T, frames func() []listenedFrame) {
 	}
 }
 
-// readyRetryOfAnEditedMention is readyMentionRetry with the comment edited while the Retry waits.
-// Its server runs the relay from its start (testServerOptions.relay): the row reads the Retry's
-// frame at the listener, which only the relay sends.
 func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener, frames := recordingSessionListener(t, "steer")
@@ -78,7 +69,6 @@ func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrit
 		})
 }
 
-// readyRetryOfAnEditedMessage is readyMessageRetry with the message edited while the Retry waits.
 func readyRetryOfAnEditedMessage(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	listener, frames := recordingSessionListener(t, "btw")

@@ -100,8 +100,6 @@ func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T
 		t.Fatalf("the standing heading %q (%s) reads no section (%t, %v)", heading, headingID, found, err)
 	}
 	retireTestDocument(t, database, decisions)
-	// As a version written during rollback, this is newer than the retirement but the
-	// earlier release leaves its retirement row alone.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
 		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + interval '1 microsecond'
@@ -130,10 +128,6 @@ func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T
 	}
 }
 
-// holdVersionEvents makes every artifact.version event the decisions step appends wait on the
-// advisory key 1150005, which the test's own transaction takes: the step's write of an issue
-// holds the issue's owner lock from its start to its commit, so it stops there holding the lock,
-// and no other writer's version waits.
 const holdVersionEvents = `
 	create function hold_version_event() returns trigger language plpgsql as $$
 	begin

@@ -60,6 +60,13 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    # The programs the clustered NATS hub live tests start, each from its Bazel runfile.
+    "clustered_hub": struct(files = {
+        "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
+        "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
+        "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
+        "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
+    }),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
@@ -82,6 +89,7 @@ TOOLS = {
         data = ["//:go_work"],
     ),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
+    "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
@@ -121,8 +129,25 @@ TOOLS = {
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
     ),
+    # The formal model runner also needs Apalache and Java. It takes their versions from the rows.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
     "quint": struct(
         path = ["//bazel/tools:quint"],
+        files = {
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
@@ -135,6 +160,7 @@ TOOLS = {
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -371,13 +397,14 @@ def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     if getattr(sdk, "test_srcs", None) == None:
         fail("go_sdk_tool: the Go SDK names no test_srcs, the files of its src/ that srcs leaves out (patches/rules_go-sdk-test-srcs.patch)")
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
+    if sdk.license == None:
+        fail("go_sdk_tool: the Go SDK names no LICENSE (patches/rules_go-sdk-license.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list, sdk.license], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles: every file of " +
-          "the SDK's src/ outside testdata, the _test.go files that go opens in each package it " +
-          "loads among them.",
+    doc = "The Go command and complete SDK selected by go.work, including GOROOT/LICENSE " +
+          "and the SDK's src/ files outside testdata.",
 )

@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// appendOutOfOrder appends two events through broker so they commit out of id order: tx A
-// appends on issue first (the lower id, low) and stays open, then tx B appends on issue second
-// (high) and commits. commitLow commits A; until it runs, low is an id below a committed one that
-// is not yet visible. A that the test never commits rolls back when the test ends.
 func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker, first, second string) (low, high int64, commitLow func()) {
 	t.Helper()
 	ctx := t.Context()
@@ -65,15 +61,6 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	}
 }
 
-// holdClusterTransactionID opens a transaction in another database of the same Postgres instance,
-// a new empty one the test owns (storetest.Empty), and takes a transaction id, as a job in another
-// database or another package's test does. It holds no event id of this database, so it holds no
-// horizon back (events.Horizon): a row that needs the horizon held holds it with holdEventWrite.
-// It commits when release runs, at the test's first failure, or when the test ends, whichever
-// comes first, and at no other moment (endHold). Its round trips run on the shared wait's context
-// (testwait.Context), so one the server never answers fails t by name. The hold ends before the
-// empty database is dropped: endHold registers its cleanup after Empty's, and cleanups run last
-// registered first.
 func holdClusterTransactionID(t *testing.T) (release func()) {
 	t.Helper()
 	other := storetest.Empty(t)
@@ -98,17 +85,6 @@ func holdClusterTransactionID(t *testing.T) (release func()) {
 	})
 }
 
-// endHold answers the release of a hold that end ends, and runs end when release runs, at t's
-// first failure, or when t ends, whichever comes first, and at no other moment: a hold that also
-// ended on a clock of its own let a loaded machine's test see the horizon proven before the check
-// the hold was for. The first failure is read off t.Failed every testwait.Poll, and the test's end
-// off t.Context, which ends before any cleanup runs, so a wait that gives up lets the hold go
-// before anything else of its test is undone. A row whose wait hangs without failing holds it until
-// that wait gives up, at the test binary's deadline less testwait's margin: no failure is known
-// before then, and no release fits that ends the hold sooner without a clock of its own. release
-// returns once end has run. t's cleanup also waits for the watch to return, so no read of t.Failed
-// comes after the test's cleanups: testing marks t done after them without a lock, and the race
-// detector reports a read beside that write as a race in every test running at that moment.
 func endHold(t *testing.T, end func()) (release func()) {
 	var once sync.Once
 	released := make(chan struct{})
@@ -145,12 +121,6 @@ func endHold(t *testing.T, end func()) (release func()) {
 	return release
 }
 
-// holdEventWrite opens an event write of Dispatch's own database and holds it: a transaction that
-// takes its transaction id and inserts an ownerless event, as events.Broker.Append does, so the
-// event's id is open and no horizon passes it (events.Horizon) until the write ends. It rolls back
-// when release runs, at the test's first failure, or when the test ends, whichever comes first,
-// and at no other moment (endHold), so the id it drew stays a gap, and its end sends no
-// notification; release returns once it has.
 func holdEventWrite(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
@@ -169,9 +139,6 @@ func holdEventWrite(t *testing.T, database *store.Store) (release func()) {
 	return endHold(t, func() { _ = tx.Rollback(context.Background()) })
 }
 
-// holdTransactionIDWithoutAnEvent opens a transaction in Dispatch's own database that takes a
-// transaction id and writes a table other than events, as a write that appends no event does, and
-// holds it open until the test ends.
 func holdTransactionIDWithoutAnEvent(t *testing.T, database *store.Store) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())

@@ -22,8 +22,7 @@ import { expect, type Locator, type Page, test } from "./test";
 // the base, where none of this exists, copies those three files.
 //
 // What is left here is the rows whose claim is a write read back: a pinned link across two more
-// versions, an upload that re-mints nothing, and the three that wait on a live event. What the
-// **Referenced by** panel draws over one fixed answer is in `block-references.stub.e2e.ts`.
+// versions, an upload that re-mints nothing, and the three that wait on a live event.
 
 // `editArtifact` writes its version inside the request, so the version read below is true within
 // a round trip: Playwright's default intervals, `[100, 250, 500, 1000]`, look again at 100, 350

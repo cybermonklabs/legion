@@ -24,6 +24,7 @@ import (
 // role a single launch after its reset. The controller's retry sends supervise.RequestAskedRetry,
 // which no `OneAttemptLeft` reaches, and this holds it there.
 func TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor(t *testing.T) {
+	t.Parallel()
 	doors := append([]freshSessionDoor{
 		{"the operator's retry", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, _ http.Header) *httptest.ResponseRecorder {
 			t.Helper()
@@ -46,8 +47,6 @@ func TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor(t *testing.T) {
 				Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject,
 				Title: "LEGION-209", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done",
 			})
-			// The death charges the first launch failure and the two relaunches the runtime refuses
-			// the other two of the harness's three, so the retry's own launch is answered.
 			refused := fake.SpawnResult{Err: errors.New("the pod died in workspace-init")}
 			h.runtime.ScriptResume(refused, refused)
 			m, _ := h.supervisor.Machine(token)

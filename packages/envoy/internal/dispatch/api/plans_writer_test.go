@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Who writes an issue's plan and the rating of its retro (PUT /api/v1/issues/{key}/plans/{id},
-// PUT /api/v1/issues/{key}/steps/{id}/rating): the session of the daemon of the issue's project,
-// or the session of another project's daemon that the request's broker token proves
-// (isIssueDaemon; steps_test.go holds that case). The variant's write is held to the same writer
-// here where a person carries the daemon's id. plans_test.go has what each write takes and the
-// read of a project's finished issues.
-
 // Under a credential that proves no session, only the daemon of the issue's project rates a retro,
 // as only it writes the retro's record: a person, an agent's session and the daemon of another
 // project, each sending the rating the daemon's own write lands with, are refused 403 STEP_WRITER,
@@ -52,9 +45,6 @@ func TestARatingIsTheDaemonsAlone(t *testing.T) {
 	}
 }
 
-// exactLogin is a sign-in that takes the person the X-Dispatch-User header names as written, where
-// the package's header identity lowercases it: so a person can carry a session's id, here the
-// daemon's, which no sign-in a deployment configures gives.
 type exactLogin struct{}
 
 func (exactLogin) Login(r *http.Request) (string, error) {
@@ -97,8 +87,6 @@ func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	}
 }
 
-// workflowRows counts the rows of the workflow store's two tables, which every plan write and
-// every step write adds to.
 func workflowRows(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var rows int

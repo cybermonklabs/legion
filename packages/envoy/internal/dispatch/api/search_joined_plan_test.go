@@ -39,8 +39,6 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 				} else {
 					plan = explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, statement, settings, arguments...)
 				}
-				// Allow ten complete passes over a kind's corpus, not a product of
-				// its 1,500 windows and the 750 owners in the requested project.
 				const bound = 10 * searchResultsItems
 				readWindows := false
 				for _, node := range explaintest.Nodes(t, plan) {

@@ -22,24 +22,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// leaderlessRead is the error of a read of consumer that a member of the hub answered 503 with
-// err_code 10008, "JetStream system temporarily unavailable", as the session consumers' read wraps
-// it (bus.SessionConsumers.Ensure).
 func leaderlessRead(consumer string) error {
 	return fmt.Errorf("bus: read session consumer %s: %w", consumer, &jetstream.APIError{
 		Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable",
 	})
 }
 
-// A registration whose read of the session's consumer the hub answers 503 err_code 10008 reads it
-// again within the registration's budget, and is answered 200 with the consumer created once a
-// read is answered. nats-server answers that code while the member that took the call knows no
-// leader of the meta group or of the consumer's own group, before it acts on the call, so the
-// answer changed nothing on the server. The fault (SetInfoFault) answers the first read of the
-// session's consumer so and lets every later one through. The control answers every read so and
-// ends the registration's context at the second: the registration is refused as before, 503
-// consumer_error, and the refusal records an answered call, so no filter settle follows it
-// (deliveryRefusal.filtered), and no consumer is created.
 func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) {
 	t.Parallel()
 	t.Run("the next read is answered", func(t *testing.T) {
@@ -117,29 +105,13 @@ func TestARegistrationReadsItsConsumerAgainAfterALeaderlessAnswer(t *testing.T) 
 	})
 }
 
-// leaderlessCreateAnswer is the answer a member of the hub that knows no meta leader gives a consumer
-// create, 503 err_code 10008, as nats-server writes it.
 var leaderlessCreateAnswer = []byte(`{"type":"io.nats.jetstream.api.v1.consumer_create_response","error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
 
-// A registration whose create of the session's consumer the hub answers 503 err_code 10008 counts
-// that create as one that may have been made: every server takes a JetStream API request on a plain
-// subscription, so a member that knows no meta leader answers so while the meta leader may apply the
-// same create. The create is sent again within its own bound (runCreate, createBound), and the
-// registration is answered 200 with the consumer once a later create is answered. When no later
-// create is answered before that bound ends, the create is read once, finds no consumer, and the
-// registration's refusal says the filter may be on the consumer (deliveryRefusal.filtered), so the
-// registration settles it against the bucket's row, whatever the last create's own answer was. The
-// relay in front of the session consumers' connection drops the first create, so the server never
-// sees it, and the row answers it 10008 on its reply subject, as such a member would. In the second
-// row the relay drops every create, and the row moves the delivery's clock to the end of the
-// create's sends once the create sent again after the 10008 has been dropped.
 func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		sessionID string
-		// boundEnds drops every create, the one sent again after the 10008 included, and ends
-		// the create's sends there.
 		boundEnds bool
 	}{
 		{name: "a later create is answered", sessionID: "ses_leaderless_create_then_answered"},
@@ -165,9 +137,6 @@ func TestARegistrationWhoseCreateIsAnsweredLeaderlessCountsItAsMaybeWritten(t *t
 			create := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + consumer
 			relay.stallFirst(1, create)
 			body := consumerRegistration(tc.sessionID, "epoch-1")
-			// answerLeaderless answers the dropped create 10008 until returned reports that the call
-			// waiting on it has returned: the answer reaches the client only once the server holds
-			// the reply subscription the client sent just before the create.
 			answerLeaderless := func(what string, returned func() bool) {
 				dropped := testwait.Next(t, "the relay to drop the registration's create", &relay.dropped, func(request droppedRequest) bool {
 					return request.subject == create

@@ -78,8 +78,6 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done"), phase.Done)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
-		// Admitted and held are the phases an issue waits in rather than works in, so each keeps
-		// the status it already shows and PhaseStatus gives it none of its own.
 		{name: "an issue waiting at admitted", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			seedIssue(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Admitted, "todo", "todo"))
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
@@ -90,22 +88,13 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			seedAt(t, pool, held, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
-		// PhaseStatus(phase.Done) is "done", so the phase rule alone would queue a done write for
-		// this issue. InWorkflow is the whole protection for it: an issue a person reopened under
-		// a record the daemon already closed stands exactly this way, at phase done with a status
-		// of the workflow, and six issues of the live deployment stand there now.
 		{name: "an issue reopened under a closed record, its root slotted", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Done, "in_progress", "in_progress"), phase.Done)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 		}},
-		// The tree is never opened here, so it does not run (record.TreeRuns): a slot row is no
-		// longer what says it does, and the fixture grants neither.
 		{name: "an issue whose tree the daemon is not running", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", "todo"), phase.Implementing)
 		}},
-		// The lingering root is seeded as the daemon leaves one: beginLinger sets the root's phase
-		// to done and arms its deadline. The member is the case the rule exists for, since for the
-		// root itself the linger rule and the phase rule agree.
 		{name: "an issue whose tree's root lingers", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			root := repairIssue("LEGION-208", "LEGION-208", phase.Done, "done", "done")
 			root.LingerUntil = &lingerUntil
@@ -160,6 +149,7 @@ func TestTheBootQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "testing", "in_progress"})
 }
 
+// If this test fails because it is brittle, delete it.
 // A sign_off holds its issue's lock as an acceptance from its read of Dispatch until its fact
 // commits, and between its retro write and that commit the record holds the issue in accepting
 // with Dispatch at retro: a status the repair would correct to needs_review, over the write the
@@ -186,18 +176,14 @@ func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "retro"})
 }
 
-// repairIssue is one issue of the status repair's tests: key, a member of tree, standing in at
-// (which seedAt writes), with the record's own status and the status Dispatch last showed.
 func repairIssue(key, tree string, at phase.Phase, status, shown string) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree,
 		Project: "LEGION", Title: key, Phase: at, Generation: 1, Status: status, DispatchStatus: shown,
 		Rank: "U", HandedOver: true, LastDispatchSeq: 1}
 }
 
-// statusRow is one queued Dispatch status write, as the repair's tests read it back.
 type statusRow struct{ issue, status, observed string }
 
-// seedOutboxRow queues payload for issue, as a row the outbox has not finished.
 func seedOutboxRow(t *testing.T, pool *pgxpool.Pool, issue string, payload record.OutboxPayload) {
 	t.Helper()
 	row, err := record.NewOutboxRow(issue, payload, time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC))

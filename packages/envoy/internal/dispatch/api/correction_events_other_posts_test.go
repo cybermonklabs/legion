@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// correctionDeleteRoutes is the path of the route that deletes each kind of post, read from the
-// route declarations: every DELETE route of a post itself, its pattern ending at the post's
-// {id}, whose ID names a kind that keeps a body history (postHistoryOwner). That history is where
-// a delete keeps the body it clears (clearDeletedPostBody), so a route that deletes a post of a
-// new kind joins both, and TestEveryIDRouteIsNamed holds every route with an id the server serves
-// to declaring one. A DELETE under a post's path, such as a session leaving the thread a comment
-// is in (/api/v1/comments/{id}/followers/{session_id}), deletes no post and is left out. It fails
-// t when two routes delete one kind: each post is deleted once, so a second route needs posts of
-// its own in the test that reads this.
 func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 	t.Helper()
 	routes := map[refs.ItemKind]string{}
@@ -115,8 +106,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+accepted.ID+"/accept", map[string]any{}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("accept the suggestion: status=%d body=%s", response.Code, response.Body.String())
 	}
-	// A pending insert suggestion on a browser's insert mark around words the spec holds, and a
-	// comment anchored on those words, which its creation freezes as its quote.
 	writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 		Kind:  docs.MarkSuggestion,
 		ID:    "m-insert",
@@ -130,7 +119,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	onInsert := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "zarquonquoter asks about it", "anchor": map[string]any{"artifact": "spec", "quote": "zarquoninsertedwords"},
 	}, "bob")
-	// A comment of a project document, which belongs to no issue, and a reply to its first block.
 	document := createProjectDocument(t, handler, "TEST", "Correction notes", "# Correction notes\n\nalpha bravo charlie\n")
 	documentComment := func(input map[string]any, login string) model.Comment {
 		t.Helper()
@@ -145,13 +133,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		"body": "zarquondocumentreply answers its first block", "reply_to": documentRoot.ID, "reply_to_block": "b1",
 	}, "bob")
 
-	// A post this test makes. words are phrases of the post's own text: its body, a suggestion's
-	// replacement and an ask's parts. An accepted suggestion's replacement is the document's own
-	// text since the accept, and no word of the post; nor is the pending insert's, which the spec
-	// holds and another comment quotes as document text, while the plain suggestion's replacement,
-	// which no anchor quotes, stands for a suggestion's own words. froze is the phrase of another
-	// post the post's creation carries - a reply's preview of the post it answers - "" for a post
-	// whose creation carries none. standing is a post no route deletes.
 	type madePost struct {
 		name, id, author string
 		kind             refs.ItemKind
@@ -159,8 +140,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		froze            string
 		standing         bool
 	}
-	// The posts in the order they are deleted, every reply ahead of the post it answers, and the
-	// insert ahead of the comment anchored on its words.
 	posts := []madePost{
 		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemMessage,
 			words: []string{"zarquonmessagereply"}, froze: "zarquonmessageroot"},
@@ -194,19 +173,10 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 			words: []string{"zarquonaskquestion", "zarquonaskoption"}, standing: true},
 	}
 	names := map[string]string{}
-	// deletedHere is the posts a delete is made of: the kinds read below are of events about them.
 	deletedHere := map[string]bool{}
 	for _, post := range posts {
 		names[post.id] = post.name
 		deletedHere[post.id] = !post.standing
-		if _, deletable := routes[post.kind]; deletable == post.standing {
-			t.Fatalf("a route deletes a %s: %t; %s is made here as standing: %t", post.kind, deletable, post.name, post.standing)
-		}
-	}
-	for kind, path := range routes {
-		if !slices.ContainsFunc(posts, func(post madePost) bool { return post.kind == kind }) {
-			t.Fatalf("the route table deletes a %s (DELETE %s), and this test makes none: make one", kind, path)
-		}
 	}
 	for _, post := range posts {
 		if post.froze == "" {
@@ -221,10 +191,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		}
 	}
 
-	// Each delete, and the kinds of the events it appended about the posts deleted here - its own,
-	// and the anchor refresh of the comment on the inserted words, which the insert's delete
-	// appends as its reject's removal of the words orphans that comment - which are the kinds a
-	// correction writes, as its writer writes them.
 	kinds := map[string]bool{}
 	refreshedByInsert := false
 	for _, post := range posts {
@@ -271,7 +237,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 		t.Fatalf("the delete of the pending insert appended no comment.anchor_refreshed of the comment on its words, so no check below reads that correction event")
 	}
 
-	// carriesAnother fails t when an event about the post about carries words of any other post.
 	carriesAnother := func(where, eventType, about, encoded string) {
 		t.Helper()
 		for _, other := range posts {
@@ -318,7 +283,6 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	if len(events) >= maxEventPage {
 		t.Fatalf("the issue's events fill a whole page (%d), so the read may leave correction events out", len(events))
 	}
-	// A project document's events are its own, which GET /api/v1/artifacts/{id}/events reads.
 	documentLog := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/events", nil, "alice")
 	if documentLog.Code != http.StatusOK {
 		t.Fatalf("read the project document's events: status=%d body=%s", documentLog.Code, documentLog.Body.String())

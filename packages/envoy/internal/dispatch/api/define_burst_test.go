@@ -20,18 +20,11 @@ import (
 )
 
 const (
-	// burstQuota is the model group's deployment's tokens a minute: a few Defines' charges, and
-	// fewer than burstSize.
-	burstQuota = 200_000
-	burstSize  = 8
-	// firstCallsTake is how long, on the pacer's clock, the stand-in takes to answer the calls
-	// the quota serves at once.
+	burstQuota     = 200_000
+	burstSize      = 8
 	firstCallsTake = 3 * time.Second
 )
 
-// heldModel is a front door to the stand-in model: it keeps the pacer's time at each request's
-// arrival, with the characters of its prompt, and holds the request until the test opens the
-// door.
 type heldModel struct {
 	url     string
 	now     func() time.Time
@@ -39,8 +32,6 @@ type heldModel struct {
 	arrived chan arrival
 }
 
-// arrival is one request at the front door: when it came, on the pacer's clock, and its prompt's
-// characters, its system prompt and its user message, as the pacer counts them.
 type arrival struct {
 	at    time.Time
 	runes int
@@ -74,8 +65,6 @@ func newHeldModel(t *testing.T, standIn string, now func() time.Time) *heldModel
 	return held
 }
 
-// promptRunes is the characters of a Chat Completions request's messages, each content a string
-// or a list of text parts.
 func promptRunes(body []byte) int {
 	var request struct {
 		Messages []struct {
@@ -102,8 +91,6 @@ func promptRunes(body []byte) int {
 	return runes
 }
 
-// burstReply is the stand-in's definition of `store`: 1,200 characters, which it counts as 300
-// output tokens.
 func burstReply(t *testing.T) string {
 	t.Helper()
 	shell := func(meaning string) string {
@@ -117,7 +104,6 @@ func burstReply(t *testing.T) string {
 	return shell(strings.TrimSpace(meaning) + ".")
 }
 
-// refillTime is how long a deployment of perMinute tokens a minute takes to refill tokens.
 func refillTime(tokens, perMinute int) time.Duration {
 	return time.Duration(tokens) * time.Minute / time.Duration(perMinute)
 }
@@ -224,7 +210,6 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	}
 }
 
-// durationsSince is each of times as its time after start.
 func durationsSince(start time.Time, times []time.Time) []time.Duration {
 	durations := make([]time.Duration, 0, len(times))
 	for _, at := range times {

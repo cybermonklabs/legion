@@ -153,19 +153,9 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrOperatorMismatch):
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
 		return
-	// A session name another principal holds and the enrollment's own principal may not take,
-	// which the enrollment's own bind refuses (enroll.ErrSessionHeld; an account
-	// BROKER_SESSION_ACCOUNT_PAIRS pairs with the holder takes the name instead): the launcher
-	// enrols under a name of its own, as the refusal's own text says and as POST /v1/pod-sessions
-	// answers a name the configuration has fixed (SESSION_FIXED).
 	case errors.Is(err, enroll.ErrSessionHeld):
 		writeError(w, http.StatusForbidden, "SESSION_HELD", err.Error())
 		return
-	// The session's projects (enroll.Service.Create's project checks): a list that is no list, one
-	// named by an enrollment that acts for no person (a service's pod, a machine's own session),
-	// one naming a project its person cannot see, a restricted member's session or person's pod
-	// naming none, and a list the broker could not check with Dispatch, which is the one of the
-	// five a retry can change.
 	case errors.Is(err, enroll.ErrProjectsInvalid):
 		writeError(w, http.StatusBadRequest, "PROJECTS_INVALID", err.Error())
 		return
@@ -196,18 +186,12 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrPodSelfEnrollOnly):
 		writeError(w, http.StatusForbidden, "POD_SELF_ENROLL_ONLY", err.Error())
 		return
-	// A pod enrolling itself under a session name (enroll.ErrPodSelfEnrollNoSession, whose own
-	// doc says why a name such a pod picked would be a sibling pod's).
 	case errors.Is(err, enroll.ErrPodSelfEnrollNoSession):
 		writeError(w, http.StatusForbidden, "POD_SELF_ENROLL_NO_SESSION", err.Error())
 		return
 	case errors.Is(err, enroll.ErrPodNotLaunched):
 		writeError(w, http.StatusForbidden, "POD_NOT_LAUNCHED", err.Error())
 		return
-	// A machine login whose person Dispatch calls a restricted member enrolls nothing, whichever
-	// route reached this one (enroll.ErrRestrictedMember), and while the broker cannot learn
-	// whether it is one nothing that acts for a person is enrolled: 503, and the launcher enrols
-	// again (writeMemberKindUncheckable).
 	case errors.Is(err, enroll.ErrRestrictedMember):
 		writeError(w, http.StatusForbidden, "RESTRICTED_MEMBER_ENROLLS_NOTHING", err.Error())
 		return
@@ -308,9 +292,6 @@ type carriedEnrollment struct {
 // launched nothing it could be answered for (403 SERVICE_LOGIN_REQUIRED), and is refused before
 // its body is read; any other is answered with the rows its own login launched.
 func (s *server) carriedEnrollments(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
-	// The caller is checked first, by the sentinel it answers, so the reference generator
-	// (cmd/cipher-refgen) reads the refusal's text from it; Carried's own check of the caller
-	// then never refuses, and its answer needs no case of its own.
 	switch err := enroll.CheckCarriedCaller(cred); {
 	case errors.Is(err, enroll.ErrServiceLoginRequired):
 		writeError(w, http.StatusForbidden, "SERVICE_LOGIN_REQUIRED", err.Error())

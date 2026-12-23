@@ -10,18 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A connection event the client counts on nats.go's callback goroutine (countConnectionEvent, which
-// queueReconnect runs at each connect and each reconnect in place) reads nats.go's reconnect count
-// before it takes the client's lock. Stats waits for nats.go's connection lock, which a reconnect's
-// dial and handshake and a write to a link that does not move hold, and the client's lock held
-// across that wait would keep every call that takes it waiting until nats.go lets its own go: here
-// the client's Connection. The row holds nats.go's lock itself (HoldWriteLock), counts an event of
-// the client's own connection on a goroutine, waits until that goroutine waits for nats.go's lock
-// in Stats, and requires Connection to answer meanwhile.
-//
-// Control: a count that reads the reconnect count inside its locked section leaves Connection
-// waiting for the client's lock until the row lets nats.go's go, and the row fails by name at the
-// shared wait's give-up.
+// If this test fails because it is brittle, delete it.
 func TestACountedConnectionEventReadsTheReconnectCountWithTheClientsLockFree(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t)
