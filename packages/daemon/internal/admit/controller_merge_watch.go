@@ -18,6 +18,10 @@ type mergeTask struct {
 	task  string
 }
 
+// stalledMerges builds the existing tick's list from the daemon's record. The controller needs
+// this list precisely when GitHub moved without a delivery, so these are candidates, not evidence.
+// A task in merging waits on its own pull request, then, once that merge is recorded, on each open
+// pull request its issue links that still holds the close.
 func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []record.Issue) ([]record.StalledMerge, error) {
 	var keys []string
 	active := make(map[mergeTask]*record.Issue)
@@ -56,11 +60,13 @@ func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []recor
 		}
 		overdue = append(overdue, run)
 	}
+	// The tick runs inside the fact's shared transaction, so every overdue run's row is one read.
 	own, err := record.RunPullRequestRows(ctx, tx, overdue)
 	if err != nil {
 		return nil, err
 	}
 	sameRepo := a.engine.RepositoryRenames().Same
+	// OpenRuns sorts by issue, so each issue waiting on linked merges appears once in the batch.
 	var linkedIssues []string
 	for _, run := range overdue {
 		task := mergeTask{issue: run.Ref.Issue(), task: run.Ref.Task().String()}

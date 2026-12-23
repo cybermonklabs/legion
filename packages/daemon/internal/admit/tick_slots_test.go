@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+// slotsReadingSaid is a slots reading as its JSON reads, which is how the tick notice carries it
+// and how a failure prints it.
 func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 	t.Helper()
 	encoded, err := json.Marshal(reading)
@@ -51,18 +53,26 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	admission := newAdmissionForProject(t, acmeProject, slotCap, steps, silent())
 	registerControllerFor(t, pool, acmeProject)
 
+	// A holder at implementing that took its slot at fixedNow and has had no turn: idle since
+	// its slot's admittedAt.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-1", "a", phase.Implementing, nil)
 	approvedGate(t, pool, "ACME-1")
+	// A holder its architect held from implementing: stopped, at a time the record does not hold.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-2", "c", phase.Held, func(issue *record.Issue) {
 		issue.Hold = &record.Hold{From: phase.Implementing}
 	})
 	approvedGate(t, pool, "ACME-2")
+	// A root waiting on a person's answer to an ask since two hours before fixedNow. Its design
+	// gate is not open, so the pass's reconciliation answers nothing of its wait.
 	personSince := fixedNow.Add(-2 * time.Hour)
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-3", "d", phase.AwaitingPerson, func(issue *record.Issue) {
 		issue.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 5, At: personSince}}
 	})
+	// A holder whose implementer has been in a turn for half an hour.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-5", "e", phase.Implementing, nil)
 	approvedGate(t, pool, "ACME-5")
+	// A holder that starts outside the cap, P0 by the priority Dispatch resolves for it with
+	// none of its own: it takes a slot beside the four the cap counts and has had no turn.
 	seedSlottedInPhase(t, pool, acmeProject, "ACME-6", "f", phase.Implementing, func(issue *record.Issue) {
 		issue.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 	})
@@ -74,6 +84,8 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		State: supervise.StateWorking, Session: "ses_implementer_5", LastTurnStart: turnStart}); err != nil {
 		t.Fatalf("record the implementer's claim of ACME-5: %v", err)
 	}
+	// A root waiting for its tree to be opened, ranked below ACME-1 and above the other three
+	// holders, while the cap is full.
 	seedWaitingForProject(t, pool, acmeProject, "ACME-4", "b")
 	seedFixtureRank(t, pool, admission)
 
@@ -99,6 +111,8 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		!strings.Contains(notice.Slots.Line, "ACME-4, which waits for a slot.") {
 		t.Fatalf("the tick notice's line is %q, want the slots line naming 5 of 4 in use, 1 of them P0, and ACME-4 waiting", notice.Slots.Line)
 	}
+	// The stored row is jsonb, which Postgres prints with its own spacing, so the payload is read as
+	// JSON rather than matched as text: it carries a slots object, and that object carries the line.
 	var stored struct {
 		Slots *struct {
 			Line *string `json:"line"`
@@ -108,6 +122,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 		t.Fatalf("the tick notice's payload carries no slots object with its line (%v): %s", err, payload)
 	}
 
+	// The state's own reading over the same records, read through internal/projection.
 	var stated *record.SlotsReading
 	inTx(t, pool, func(tx pgx.Tx) {
 		claims, err := testpg.ClaimSnapshotTx(context.Background(), records, tx, acmeProjectToken(t))
@@ -131,6 +146,11 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	}
 }
 
+// unreadHolderClaims is the record store whose read of the slot holders' claims
+// (record.Store.HolderClaims) fails as a real failed read does: it sends a statement Postgres
+// refuses, `select 1/0`, on the transaction it is given, which aborts that transaction, and
+// answers that statement's error. It counts its reads, so a test can say the read was made. Every
+// other read and write is the real store's.
 type unreadHolderClaims struct {
 	record.Store
 	reads int
@@ -160,11 +180,14 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	admission.store = unread
 	registerController(t, pool)
 
+	// A running root, and a child of its tree held at admitted behind an issue still in progress.
 	seedSlotted(t, pool, "LEGION-208", "A")
 	putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: testProject, Title: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C"})
 	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
 	seedMirror(t, pool, "LEGION-300", "in_progress")
+	// A root that waits on a Dispatch issue nobody has finished, so it keeps its place in the line,
+	// and a root ranked below it, which the one free slot takes.
 	seedWaiting(t, pool, "LEGION-211", "B")
 	seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
 	seedWaiting(t, pool, "LEGION-212", "D")

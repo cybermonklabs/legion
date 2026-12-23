@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// statusWritesOf is every dispatch_status row queued for key, in outbox order, as the executor
+// would take them.
 func statusWritesOf(t *testing.T, pool *pgxpool.Pool, key string) []record.StatusWrite {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),

@@ -48,6 +48,8 @@ func seedReleaseFenceRow(t *testing.T, pool *pgxpool.Pool, row releaseFenceRow) 
 	}
 }
 
+// startRequests is every supervise start row of issue, oldest first, each payload decoded as the
+// outbox decodes it (record.DecodeOutboxPayload), so a row this reads is one a lane can run.
 func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -116,6 +118,7 @@ func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProje
 			why: "this row changes the claim's source alone: the outbox's generation fence finishes the start of a claim no project release stopped"},
 	}
 	pool := migratedPool(t)
+	// One slot, taken, so the pass promotes none of these issues.
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	for _, row := range rows {
 		seedReleaseFenceRow(t, pool, row)

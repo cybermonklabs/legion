@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// planRecordsOf is every plan record the outbox holds for issue, in the order queued.
 func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRecord {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -53,7 +54,9 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 	t.Parallel()
 	const oldRoot, root = "LEGION-700", "LEGION-301"
 	for _, tc := range []struct {
-		name   string
+		name string
+		// owners says whether the run before walked its owner's plan, `implementer reviewer
+		// acceptance:owner`, standing at its acceptance, rather than the default steps.
 		owners bool
 		want   record.PlanRecord
 	}{
@@ -66,6 +69,8 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
+			// The hand-over row stands only once the root's linger has ended: the linger's expiry
+			// writes it (workflow's lingerExpired).
 			until := fixedNow.Add(-time.Minute)
 			parent := oldRoot
 			putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
@@ -96,6 +101,9 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 	}
 }
 
+// seedOwnersPlanAtAcceptance writes the plan key's owner, givenBy, gave for its run at generation
+// 1: version 2 of plan-artifact, one task a whose steps are `implementer reviewer
+// acceptance:owner`, running at its acceptance, step 3, where an issue in accepting stands.
 func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy claim.Token) {
 	t.Helper()
 	ctx := context.Background()

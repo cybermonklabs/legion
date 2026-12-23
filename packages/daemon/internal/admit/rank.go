@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// rankReads exchanges asks and committed decisions with the daemon's reader and consumer.
+// The fact lock orders the writes. mu also protects the reader's take and the consumer's watch.
 type rankReads struct {
 	mu          sync.Mutex
 	wake        func()
 	next        uint64
-	published   uint64
+	published   uint64 // fences a late commit hook from replacing a newer ask
 	pending     intake.RankAsk
 	outstanding intake.RankAsk
 	journal     []rankInput
@@ -96,6 +98,8 @@ func (a *Admission) askRank(ctx context.Context, ask intake.RankAsk) {
 	})
 }
 
+// rankAskOf lists j's line by part, the project's slot holders by key, and the issues of the line
+// that wait for a slot alone by key (passJudgement.slotWaiters). It carries no ID.
 func rankAskOf(project string, j *passJudgement) intake.RankAsk {
 	ask := intake.RankAsk{Project: project, Holding: holderKeys(record.OwnSlots(j.issues, j.slots)), Waiting: j.slotWaiters()}
 	for _, entry := range j.line {
@@ -129,6 +133,10 @@ func (a *operation) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 	return a.putRankState(ctx, tx, state)
 }
 
+// putRankState writes the project's rank state. record.Store.JudgedWrites counts the write, since a
+// judgement reads the rank (blockers.JudgeLine), but the pass's read does not (passRead). So where
+// the pass's last read stood before the write, it is kept at the transaction's new count without
+// its judgement, and finalJudgement judges that read again rather than reading the project again.
 func (a *operation) putRankState(ctx context.Context, tx pgx.Tx, state record.RankState) error {
 	stood, err := a.lastStands(ctx, tx)
 	if err != nil {
@@ -148,6 +156,8 @@ func (a *operation) putRankState(ctx context.Context, tx pgx.Tx, state record.Ra
 	return nil
 }
 
+// needRank marks the line of j unread and asks for a read of it. j is the judgement the caller
+// holds, which the unread write may no longer keep as the pass's last (putRankState).
 func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) error {
 	if err := a.putRankUnread(ctx, tx, j.judgedFacts.RankState, j.judgedFacts.RankReason); err != nil {
 		return err
@@ -156,6 +166,7 @@ func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) e
 	return nil
 }
 
+// rankInput is the part of a Dispatch observation that can invalidate a read.
 type rankInput struct {
 	issue, project, status string
 	seq                    int64
@@ -163,6 +174,9 @@ type rankInput struct {
 	blockers               []string
 }
 
+// bootRankInput is the boot's input, which names no issue and no project: every decision read
+// before the boot is due a fresh read after it (record.RankReasonBoot), and orders the line and
+// starts the issues it ranks until that read.
 var bootRankInput = rankInput{}
 
 func (i rankInput) isBoot() bool { return i.issue == "" && i.project == "" }
@@ -216,6 +230,10 @@ func (i rankInput) change(set record.RankReadSet, revisions *record.RankReadSet)
 	return ""
 }
 
+// newerRevision answers whether the observation's revision and the decision's revision of key are
+// comparable, both present and neither negative, and where they are, whether the observation's is
+// the later. Where they are not, the caller compares sequences: an observation an older Dispatch
+// wrote carries no revision, and a decision it answered carries none.
 func newerRevision(observed *int64, read map[string]int64, key string) (comparable, newer bool) {
 	if observed == nil || *observed < 0 {
 		return false, false
@@ -259,6 +277,9 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 	r := &a.rank
 	r.mu.Lock()
 	if r.outstanding.ID != 0 {
+		// Journal under the fact lock, not in a commit hook: an answer can acquire the
+		// fact lock before a prior fact's hook runs. A rolled-back observation can only
+		// cause a conservative reread of Dispatch.
 		r.journal = append(r.journal, inputs...)
 	}
 	r.mu.Unlock()
@@ -279,6 +300,14 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 	return nil
 }
 
+// applyRankRead takes the answer to the outstanding read as the project's last decision wherever
+// it is one a line can be ordered by, whatever the line or its holders did while the read was out:
+// the decision orders the entries it ranks, and an entry that joined the line since waits behind
+// them for the next read (blockers.JudgeLine). An answer read before a rank input changed (the
+// journal of the facts seen since the request went out), or one whose hidden inputs are past their
+// deadline, is kept with that unread state, so it orders the line while the pass asks for a fresh
+// read and a stream of such changes never empties the line. An answer that is none leaves the last
+// decision as it stands. A false result means this fact no longer owns the read.
 func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
 	r := &a.rank
 	r.mu.Lock()
@@ -299,6 +328,8 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 	case answer.Project != ask.Project:
 		refused = "Dispatch returned a delivery rank decision for a different project."
 	default:
+		// The decision keeps the issues it was read for as waiting for a slot alone, which the slots
+		// reading holds it to (blockers.JudgeLine, record.LineFacts.RankRefresh).
 		decision := *answer
 		decision.Waiting = ask.Waiting
 		answer = &decision
@@ -333,6 +364,8 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			return false, err
 		}
 	}
+	// A taken decision supersedes pending asks up to this point. Any ask the ensuing pass
+	// generates, for a stale answer or a changed line, has a higher serial and survives this hook.
 	serial := r.serial()
 	afterCommit(ctx, func() {
 		r.mu.Lock()

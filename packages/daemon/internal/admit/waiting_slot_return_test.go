@@ -16,18 +16,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// steppingClock gives admission a clock the test moves, starting at fixedNow, and answers the
+// function that moves it. The moment a slot is given back is what the waiting line orders the
+// released issues by (record.Issue.ReleasedForWaitAt), so a test that reads that order must be
+// able to put two releases at two moments; every other fixture of this file is written at
+// fixedNow, as the rest of the package's are.
 func steppingClock(admission *Admission) func(time.Time) {
 	now := fixedNow
 	admission.now = func() time.Time { return now }
 	return func(at time.Time) { now = at }
 }
 
+// dispatchEvent applies one Dispatch event of key through the daemon's own handler order
+// (applyMirrored): the mirror writes what Dispatch now says — the status, and in order the keys
+// it waits on — and admission promotes behind it in the same transaction. It is how a blocker
+// reaches done here, and how an issue is given a link it did not have.
 func dispatchEvent(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID, key, status string, waits ...string) {
 	t.Helper()
 	applyMirrored(t, pool, admission, eventID, intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.updated", Status: status, Title: key, Rank: key, HandedOver: handed, Blockers: waits}, engineStub{})
 }
 
+// observedTick applies the periodic turn with what its own re-read of Dispatch saw
+// (intake.ControllerTick.Observed), through the same handler order: the mirror writes every row
+// the turn observed, and admission judges from those rows in that transaction. It is the other
+// way a blocker's done reaches the daemon — the turn catches one whose closing event never
+// arrived — and the pass behind it is the ordinary one.
 func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, observed ...intake.IssueStatus) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), testProject)
@@ -37,6 +51,8 @@ func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventI
 	}
 }
 
+// slotFreeNow is what the pass would answer a controller asking whether a slot stands free
+// (Admission.slotFree), read in a transaction of its own after the pass committed.
 func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var free bool
@@ -50,6 +66,9 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	return free
 }
 
+// assertWaitsOnce reads that key stands in the project's waiting line exactly once: an issue
+// released for a wait stands at admitted as often as not, where the line's first-phase branch
+// would otherwise reach it a second time (record.Waiting).
 func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	line := waitingLine(t, pool, testProject, nil)
@@ -99,6 +118,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 3)
 
+		// The three issues the daemon has started, filling the cap: the one two unfinished
+		// blockers will hold, one at work that waits on nothing, and one a person will finish.
 		seedStarted(t, pool, waiter, phase.Implementing, nil)
 		seedMirror(t, pool, waiter, "in_progress", first, second)
 		seedStarted(t, pool, atWork, phase.Implementing, nil)
@@ -107,6 +128,10 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		seedMirror(t, pool, finishes, "in_progress")
 		seedMirror(t, pool, first, "in_progress")
 		seedMirror(t, pool, second, "in_progress")
+		// Two roots the daemon has not started, whose first phase has yet to start: the one that
+		// takes the slot the wait frees, and the one the returning issue must go before, held
+		// meanwhile by the second blocker so that both are offered the one free slot in the pass
+		// that finds it done.
 		seedWaiting(t, pool, behind, "B")
 		seedMirror(t, pool, behind, "todo")
 		seedWaiting(t, pool, unstarted, "C")
@@ -114,13 +139,19 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		tick(t, pool, admission, "the-wait-begins")
 
+		// The waiting issue gave its row back and the promotion passed over it, so the free slot
+		// went to the candidate behind it.
 		assertRowHolders(t, pool, atWork, behind, finishes)
 		if released := issue(t, pool, waiter); released.ReleasedForWaitAt == nil || !released.ReleasedForWaitAt.Equal(fixedNow) {
 			t.Fatalf("%s was released at %v, want the moment of the pass, %v", waiter, released.ReleasedForWaitAt, fixedNow)
 		}
 		assertWaitsOnce(t, pool, waiter)
 
+		// A slot comes free with the waiting issue still waiting: nothing takes it, which is what
+		// makes the two readings below about the waits alone and not about the cap.
 		dispatchEvent(t, pool, admission, "finished", finishes, "done")
+		// A waiting issue is no taker for the slot, and the root the second blocker holds is
+		// none either.
 		assertRowHolders(t, pool, atWork, behind)
 
 		dispatchEvent(t, pool, admission, "first-done", first, "done")
@@ -132,6 +163,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 
 		dispatchEvent(t, pool, admission, "second-done", second, "done")
 
+		// The issue whose wait ended takes the free slot, before the root whose first phase has
+		// yet to start.
 		assertRowHolders(t, pool, atWork, behind, waiter)
 		back := issue(t, pool, waiter)
 		if back.ReleasedForWaitAt != nil {
@@ -155,6 +188,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 			blocker = "LEGION-92"
 		)
 		pool := migratedPool(t)
+		// One slot for the two of them, so the pass that ends both waits has exactly one to give
+		// and the order is what decides which issue takes it.
 		admission := quiet(t, 1)
 		step := steppingClock(admission)
 		seedStarted(t, pool, older, phase.Implementing, nil)
@@ -168,6 +203,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 			t.Fatalf("%s holds a row while it waits, want none", older)
 		}
 
+		// The second issue is given the same link an hour later, so the two rows were given back
+		// at two moments and the line has an order to read.
 		later := fixedNow.Add(time.Hour)
 		step(later)
 		dispatchEvent(t, pool, admission, "the-second-wait-begins", newer, "in_progress", blocker)
@@ -183,6 +220,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		step(later.Add(time.Hour))
 		dispatchEvent(t, pool, admission, "both-waits-end", blocker, "done")
 
+		// The one free slot goes to the issue that gave its row back first.
 		assertRowHolders(t, pool, older)
 		if line := waitingLine(t, pool, testProject, nil); !slices.Equal(line, []string{newer}) {
 			t.Fatalf("the waiting line = %v, want %v: the issue behind it keeps its place for the next slot", line, []string{newer})
@@ -223,6 +261,12 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
+		// An issue the daemon has started whose phase ended while it held no row: the transition
+		// wrote the start its next worker is owed and nothing else, so the record holds no slot
+		// row and carries no mark of a release for a wait. That owed start is the whole of what
+		// says the daemon started this issue, and it must say so as loudly as a row or a mark:
+		// judged unstarted, the issue would stand in the line as a return and the pass would
+		// grant it a slot and deliver its start with its blocker still open.
 		putIssue(t, pool, record.Issue{Key: waiter, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: testProject, Title: waiter, Tree: waiter,
 			Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
@@ -263,6 +307,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
+		// A tree's own root whose design gate has opened: its own first phase is what waits, and
+		// an open Dispatch child under it is what holds that phase (record.LineFacts.ChildWaits).
 		seedStarted(t, pool, parent, phase.Admitted, nil)
 		seedGate(t, pool, record.DesignGate{Issue: parent, ArtifactID: "artifact-60", LatestVersion: 1,
 			ApprovedVersion: new(1), EverOpened: true})
@@ -302,6 +348,8 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 			t.Fatalf("%s holds a row while it waits, want none", waiter)
 		}
 
+		// No event of the blocker ever arrives: the turn's own re-read of Dispatch is what says
+		// it is done, written by the mirror ahead of the pass in the same transaction.
 		observedTick(t, pool, admission, "the-turn-reads-it-done",
 			intake.IssueStatus{Key: blocker, Project: testProject, Status: "done", Seq: 2})
 

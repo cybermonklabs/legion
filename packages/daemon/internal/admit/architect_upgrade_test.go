@@ -24,13 +24,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// architectUpgradeVersion is the version of the migration these tests run
+// (internal/store/migrations/20261113182000_architect_entry_upgrade.up.sql), and
+// architectUpgradeGeneration the run every root of this file stands at, which the marks the fill
+// writes are keyed by.
 const (
 	architectUpgradeVersion    = 20261113182000
 	architectUpgradeGeneration = 1
 )
 
+// upgradeMarks is the two arms the fill marks told for each root it settles, the third and the
+// first, in the arm order architectWakeMarks reads them.
 var upgradeMarks = []record.ArchitectStallArm{record.ArchitectSlowBeforeGate, record.ArchitectTookNothing}
 
+// applyArchitectUpgrade runs that migration's own SQL over the records the pool holds. The pool
+// carries every migration already, so the fill ran once over an empty record: each case seeds the
+// shape the release before this one leaves and runs the fill over it, which is what the upgrade
+// does, and what the case then reads is the migration's own writing rather than a fixture's copy
+// of it. The fill names phases' round columns and upserts a phases row by (issue, role), which no
+// unique index answers under the key by step (phaseStepKeyVersion): so the round counts' way back
+// (noRoundCountVersion) adds those columns back and the key's way back writes the key (issue, role)
+// again before the fill, newest first, and Migrate applies both again after it.
 func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -54,10 +68,20 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+// phaseStepKeyVersion is the migration that keys a phases row by its step
+// (internal/store/migrations/20261203085337_phase_step_key.up.sql), whose version stands above
+// the architect upgrade's (architectUpgradeVersion), so a rollback past that one runs its way back
+// first.
 const phaseStepKeyVersion = 20261203085337
 
+// noRoundCountVersion is the migration that drops the round counts of phases and plan_tasks
+// (internal/store/migrations/20261217084908_no_round_count.up.sql), columns the architect
+// upgrade's fill names, so a rollback past that fill runs its way back first.
 const noRoundCountVersion = 20261217084908
 
+// phaseStepKeyWayBack is the way back the header of phaseStepKeyVersion carries
+// (migrations.WayBack): it keeps the row of each role with the highest entry, writes the key
+// (issue, role) again and deletes the migration's version row.
 func phaseStepKeyWayBack(t *testing.T) string {
 	t.Helper()
 	block, err := migrations.WayBack(phaseStepKeyVersion)
@@ -67,6 +91,9 @@ func phaseStepKeyWayBack(t *testing.T) string {
 	return block
 }
 
+// upgradedRoot is a root as the release before this one left it: at admitted, in the workflow,
+// holding one of the cap's slots admitted now, with an architect claim in state and no architect
+// phases row at all, since that release raised no entry for an architect and wrote it no row.
 func upgradedRoot(key string, state supervise.ClaimState) architectWakeFixture {
 	f := architectWakeRoot(key)
 	f.generation = architectUpgradeGeneration
@@ -75,12 +102,16 @@ func upgradedRoot(key string, state supervise.ClaimState) architectWakeFixture {
 	return f
 }
 
+// sweepAt applies one entry sweep with the pass reading the clock at at, which is how these cases
+// cover the gate arm's ninety minutes without waiting them out: the bound is read from the
+// admission's own now (architectStalls).
 func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, at time.Time) {
 	t.Helper()
 	admission.now = func() time.Time { return at }
 	applySweep(t, pool, admission, eventID)
 }
 
+// storedClaims is every claim the fixture's record holds.
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -120,6 +151,11 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	admission := quiet(t, 3)
 	const working, writing, holding = "LEGION-830", "LEGION-831", "LEGION-832"
 
+	// The tree whose work is under way: a root a hand-over carried in, standing in the phase that
+	// came with it, with its implementer on the run of its step at the entry the phase entry
+	// migration settled it on, which the step runs migration carried onto that run, holding the
+	// task of that entry. A carried root is one the sweep's architect reach serves, so what keeps
+	// its architect quiet is the fill and not the reach.
 	underWay := upgradedRoot(working, supervise.StateIdle)
 	underWay.stands, underWay.carried = phase.Implementing, true
 	seedArchitectWakeRoot(t, pool, underWay)
@@ -165,6 +201,9 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 				root, row.Entry, row.EntryTask, row.EntryRaisedAt)
 		}
 	}
+	// The quiet is the fill's and not a fixture the pass never looked at: the sweep's architect
+	// reach serves each of these roots, with no resume's entry to keep it, and the two at admitted
+	// are exactly what the gate arm reads.
 	for _, root := range []string{working, writing, holding} {
 		inTx(t, pool, func(tx pgx.Tx) {
 			reached, err := workflow.ArchitectAtWork(context.Background(), tx, record.NewStore(), issue(t, pool, root),
@@ -269,6 +308,8 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 	const settled, fresh, window = "LEGION-835", "LEGION-836", "LEGION-838"
 	seedArchitectWakeRoot(t, pool, upgradedRoot(settled, supervise.StateIdle))
 	applyArchitectUpgrade(t, pool)
+	// The root the older daemon admitted after the fill ran: its architect claim stands at this
+	// generation and its architect holds no phases row.
 	seedArchitectWakeRoot(t, pool, upgradedRoot(window, supervise.StateIdle))
 
 	apply(t, pool, admission, "admitted-after", intake.DispatchIssue{Key: fresh, ResolvedRepo: "acme/widgets", Seq: 1,
@@ -317,6 +358,9 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	registerController(t, pool)
 	admission := newAdmission(t, 1, nil)
 	const root = "LEGION-837"
+	// The root as the park left it, with the architect claim of the run that was parked: the
+	// shape parkedRoot records, under a key a claim token can be minted from, since the sweep
+	// reads no run of an issue whose key yields none.
 	until := fixedNow.Add(72 * time.Hour)
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
@@ -422,6 +466,7 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	}
 }
 
+// embeddedMigration is the text of migration version as the binary ships it (migrations.All).
 func embeddedMigration(t *testing.T, version int) string {
 	t.Helper()
 	all, err := migrations.All()
@@ -437,6 +482,10 @@ func embeddedMigration(t *testing.T, version int) string {
 	return ""
 }
 
+// headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
+// header's last paragraph, the one transaction an operator runs, begin and commit included. The
+// header is the source of that transaction, so it is read from the embedded file rather than
+// copied here, and it is sent in one exec, as psql sends it.
 func headerWayBack(t *testing.T, version int) string {
 	t.Helper()
 	recovery, err := migrations.WayBack(version)
@@ -446,6 +495,14 @@ func headerWayBack(t *testing.T, version int) string {
 	return recovery
 }
 
+// phaseEntryVersion is the version of the phase entry's own migration
+// (20261111225552_phase_entry.up.sql), whose way back drops the entry columns and re-arms it.
+// stalledNoticesVersion is the version of the marks' table
+// (20261113181500_architect_stalled_notices.up.sql), claimHandshakeVersion the version of the
+// claim's handshake columns (20261114020537_claim_entry_handshake.up.sql) and entryVerbatimVersion
+// the version of the phases row's mark that a resume's task is sent again as written
+// (20261114061900_phase_entry_verbatim.up.sql), the newest of contract 146's four migrations, whose
+// header carries the one way back of all four, this migration's among them.
 const (
 	phaseEntryVersion     = 20261111225552
 	stalledNoticesVersion = 20261113181500
@@ -453,8 +510,20 @@ const (
 	entryVerbatimVersion  = 20261114061900
 )
 
+// wayBackVersions is every version the ways back delete: the round counts' block deletes its own,
+// the key by step's block deletes its own, contract 146's block deletes this migration's, the marks'
+// table's, the handshake's and the mark's, and the phase entry's block deletes its own. Written
+// here, not read from the blocks' text, so a block that stops deleting one of them fails the test
+// rather than moving what it expects.
 var wayBackVersions = []int{noRoundCountVersion, phaseStepKeyVersion, architectUpgradeVersion, stalledNoticesVersion, claimHandshakeVersion, entryVerbatimVersion, phaseEntryVersion}
 
+// leftStanding is every version the schema_version table records once the ways back have run,
+// ascending: each embedded migration but wayBackVersions. It is computed from the migrations the
+// binary ships rather than written here: a number written here was true only until the next
+// migration landed above these, which neither block deletes (20261114031356_merge_queue_removal
+// when #3711 wrote it, 20261116144907_claim_sessions after #4220), and the
+// highest version alone cannot see the deletes at all once one such migration stands above them,
+// so the test reads every version.
 func leftStanding(t *testing.T) []int {
 	t.Helper()
 	all, err := migrations.All()
@@ -470,6 +539,7 @@ func leftStanding(t *testing.T) []int {
 	return standing
 }
 
+// versionsNotIn is every version of a that b does not hold, in a's order.
 func versionsNotIn(a, b []int) []int {
 	var out []int
 	for _, v := range a {
@@ -526,7 +596,8 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 		}
 	}
 	for _, tc := range []struct {
-		name    string
+		name string
+		// rearmed is whether this migration's own way back runs before the phase entry's.
 		rearmed bool
 	}{
 		{name: "both ways back run", rearmed: true},
@@ -536,6 +607,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 			ctx := context.Background()
 			pool := migratedPool(t)
 			registerController(t, pool)
+			// The wake this release wrote and had not sent when the daemon stopped.
 			inTx(t, pool, func(tx pgx.Tx) {
 				row, err := record.NewOutboxRow(settled, record.ControllerNotice{Kind: record.ArchitectStalledNotice,
 					Role: claim.RoleArchitect, Reason: record.ArchitectTookNothing.Words() + ": unsent when the daemon stopped"}, fixedNow)
@@ -546,6 +618,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 					t.Fatalf("queue the unsent architect wake of %s: %v", settled, err)
 				}
 			})
+			// A rollback undoes the newest migration first: the round counts' way back adds back the
+			// round columns this migration's fill names, and the key by step's way back writes the key
+			// (issue, role) again, which this migration's fill upserts by at the roll forward.
 			if _, err := pool.Exec(ctx, headerWayBack(t, noRoundCountVersion), pgx.QueryExecModeSimpleProtocol); err != nil {
 				t.Fatalf("run the way back of migration %d as its one transaction: %v", noRoundCountVersion, err)
 			}
@@ -619,6 +694,8 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 				}
 			}
 
+			// The record the older release leaves: its issues, slots and lifecycles are this
+			// release's too, and its claims carry no entry, which the way back has dropped.
 			seedArchitectWakeRoot(t, pool, upgradedRoot(settled, supervise.StateIdle))
 			again := upgradedRoot(readmitted, supervise.StateWorking)
 			again.generation = 2
@@ -681,6 +758,9 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 	}
 }
 
+// phaseReviewedHeadVersion is the version of the migration that keeps the commit the reviewer's
+// newest recorded review read (20261116234034_phase_reviewed_head.up.sql,
+// record.PhaseRow.ReviewedHead).
 const phaseReviewedHeadVersion = 20261116234034
 
 // The reviewed commit's way back, the one transaction its migration's header carries
@@ -704,6 +784,7 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 	ctx := context.Background()
 	pool := migratedPool(t)
 	const key, reviewed = "LEGION-860", "2222222222222222222222222222222222222222"
+	// The pair migration 20261116234034 appended, spelled as that migration's own text spells it.
 	sentences := func(commit string) string {
 		return " " + reviewround.CommitLabel + ": " + commit + ". Review entry: 2."
 	}
@@ -716,6 +797,9 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 		if err := record.NewStore().PutPhase(ctx, tx, held); err != nil {
 			t.Fatalf("record the reviewer's row of %s holding the commit its review read: %v", key, err)
 		}
+		// PutPhase writes no phase worker's entry, which is its run's, so the row's entry columns,
+		// which this migration's way back and roll-forward rewrite, are written as the release that
+		// ran this migration wrote them.
 		if _, err := tx.Exec(ctx, `update phases set entry = $3, entry_task = $4 where issue = $1 and role = $2`,
 			key, string(claim.RoleReviewer), held.Entry, held.EntryTask); err != nil {
 			t.Fatalf("record the reviewer's entry %d on its row of %s: %v", held.Entry, key, err)

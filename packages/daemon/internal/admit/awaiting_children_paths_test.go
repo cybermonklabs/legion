@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// The task a parent of these tests held when it entered awaiting_children, and the reason its
+// move wrote.
 const (
 	acHeldTask   = "Continue LEGION-300. Issue: LEGION-300. Phase: implementing."
 	acHeldReason = "a review asked for changes, while these Dispatch children of LEGION-300 were open: LEGION-301 (backlog)"
@@ -109,6 +111,9 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 	}
 }
 
+// awaitingRun is a quiet project whose root LEGION-950 waits in awaiting_children, under the cap
+// of four the stalled-tree tests take, with its architect idle and a controller registered to be
+// told, measured at the deployment's own bound.
 func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -150,6 +155,9 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 
 	t.Run("a child the daemon released, the line stopped", func(t *testing.T) {
 		pool, admission := awaitingRun(t)
+		// The released child: recorded in the tree, in implementing, and itself waiting on an
+		// issue of another project, so it gave its own slot back and nothing of the project can
+		// move. Neither wait is the tree's own work.
 		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
 		takeSlot(t, pool, child)
 		seedMirrorChild(t, pool, child, "in_progress", root, other)
@@ -231,6 +239,8 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 	assertWaiting(t, pool, []string{spParent})
 
+	// The other tree's issue leaves the workflow, and the next pass admits the root to the slot it
+	// frees.
 	finished := issue(t, pool, spFiller)
 	finished.Phase, finished.Status = phase.Done, "done"
 	putIssue(t, pool, finished)
@@ -243,6 +253,8 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 	assertWaiting(t, pool, nil)
 
+	// Its architect registers the design gate and the person approves it. The child is open, so the
+	// root starts no phase and gives the slot back.
 	seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1})
 	applyFact(t, pool, admission, "gate-approved", intake.DispatchArtifact{Key: spParent, ArtifactID: "artifact-300",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
@@ -299,6 +311,8 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 		t.Fatalf("the parent after the move = phase %s, held start %+v; want awaiting_children holding implementing on %q", moved.Phase, moved.ChildrenWait, given)
 	}
 
+	// The restart: nothing of the first admission or its engine is used again, and the record is
+	// all the restarted one reads.
 	restarted := quiet(t, 2)
 	spPass(t, pool, restarted)
 	if again := issue(t, pool, spParent); again.Phase != phase.AwaitingChildren || !sameHeldStart(again.ChildrenWait, moved.ChildrenWait) ||
@@ -318,6 +332,7 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	}
 }
 
+// sameHeldStart says whether a and b are one held start, its moment compared as an instant.
 func sameHeldStart(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }

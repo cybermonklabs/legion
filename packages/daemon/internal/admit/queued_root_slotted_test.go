@@ -46,8 +46,11 @@ func TestACarriedRootHoldingItsRowStandsInTheLineAndOpensItsTree(t *testing.T) {
 	if got := issue(t, pool, carried); got.Status != "in_progress" {
 		t.Fatalf("the carried root = %#v, want in_progress: its promotion writes the status of a tree that runs", got)
 	}
+	// Its promotion takes no second row: it holds one already (admit's slotFor).
 	assertSlots(t, pool, []record.Slot{{Issue: carried, Index: 0, AdmittedAt: fixedNow}})
 
+	// The pass after it leaves everything as it stands: the promotion cleared the mark that said
+	// the root arrived from another tree, so it queues no more, and its one row is a row it keeps.
 	tick(t, pool, admission, "tick-again")
 
 	assertSlots(t, pool, []record.Slot{{Issue: carried, Index: 0, AdmittedAt: fixedNow}})
@@ -68,6 +71,7 @@ func TestACarriedRootPastItsReviewHoldsNoRowAndStillOpensItsTree(t *testing.T) {
 	admission := quiet(t, 1)
 	const carried = "LEGION-200"
 
+	// The cap's one row, held by a tree already at work, so no row is free for the carried root.
 	seedSlotted(t, pool, "LEGION-100", "A")
 	carriedRoot(t, pool, carried, phase.Accepting, "B")
 

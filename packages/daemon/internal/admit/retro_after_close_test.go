@@ -24,6 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// retroAdmission is the engine and the admission the tests of the retro after a close drive, on
+// the clock now points at: the default steps with the design gate off, a one-hour linger and the
+// tester as the role of the production check.
 func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	clock := func() time.Time { return *now }
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
@@ -33,6 +36,9 @@ func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 	return engine, admission
 }
 
+// startFirstPhase starts key's first phase as the admission's promotion does, in a fact of its
+// own, inside the fact's transaction and settle (Admission.OpenFact and SettleFact are the
+// engine's): the start of the issue's run, and of the run of each issue above it.
 func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
 	t.Helper()
 	stored := issue(t, pool, key)
@@ -50,6 +56,7 @@ func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, 
 	}
 }
 
+// roleToken is the claim token of role on key in the test project.
 func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -63,6 +70,9 @@ func roleToken(t *testing.T, key string, role claim.Role) claim.Token {
 	return token
 }
 
+// seedWokenArchitect records root's architect claim working in its own tree at generation 1, as
+// the start of a retro's wake leaves it once it has relaunched the architect the root's close
+// suspended: nothing of the wake is queued any longer.
 func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -73,6 +83,8 @@ func seedWokenArchitect(t *testing.T, pool *pgxpool.Pool, root string) {
 	}
 }
 
+// outboxMark is the id of the newest outbox row, 0 for none: every row a later fact writes is
+// newer.
 func outboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -82,6 +94,7 @@ func outboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
 	return id
 }
 
+// architectSuspendsSince counts the supervise rows newer than mark that suspend key's architect.
 func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) int {
 	t.Helper()
 	var suspends int
@@ -92,11 +105,16 @@ func architectSuspendsSince(t *testing.T, pool *pgxpool.Pool, key string, mark i
 	return suspends
 }
 
+// retrosEndedRow is a linger_close row that names the end of a tree's last retro after a close
+// (record.LingerClose with RetrosEnded), and when it is due.
 type retrosEndedRow struct {
 	due   time.Time
 	close record.LingerClose
 }
 
+// retrosEndedRowsSince is key's linger_close rows newer than mark that name the end of its tree's
+// last retro after a close, oldest first: the stop or the close the workflow queues for the hour
+// after that end.
 func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []retrosEndedRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select next_at, payload from outbox where issue = $1 and id > $2 and kind = $3 order by id`,
@@ -125,6 +143,8 @@ func retrosEndedRowsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int
 	return got
 }
 
+// retroEnd is how the retro after the close of key's run generation ended, as run_retros holds it:
+// when (nil while it is open), with what outcome, by what, and in which tree the retro ran.
 func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (ended *time.Time, outcome record.RetroOutcome, endedBy record.RetroEndCause, tree string) {
 	t.Helper()
 	if err := pool.QueryRow(context.Background(), `select ended_at, outcome, ended_by, tree from run_retros
@@ -134,6 +154,13 @@ func retroEnd(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) (
 	return ended, outcome, endedBy, tree
 }
 
+// retroAfterCloseDoors are the two doors a person's todo on a closed issue takes (D17 of the
+// done-by-checks plan), a row each of the tests below, each set up on key's record before the
+// todo. "never merged" records a person's confirmation that key's work never merged, so the todo
+// re-admits key as today (readmit). "merged" records key's merge snapshot, so the todo starts key's
+// next change (admission's continueChange, workflow's StartRequestedChange). Each door's cause is
+// the one its transition records on the open retro: record.RetroEndTodo for the re-admission and
+// record.RetroEndNextChange for the next change.
 var retroAfterCloseDoors = []struct {
 	name   string
 	before func(t *testing.T, pool *pgxpool.Pool, key string)

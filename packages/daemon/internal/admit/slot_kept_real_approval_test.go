@@ -17,11 +17,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
+// reviewedRoot records key as a root of a live tree of its own in reviewing, holding the cap's
+// slot index since keptAdmittedAt and waiting on the Dispatch issues waits names, with what a
+// review of its round reads: its approved design gate, its pull request #42 open at head-42 and
+// mergeable, and its reviewer's round completed on that head. It answers the slot.
 func reviewedRoot(t *testing.T, pool *pgxpool.Pool, key string, index int, waits ...string) record.Slot {
 	t.Helper()
 	return reviewedRootOnPR(t, pool, key, index, 42, waits...)
 }
 
+// reviewedRootOnPR is reviewedRoot with a distinct pull request number in a shared repository.
 func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, number int, waits ...string) record.Slot {
 	t.Helper()
 	slot := slottedRoot(t, pool, key, phase.Reviewing, "needs_review", "B", index, waits...)
@@ -32,12 +37,19 @@ func reviewedRootOnPR(t *testing.T, pool *pgxpool.Pool, key string, index, numbe
 	return slot
 }
 
+// approve applies a maintainer's approval of head-42 as the daemon applies a GitHub fact: through
+// the mirror of Dispatch's issues, the workflow engine and the admission pass, in one transaction
+// (pwApplied). It fails unless the approval moves key from reviewing to accepting.
 func approve(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	pwApplied(t, pool, admission, "github", "approval-"+key, pwReview("APPROVED", "the change is right"))
 	standsIn(t, pool, key, phase.Accepting, "the approval of the head the reviewer completed its round on moves it to its acceptance")
 }
 
+// queuedWork records the work the cap and the P0 bound hold back in every case below: a P0 issue
+// that already holds a slot, which puts the P0 bound of one at its bound, and two issues that never
+// started, one P0 and one ordinary, each waiting in the line for its first phase. It answers the
+// P0 holder's slot.
 func queuedWork(t *testing.T, pool *pgxpool.Pool) record.Slot {
 	t.Helper()
 	p0Holder(t, pool, "LEGION-1", "A", record.P0)
@@ -52,6 +64,8 @@ func queuedWork(t *testing.T, pool *pgxpool.Pool) record.Slot {
 	return held
 }
 
+// startsNoQueuedWork fails unless neither issue queuedWork left waiting holds a slot: a reviewed
+// issue's continuation starts no P0 issue past the bound and no issue that never started.
 func startsNoQueuedWork(t *testing.T, pool *pgxpool.Pool, why string) {
 	t.Helper()
 	for _, key := range []string{"LEGION-90", "LEGION-91"} {
@@ -83,6 +97,8 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		assertSlots(t, pool, []record.Slot{kept, p0})
 		startsNoQueuedWork(t, pool, "the approval's pass gives no slot to work that never started")
 
+		// The engine alone applies the move back, so the reading after it is of the start the
+		// transition wrote, before any admission pass could grant the issue a slot.
 		by, generation, entry := rootArchitectsRead(t, pool, reviewed)
 		accepted(t, pool, "sent-back", intake.BackwardMove{Issue: reviewed, Requester: claim.RoleArchitect,
 			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry},
@@ -145,11 +161,14 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		onItsSlot(t, pool, released, claim.RoleImplementer, "the retro runs on the restored slot")
 		retro, _ := keptWorkerStart(t, pool, released, claim.RoleImplementer)
 		keptClaimsStartOf(t, pool, retro, claim.RoleImplementer, phase.Retro)
+		// Any new grant in a later pass would now have a different grant time.
 		admission.now = func() time.Time { return fixedNow.Add(time.Minute) }
 		tick(t, pool, admission, "pass-after-sign-off")
 		assertSlots(t, pool, restored)
 		assertUnstarted()
 
+		// In implementing the wait would give back the slot again. End it before sending
+		// the work back, so the next pass tests the send-back rather than the link rule.
 		pwApplied(t, pool, admission, "dispatch", "prerequisite-done", intake.DispatchIssue{
 			Key: prerequisite, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: prerequisite,
 		})
@@ -214,6 +233,8 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 			heldWithNoSlot(t, pool, work)
 			holders := slots(t, pool)
 
+			// The completion comes from the claim that runs the step, the only one the step-worker
+			// fence takes (intake.StepWorkerFence).
 			accepted(t, pool, "implementation-complete", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 				Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1}, admission.engine, admission)
@@ -243,6 +264,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 	}
 }
 
+// seedKeptSlotPlan replaces the seeded default plan with the owner's task a at the named step.
 func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int, words ...string) {
 	t.Helper()
 	version, tasks, _ := ownersPlanRows(t, key, key, 1, record.PlanTask{State: record.TaskWaiting})
@@ -273,6 +295,7 @@ func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int
 	})
 }
 
+// signOffForKeptSlot applies the owner's sign-off with the generation and step its route reads.
 func signOffForKeptSlot(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	by, generation, entry := rootArchitectsRead(t, pool, key)
@@ -280,6 +303,7 @@ func signOffForKeptSlot(t *testing.T, pool *pgxpool.Pool, admission *Admission, 
 		admission.engine, admission)
 }
 
+// claimableWithoutSlot checks the outbox lists a phase worker's start with no slot mark.
 func claimableWithoutSlot(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, why string) {
 	t.Helper()
 	if start := claimableFor(t, pool, key, role, why); start.needsSlot {

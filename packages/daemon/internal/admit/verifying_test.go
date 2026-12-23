@@ -12,6 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// The admission rules a merged issue waiting for the checks of its goal meets (Task 7 of the
+// done-by-checks plan): the unslotted release passes over it, and the wait holds none of the cap's
+// slots. The quiet tree whose root waits for its child in verifying is
+// TestAQuietTreeWhoseRootWaitsForItsChildIsNoStall in tree_stalled_test.go.
+
+// seedVerifyingRoot records key as a root whose pull request merged and whose close waits in
+// verifying, with the merge snapshot on its row and the stored status of that wait.
 func seedVerifyingRoot(t *testing.T, pool *pgxpool.Pool, key, rank string) record.Issue {
 	t.Helper()
 	issue := quietRootRecord(key, rank, phase.Verifying)
@@ -33,11 +40,14 @@ func TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted(t *testing.T) {
 	const waiting, changing, stopped = "LEGION-600", "LEGION-610", "LEGION-620"
 	seedVerifyingRoot(t, pool, waiting, "A")
 
+	// The root whose next change runs: a new generation of its own, at work in implementing,
+	// which the record names as the open change (record.Issue.NextChange).
 	change := quietRootRecord(changing, "B", phase.Implementing)
 	change.Generation, change.NextChange, change.NextChanges = 2, 2, 1
 	change.Merge = record.Merge{Number: 43, Head: "head-43", SHA: "merge-43", Base: "main", Repo: "acme/widgets", MergedAt: fixedNow.Add(-3 * time.Hour)}
 	putIssue(t, pool, change)
 
+	// The control: a root at a status only a running tree has, in no tree that runs.
 	seedUnslottedRoot(t, pool, stopped, "C", phase.Implementing)
 	closeLifecycle(t, pool, stopped)
 
@@ -54,6 +64,8 @@ func TestARootThatWaitsForItsChecksIsNotReleasedAsUnslotted(t *testing.T) {
 	}
 }
 
+// closeLifecycle closes key's tree lifecycle, so no tree of it runs: the state the release of an
+// unslotted root reads (record.LiveRoots).
 func closeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -73,6 +85,7 @@ func TestAnIssueInVerifyingHoldsNoAdmissionSlot(t *testing.T) {
 	const waiting, next = "LEGION-650", "LEGION-660"
 	seedVerifyingRoot(t, pool, waiting, "A")
 	seedLifecycle(t, pool, waiting)
+	// The row the issue took when the daemon started it, which its merge left standing.
 	takeSlot(t, pool, waiting)
 	seedWaiting(t, pool, next, "B")
 	seedMirror(t, pool, next, "todo")

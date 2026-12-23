@@ -49,6 +49,7 @@ func TestTheMembersOfARootWhoseRequestWaitsForItsMergeReadNameThatRead(t *testin
 			}
 			held := heldRowsOf(t, pool, admission)
 			for _, key := range heldMembers {
+				// The word is written out as the wire carries it, so a renamed word fails here.
 				if got := held[key]; got.Reason != record.HeldReason("root_merge_read") || !slices.Equal(got.HeldBy, []string{rmRoot}) {
 					t.Errorf("while %s's merge read stands, the held row of %s = %+v, want root_merge_read held by %s; held = %+v",
 						rmRoot, key, got, rmRoot, held)

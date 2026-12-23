@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// A fact built from what Dispatch sent replaces the stored priority, null included; a fact the
+// daemon builds from its own record keeps it. These are the two daemon-built paths of admission:
+// the outbox's consumption of a hand-over, and the held summary a newer event refreshes.
+
 // The outbox's consumption of a hand-over re-admits the child from its own record, which no
 // Dispatch observation of this run brought, so the child keeps the priority that record holds.
 func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
@@ -22,6 +26,7 @@ func TestAHandOverTheOutboxConsumesKeepsTheChildsOwnPriority(t *testing.T) {
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
 	const root, child = "LEGION-208", "LEGION-209"
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -89,6 +94,7 @@ func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		const root, child = "LEGION-208", "LEGION-209"
+		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 		until := fixedNow.Add(-time.Hour)
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {

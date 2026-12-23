@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// The P0 bound (C3 of dispatch://INFRA-5636, R10 of dispatch://INFRA-3199): it has no value unless
+// legion.yaml gives one, and with no value every P0 issue that waits only for a slot starts. A
+// value set while the daemon runs — a number, or none whatever legion.yaml says — replaces
+// legion.yaml's until it is cleared, and the next admission pass uses it with no restart: each
+// change is a fact (intake.P0BoundChanged) whose own pass admits under it. At the bound a P0 issue
+// waits first in the line and the pass logs the refusal with the bound. Every case stands at a cap
+// its holders below P0 fill, so every slot a case gives out is one the cap would refuse.
+
+// p0BoundChange applies one change of the P0 bound as the routes apply it, by the operator.
 func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, mode store.P0BoundMode, bound int) {
 	t.Helper()
 	change := intake.P0BoundChanged{Change: store.P0BoundChange{Mode: mode, Bound: bound,
@@ -22,6 +31,9 @@ func p0BoundChange(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 	}
 }
 
+// p0Line seeds the fixture every case of this file reads: a cap of one that LEGION-1, at P1,
+// fills; P0 holders up to held; and P0 roots waiting, keyed LEGION-90 on, waiting in that order
+// behind a P1 root that never ran, LEGION-80, which the P0 roots must stand ahead of.
 func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
 	t.Helper()
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
@@ -37,6 +49,7 @@ func p0Line(t *testing.T, pool *pgxpool.Pool, held, waiting int) []string {
 	return keys
 }
 
+// p0HoldersNow counts the P0 issues holding a slot.
 func p0HoldersNow(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return holdersNow(t, pool).P0
@@ -91,6 +104,8 @@ func TestAtTheBoundAP0IssueWaitsFirstInTheLineAndTheRefusalIsLogged(t *testing.T
 	}
 }
 
+// p0BoundRefusalMessage is the message of the line a pass writes for a P0 issue it holds at the
+// bound.
 const p0BoundRefusalMessage = "admission holds a P0 issue at the P0 bound"
 
 // A value set while the daemon runs replaces legion.yaml's at the pass of its own fact, and a clear
@@ -113,6 +128,7 @@ func TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared(t *testing.T) {
 			t.Fatalf("%d P0 issues hold a slot after a live bound of 3, want 3, %s among them", got, waiting[0])
 		}
 
+		// The clear returns to legion.yaml's 2: no slot is taken back, and the last P0 issue waits.
 		p0BoundChange(t, pool, admission, "clear", store.P0BoundCleared, 0)
 		tick(t, pool, admission, "after-clear")
 		if got := p0HoldersNow(t, pool); got != 3 || holdsSlot(t, pool, waiting[1]) {

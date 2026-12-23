@@ -29,15 +29,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// acmeProject is the Dispatch project the tests of this package that record their issues under a
+// project of their own record them under.
 const acmeProject = "ACME"
 
+// slotRuleReader is one row of TestEveryReaderOfTheSlotRuleTakesTheRule: one reader of the slot
+// rule, the choice of the rule it reads, and the outcome that choice decides.
 type slotRuleReader struct {
-	reader        string
-	changes       []string
-	rule          record.SlotRule
-	outcome       func(t *testing.T, rule record.SlotRule) string
+	// reader names the reader and, where it reads more than one, the choice this row is about.
+	reader string
+	// changes is the fields of record.SlotRule that rule moves off record.MainRule, by name, which
+	// TestTheChoicesOfARuleAreTheReadersRows reads.
+	changes []string
+	// rule is record.MainRule with this row's choice changed and nothing else.
+	rule record.SlotRule
+	// outcome seeds one store of its own, runs the admission pass under the rule it is handed
+	// through the daemon's own chain of handlers (Handlers), and reads back what the row's choice
+	// decides, as a sentence.
+	outcome func(t *testing.T, rule record.SlotRule) string
+	// main and changed are the sentences outcome gives under record.MainRule and under rule.
 	main, changed string
-	why           string
+	// why is what the choice decides, which a failure names.
+	why string
 }
 
 // Every reader of the slot rule reads the rule its pass was built with, and none reads the
@@ -118,6 +131,8 @@ func TestTheChoicesOfARuleAreTheReadersRows(t *testing.T) {
 	}
 }
 
+// slotRuleChoices is every field of record.SlotRule that is a choice of the rule, by name: each
+// field but the rule's name, in the order the type declares them.
 func slotRuleChoices() []string {
 	var choices []string
 	for field := range reflect.TypeFor[record.SlotRule]().Fields() {
@@ -128,6 +143,7 @@ func slotRuleChoices() []string {
 	return choices
 }
 
+// choicesMoved is the choices of rule that differ from record.MainRule's, sorted by name.
 func choicesMoved(rule record.SlotRule) []string {
 	value, daemon := reflect.ValueOf(rule), reflect.ValueOf(record.MainRule)
 	var moved []string
@@ -140,6 +156,7 @@ func choicesMoved(rule record.SlotRule) []string {
 	return moved
 }
 
+// withMainChoice is rule with its choice set back to record.MainRule's, under a name of its own.
 func withMainChoice(rule record.SlotRule, choice string) record.SlotRule {
 	value := reflect.ValueOf(&rule).Elem()
 	value.FieldByName(choice).Set(reflect.ValueOf(record.MainRule).FieldByName(choice))
@@ -147,6 +164,9 @@ func withMainChoice(rule record.SlotRule, choice string) record.SlotRule {
 	return rule
 }
 
+// ruleWith is record.MainRule under name with change applied to it: the one way a row builds its
+// rule, so each rule is the daemon's own moved by exactly what its change says. The phases are a
+// copy, so no change reaches record.MainRule's own.
 func ruleWith(name string, change func(*record.SlotRule)) record.SlotRule {
 	rule := record.MainRule
 	rule.Name = name
@@ -155,24 +175,29 @@ func ruleWith(name string, change func(*record.SlotRule)) record.SlotRule {
 	return rule
 }
 
+// keepingSlotIn is record.MainRule with a slot kept in stands as well.
 func keepingSlotIn(stands phase.Phase) record.SlotRule {
 	return ruleWith("main with a slot in "+string(stands), func(rule *record.SlotRule) {
 		rule.KeepsSlotIn = append(rule.KeepsSlotIn, stands)
 	})
 }
 
+// keepingNoSlotIn is record.MainRule with no slot kept in stands.
 func keepingNoSlotIn(stands phase.Phase) record.SlotRule {
 	return ruleWith("main with no slot in "+string(stands), func(rule *record.SlotRule) {
 		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, func(kept phase.Phase) bool { return kept == stands })
 	})
 }
 
+// keepingByPhaseAlone is record.MainRule without the requirement for an approval binding past
+// the review. Every phase in its list keeps a slot whether or not its issue is bound.
 func keepingByPhaseAlone() record.SlotRule {
 	return ruleWith("main with a slot past the review by phase alone", func(rule *record.SlotRule) {
 		rule.BindsPastReview = false
 	})
 }
 
+// flippingSlotIn is record.MainRule with the one choice of whether stands keeps a slot flipped.
 func flippingSlotIn(stands phase.Phase) record.SlotRule {
 	if slices.Contains(record.MainRule.KeepsSlotIn, stands) {
 		return keepingNoSlotIn(stands)
@@ -180,6 +205,8 @@ func flippingSlotIn(stands phase.Phase) record.SlotRule {
 	return keepingSlotIn(stands)
 }
 
+// statusIn is the Dispatch status an issue standing in stands shows, as the rows of
+// phases_up_to_review_test.go give it.
 func statusIn(stands phase.Phase) string {
 	switch stands {
 	case phase.Testing, phase.Verifying:
@@ -195,9 +222,72 @@ func statusIn(stands phase.Phase) string {
 	}
 }
 
+// slotRuleReaders is the table of the readers of the slot rule, one row for each.
+//
+// "Holds no slot where it stands" is the rule's complement over the working phases
+// (record.SlotRule.InSlotlessPhase), and its two readers are rows here. These and the other rows
+// of unbound work past its review turn BindsPastReview off so the phase alone can keep a slot.
+// A separate row reads its exception to releasing a bound issue's slot for a wait, and another
+// applies a real approval to read the engine's binding write and admission's restore.
+//
+// The readers of that complement and the workflow questions next to them are:
+//
+//   - admit's readSlotHolders reaches an issue that needs no slot where it stands because such
+//     an issue holds no row to be found by. An issue that needs a slot is reached through its
+//     row or waits in the line for one. A row.
+//   - projection's atWorkInSlotlessPhase (why.go) finds the issue at work that `admission.active`
+//     does not name because it needs no slot, and serves it no answer. A row.
+//   - classify.MergeComesNext reads "the merge is the next step on the task's own line": the line
+//     of the issue's plan says it, whatever slot the issue holds. No row.
+//   - The workflow starts a held retro when no hold on the parent's acceptance remains
+//     (workflow.StartHeldRetro). Under main the hold keeps no slot even with a live binding
+//     (KeepsSlotAt); only when the hold ends can the bound retro get its slot back.
+//     TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart covers those two passes.
+//     A rule that keeps a slot in retro by phase alone can also keep it through the hold.
+//
+// The return of a re-admitted tree's members adds or changes readers beside the rule that read
+// none of its choices, so none of them is a row:
+//
+//   - record.Waiting's hold of the members of a tree whose root waits for the promotion that opens
+//     it (record.AwaitsPromotion, read once for the line and its starting part's holds), and
+//     of a root whose label a person took off while its members are still owed
+//     (record.Issue.MembersOwed): the root's design gate, its tree's lifecycle and the mark decide
+//     it, and the slot row it reads says only whether the root was promoted already, whichever
+//     phases a rule keeps a slot in. No row.
+//   - record.HeldReasonOf's tree_closed word for those members (reopensAtPromotion) reads the same
+//     gate and lifecycle with no slot term. No row.
+//   - blockers.waitsOf and the stalled-tree measure (lineHolds.waitsByDesign) read the queued-root
+//     rule over the root's tree lifecycle beside its gate (record.QueuedRoot): which roots wait for
+//     their tree to be opened, not which phases keep a slot. No row.
+//   - admit's releaseTreeSlots frees every row of a re-admitted root's tree and clears each mark
+//     of a release for a wait: the rows releaseSlots frees for a tree that lingers under every
+//     rule, since record.LineFacts.NeedsSlot answers false under a root that lingers whatever
+//     phases the rule keeps a slot in. No row.
+//   - admit's returnMembersOfRunningTrees and promotedByEarlierRelease read the mark, the tree's
+//     lifecycle and gate (record.MembersReturnOwed), a slot row, the mark of a release for a wait
+//     and whether the root stands past admitted, which every phase past admitted answers alike
+//     under every rule; the earlier release it names ran the daemon's own. No row.
+//
+// The order of the line (record.SlotRule.Order) is read by record.Waiting's sort of the returned
+// part: oldest first under the daemon's own, and by the board's rank under LineReturnedByRank. A
+// row. The band by priority is no choice of the rule: the line bands every entry by the priority
+// that places it.
+//
+// The start of a P0 issue outside the cap (record.SlotRule.StartsNow) is read through one seam in
+// record (record.SlotRule.StartsOutsideCap and record.SlotRule.CapCounted, over
+// record.HoldersOf), by four readers, each with rows under main, which starts a P0 outside the
+// cap, and under before-p0, record.MainRule with that choice alone changed (beforeP0Rule): admit's
+// capLets, in the promotion and in lineCanMove, which lets a P0 entry through under the P0 bound
+// and no other through but under the cap; promoteHolds, whose count of the holders leaves a P0
+// holder out of the cap's and whose line of each start and refusal names it; lineCanMove, whose
+// count of the holders is the promotion's; and slotFree, which counts neither a P0 holder nor a P0
+// candidate against the cap. The intake's decode, admit's record of each observation and the
+// engine's write of a fact carry the priority to the record and read no rule. No row.
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
+		// The phase the seeded issue stands at (record.StandsAt), whose choice the row flips: a held
+		// issue stands at the phase its hold is from.
 		effective := stands
 		if stands == phase.Held {
 			effective = phase.Implementing
@@ -228,6 +318,8 @@ func slotRuleReaders() []slotRuleReader {
 					}
 				}
 				if stands == phase.AwaitingChildren {
+					// The phase's shape check holds its held start beside it, and an open child
+					// keeps the parent waiting through the pass, which would otherwise take it back.
 					waiting = func(issue *record.Issue) {
 						issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Implement " + key + ".",
 							Reason: "a child is open", Since: fixedNow.Add(-time.Hour)}
@@ -415,6 +507,8 @@ func slotRuleReaders() []slotRuleReader {
 				seedStandingEntry(t, pool, record.PhaseRow{Issue: reviewed, Role: claim.RoleReviewer, Claim: "reviewer",
 					Summary: pwReviewSummary, HandoffCommit: "head-42", HandoffRecord: "review-1", HandoffVersion: 1,
 					CompletedAt: fixedNow.Add(-time.Hour)}, 1, "", fixedNow.Add(-2*time.Hour))
+				// Seed an earlier release for a wait. The other issue now fills the cap, so the
+				// reviewed issue cannot get a slot through ordinary promotion.
 				takeSlot(t, pool, reviewed)
 				releaseForWaitAt(t, pool, reviewed, fixedNow.Add(-time.Minute))
 				acmeRoot(t, pool, holder, phase.Implementing, "in_progress", "b", nil, nil)
@@ -522,6 +616,9 @@ func slotRuleReaders() []slotRuleReader {
 				t.Helper()
 				pool := migratedPool(t)
 				const holder, ranked, urgent, root, child = "ACME-220", "ACME-221", "ACME-222", "ACME-223", "ACME-224"
+				// The holder fills the cap of one. A root at P1 that never ran is ranked first and
+				// one at P0 second; and a started tree whose root is at P0 has a child at admitted
+				// with no priority of its own.
 				acmeRoot(t, pool, holder, phase.Implementing, "in_progress", "a", nil, nil)
 				takeSlot(t, pool, holder)
 				acmeQueuedRoot(t, pool, ranked, "b")
@@ -566,6 +663,8 @@ func slotRuleReaders() []slotRuleReader {
 				"by a full cap and the line is stopped",
 		},
 		slotRuleReader{
+			// The holders' count of the stall measure: the one holder is a P0 root that waits on
+			// a person, and the root that waits in the line is at P1, so only the count decides.
 			reader:  "admit's lineCanMove: the cap counts no P0 holder",
 			changes: []string{"StartsNow"},
 			rule:    beforeP0Rule(),
@@ -592,6 +691,8 @@ func slotRuleReaders() []slotRuleReader {
 				"waits on a person fills the cap of one and the line is stopped",
 		},
 		slotRuleReader{
+			// The holders' count of the promotion and the P0 bound: a P0 holder fills the cap of
+			// one under before-p0, and two P0 roots and one at P1 wait, under a bound of two.
 			reader:  "admit's promoteHolds: the cap counts the holders below P0, and the P0 bound the rest",
 			changes: []string{"StartsNow"},
 			rule:    beforeP0Rule(),
@@ -622,6 +723,8 @@ func slotRuleReaders() []slotRuleReader {
 				"root starts",
 		},
 		slotRuleReader{
+			// The read of a free slot the controller is woken by: a P0 holder and a P0 root in the
+			// line at a cap of one.
 			reader:  "admit's slotFree: a P0 holder and a P0 candidate take none of the cap's slots",
 			changes: []string{"StartsNow"},
 			rule:    beforeP0Rule(),
@@ -648,10 +751,16 @@ func slotRuleReaders() []slotRuleReader {
 	return append(rows, signalRuleReaders()...)
 }
 
+// silent is a logger that writes nowhere, for the rows that read records and outbox rows alone.
 func silent() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
+// ruledAdmission is an admission of cap over acmeProject whose engine runs rule, which the pass
+// reads through it (workflow.Engine.SlotRule), as do the engine's table and the slot mark of each
+// start it writes (workflow.Config.SlotRule). It is newAdmissionForProject with the rule given to
+// the engine, on the same fixed clock, the same repositories and the deployment's single design
+// step. log is where both write.
 func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logger) *Admission {
 	t.Helper()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: acmeProject, Repositories: testRepositories,
@@ -661,6 +770,9 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 	return admission
 }
 
+// applyThrough seeds the decision for the current line, then runs one pass through the daemon's
+// mirror, workflow and admission handlers: the fact's own, or the one it owes
+// (settleOwedPasses). No separate rank-reader pass runs.
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
@@ -672,11 +784,19 @@ func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source
 	settleOwedPasses(t, pool, admission)
 }
 
+// tickThrough is one controller tick through the daemon's own chain of handlers, which is one
+// admission pass.
 func tickThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
 	applyThrough(t, pool, admission, "controller", id, intake.ControllerTick{})
 }
 
+// acmeRoot records key as the root of a running tree of its own, standing in stands with the
+// Dispatch status status: its record, its mirror row naming waits as the issues it is blocked by,
+// and its tree lifecycle, open under the workflow. A root waiting on a person carries the ask it
+// waits on, as the stored shape requires, and shape is where a row says what else the record
+// carries. It is phases_up_to_review_test.go's rowRuleRoot under acmeProject, and like it writes no
+// slot: a row that gives the root one takes it with takeSlot.
 func acmeRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, status, rank string, waits []string, shape func(*record.Issue)) {
 	t.Helper()
 	root := record.Issue{Key: key, Tree: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -693,6 +813,9 @@ func acmeRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, 
 	seedLifecycleForProject(t, pool, acmeProject, key)
 }
 
+// slotPhaseIssue gives the phase rows the part of acmeRoot's seed the slot predicate reads.
+// Past-review phases have a live binding so a change to the list, not the lack of an approval,
+// decides whether the issue keeps its slot.
 func slotPhaseIssue(key string, stands phase.Phase) record.Issue {
 	seed := record.Issue{Key: key, Tree: key, Generation: 1, Phase: stands, Status: statusIn(stands)}
 	if record.PastReviewSlotPhase(stands) {
@@ -702,6 +825,8 @@ func slotPhaseIssue(key string, stands phase.Phase) record.Issue {
 	return seed
 }
 
+// bindReaderSlot records the seeded approval, where the issue has one, through the same store
+// method that writes the binding at review approval. It does not owe a new slot.
 func bindReaderSlot(t *testing.T, pool *pgxpool.Pool, seed record.Issue) {
 	t.Helper()
 	if seed.SlotBinding == nil {
@@ -714,12 +839,17 @@ func bindReaderSlot(t *testing.T, pool *pgxpool.Pool, seed record.Issue) {
 	})
 }
 
+// acmeQueuedRoot records key as a root handed to Legion that has never run, waiting at todo for
+// its tree to be opened, with its mirror row.
 func acmeQueuedRoot(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()
 	seedWaitingForProject(t, pool, acmeProject, key, rank)
 	seedMirrorIn(t, pool, acmeProject, key, "todo")
 }
 
+// acmeChild records key as a member of root's running tree, filed under root, standing in stands
+// with the Dispatch status status and the board's rank rank, with its mirror row. It writes no
+// slot, as acmeRoot writes none.
 func acmeChild(t *testing.T, pool *pgxpool.Pool, key, root string, stands phase.Phase, status, rank string) {
 	t.Helper()
 	parent := root
@@ -729,6 +859,7 @@ func acmeChild(t *testing.T, pool *pgxpool.Pool, key, root string, stands phase.
 	seedMirrorIn(t, pool, acmeProject, key, status)
 }
 
+// acmeProjectToken is acmeProject as the claim-keyed tables spell it (claim.ProjectToken).
 func acmeProjectToken(t *testing.T) string {
 	t.Helper()
 	project, err := claim.ProjectToken(acmeProject)
@@ -738,6 +869,7 @@ func acmeProjectToken(t *testing.T) string {
 	return project
 }
 
+// acmeToken is the claim token of key's role under acmeProject.
 func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken(acmeProjectToken(t), key, role)
@@ -747,16 +879,22 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 	return token
 }
 
+// signOffOf is the sign-off of key's own architect, naming the stored run its route reads.
 func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
 	t.Helper()
 	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: openStepOf(t, pool, key)}
 }
 
+// approvedGate registers root's design gate with a person's approval on its document's current
+// version, so the gate stands open and has opened (record.TreeGate.EverOpened).
 func approvedGate(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "spec-" + root, LatestVersion: 1, ApprovedVersion: new(1)})
 }
 
+// openChild writes what Dispatch says of a child of parent that the daemon has never recorded:
+// filed in backlog and not released, which is work of the parent's still to happen
+// (record.ChildOpen).
 func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -768,6 +906,10 @@ func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 	})
 }
 
+// releaseForWaitAt takes key's slot back for a wait at the moment at, which the mark carries, as
+// the pass's release for a wait does: the row goes and the mark that says why is written with it
+// (record.Store.ReleaseSlotForWait). readmitted_members_test.go's releaseForWait is this at the
+// pass's own clock.
 func releaseForWaitAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -777,6 +919,12 @@ func releaseForWaitAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time
 	})
 }
 
+// prioritized is the daemon's own store with each issue's own Dispatch priority set as of names it
+// on every record the store reads of a project's live issues (record.Store.LiveIssues, the read the
+// admission pass and the line take their records from), and none where of names none. The
+// fixtures of this file write no priority, so a row whose rule reads one hands its pass the
+// records with the priorities it names here, as the daemon's store reads them back from Dispatch's
+// level (record.Issue.Priority).
 type prioritized struct {
 	record.Store
 	of map[string]record.Priority
@@ -798,6 +946,8 @@ func (s prioritized) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.
 	return issue, err
 }
 
+// prioritizedAdmission is ruledAdmission over a store that reads each issue's priority as
+// priorities names it (prioritized).
 func prioritizedAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map[string]record.Priority) *Admission {
 	t.Helper()
 	admission := ruledAdmission(t, cap, rule, silent())
@@ -805,10 +955,15 @@ func prioritizedAdmission(t *testing.T, cap int, rule record.SlotRule, prioritie
 	return admission
 }
 
+// beforeP0Rule is record.MainRule with no issue started outside the cap (StartsNow off), the rule
+// the rows of the start outside the cap read their choice under.
 func beforeP0Rule() record.SlotRule {
 	return ruleWith("before-p0", func(rule *record.SlotRule) { rule.StartsNow = false })
 }
 
+// p0LinesWord is the lines of the starts outside the cap a pass logged to logged as JSON
+// (P0StartLine, P0BoundRefusalLine), each once, in the order they were written, with what each
+// names: the issue, the P0 holders, the other holders, the cap and the bound.
 func p0LinesWord(t *testing.T, logged *bytes.Buffer) string {
 	t.Helper()
 	var said []string
@@ -832,6 +987,10 @@ func p0LinesWord(t *testing.T, logged *bytes.Buffer) string {
 	return "the pass logs [" + strings.Join(said, "; ") + "]"
 }
 
+// lineUnder is the waiting line of acmeProject as a pass under rule judges it, read after the pass
+// from the stored state as the pass reads it — the live records, the line facts with rule on them
+// (record.LineFacts.Rule), and blockers.JudgeLine over this project's own slots — with the rows it
+// leaves behind, each with its word, and the facts with every judgement filled.
 func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record.LineEntry, []record.HeldIssue, record.LineFacts) {
 	t.Helper()
 	records := record.NewStore()
@@ -858,6 +1017,7 @@ func lineUnder(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule) ([]record
 	return line, held, facts
 }
 
+// slotWord says whether key holds one of the cap's slots.
 func slotWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	if holdsSlot(t, pool, key) {
@@ -866,6 +1026,7 @@ func slotWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return key + " holds no slot"
 }
 
+// markWord says whether key carries the mark of a release for a wait (record.Issue.ReleasedForWaitAt).
 func markWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	if issue(t, pool, key).ReleasedForWaitAt != nil {
@@ -874,11 +1035,13 @@ func markWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return key + " carries no mark of a release for a wait"
 }
 
+// phaseWord is the phase key's record stands in.
 func phaseWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	return key + " stands in " + string(issue(t, pool, key).Phase)
 }
 
+// treeWord says whether key's tree stands open.
 func treeWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	if treeOpenForProject(t, pool, acmeProject, key) {
@@ -887,6 +1050,7 @@ func treeWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return "the tree of " + key + " is not open"
 }
 
+// openedWord is which of keys have a tree standing open.
 func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
 	t.Helper()
 	var open []string
@@ -898,10 +1062,12 @@ func openedWord(t *testing.T, pool *pgxpool.Pool, keys ...string) string {
 	return "the trees open of [" + strings.Join(keys, " ") + "] are [" + strings.Join(open, " ") + "]"
 }
 
+// lineWord is the keys of a waiting line, in its order.
 func lineWord(line []record.LineEntry) string {
 	return "the line is [" + strings.Join(lineKeys(line), " ") + "]"
 }
 
+// lineKeys is the key of each member of line, in its order.
 func lineKeys(line []record.LineEntry) []string {
 	keys := make([]string, len(line))
 	for i, entry := range line {
@@ -910,6 +1076,8 @@ func lineKeys(line []record.LineEntry) []string {
 	return keys
 }
 
+// heldWord is the word the rows a judgement left behind give key: the first row of key, as the
+// held list keeps it (record.HeldList).
 func heldWord(held []record.HeldIssue, key string) string {
 	for _, row := range held {
 		if row.Issue == key {
@@ -919,6 +1087,8 @@ func heldWord(held []record.HeldIssue, key string) string {
 	return key + " is held by no word"
 }
 
+// startsWord is the supervise starts key holds, each with the role it starts, whether it carries a
+// task, whether it waits for a slot and whether a lane may run it now.
 func startsWord(key string, starts []midPhaseStart) string {
 	if len(starts) == 0 {
 		return key + " has no start"
@@ -940,6 +1110,8 @@ func startsWord(key string, starts []midPhaseStart) string {
 	return key + " has " + strings.Join(described, "; ")
 }
 
+// owedWord says whether the project owes key a start that waits for a slot
+// (record.Store.OwedStarts, the read the line's returned part is built from).
 func owedWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	var owes bool
@@ -956,6 +1128,7 @@ func owedWord(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return "the project owes " + key + " no start that waits for a slot"
 }
 
+// stalledWord is the roots the tree-stalled notices name.
 func stalledWord(roots []string) string {
 	if len(roots) == 0 {
 		return "the controller is told of no stopped tree"
@@ -963,6 +1136,7 @@ func stalledWord(roots []string) string {
 	return "the controller is told that [" + strings.Join(roots, " ") + "] stopped"
 }
 
+// whyWord is the answer of `why` the state, read under rule, serves key (projection.Project).
 func whyWord(t *testing.T, pool *pgxpool.Pool, rule record.SlotRule, key string) string {
 	t.Helper()
 	var state string

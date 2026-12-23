@@ -13,6 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// failWorkerClaim records the claim of role on key failed under `provider_error` with heldFor in
+// claims.held_for, the row an earlier daemon wrote for a claim it held for OpenAI's cyber-policy
+// refusal (migration 20261125223008_claim_held_for) where heldFor is `cyber_policy`.
 func failWorkerClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, heldFor string) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -49,6 +52,10 @@ func TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 		failWorkerClaim(t, pool, member, claim.RoleTester, heldFor)
 		return pool
 	}
+	// A todo of an issue nobody handed to Legion drives the pass and promotes nothing, applied
+	// through the mirror as the daemon applies it, whose write of the issue's row is the record the
+	// pass runs for (a fact that writes nothing runs none). So the repair is the one thing the pass
+	// can write for the member.
 	elsewhere := intake.DispatchIssue{Key: "LEGION-900", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "an issue of another team", Rank: "Z"}
 	pass := func(pool *pgxpool.Pool) {

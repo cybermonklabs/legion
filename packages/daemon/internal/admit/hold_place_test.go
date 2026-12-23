@@ -11,6 +11,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// heldLine is the waiting line both hold cases stand in, under a cap of one slot so that the two
+// candidates in it compete for the same slot and the line's order alone decides which gets it:
+//
+//   - LEGION-9, a root that never ran, ranked at the front of the board;
+//   - LEGION-2, a released child of the running tree slotTree seeds, whose own first phase can
+//     start and whose own place on the board is behind LEGION-9.
+//
+// The two belong to different trees on purpose: the pass breaks at a held candidate for every
+// candidate behind it, not only for the rest of that candidate's own tree.
 func heldLine(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	slotTree(t, pool, true)
@@ -20,10 +29,14 @@ func heldLine(t *testing.T, pool *pgxpool.Pool) {
 	seedWaiting(t, pool, "LEGION-9", "0")
 }
 
+// heldListing is the listing snapshot Reconcile defers for LEGION-9 when the Dispatch consumer
+// is behind: what release applies for it before anything else reads the line.
 func heldListing() intake.DispatchIssue {
 	return intake.DispatchIssue{Key: "LEGION-9", ResolvedRepo: "acme/widgets", Title: "LEGION-9", Status: "todo", Rank: "0", HandedOver: true, Seq: 20}
 }
 
+// reachConsumer applies the Dispatch consumer's position at the target Reconcile captured, which
+// is what releases every key it deferred (operation.release).
 func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string) {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: admission.Target(), Idle: true}
@@ -59,8 +72,11 @@ func reachConsumer(t *testing.T, pool *pgxpool.Pool, admission *Admission, event
 func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		hold    func(t *testing.T, admission *Admission)
+		name string
+		// hold puts LEGION-9 under the case's hold, before the first pass.
+		hold func(t *testing.T, admission *Admission)
+		// release ends it. In the both-holds case it ends the first of the two and asserts the
+		// state between the two releases, then ends the second.
 		release func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	}{
 		{
@@ -90,6 +106,10 @@ func TestAHeldCandidateStopsTheLineForAChildOfAnotherTree(t *testing.T) {
 			},
 			release: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				reachConsumer(t, pool, admission, "position-1")
+				// Between the two releases: the consumer has caught up, so release applied
+				// LEGION-9's deferred summary and promoted with respectHolds false — and the
+				// catch-up's hold, the one that survives that call, still stops the pass where
+				// it stands.
 				if holders := slots(t, pool); len(holders) != 0 {
 					t.Fatalf("slots between the two releases = %#v, want none: the catch-up's hold is the one release never bypasses", holders)
 				}

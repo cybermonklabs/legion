@@ -18,8 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// architectWakeGeneration is the run every root of this file stands at, where no case says
+// otherwise. The mark that keeps one arm to one wake is keyed by it (record.ArchitectStall).
 const architectWakeGeneration = 2
 
+// pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
+// about an architect that has had the work long enough: one minute past the bound the two
+// handshake arms read (workflow.StrandedReleaseWake). insideTheHandshake is the other side of
+// that bound, and pastTheGate and insideTheGate the two sides of the gate arm's own
+// (workflow.ArchitectGateWake).
 var (
 	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
 	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
@@ -27,21 +34,44 @@ var (
 	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
 )
 
+// architectWakeFixture is one root the stall reading is asked about. The base shape
+// (architectWakeRoot) is a root of its own tree at admitted, in the workflow, holding one of the
+// cap's slots admitted now, its architect's phases row at seededEntry raised now, and an
+// architect claim that holds the confirmed task of that entry: a root the reading raises nothing
+// for. Each case changes the fields its own arm is about.
 type architectWakeFixture struct {
-	key            string
-	generation     uint64
-	stands         phase.Phase
-	status         string
-	awaiting       *record.Awaiting
-	carried        bool
-	registered     bool
-	admittedAt     time.Time
-	entry          int64
-	raisedAt       time.Time
-	claimed        bool
-	state          supervise.ClaimState
-	given          int64
-	lastReady      time.Time
+	key        string
+	generation uint64
+	// stands is the phase the root is recorded in, and status the Dispatch status with it.
+	stands phase.Phase
+	status string
+	// awaiting is the wait of a root that stands in awaiting_person, nil for every other.
+	awaiting *record.Awaiting
+	// carried records a hand-over row at the root's generation, which is what says the root
+	// stands in the run a hand-over carried it into (record.Store.HandedOverRoot).
+	carried bool
+	// registered gives the root a design-gate row its architect registered, which is what the
+	// gate arm reads the absence of.
+	registered bool
+	// admittedAt is the moment the root's admission slot records (record.Slot.AdmittedAt).
+	admittedAt time.Time
+	// entry is the entry the architect's phases row names, and raisedAt when the transition
+	// raised it. A fixture with no entry holds no phases row at all.
+	entry    int64
+	raisedAt time.Time
+	// claimed records the architect's claim in state, given the entry given. A fixture without
+	// one is a root whose architect claim does not exist. lastReady is the moment the claim's
+	// agent last said it was ready (claims.last_ready), none where it is the zero time.
+	claimed   bool
+	state     supervise.ClaimState
+	given     int64
+	lastReady time.Time
+	// task gives that claim the delivery of entry, queued at queuedAt, confirmed where confirmed
+	// is set and marked as a task a let-go took back from a turn where interrupted is set: the
+	// handshake the first arm reads. taskGeneration and taskEntry give that delivery a run and an
+	// entry of their own, where they are not 0: the task of a run or an entry the row has moved
+	// past. firstQueuedAt records the claim's handshake of the task's entry and run as first
+	// queued then (claims.handshake_queued_at), none where it is the zero time.
 	task           bool
 	queuedAt       time.Time
 	confirmed      bool
@@ -51,12 +81,16 @@ type architectWakeFixture struct {
 	firstQueuedAt  time.Time
 }
 
+// architectWakeRoot is the base fixture: the root the reading raises no arm for.
 func architectWakeRoot(key string) architectWakeFixture {
 	return architectWakeFixture{key: key, generation: architectWakeGeneration, stands: phase.Admitted, status: "in_progress",
 		admittedAt: fixedNow, entry: seededEntry, raisedAt: fixedNow, claimed: true, state: supervise.StateIdle,
 		given: seededEntry, task: true, queuedAt: fixedNow, confirmed: true}
 }
 
+// seedArchitectWakeRoot records one fixture: the issue, its tree lifecycle, its slot, its
+// hand-over row, its design gate, the architect's phases row, and the architect's claim with the
+// task it holds.
 func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixture) {
 	t.Helper()
 	ctx := context.Background()
@@ -108,6 +142,8 @@ func seedArchitectWakeRoot(t *testing.T, pool *pgxpool.Pool, f architectWakeFixt
 	}
 }
 
+// takeSlotAt gives key one of the cap's slots, admitted at at, which is the moment the gate arm
+// weighs its bound from. takeSlot is the same slot admitted at fixedNow.
 func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -122,6 +158,10 @@ func takeSlotAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	})
 }
 
+// putArchitectTask records the task an architect's claim holds: the entry it is of, the moment
+// it was queued, where confirmed is set the moment a turn of the claim confirmed it, and where
+// interrupted is set the mark a let-go's take-back leaves on it (supervise.Delivery.Interrupted).
+// Those are the handshake the first arm reads (record.RoleClaim.Pending).
 func putArchitectTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, generation uint64, entry int64, queued time.Time,
 	confirmed, interrupted bool,
 ) {
@@ -138,6 +178,11 @@ func putArchitectTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, gener
 	}
 }
 
+// putArchitectHandshake records the claim's handshake of entry, of generation's run, as the claim's
+// machine keeps it (record.RoleClaim.Handshake): a task of that entry first queued at queued, and
+// first confirmed by a turn at confirmed, none where confirmed is the zero time. The first arm
+// counts the entry's task from the queued moment, and the gate arm counts its bound from no
+// earlier than the confirmed one where there is one.
 func putArchitectHandshake(t *testing.T, pool *pgxpool.Pool, token claim.Token, entry int64, generation uint64, queued, confirmed time.Time) {
 	t.Helper()
 	var at *time.Time
@@ -151,6 +196,8 @@ func putArchitectHandshake(t *testing.T, pool *pgxpool.Pool, token claim.Token, 
 	}
 }
 
+// architectWakes is every architect-stalled controller notice of root in the outbox, oldest
+// first, as the reason each carries.
 func architectWakes(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	t.Helper()
 	var reasons []string
@@ -162,6 +209,7 @@ func architectWakes(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	return reasons
 }
 
+// architectWakeMarks is every arm root is marked told for, at generation, in arm order.
 func architectWakeMarks(t *testing.T, pool *pgxpool.Pool, root string, generation uint64) []record.ArchitectStallArm {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select arm from architect_stalled_notices
@@ -184,6 +232,9 @@ func architectWakeMarks(t *testing.T, pool *pgxpool.Pool, root string, generatio
 	return arms
 }
 
+// assertArchitectWakes reads root's wakes against the arms it must raise, in the order the pass
+// raises them, each wake beginning with the words of the arm that raised it
+// (record.ArchitectStallArm.Words).
 func assertArchitectWakes(t *testing.T, pool *pgxpool.Pool, root string, arms []record.ArchitectStallArm, why string) {
 	t.Helper()
 	reasons := architectWakes(t, pool, root)
@@ -217,10 +268,12 @@ func assertArchitectWakes(t *testing.T, pool *pgxpool.Pool, root string, arms []
 func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		arm         record.ArchitectStallArm
-		change      func(*architectWakeFixture)
-		why         string
+		name   string
+		arm    record.ArchitectStallArm
+		change func(*architectWakeFixture)
+		why    string
+		// says is a phrase the wake's reason must carry, and never one it must not, where the
+		// case names one.
 		says, never string
 	}{
 		{
@@ -265,6 +318,8 @@ func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) 
 			tc.change(&fixture)
 			seedArchitectWakeRoot(t, pool, fixture)
 
+			// The reading the state serves names the arm before any pass has told anybody of it,
+			// by the predicates the wake below is told from (ArchitectStallArms).
 			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, []record.ArchitectStallArm{tc.arm}) {
 				t.Fatalf("the state's reading of %s names the arms %v before any pass, want the one %s: %s", root, arms, tc.arm, tc.why)
 			}
@@ -345,14 +400,18 @@ func TestATaskItsRowSupersededRaisesNoTookNothingWakeAndTheRowsEntryIsSent(t *te
 	const resumed = "A person answered your ask ask-q; read it."
 	answered := &record.Awaiting{Ask: "ask-q", Since: seqMark(10), AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q"}
 	for _, tc := range []struct {
-		name     string
-		change   func(*architectWakeFixture)
+		name   string
+		change func(*architectWakeFixture)
+		// resume raises the architect's row to entry seededEntry+1 carrying the resume's text,
+		// keeping awaiting beside it where a resume's raise does.
 		resume   bool
 		awaiting *record.Awaiting
 		want     []record.ArchitectStallArm
-		sent     int64
-		names    string
-		why      string
+		// sent is the entry of the one start the passes write, 0 for none, and names what its
+		// task, as its send renders it, says where the case names it.
+		sent  int64
+		names string
+		why   string
 	}{
 		{
 			name: "the task of the run before the root's re-admission",
@@ -667,14 +726,25 @@ func TestTheTookNothingArchitectWakeCountsFromTheEntrysFirstQueueing(t *testing.
 func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		state    supervise.ClaimState
-		queued   uint64
+		name  string
+		state supervise.ClaimState
+		// queued is the generation of the architect start the outbox holds for the root when the
+		// pass begins, and 0 for no start at all.
+		queued uint64
+		// ran records that start on the claim as the newest start run against it
+		// (claims.last_start_row), and attempts as the runs of it the outbox finished, each one that
+		// ended without success, a failure or a wait (record.Store.RetryOutbox).
 		ran      bool
 		attempts int
-		lease    time.Duration
+		// lease gives that start a lane's lease ending this long after now: a positive one is a
+		// lane running it now, and a negative one is the lease a lane that died mid-run leaves,
+		// already past, which holds nothing. 0 gives it no lease.
+		lease time.Duration
+		// awaiting puts the root in awaiting_person on that wait, whose answer resumes its
+		// architect with a start of its own (workflow.Engine.ResumeAwaitedRoot).
 		awaiting *record.Awaiting
 		woken    bool
+		// says is what the wake's reason states of the queue, where the arm wakes the controller.
 		says     string
 		stranded bool
 		why      string
@@ -896,6 +966,9 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
 		"the root stood at admitted past the bound with nothing registered")
 
+	// The re-admission: the next generation of the tree, a slot taken now and the entry its
+	// promotion raised now, which is what the record carries after promoteHolds. Its clear of the
+	// whole tree raises the tree's run with the root's generation (record.Postgres.ClearTreeGeneration).
 	readmitted := issue(t, pool, root)
 	readmitted.Generation = architectWakeGeneration + 1
 	putIssue(t, pool, readmitted)
@@ -910,6 +983,8 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
 		"the re-admitted run is inside its own bound, so the first run's wake is still the only one")
 
+	// The new run stands its own 90 minutes: the slot and the entry it was re-admitted with move
+	// back past the bound, which is what the record reads after that time has passed.
 	takeSlotAt(t, pool, root, fixedNow.Add(-pastTheGate))
 	putArchitectRow(t, pool, root, seededEntry+1, fixedNow.Add(-pastTheGate))
 
@@ -972,6 +1047,8 @@ func TestTheGateArchitectWakeReadsTheLaterOfTheAdmissionAndTheEntryRaised(t *tes
 		t.Fatalf("the architect wakes of the answered root = %q, want none: its resume raised the entry inside the bound, and that is the later moment", reasons)
 	}
 
+	// The resume's own 90 minutes pass: the entry the answer raised moves past the bound, and
+	// the admission is where it was.
 	putArchitectRow(t, pool, root, seededEntry, fixedNow.Add(-pastTheGate))
 
 	applySweep(t, pool, admission, "answered-2")
@@ -1063,6 +1140,8 @@ func TestAnArchitectWakeWaitsForARegisteredController(t *testing.T) {
 	}
 }
 
+// entrySweepGateOpens asks the entry sweep's gate in a read-only transaction of its own, as the
+// daemon's sweep asks it before any fact (internal/daemon's applyEntrySweep).
 func entrySweepGateOpens(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -1077,6 +1156,9 @@ func entrySweepGateOpens(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 	return owed
 }
 
+// architectStallArmsOf is every arm of the stall reading that holds for root now, as the state
+// route serves them (ArchitectStallArms), read in a read-only transaction of its own as the
+// route's snapshot is.
 func architectStallArmsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission, root string) []record.ArchitectStallArm {
 	t.Helper()
 	ctx := context.Background()

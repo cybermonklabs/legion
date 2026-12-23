@@ -30,6 +30,8 @@ func TestAWaitIsLoggedOncePerSetOfBlockersAndOnceAtItsEnd(t *testing.T) {
 	)
 	var logged testlog.Buffer
 	pool, admission := rootWaiting(t, &logged, root, []string{first, second}, first)
+	// names says whether line, a line of the log, names root as its issue and blockers, in whatever
+	// order, as its blockers.
 	names := func(line map[string]any, blockers ...string) bool { return namesWait(line, root, blockers...) }
 
 	tick(t, pool, admission, "tick-1")
@@ -69,11 +71,15 @@ func TestAWaitIsLoggedOncePerSetOfBlockersAndOnceAtItsEnd(t *testing.T) {
 	}
 }
 
+// waitMessage and waitEndMessage are the messages of the two lines logWaits writes: the wait of a
+// root on the issues it names, and the end of that wait.
 const (
 	waitMessage    = "admission waits for what this issue waits on"
 	waitEndMessage = "admission no longer waits for what this issue waited on"
 )
 
+// namesWait says whether line, a line of the log, names issue as its issue and blockers as its
+// blockers, in whatever order but each key as often as blockers names it.
 func namesWait(line map[string]any, issue string, blockers ...string) bool {
 	listed, _ := line["blockers"].([]any)
 	got := make([]string, 0, len(listed))
@@ -85,6 +91,9 @@ func namesWait(line map[string]any, issue string, blockers ...string) bool {
 	return line["issue"] == issue && slices.Equal(got, slices.Sorted(slices.Values(blockers)))
 }
 
+// rootWaiting is where each rule below starts: an admission of one slot that logs JSON into
+// logged, root waiting in todo on blockers, in the order Dispatch lists them and with its repeats,
+// and each issue of open in progress.
 func rootWaiting(t *testing.T, logged *testlog.Buffer, root string, open []string, blockers ...string) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -97,6 +106,8 @@ func rootWaiting(t *testing.T, logged *testlog.Buffer, root string, open []strin
 	return pool, admission
 }
 
+// listBlockers applies what Dispatch now lists root, still in todo, as waiting on, in its order
+// and with its repeats, at seq, through the daemon's own handler order (applyMirrored).
 func listBlockers(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID, root string, seq int64, blockers ...string) {
 	t.Helper()
 	applyMirrored(t, pool, admission, eventID, intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: seq,
@@ -134,6 +145,7 @@ func TestAWaitIsTheSetOfIssuesItsRootWaitsOn(t *testing.T) {
 
 		tick(t, pool, admission, "tick")
 
+		// The repeat reaches the wait the pass reads (blockers.LineWaitsOn), which the line names.
 		if got := loggedAs(t, &logged, waitMessage); len(got) != 1 || !namesWait(got[0], root, first, first) {
 			t.Fatalf("the wait lines of %s, which Dispatch lists as waiting on %s twice, = %v, want one naming %s twice: %s", root, first, got, first, logged.String())
 		}

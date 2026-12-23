@@ -33,6 +33,9 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
+// promoteMembers runs admission's promotion of the members of root (startMidPhaseMembers) over the
+// live records as a fact reads them (Admission.reread), in one transaction with a fact's commit
+// scope and settle (Admission.OpenFact, Admission.SettleFact).
 func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
 	t.Helper()
 	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -50,6 +53,12 @@ func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root
 	}
 }
 
+// putThreeTasks writes key's plan at generation 1 of three tasks, each with the steps `implementer
+// reviewer tester` of agents of its own: a running at the implementer's step 1, b running at the
+// reviewer's step 2, and c stopped at the tester's step 3, so the store reads the implementer's and
+// the reviewer's steps as running and the tester's as no running step (a stopped task's step is
+// none). A test writes it before key's seed (seedPut), which leaves a plan the test wrote first as
+// it stands and writes no runs for a plan of several tasks.
 func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -74,6 +83,8 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 					Type: plan.BuiltinRoles()[role].Type, Agent: claim.Agent(role + "-" + task)})
 			}
 		}
+		// z, needing a, b and c and never started, is the plan's one task that no task needs, as
+		// intake requires (record.HoldPlanSinks); a waiting task runs no step.
 		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
 			State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer",
@@ -108,6 +119,8 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 	held := member("LEGION-703", phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 	seeded := []record.Issue{member("LEGION-701", phase.Implementing), member("LEGION-702", phase.Testing), held, member("LEGION-704", phase.Accepting)}
+	// The plan of three tasks is written first, so the seed of the implementing member places it in that plan
+	// (seedPut) rather than in the task default it writes for a generation with no plan rows.
 	putThreeTasks(t, pool, "LEGION-701")
 	inTx(t, pool, func(tx pgx.Tx) {
 		for _, issue := range seeded {
@@ -255,6 +268,11 @@ func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []rec
 	return roles, runs
 }
 
+// putCheckerBesideImplementer writes key's plan at generation 1 of two tasks, each with the steps
+// `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
+// checker's step 2, so the store reads the implementer's step at implementing and the checker's at
+// step; and z, needing a and b and never started, the plan's one task that no task needs, as intake
+// requires (record.HoldPlanSinks).
 func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -325,6 +343,8 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	const root, key = "LEGION-750", "LEGION-751"
+	// The plan of three tasks is written first, so the member's seed places it in that plan
+	// (seedPut) rather than in the task default it writes for a generation with no plan rows.
 	putThreeTasks(t, pool, key)
 	seedTreeAndMember(t, pool, root, key, phase.Implementing, 1, false)
 	takeSlot(t, pool, key)
@@ -345,6 +365,8 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 			StepTask: "b", StepPlace: 2}); err != nil {
 			t.Fatal(err)
 		}
+		// The open run of b's reviewer's step, under the claim of its agent, as its start wrote it,
+		// with the entry that start raised.
 		startStepRun(t, tx, records, key, 1, "b", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, token,
 			record.RunEntry{Entry: seededEntry}, fixedNow)
 	})

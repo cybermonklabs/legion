@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// keepParkedDecision keeps one person's decision on an ask of issue, under the root of its tree,
+// by the one rule both paths that find such a decision follow (record.RelayParkedDecision).
 func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref string) {
 	t.Helper()
 	ctx := context.Background()
@@ -36,6 +38,7 @@ func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref strin
 	})
 }
 
+// architectStartTask is the task of the one architect start queued for key.
 func architectStartTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 	t.Helper()
 	var tasks []string
@@ -51,6 +54,7 @@ func architectStartTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 	return tasks[0]
 }
 
+// keptRefs is every decision reference root keeps, by reference.
 func keptRefs(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -89,6 +93,8 @@ func TestAHandedOverChildTakesTheDecisionsKeptOnIt(t *testing.T) {
 	keepParkedDecision(t, pool, old, grandchild, grandAsk)
 	keepParkedDecision(t, pool, old, old, rootAsk)
 
+	// The linger's end hands the child over, which admission re-admits as an orphan carrying its run
+	// and promotes into a tree of its own, writing its architect's start.
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Ancestry: []string{old}, Rank: "B",
 		HandedOver: handed, DaemonActor: true}, admission.engine)
@@ -128,6 +134,8 @@ func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 	const old, child = "LEGION-208", "LEGION-209"
 	seedLingeringHandovers(t, pool, old, child)
 	childAsk, rootAsk := "dispatch://LEGION-209/ask/ask-1", "dispatch://LEGION-208/ask/ask-3"
+	// The old root's architect holds a start task that names both decisions, unsent and
+	// unconfirmed, and the rows it names are held by that delivery.
 	seedHeldArchitectTask(t, pool, old, record.KeptDecisions{Decisions: []record.DecisionMark{
 		{Ref: childAsk, At: fixedNow, Issue: child, Decision: record.DecisionAskAnswered, Actor: "user:alice"},
 		{Ref: rootAsk, At: fixedNow, Issue: old, Decision: record.DecisionAskResolved, Actor: "user:bob"},
@@ -151,6 +159,10 @@ func TestAHandedOverChildTakesWhatTheOldArchitectsHeldTaskHolds(t *testing.T) {
 	}
 }
 
+// seedHeldArchitectTask records root's architect ready with a start task it has been given and
+// nobody has sent: unconfirmed, naming kept, as a task held while its root has no architect to hear
+// it stands (supervise's sendPending), with each row it names held by that delivery, as the write
+// that queued it left them (the claim store's putDelivery).
 func seedHeldArchitectTask(t *testing.T, pool *pgxpool.Pool, root string, kept record.KeptDecisions) {
 	t.Helper()
 	token := awaitingArchitect(t, root)

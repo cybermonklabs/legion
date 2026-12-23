@@ -22,8 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
+// passRecordLine is the message of the record line of an admission pass that moves a slot.
 const passRecordLine = "admission: a pass moved slots"
 
+// passRecord is one record line of an admission pass, decoded from the JSON the daemon's logger
+// writes: the slots in use after the pass, the cap, each slot the pass gave out, each slot it
+// took back and each candidate of the line it passed over. An empty list and an absent one read
+// alike, as nil.
 type passRecord struct {
 	Slots  int                 `json:"slots"`
 	Cap    int                 `json:"cap"`
@@ -32,6 +37,8 @@ type passRecord struct {
 	Passed []record.SlotPassed `json:"passed"`
 }
 
+// passRecords is every record line logged holds, in order, with the length in bytes of each line
+// as the handler wrote it.
 func passRecords(t *testing.T, logged *bytes.Buffer) ([]passRecord, []int) {
 	t.Helper()
 	var records []passRecord
@@ -56,6 +63,8 @@ func passRecords(t *testing.T, logged *bytes.Buffer) ([]passRecord, []int) {
 	return records, sizes
 }
 
+// loggedLines is every line logged holds whose message is msg, in order, each as the handler
+// wrote it, failing t on a line that is no JSON object.
 func loggedLines(t *testing.T, logged *bytes.Buffer, msg string) [][]byte {
 	t.Helper()
 	var lines [][]byte
@@ -76,17 +85,23 @@ func loggedLines(t *testing.T, logged *bytes.Buffer, msg string) [][]byte {
 	return lines
 }
 
+// loggedMessage says whether logged holds a line whose message is msg.
 func loggedMessage(t *testing.T, logged *bytes.Buffer, msg string) bool {
 	t.Helper()
 	return len(loggedLines(t, logged, msg)) > 0
 }
 
+// failingHandler fails every fact it is handed. Put after admission in a chain, it rolls back the
+// fact's transaction after the pass has run in it.
 type failingHandler struct{}
 
 func (failingHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
 	return intake.Result{}, errors.New("the fact fails after the admission pass ran in its transaction")
 }
 
+// tickRolledBack applies one controller tick through the daemon's own chain of handlers with
+// failingHandler behind admission, so the pass runs and its fact rolls back, and fails t where
+// the fact applied.
 func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
@@ -128,6 +143,9 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		},
 		{name: "a pass that passes over candidates for the cap, for a wait and for a held key", cap: 1,
 			seed: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				// The line is the four queued roots by rank: the first takes the cap's one slot, the
+				// second waits on an issue Dispatch has not finished, the third finds the cap full,
+				// and the fourth is a key the boot's catch-up still holds, which stops the pass.
 				acmeQueuedRoot(t, pool, "ACME-5", "a")
 				seedWaitingForProject(t, pool, acmeProject, "ACME-6", "b")
 				seedMirrorIn(t, pool, acmeProject, "ACME-6", "todo", "ACME-9")
@@ -146,6 +164,13 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		},
 		{name: "a pass that passes over a root the operator holds and roots whose cleanup is reserved", cap: 1,
 			seed: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				// The first root's tree the operator opened under its key (api's spawn of a tree
+				// architect): the promotion meets treelifecycle.ErrAuthorityHeld and passes it for the
+				// operator's hold, which its own word names. The second root's workflow tree has its
+				// cleanup reserved (treelifecycle.ErrCleanupReserved), which keeps the cleanup's
+				// word: the control. The third's tree the operator opened and then closed, its
+				// cleanup reserved and not confirmed: the promotion meets the reservation first, and
+				// the word is the cleanup's too. The fourth takes the cap's one slot.
 				acmeQueuedRoot(t, pool, "ACME-12", "a")
 				acmeQueuedRoot(t, pool, "ACME-13", "b")
 				acmeQueuedRoot(t, pool, "ACME-15", "bb")
@@ -154,6 +179,9 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The tree-lifecycle opens and the reservation take the project barrier, which only a
+				// transaction the runner marked takes: the fixture's transaction stands for the runner's
+				// (testpg.Held).
 				held := testpg.Held(t, context.Background())
 				inTx(t, pool, func(tx pgx.Tx) {
 					records := record.NewStore()
@@ -173,6 +201,7 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 					}
 				})
 			},
+			// The operator's word is written out as the wire carries it, so a renamed word fails here.
 			want: []passRecord{{Slots: 1, Cap: 1,
 				Given: []record.SlotGiven{{Issue: "ACME-14", Kind: record.LineQueuedRoot.String()}},
 				Passed: []record.SlotPassed{
@@ -183,6 +212,8 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 		},
 		{name: "a pass that moves no slot", cap: 1,
 			seed: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				// The holder keeps the cap's one slot and the queued root finds the cap full: the
+				// pass passes it over and moves nothing, so it writes no record.
 				seedSlottedInPhase(t, pool, acmeProject, "ACME-10", "a", phase.Implementing, nil)
 				acmeQueuedRoot(t, pool, "ACME-11", "b")
 			},

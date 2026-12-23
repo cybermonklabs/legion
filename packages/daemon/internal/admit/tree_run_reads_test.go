@@ -14,6 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// rootsNextChange raises root's own generation as its next change does, and leaves its tree's run
+// where it stands: PutStanding writes a record of the same tree with the tree_generation the store
+// holds. It returns the root as the store reads it back, its architect still on the tree's run
+// (record.Issue.ArchitectGeneration).
 func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	t.Helper()
 	before := readRoot(t, pool, root)
@@ -28,6 +32,7 @@ func rootsNextChange(t *testing.T, pool *pgxpool.Pool, root string) record.Issue
 	return after
 }
 
+// readRoot is root's record as the store holds it.
 func readRoot(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	t.Helper()
 	var issue *record.Issue
@@ -43,6 +48,7 @@ func readRoot(t *testing.T, pool *pgxpool.Pool, root string) record.Issue {
 	return *issue
 }
 
+// queueRootArchitect queues request, a supervise row of root's architect, on root.
 func queueRootArchitect(t *testing.T, pool *pgxpool.Pool, root string, request record.SuperviseRequest) {
 	t.Helper()
 	request.Tree, request.Role = root, claim.RoleArchitect
@@ -57,10 +63,14 @@ func queueRootArchitect(t *testing.T, pool *pgxpool.Pool, root string, request r
 	})
 }
 
+// treeRunStart is the start of a root's architect of the entry its phases row names, on run, as
+// the sweep's send writes it (workflow.Engine.SendArchitectStart).
 func treeRunStart(root string, run uint64) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Generation: run, Task: seededArchitectTask(root), Entry: seededEntry}
 }
 
+// strandedNow is what the boot's report of the claims nothing will wake names now
+// (workflow.Stranded).
 func strandedNow(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	claims := storedClaims(t, pool)
@@ -74,6 +84,7 @@ func strandedNow(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	return named
 }
 
+// startsAt names each architect start by the generation it serves and the entry it carries.
 func startsAt(starts []record.SuperviseRequest) []string {
 	named := make([]string, len(starts))
 	for i, start := range starts {

@@ -21,8 +21,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+// A request kept on a child in verifying (workflow's KeepRequest) starts the child's next change at
+// the controller's tick once the root no longer lingers, whether or not the tree runs: of the tree,
+// the judge's start of a change asks only whether its root lingers (workflow's startChangeIfDue).
+// The change then runs no phase worker before admission gives it a slot: it stands at admitted, and
+// its first phase starts only from the waiting line (record.Waiting's LineFirstPhase), which offers
+// it only in a tree that runs, on a slot, and can hold it longer, at the design gate for one. While
+// the tree is not live, this test finds no start of any agent on the tree. The tree reaches that
+// state as a parked tree does: the root parks and lingers, the linger ends with the tree's cleanup,
+// a person's todo on the root starts the root's next change (admit's continueChange, which ends the
+// linger), and the person takes the root's label off while it waits for a slot, so its tree is not
+// live and its root does not linger.
+
+// ksBlockers hold the admission's two slots (quiet(t, 2)) while the root's todo applies, so the
+// root waits in the line rather than being promoted at once.
 var ksBlockers = []string{"LEGION-750", "LEGION-751"}
 
+// ksParkedTree records mnwRoot parked at generation 1 with mnwMerged as its merge and its approved
+// gate, its linger's deadline past and its tree's cleanup confirmed, and mnwChild under it,
+// unlabelled, in verifying at generation 1 with mnwMerged as its merge. The tree's close retired
+// its claims and kept their rows (a cleanup confirms only once no claim of the tree is unretired),
+// so the root's architect and the child's architect and reviewer stand retired. The child's plan
+// is the owner's version 1 of one task a, done, and its checks are read once after its entry:
+// check c-after has no result, so the close waits, a read counts, and no read again is due. A
+// parked root's linger hands over only a member in merging (workflow's unfinishedHandOvers), so the
+// child stays in the tree, and the root lingers (record.Issue.Lingers) until a re-admission or a
+// request on it clears the linger: here a request whose merge the record knows, so at once.
 func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
@@ -31,6 +55,9 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
+	// The cleanup's reservation and confirmation take the project barrier (treelifecycle's
+	// RequireTrees), which a transaction the runner did not open is refused, so the fixture opens
+	// its transaction as store.ReserveWorkflowTreeCleanup and store.CleanupReservedTree do.
 	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the parked tree's cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 		if err != nil {
@@ -61,6 +88,9 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
+// ksTree is whether mnwRoot's tree is live (record.TreeLive, workflow's RequestInPlace's test of a
+// child's tree) and whether its root lingers (record.Issue.Lingers, which record.TreeLingers, the
+// judge's start's test, reads).
 func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, lingers bool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -77,6 +107,9 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 	return live, lingers
 }
 
+// ksTick is the controller's tick through the daemon's whole chain (Handlers): the workflow's
+// status repair, whose judge of each issue in verifying (workflow's judgeEachOnChecks) reaches
+// startChangeIfDue, and then admission's pass, which promotes from the waiting line.
 func ksTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
 	if _, err := applyRankedFact(t, context.Background(), pool, "controller", id, intake.ControllerTick{},
@@ -85,6 +118,7 @@ func ksTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	}
 }
 
+// ksOutboxMark is the newest outbox row's id, 0 for an empty outbox: ksStarts reads the rows after it.
 func ksOutboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	var mark int64
@@ -94,11 +128,16 @@ func ksOutboxMark(t *testing.T, pool *pgxpool.Pool) int64 {
 	return mark
 }
 
+// ksStart is one supervise start the outbox holds, with the issue it is queued on.
 type ksStart struct {
 	issue string
 	start record.SuperviseRequest
 }
 
+// ksStarts is every supervise start queued on mnwRoot or mnwChild after the outbox row mark: the
+// rows the outbox runs to launch or wake an agent of an issue, a role's task-less start and an
+// architect's start on the root among them (effects leaves the first out). No outbox runs in these
+// tests, so a start queued stands.
 func ksStarts(t *testing.T, pool *pgxpool.Pool, mark int64) []ksStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -128,6 +167,7 @@ func ksStarts(t *testing.T, pool *pgxpool.Pool, mark int64) []ksStart {
 	return got
 }
 
+// ksDescribe is starts as a log reads them: each start's issue, role, phase and slot mark.
 func ksDescribe(starts []ksStart) []string {
 	described := make([]string, 0, len(starts))
 	for _, s := range starts {
@@ -136,6 +176,10 @@ func ksDescribe(starts []ksStart) []string {
 	return described
 }
 
+// ksStartedNoAgent fails the test unless mnwChild's next change is open at generation 2, carrying
+// the controller's request, in mnwRoot's tree that is still neither live nor lingering, and nothing
+// puts an agent to work on that tree: the child stands at admitted and holds no slot, and the outbox
+// holds no start queued on the root or the child after mark.
 func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, mark int64, when string) {
 	t.Helper()
 	got := issue(t, pool, mnwChild)
@@ -193,6 +237,7 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	if requests := mnwRequests(t, pool, mnwChild); len(requests) != 1 || requests[0].role != claim.RoleController || requests[0].carriedBy != 0 {
 		t.Fatalf("the requests of %s after the controller's todo = %+v, want its one request kept, carried by no change", mnwChild, requests)
 	}
+	// While the root lingers, past its linger's deadline too, the tick's judge starts no change (D10).
 	ksTick(t, pool, admission, "ks-tick-0")
 	if got, requests := issue(t, pool, mnwChild), mnwRequests(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 ||
 		got.NextChange != 0 || len(requests) != 1 || requests[0].carriedBy != 0 {
@@ -238,6 +283,9 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	worker := slices.ContainsFunc(starts, func(s ksStart) bool {
 		return s.issue == mnwChild && s.start.Phase == got.Phase && s.start.Task != "" && s.start.NeedsSlot
 	})
+	// An architect takes no slot in any tree; every other start on the child is its phase worker's,
+	// waiting for the child's slot, and none comes back from a claim the child kept (the member
+	// return passes over a member at admitted).
 	stray := slices.ContainsFunc(starts, func(s ksStart) bool {
 		return s.issue == mnwChild && s.start.Role != claim.RoleArchitect && (s.start.Task == "" || !s.start.NeedsSlot)
 	})

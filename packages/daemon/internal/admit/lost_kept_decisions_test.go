@@ -15,6 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// namings is everything the architect of tree is told of what a person decided while nobody in
+// that tree could hear it: the task of each architect start queued for it
+// (workflow.Engine.ParkedDecisionTask) and what each of its catch-ups says was decided
+// (record.CatchUp.Decided). Those are the only two texts that name a kept decision to an
+// architect, so a decision named in none of them reaches that architect never.
 func namings(t *testing.T, pool *pgxpool.Pool, tree string) []string {
 	t.Helper()
 	var told []string
@@ -36,6 +41,7 @@ func namings(t *testing.T, pool *pgxpool.Pool, tree string) []string {
 	return told
 }
 
+// timesNamed is how many of the texts name ref.
 func timesNamed(told []string, ref string) int {
 	named := 0
 	for _, text := range told {
@@ -58,6 +64,8 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	admission := quiet(t, 2)
 	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-300"
 	seedLingeringHandovers(t, pool, old, child)
+	// The child never started a phase and waits on an issue Dispatch has not finished, which is
+	// why its tree's close hands it over at all: it carries no run (record.Issue.CarriesRun).
 	held := issue(t, pool, child)
 	held.Phase = phase.Admitted
 	putIssue(t, pool, held)
@@ -66,12 +74,14 @@ func TestAChildHandedOverWithoutItsRunTakesTheDecisionKeptOnIt(t *testing.T) {
 	childAsk := "dispatch://LEGION-209/ask/ask-1"
 	keepParkedDecision(t, pool, old, child, childAsk)
 
+	// The linger's end hands the child over, which admission re-admits as a root of its own.
 	applyMirrored(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: old, Blockers: []string{blocker},
 		Rank: "B", HandedOver: handed, DaemonActor: true}, admission.engine)
 	if got := issue(t, pool, child); got.Tree != child || got.CarriesRun() {
 		t.Fatalf("%s = %#v, want a tree of its own carrying no run", child, got)
 	}
+	// What held it is finished, so the child takes a slot and its architect starts.
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 		Seq: 2, Type: "issue.updated", Status: "done", Title: blocker}, admission.engine)
 
@@ -160,6 +170,8 @@ func TestAnAdoptionIntoATreeWhoseArchitectRunsWritesItACatchUp(t *testing.T) {
 	}
 }
 
+// keptOwner reads the kept row of ref: the issue it stands under, and the tree of the issue of the
+// outbox row that claims it ("" when nothing claims it, "gone" when the row no longer stands).
 func keptOwner(t *testing.T, pool *pgxpool.Pool, ref string) (issue, claimTree string) {
 	t.Helper()
 	err := pool.QueryRow(context.Background(), `select kept.issue, coalesce(claimed.tree, '')

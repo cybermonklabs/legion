@@ -21,10 +21,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// deployRepo is the repository of the pull requests a merging issue links in these tests: none of
+// its tasks holds a branch there, so its pull requests are the issue's only by its links.
 const deployRepo = "acme/deploy"
 
+// readsPullRequests matches a statement that reads the table pull_requests, and no other table
+// whose name begins with it, such as pull_request_links.
 var readsPullRequests = regexp.MustCompile(`(?i)\b(from|join)\s+pull_requests\b`)
 
+// pullRequestReads counts each statement sent through it that reads pull_requests: the tick's list
+// is built inside the fact's shared transaction, so the test holds it to a count of reads that does
+// not grow with the number of overdue merges.
 type pullRequestReads struct {
 	pgx.Tx
 	statements int
@@ -51,22 +58,32 @@ func (tx *pullRequestReads) Exec(ctx context.Context, sql string, args ...any) (
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
+// pastMergeBound sets admission's clock an hour past the merge bound after the wall clock and
+// answers it. A seed opens its runs at the wall clock, so each run a test seeds is overdue at that
+// clock, as is a head written before the bound, and a head written inside it is not.
 func pastMergeBound(admission *Admission) time.Time {
 	now := time.Now().UTC().Add(stalledMergeAfter + time.Hour)
 	admission.now = func() time.Time { return now }
 	return now
 }
 
+// ownPullRequest is the own pull request number of key's default task, on the issue's own branch in
+// its own repository, in state, its head last moved at head.
 func ownPullRequest(key string, number int, state record.PullRequestState, head time.Time) record.PullRequest {
 	return record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: "legion/" + key, HeadSHA: fmt.Sprintf("head-%d", number),
 		HeadUpdatedAt: head, Generation: 1, State: state, Failing: []string{}}
 }
 
+// linkedPullRequest is pull request number of deployRepo, recorded for key, in state, its head last
+// moved at head. It is in key's set only where key links it.
 func linkedPullRequest(key string, number int, state record.PullRequestState, head time.Time) record.PullRequest {
 	return record.PullRequest{Issue: key, Repo: deployRepo, Number: number, Branch: fmt.Sprintf("fix/deploy-%d", number),
 		HeadSHA: fmt.Sprintf("linked-%d", number), HeadUpdatedAt: head, Generation: 1, State: state, Failing: []string{}}
 }
 
+// putPullRequests records each of prs, as GitHub's events record them. Each write names the own
+// pull request of its branch on the open runs of that branch (record.Store.PutPullRequest), so a
+// merger's run seeded before names its task's own.
 func putPullRequests(t *testing.T, pool *pgxpool.Pool, prs ...record.PullRequest) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -78,6 +95,9 @@ func putPullRequests(t *testing.T, pool *pgxpool.Pool, prs ...record.PullRequest
 	})
 }
 
+// overdueMerges is the tick's list of overdue merges (stalledMerges) over the live issues of the
+// test project, read in one transaction as the tick reads it, and the number of statements that
+// read pull_requests while it was built.
 func overdueMerges(t *testing.T, pool *pgxpool.Pool, admission *Admission) ([]record.StalledMerge, int) {
 	t.Helper()
 	var listed []record.StalledMerge
@@ -181,6 +201,7 @@ func TestTheTickNamesTheLinkedPullRequestThatStillHoldsAMergedTask(t *testing.T)
 	otherOwn.MergeSHA, otherOwn.MergedAt = "merge-812", old
 	resolved := linkedPullRequest(held, 8, record.PullRequestMerged, old)
 	resolved.MergeSHA, resolved.MergedAt = "merge-8", old
+	// A found named row wins over a partner row, even if owned elsewhere or closed.
 	foreign := linkedPullRequest(held, 16, record.PullRequestOpen, old)
 	foreign.Repo = oldDeploy
 	closed := linkedPullRequest(otherHeld, 17, record.PullRequestClosed, old)

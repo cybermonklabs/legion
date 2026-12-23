@@ -22,6 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// applyRankedFact applies a committed fact as the daemon does (asTheDaemon) and then settles every
+// admission among handlers as the daemon's timer and rank reader would (settleAdmission): the pass
+// the fact owes runs (intake.OwedPass), and the separate reads of the rank it asks for answer. So
+// an assertion of what the fact admitted holds the owed pass to what the fact's own pass decided. A
+// test that pins that a fact runs no pass applies it with applyUnsettled instead.
 func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
 	t.Helper()
 	pool = testpg.ForProject(pool)
@@ -37,6 +42,9 @@ func applyRankedFact(t testing.TB, ctx context.Context, pool store.TxPool, sourc
 	return result, err
 }
 
+// applyUnsettled applies a committed fact as the daemon does (asTheDaemon) and settles nothing
+// after it: no owed pass runs and no rank read answers, so a test reads what the fact's own
+// transaction did.
 func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
 	pool = testpg.ForProject(pool)
@@ -46,6 +54,13 @@ func applyUnsettled(t testing.TB, pool store.TxPool, source, id string, fact int
 	}
 }
 
+// asTheDaemon is fact and handlers as the daemon applies fact under id. A phase worker's completion
+// applies as the completion route applies one: the fact as the route builds it (routeFact), first
+// through the workflow core's runner over the engine among handlers, on that engine's clock
+// (workflowcore.Completion), which decides what the completion advances, then through handlers,
+// admission's reaction to that move among them. Any other fact, and a completion handlers hold no
+// engine for, applies as it is given. pool is a counted hand-out (testpg.Counted), which takes the
+// fact turn the runner takes (corerun.Pool).
 func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string, fact intake.Fact, handlers []intake.Handler) (intake.Fact, []intake.Handler) {
 	t.Helper()
 	completion, ok := fact.(intake.HandoffComplete)
@@ -65,6 +80,12 @@ func asTheDaemon(t testing.TB, ctx context.Context, pool store.TxPool, id string
 	return fact, handlers
 }
 
+// routeFact is fact as the completion route builds it from the claim that completes (api's
+// completionStanding): on an issue with a plan, a fact that names no task is of the task of the
+// claim's run at the issue's generation, else of the task that merges; the claim serves the run
+// whose generation the fact names (Serving); OwnClaim says whether it is the role's own claim of
+// the issue; and a fact that names the handoff record the route wrote carries the report the
+// record holds, as one JSON object.
 func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {
 	if fact.Task == "" {
 		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -107,6 +128,9 @@ func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComple
 	return fact, nil
 }
 
+// settleAdmission runs what a owes once a fact has committed, as the daemon runs it with no other
+// fact arriving: the owed pass (settleOwedPasses) and the rank reads the passes ask for
+// (drainRank), until a owes neither.
 func settleAdmission(t testing.TB, pool store.TxPool, a *Admission) {
 	t.Helper()
 	pool = testpg.ForProject(pool)
@@ -119,8 +143,13 @@ func settleAdmission(t testing.TB, pool store.TxPool, a *Admission) {
 	}
 }
 
+// owedPassDelivery numbers the owed passes the tests apply, so each has an event id of its own.
 var owedPassDelivery atomic.Uint64
 
+// settleOwedPasses applies intake.OwedPass while a owes a pass (Admission.OwedPasses), each from
+// the last pass a committed, as the daemon's timer applies it once the rest has passed, and
+// answers how many it applied. An owed pass pays what it read at its start, so one apply settles
+// every pass owed before it; a second is only for a count an owe raised after it began.
 func settleOwedPasses(t testing.TB, pool store.TxPool, a *Admission) int {
 	t.Helper()
 	for applied := 0; ; applied++ {
@@ -135,6 +164,8 @@ func settleOwedPasses(t testing.TB, pool store.TxPool, a *Admission) int {
 	}
 }
 
+// applyOwedPass applies one intake.OwedPass to a, as the daemon's timer applies it, measured from
+// the pass that began at since.
 func applyOwedPass(t testing.TB, pool store.TxPool, a *Admission, since time.Time) {
 	t.Helper()
 	pool = testpg.ForProject(pool)
@@ -170,6 +201,8 @@ func readTestRank(t testing.TB, pool store.TxPool, a *Admission) record.RankStat
 	return state
 }
 
+// A restarted fixture can take the same ask ID and reuse the old Admission's address.
+// Use a process-wide sequence so those facts have distinct delivery IDs.
 var rankFixtureDelivery atomic.Uint64
 
 func applyTestRank(t testing.TB, pool store.TxPool, a *Admission, fact intake.RankDecisionRead) {
@@ -181,6 +214,8 @@ func applyTestRank(t testing.TB, pool store.TxPool, a *Admission, fact intake.Ra
 	}
 }
 
+// seedFixtureRank gives a test of one particular pass a decision from before that pass.
+// It avoids running the separate read's pass and measuring that pass's unrelated repairs.
 func seedFixtureRank(t testing.TB, pool store.TxPool, a *Admission) {
 	t.Helper()
 	ctx := context.Background()

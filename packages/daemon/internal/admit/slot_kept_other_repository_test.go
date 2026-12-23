@@ -70,6 +70,7 @@ func TestANewPullRequestOfAnotherRepositoryWithTheBoundNumberEndsTheBinding(t *t
 	assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
 }
 
+// pullRequestOf is the record's pull request number of repo, nil for none.
 func pullRequestOf(t *testing.T, pool *pgxpool.Pool, repo string, number int) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest

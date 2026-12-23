@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// The tree of the tree-clear case: tcRoot runs with tcMember mid-merge. tcMember's own pull request
+// is acme/widgets#42 at tcHead. tcWaiting is a root of its own that waits in the line.
 const (
 	tcRoot    = "LEGION-660"
 	tcMember  = "LEGION-661"
@@ -57,9 +59,14 @@ const (
 func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsReset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		reset   bool
-		waits   bool
+		name  string
+		reset bool
+		// waits has tcWaiting take the cap's one slot at the park, so the re-admitted root waits
+		// in the line until tcWaiting is done.
+		waits bool
+		// restart delivers the merger start the re-admission queued and plays the merger's turn:
+		// "silent" reports nothing, "closed" reports at the closed #42, "merged" reopens #42,
+		// reports, and has GitHub merge it.
 		restart string
 	}{
 		{name: "control: the root is not reset"},
@@ -91,6 +98,9 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 				return
 			}
 
+			// The reviewer's row of tcMember waits on a deferred round, completed before the reset, so
+			// the deferred-review read (record's DeferredReviewRows, deferred_review.go's dueReviewRows)
+			// selects it: the control below shows the read can select a row of this member at all.
 			treeClearSeedDeferredReview(t, pool)
 			if !treeClearDeferredSelected(t, pool) {
 				t.Fatalf("premise: the deferred-review read does not select %s's reviewer row waiting on a deferred round", tcMember)
@@ -100,6 +110,7 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 			if root := issue(t, pool, tcRoot); !root.Lingers() || root.Status != "backlog" {
 				t.Fatalf("premise: the parked %s = %+v, want it lingering in backlog", tcRoot, root)
 			}
+			// The outbox runs the suspend the linger queued for the member's merger.
 			if _, err := pool.Exec(context.Background(), `update claims set state = 'suspended', suspended_by = 'daemon' where token = $1`,
 				string(roleToken(t, tcMember, claim.RoleMerger))); err != nil {
 				t.Fatalf("suspend the merger's claim of %s as the outbox does: %v", tcMember, err)
@@ -126,6 +137,10 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 				t.Fatalf("%s stands at its merge with #%d gone, its merger's row completed %t and nothing owed: no merger start, no notice, no members' return",
 					tcMember, tcPull, completed)
 			}
+			// The clear keeps the closed #42 of the member standing at its merge. It empties the
+			// completion of each phases row with its handoff, as workflow's clearHandoff does at a
+			// step's next start, so the merger's row reads the zero completion and no decision of a row
+			// so cleared, compared with one written that way.
 			mergerAt, mergerNoDecision := treeClearRowState(t, pool, claim.RoleMerger)
 			clearedAt, clearedNoDecision := treeClearHandoffClearedState(t, pool)
 			t.Logf("after the reset: #%d %s held %t; merger row completed_at %v, decision null %t; a row with its handoff cleared: completed_at %v, decision null %t",
@@ -137,6 +152,10 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 				t.Fatalf("after the reset the merger's row reads completed_at %v, decision null %t; want what a row with its handoff cleared reads: %v, %t",
 					mergerAt, mergerNoDecision, clearedAt, clearedNoDecision)
 			}
+			// The deferred-review read reads `completed_at <= $3 and decision ? 'deferredStuck'`, so a
+			// zero completion is selected wherever a deferral stands: the clear's null decision is what
+			// keeps the cleared reviewer row out. Control: with the deferral written back on the
+			// cleared row, the read selects it.
 			reviewerAt, reviewerNoDecision := treeClearRowState(t, pool, claim.RoleReviewer)
 			if !reviewerAt.Equal(clearedAt) || !reviewerNoDecision || treeClearDeferredSelected(t, pool) {
 				t.Fatalf("after the reset the reviewer's row reads completed_at %v, decision null %t, selected by the deferred-review read %t; want it cleared and not selected",
@@ -173,6 +192,13 @@ func TestAMemberAtItsMergeWhoseOwnPullRequestClosedHasANextMoveAfterItsRootsRese
 	}
 }
 
+// treeClearMemberClosed records the running tree and applies the close of the member's own pull
+// request. tcRoot holds the cap's one slot at admitted with its design gate opened (as
+// readmitted_members_test.go's runningTree records its root). tcMember stands in merging at
+// generation 1, its run started two hours before the close. Its merger's claim is at work, and its
+// merger's row is completed at tcHead, as its handoff_complete before the merge leaves it. #42 is
+// open at tcHead. Then GitHub closes #42 an hour before fixedNow, after the run's start, and the
+// daemon's read of the member's branches finds none open.
 func treeClearMemberClosed(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedSlottedInPhase(t, pool, testProject, tcRoot, "B", phase.Admitted, func(root *record.Issue) {
@@ -229,6 +255,7 @@ func treeClearMemberClosed(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	}
 }
 
+// treeClearPullState is the state the record holds of #42, and whether it holds a row of it.
 func treeClearPullState(t *testing.T, pool *pgxpool.Pool) (string, bool) {
 	t.Helper()
 	var state string
@@ -242,6 +269,10 @@ func treeClearPullState(t *testing.T, pool *pgxpool.Pool) (string, bool) {
 	return state, true
 }
 
+// treeClearMergerCompletedAt is the newest completion the merger's phases rows of tcMember hold,
+// the zero time for none. completed_at is never null: the column's default, Go's zero time, is a
+// row with no completion (migration 0026_phase_completed_at), so a test of `is not null` passes
+// every row.
 func treeClearMergerCompletedAt(t *testing.T, pool *pgxpool.Pool) time.Time {
 	t.Helper()
 	var at time.Time
@@ -255,6 +286,15 @@ func treeClearMergerCompletedAt(t *testing.T, pool *pgxpool.Pool) time.Time {
 	return at.UTC()
 }
 
+// treeClearRestart delivers the merger start the re-admission queued after the outbox row of id
+// since, as the outbox runs it: the row goes, and the merger's claim resumes at work, given the
+// start's entry. Then the merger's turn: it reports nothing the daemon hears ("silent": it finds
+// #42 closed and tells the architect, merger.md's "If none fits"), or it reports again through the
+// completion route (asTheDaemon) at the closed #42 ("closed"), or it reopens #42, reports, and
+// GitHub merges #42 ("merged"). It fails where the member is left at its merge with #42 gone, its
+// merger's row completed, nothing queued since the delivery and no turn owed. Its control clears
+// the completion of the merger's row, the write no line makes at the restart, and fails unless the
+// silence repair's store half then reads a turn owed, so a reading of no turn owed is the row's.
 func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, since int64, outcome string) {
 	t.Helper()
 	ctx := context.Background()
@@ -311,6 +351,7 @@ func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, si
 			t.Fatalf("apply the merge of #%d: %v", tcPull, err)
 		}
 	}
+	// The merger's turn ends.
 	if _, err := pool.Exec(ctx, `update claims set state = 'idle' where token = $1`, string(token)); err != nil {
 		t.Fatalf("end the merger's turn on %s: %v", tcMember, err)
 	}
@@ -340,6 +381,9 @@ func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, si
 	if outcome == "merged" && member.Phase == phase.Merging {
 		t.Fatalf("after the merge of #%d %s still stands in merging, want it moved on by the merge", tcPull, tcMember)
 	}
+	// #42 kept closed. Silent: the clear emptied the completion, so the restarted merger is owed its
+	// turn. Closed: the architect holds the close's pr-closed-unmerged and no merger turn starts after
+	// the merger's report.
 	switch outcome {
 	case "silent":
 		if !held || state != string(record.PullRequestClosed) || !owed {
@@ -355,6 +399,8 @@ func treeClearRestart(t *testing.T, pool *pgxpool.Pool, admission *Admission, si
 	}
 }
 
+// treeClearMergerRows is each phases row of tcMember's merger: its step, handoff commit and
+// completion.
 func treeClearMergerRows(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select format('[step %s/%s commit %L completed %s]', step_task, step_place, handoff_commit, completed_at)
@@ -369,6 +415,7 @@ func treeClearMergerRows(t *testing.T, pool *pgxpool.Pool) string {
 	return fmt.Sprint(read)
 }
 
+// treeClearMergerRuns is each run of tcMember's merger: its place, mark and entry.
 func treeClearMergerRuns(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	var out []string
@@ -386,6 +433,8 @@ func treeClearMergerRuns(t *testing.T, pool *pgxpool.Pool) string {
 	return fmt.Sprint(out)
 }
 
+// treeClearOwedTurn is whether tcMember's merger is still owed a turn by the silence repair's
+// store half (workflow.PhaseWorkerOwedTurn), on the merger's row with the newest completion.
 func treeClearOwedTurn(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var owed bool
@@ -412,6 +461,7 @@ func treeClearOwedTurn(t *testing.T, pool *pgxpool.Pool, admission *Admission) b
 	return owed
 }
 
+// treeClearOutboxTop is the id of the outbox's newest row, 0 for none.
 func treeClearOutboxTop(t *testing.T, pool *pgxpool.Pool) int64 {
 	t.Helper()
 	var top int64
@@ -421,6 +471,8 @@ func treeClearOutboxTop(t *testing.T, pool *pgxpool.Pool) int64 {
 	return top
 }
 
+// treeClearStart is a merger start of tcMember: its generation, phase and task, and whether it is a
+// resume task and names a re-admission.
 type treeClearStart struct {
 	generation uint64
 	phase      phase.Phase
@@ -429,6 +481,8 @@ type treeClearStart struct {
 	task       string
 }
 
+// treeClearMergerStarts is each supervise start of tcMember's merger queued after the outbox row of
+// id since that carries work (no news-only start), oldest first.
 func treeClearMergerStarts(t *testing.T, pool *pgxpool.Pool, since int64) []treeClearStart {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, payload from outbox where issue = $1 and kind = 'supervise' and id > $2
@@ -461,6 +515,8 @@ func treeClearMergerStarts(t *testing.T, pool *pgxpool.Pool, since int64) []tree
 	return starts
 }
 
+// treeClearNotices is the kind of each notice of tcMember queued after the outbox row of id since,
+// oldest first.
 func treeClearNotices(t *testing.T, pool *pgxpool.Pool, since int64) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload->>'kind' from outbox where issue = $1 and kind = $2 and id > $3 order by id`,
@@ -475,6 +531,7 @@ func treeClearNotices(t *testing.T, pool *pgxpool.Pool, since int64) []string {
 	return kinds
 }
 
+// treeClearTold says whether kinds holds kind.
 func treeClearTold(kinds []string, kind string) bool {
 	for _, k := range kinds {
 		if k == kind {
@@ -484,9 +541,14 @@ func treeClearTold(kinds []string, kind string) bool {
 	return false
 }
 
+// treeClearDeferral is the deferred round tcMember's reviewer row waits on in the control of the
+// deferred-review read.
 var treeClearDeferral = &record.ReviewDecision{DeferredStuck: &record.DeferredReviewStuck{Repo: "acme/widgets", Number: tcPull, Head: tcHead,
 	HandoffRecord: "reviewer-661", HandoffVersion: 1}}
 
+// treeClearSeedDeferredReview writes tcMember's reviewer row completed at tcHead before the reset and
+// waiting on a deferred round (record.ReviewDecision.DeferredStuck), which only the daemon's entry
+// sweep reads (the workflow's HasDeferredReviewDue, on its tick), so no fact of the test reads it.
 func treeClearSeedDeferredReview(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -498,6 +560,9 @@ func treeClearSeedDeferredReview(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
+// treeClearDeferredSelected says whether the deferred-review read (record.Store.DeferredReviewRows,
+// the query of deferred_review.go's dueReviewRows) selects tcMember's reviewer row, completed by
+// fixedNow.
 func treeClearDeferredSelected(t *testing.T, pool *pgxpool.Pool) bool {
 	t.Helper()
 	selected := false
@@ -513,6 +578,8 @@ func treeClearDeferredSelected(t *testing.T, pool *pgxpool.Pool) bool {
 	return selected
 }
 
+// treeClearSetDeferral writes the deferral back on tcMember's reviewer row (on), or empties the
+// row's decision (off), leaving every other column, its completion included, as it stands.
 func treeClearSetDeferral(t *testing.T, pool *pgxpool.Pool, on bool) {
 	t.Helper()
 	decision := []byte("null")
@@ -529,6 +596,8 @@ func treeClearSetDeferral(t *testing.T, pool *pgxpool.Pool, on bool) {
 	}
 }
 
+// treeClearRowState is the completion and whether the decision is null of tcMember's one phases row
+// of role.
 func treeClearRowState(t *testing.T, pool *pgxpool.Pool, role claim.Role) (time.Time, bool) {
 	t.Helper()
 	var at time.Time
@@ -540,6 +609,10 @@ func treeClearRowState(t *testing.T, pool *pgxpool.Pool, role claim.Role) (time.
 	return at.UTC(), none
 }
 
+// treeClearHandoffClearedState is the completion and whether the decision is null of a phases row
+// written as workflow's clearHandoff writes one (PutPhase of the row with an empty handoff,
+// phaseHandoff{}.onto: no commit, record, version, verdict, summary, decision or completion), in a
+// transaction rolled back, so it leaves nothing.
 func treeClearHandoffClearedState(t *testing.T, pool *pgxpool.Pool) (time.Time, bool) {
 	t.Helper()
 	ctx := context.Background()

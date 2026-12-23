@@ -21,8 +21,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// The grandchild's key sorts before its parent's, so neither the listing's order nor the keys'
+// records the parent first.
 const bootRoot, bootChild, bootGrandchild = "LEGION-1", "LEGION-20", "LEGION-12"
 
+// seedLiveTree records bootRoot as a running tree: slotted, implementing, its design gate approved.
 func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedSlotted(t, pool, bootRoot, "A")
@@ -45,6 +48,8 @@ func seedLiveTree(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
+// bootListing is Dispatch's listing at boot: the running root, a child its architect released to
+// todo, and that child's own todo child, listed before its parent. Neither child has a record.
 func bootListing(labelled bool) []dispatch.IssueSummary {
 	root, child := bootRoot, bootChild
 	return []dispatch.IssueSummary{
@@ -54,6 +59,9 @@ func bootListing(labelled bool) []dispatch.IssueSummary {
 	}
 }
 
+// sortedEffects is effects in a fixed order of their own, for a comparison of two runs that
+// queue the same rows in an order their number of admission passes decides rather than the rows
+// themselves.
 func sortedEffects(got []effect) []effect {
 	sorted := slices.Clone(got)
 	slices.SortStableFunc(sorted, func(a, b effect) int {
@@ -62,6 +70,8 @@ func sortedEffects(got []effect) []effect {
 	return sorted
 }
 
+// echoed is the record and outbox the two children's own todo events leave, applied live through
+// intake as the Dispatch consumer applies them, from the same tree: what the boot read must leave.
 func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -130,6 +140,12 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			}
 			got, want := effects(t, pool), wantEffects
 			if tc.behind {
+				// A boot read held for the Dispatch consumer makes two passes: the held one,
+				// which sees the root alone and repairs the task its slot owes it
+				// (resumeSlottedWorkers), and the release, which records the children and
+				// starts the first of them. The live events make one pass per child, so that
+				// repair lands after their rows rather than before. The rows must be the same
+				// rows; their order here is the boot's own, and says nothing about either.
 				got, want = sortedEffects(got), sortedEffects(want)
 			}
 			if !reflect.DeepEqual(got, want) {

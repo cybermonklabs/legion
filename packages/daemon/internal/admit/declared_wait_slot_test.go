@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// ciWait is what the implementer of these cases declares it waits on.
 const ciWait = "CI on head-42"
 
 // A phase worker that declares a wait on CI gives its issue's admission slot back at the pass its

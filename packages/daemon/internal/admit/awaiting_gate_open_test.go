@@ -18,6 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// childStarts counts what LEGION-209's first phase queued: its planner's starts, its branch rows
+// and the child-status notices its architect was told, one of which is the notice a child's own
+// start sends (workflow.ChildStartedNotice).
 func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices int) {
 	t.Helper()
 	for _, e := range effects(t, pool) {
@@ -40,6 +43,8 @@ func childStarts(t *testing.T, pool *pgxpool.Pool) (starts, branches, notices in
 	return starts, branches, notices
 }
 
+// seedReleasedChild records LEGION-209, a child of LEGION-208 released under its closed gate and
+// held at admitted.
 func seedReleasedChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -47,6 +52,7 @@ func seedReleasedChild(t *testing.T, pool *pgxpool.Pool) {
 		Generation: 1, Status: "todo", Rank: "W", HandedOver: true})
 }
 
+// freeTheSlot finishes LEGION-300, the root that waits behind LEGION-208 for a row of its own.
 func freeTheSlot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	done := issue(t, pool, "LEGION-300")
@@ -145,6 +151,8 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 	}
 }
 
+// waitingRoot seeds LEGION-208 waiting on its question ask-q from hand-back seq 5, its gate v3
+// closed, holding the row it keeps through that wait, with LEGION-300 waiting in line behind it.
 func waitingRoot(t *testing.T, policy config.DesignGate) (*pgxpool.Pool, *Admission) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -161,6 +169,8 @@ func waitingRoot(t *testing.T, policy config.DesignGate) (*pgxpool.Pool, *Admiss
 	return pool, admission
 }
 
+// architectResumes returns the tasks of every architect start queued for LEGION-208, each as it
+// reads under policy now (startText).
 func architectResumes(t *testing.T, pool *pgxpool.Pool, policy config.DesignGate) []string {
 	t.Helper()
 	var tasks []string
@@ -172,6 +182,11 @@ func architectResumes(t *testing.T, pool *pgxpool.Pool, policy config.DesignGate
 	return tasks
 }
 
+// startText is the text an architect start of key delivers: a resume carries the wait it answers
+// and no text (record.SuperviseRequest.Awaiting), and is written from the record at its send, as
+// the daemon's rootTask writes it (workflow.ResumeAwaitedRootTask), so it is written here from the
+// record as it stands when the test reads it, under policy's steps; any other start carries its
+// own text.
 func startText(t *testing.T, pool *pgxpool.Pool, key string, policy config.DesignGate, request record.SuperviseRequest) string {
 	t.Helper()
 	if request.Awaiting == nil {
@@ -198,6 +213,9 @@ func TestARegistrationsChangesReadOnAWaitingRootIsToldOnce(t *testing.T) {
 	for _, seq := range []int64{7, 0} {
 		t.Run(map[int64]string{7: "sequenced read", 0: "unsequenced read"}[seq], func(t *testing.T) {
 			pool, admission := waitingRoot(t, config.DesignGateRootIssues)
+			// The root keeps its row through the wait, so the pass that reads the answer would
+			// resume it at once and the reviews below would land on a running root. The boot
+			// catch-up's hold is what keeps that window open, and the release ends it.
 			admission.HoldForCatchUp("LEGION-208")
 			at := fixedNow.Add(-30 * time.Second)
 			applyFact(t, pool, admission, "register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3,
@@ -243,6 +261,7 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 		fact := intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: kind, Version: 3, Reason: reason,
 			Mark: record.EventMark{Seq: seq, At: at.Add(time.Duration(seq) * time.Second)}}
 		if kind == intake.DispatchArtifactApproved {
+			// Only a person's approval answers.
 			fact.Actor = alice
 		}
 		return fact
@@ -361,6 +380,8 @@ func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
 	admission := awaitingRig(t, pool, 1)
 	tick(t, pool, admission, "tick-1")
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
+	// A link added while it waited, on an issue Dispatch shows unfinished; LEGION-300 holds the one
+	// slot, so the answered root waits in line.
 	seedMirror(t, pool, "LEGION-208", "in_progress", "LEGION-777")
 	seedMirror(t, pool, "LEGION-777", "in_progress")
 	inTx(t, pool, func(tx pgx.Tx) {

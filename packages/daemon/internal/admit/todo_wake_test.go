@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// assertTodoWakeRow reads the durable wake itself, held or released. The payload must remain a
+// normal controller todo notice that the strict outbox decoder understands.
 func assertTodoWakeRow(t *testing.T, pool *pgxpool.Pool, issue string, created, next time.Time) record.OutboxRow {
 	t.Helper()
 	var count int
@@ -59,6 +61,7 @@ func assertNoTodoWake(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
+// assertTodoWakeDue uses the outbox's real due-row rule, not a next_at comparison in the test.
 func assertTodoWakeDue(t *testing.T, pool *pgxpool.Pool, at time.Time, wantID int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -127,6 +130,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					seedSlotted(t, pool, running, "A")
 				}
 				applyUnsettled(t, pool, "dispatch", "first", unlabelledTodo(first), engineStub{}, stopped)
+				// Redelivery of the same committed event must not add an intent or an owe.
 				applyUnsettled(t, pool, "dispatch", "first", unlabelledTodo(first), engineStub{}, stopped)
 				now = fixedNow.Add(5 * time.Second)
 				applyUnsettled(t, pool, "dispatch", "second", unlabelledTodo(second), engineStub{}, stopped)
@@ -144,6 +148,7 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 					finishTodoWake(t, pool, row, fixedNow.Add(todoWakeDelay))
 				}
 
+				// Discard stopped: the new admission shares only the database with it.
 				booted := quiet(t, 1)
 				booted.now = func() time.Time { return fixedNow.Add(10 * time.Second) }
 				if owed, paid := owedCounts(booted); owed != 0 || paid != 0 {

@@ -60,6 +60,8 @@ func TestAWaitingRootLeavingTheWorkflowLeavesTheOperatorsTreeUnderItsKeyAlone(t 
 				t.Fatalf("LEGION-OPS's lifecycle = %s, cleanup started %t; want the operator's, untouched", authority, cleanup)
 			}
 
+			// The running tree finishes, freeing its slot; then the root is set back to todo with the
+			// label: it waits again, behind the operator's lifetime, and starts nothing.
 			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
 			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-OPS", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-OPS", Rank: "B", HandedOver: true}, engine)
 			if got := issue(t, pool, "LEGION-OPS"); got.Phase != phase.Admitted || got.Generation != 2 {

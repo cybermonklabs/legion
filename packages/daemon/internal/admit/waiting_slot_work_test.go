@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// statusWrites is how many Dispatch status writes are queued for issue: the rows that would tell
+// Dispatch the issue moved. A release for a wait writes none, because nothing of the issue moved.
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var count int
@@ -27,6 +29,13 @@ func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return count
 }
 
+// seedWorkerWithLostTask records key as a started issue standing in stands, holding a row, whose
+// phase worker has lost its task: it stands on entry seededEntry and the work of it
+// (seedStandingEntry), the claim the daemon suspended was given no task of that entry (given_entry
+// 0, so it stands behind it: workflow.OwedEntry), and nothing is queued to start the role again.
+// It is seedSlotRepairRow's repaired fixture over a root of its own (seedStarted) — the one the
+// repair of a slot sends that entry's work to whenever it reads that issue's row
+// (resumeSlottedWorkers).
 func seedWorkerWithLostTask(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase) claim.Token {
 	t.Helper()
 	seedStarted(t, pool, key, stands, nil)
@@ -134,6 +143,11 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		}
 	})
 
+	// The issue in merging has no live binding, so the wait has no row to take. The repair of
+	// a worker with no task reaches it as it reaches any unbound issue in accepting, retro or
+	// merging (resumeSlottedWorkers' second half, record.SlotRule.InSlotlessPhase): the merger is
+	// started at once on a start held for no slot, though the link still holds the issue, and the
+	// issue never stands in the line as a release for a wait, since it needs no slot to wait for.
 	t.Run("a merger with no task in merging is started again whatever holds its issue", func(t *testing.T) {
 		const (
 			waiter  = "LEGION-20"
@@ -176,6 +190,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 		seedMirror(t, pool, blocker, "in_progress")
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
+			// The pull request the implementer's handoff is read against: its phase moves on
+			// once its work is on a branch GitHub holds (the workflow's transition table).
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: waiter,
 				Repo: "acme/widgets", Number: 42, Branch: "legion/" + waiter, HeadSHA: "head", CheckedHead: "head",
 				Failing: []string{}}); err != nil {
@@ -280,6 +296,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			t.Fatalf("%s carries no mark of its release while it waits, want the moment its row was taken away", waiter)
 		}
 
+		// A person parks both: the one that waits, which holds no row for the release to find,
+		// and the one at work, whose row the ordinary release takes.
 		dispatchEvent(t, pool, admission, "the-waiting-issue-is-parked", waiter, "backlog", blocker)
 		dispatchEvent(t, pool, admission, "the-working-issue-is-parked", atWork, "backlog")
 
@@ -297,6 +315,8 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 	})
 }
 
+// workerSilentNotices is every `worker-silent` notice the outbox holds for issue, oldest first:
+// the architect's notice of a silent phase worker (workflow's workerSilent).
 func workerSilentNotices(t *testing.T, pool *pgxpool.Pool, issue string) []record.Notice {
 	t.Helper()
 	var told []record.Notice
@@ -308,6 +328,9 @@ func workerSilentNotices(t *testing.T, pool *pgxpool.Pool, issue string) []recor
 	return told
 }
 
+// finishControllerNotices deletes every controller notice the outbox holds, as the lane that
+// publishes one does once it is sent: a tick queues no wake while one of its kind waits unsent
+// (Admission.wakeController), so a test that reads the next tick's list sends the last one first.
 func finishControllerNotices(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `delete from outbox where kind = $1`,
@@ -343,6 +366,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsOutOfTheTickListUnderADay(t
 	steppedAt(t, pool, waiting, quietUnderADay)
 	steppedAt(t, pool, working, quietUnderADay)
 
+	// The pass that finds the wait takes the slot back. No controller is registered yet, so the
+	// slot it frees queues no wake beside the ticks this test reads.
 	tick(t, pool, admission, "the-wait-begins")
 	if holdsSlot(t, pool, waiter) || issue(t, pool, waiter).ReleasedForWaitAt == nil {
 		t.Fatalf("%s = %+v holding a slot %t, want it released for its wait on %s: the premise of this case", waiter,

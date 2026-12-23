@@ -52,12 +52,17 @@ func TestHashGateReadmissionKeepsTheVerdict(t *testing.T) {
 			gate.Verdict, gate.ToldOpen = verdict(4, current), new(true)
 			return gate
 		}
+		// enteredOnVersion is the step open on the basis in version mode as it takes a replayed
+		// artifact.version of 4 with digest_owed false, which enters hash mode
+		// (classify.ApplyGateFact) and raises nothing: its entry verdict is the root's own, false,
+		// since the person approved 2 and only the basis opened 4.
 		enteredOnVersion := classify.ApplyGateFact(record.OpenOnBasis(record.DesignGate{Issue: "LEGION-ROOT", ArtifactID: "artifact-root",
 			LatestVersion: 4, ApprovedVersion: new(2), ApprovedMark: m10}, basis),
 			classify.GateFact{Kind: classify.DesignGateVersion, Version: 4, DigestOwed: new(false)}).Gate
 		for _, tc := range []struct {
-			name             string
-			gate             record.DesignGate
+			name string
+			gate record.DesignGate
+			// approved and latest are the pair the re-admission keeps, zeros for none.
 			approved, latest int
 		}{
 			{"an approval of 7 that Dispatch reports current for 8 keeps nothing", hash(8, 7, verdict(8, true), true), 0, 0},

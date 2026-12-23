@@ -18,11 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// awaitingArchitect is the architect claim token of a root of the test project.
 func awaitingArchitect(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	return awaitingArchitectForProject(t, testProject, issue)
 }
 
+// awaitingArchitectForProject is awaitingArchitect under a Dispatch project key of its own, built
+// as workflow.ReconcileAwaiting builds it: the project token, then the token of the issue's
+// architect role.
 func awaitingArchitectForProject(t *testing.T, project, issue string) claim.Token {
 	t.Helper()
 	token, err := claim.ProjectToken(project)
@@ -36,11 +40,16 @@ func awaitingArchitectForProject(t *testing.T, project, issue string) claim.Toke
 	return architect
 }
 
+// seedArchitectClaim records the root's architect working a task it has taken, which is the one
+// state in which a root may hand a question to a person: nothing it was given is still owed to
+// it.
 func seedArchitectClaim(t *testing.T, pool *pgxpool.Pool, issue string, confirmed bool) {
 	t.Helper()
 	seedArchitectClaimForProject(t, pool, testProject, issue, supervise.StateWorking, confirmed)
 }
 
+// seedArchitectClaimForProject is seedArchitectClaim under a Dispatch project key of its own and
+// in a claim state of its own: the root's architect holding a task it has taken, in state.
 func seedArchitectClaimForProject(t *testing.T, pool *pgxpool.Pool, project, issue string, state supervise.ClaimState, confirmed bool) {
 	t.Helper()
 	token := awaitingArchitectForProject(t, project, issue)
@@ -61,6 +70,8 @@ func seedArchitectClaimForProject(t *testing.T, pool *pgxpool.Pool, project, iss
 	}
 }
 
+// seedHandBack records that the root's architect handed a question back at seq, and the mirror row
+// of that question, still with the person.
 func seedHandBack(t *testing.T, pool *pgxpool.Pool, issue, ask string, seq int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -75,6 +86,7 @@ func seedHandBack(t *testing.T, pool *pgxpool.Pool, issue, ask string, seq int64
 	})
 }
 
+// seedDispatchClaim records who the mirror of Dispatch's issues shows holding the issue's claim.
 func seedDispatchClaim(t *testing.T, pool *pgxpool.Pool, issue, holder string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -89,6 +101,11 @@ func seedDispatchClaim(t *testing.T, pool *pgxpool.Pool, issue, holder string) {
 	})
 }
 
+// awaitingRig is a slotted root whose architect handed question ask-q back, with a second root
+// waiting in line behind it, and the admission that decides them on every pass (the pass rule,
+// Admission.Apply). cap is that admission's cap, which counts the issues the daemon has started
+// rather than the trees: a test about the root alone takes 1, and one whose tree also starts a
+// child of its own takes one row an issue.
 func awaitingRig(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	t.Helper()
 	seedSlotted(t, pool, "LEGION-208", "U")
@@ -98,6 +115,7 @@ func awaitingRig(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return newAdmission(t, cap, nil)
 }
 
+// supervise returns every supervise request queued for issue, in order.
 func superviseRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	var got []record.SuperviseRequest
@@ -157,6 +175,8 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	// Two rows and two holders: the waiting root's own, and another issue's that fills the cap,
+	// so nothing below turns on a row the root's wait freed.
 	admission := awaitingRig(t, pool, 2)
 	seedSlotted(t, pool, "LEGION-400", "T")
 	tick(t, pool, admission, "tick-1")
@@ -169,6 +189,8 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
+	// The decision read while the root held its slot ranks the issue waiting in line and not the root, which
+	// stands behind it until the next pass reads Dispatch again.
 	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
 
 	tick(t, pool, admission, "tick-2")
@@ -183,6 +205,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 		t.Fatalf("handout_seq = %d, declared_seq = %d, want the resume recorded as a handout", root.HandoutSeq, root.DeclaredSeq)
 	}
 	assertSlots(t, pool, held)
+	// The root resumed, so the line no longer names it; LEGION-300 still waits for a row.
 	assertWaiting(t, pool, []string{"LEGION-300"})
 	requests := superviseRequests(t, pool, "LEGION-208")
 	if len(requests) != 1 || requests[0].Op != "start" || requests[0].Role != claim.RoleArchitect {
@@ -201,6 +224,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	if !strings.Contains(delivered, "ask-q") {
 		t.Fatalf("delivered task %q, want it to name the ask that was answered", delivered)
 	}
+	// The resume writes no Dispatch status: the root kept the one it ran with.
 	for _, e := range effects(t, pool) {
 		if write, ok := e.payload.(record.StatusWrite); ok && e.issue == "LEGION-208" {
 			t.Fatalf("status write %+v, want none for a root that kept its status", write)
@@ -214,7 +238,9 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
+		name string
+		// guarded holds the root's tree busy while the second question is opened, so the decision
+		// comes a pass later, when the guard clears.
 		guarded bool
 	}{
 		{name: "decided on the pass that opens the second question"},
@@ -230,6 +256,8 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 					Project: testProject, Title: "child", Tree: "LEGION-208", Parent: new("LEGION-208"), Phase: phase.Implementing,
 					Generation: 1, Status: "in_progress", Rank: "V", HandedOver: true})
 			}
+			// The first question is handed back, answered by the person, and the second is handed
+			// back after that answer.
 			seedHandBack(t, pool, "LEGION-208", "ask-q1", 5)
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -371,6 +399,8 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		holder string
+		// left seeds the holder's session as one the root's architect claim recorded and left
+		// behind: claim_sessions holds its name for that claim, whose session is another now.
 		left   bool
 		leaves bool
 	}{
@@ -443,6 +473,7 @@ func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
 	}
 }
 
+// answerWait records a person's answer of the root's wait, as the workflow's answer handlers do.
 func answerWait(t *testing.T, pool *pgxpool.Pool, key string, by record.Answer, detail string) {
 	t.Helper()
 	root := issue(t, pool, key)

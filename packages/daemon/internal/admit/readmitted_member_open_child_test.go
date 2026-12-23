@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// rmOpenChild is a Dispatch child of a mid-phase member that Legion does not run: it stands in
+// backlog, so Dispatch shows it open under that member (dispatch://INFRA-3320 R9).
 const rmOpenChild = "LEGION-310"
 
 // dispatch://INFRA-3320 R9 over dispatch://INFRA-5471's return: a re-admitted tree's first run
@@ -42,7 +44,9 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 		{name: "the promotion comes first", first: promoteRoot},
 	} {
 		for _, row := range []struct {
-			name   string
+			name string
+			// held is the member the open child is filed under, "" for the control, stands the
+			// phase it stands in and role that phase's role.
 			held   string
 			stands phase.Phase
 			role   claim.Role
@@ -110,6 +114,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 			admission, _ := readmittedAdmission(t, 1)
 			readmittedTree(t, pool, admission, false)
 			admission.HoldForCatchUp(rmRoot)
+			// A mid-phase member that was already waiting stays there through re-admission.
 			member := issue(t, pool, rmImplementing)
 			member.Phase = phase.AwaitingChildren
 			member.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: pwTask(rmImplementing, phase.Implementing),
@@ -138,6 +143,7 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 					t.Fatal("stopping the member must not bring back the root's members")
 				}
 			} else {
+				// The release pass sees the open child and the owed start for the first time together.
 				seedMirrorChild(t, pool, newChild, "backlog", rmImplementing)
 			}
 
@@ -162,12 +168,16 @@ func TestAReadmittedMemberWithAnOpenChildComesBackWaitingOnIt(t *testing.T) {
 	}
 }
 
+// The tree of the carried-root case: a root another tree handed to Legion carrying its slot in
+// implementing (record.QueuedRoot), and a member under it in the middle of implementing.
 const (
 	crRoot      = "LEGION-400"
 	crMember    = "LEGION-401"
 	crOpenChild = "LEGION-402"
 )
 
+// noWorkerLaunch fails if a start of key's phase role, of work or of news alone, stands in the
+// outbox (startsOf reads every one), or a row that retires the task or tells the role it ended.
 func noWorkerLaunch(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
 	t.Helper()
 	for _, start := range startsOf(t, pool, key) {
@@ -183,6 +193,8 @@ func noWorkerLaunch(t *testing.T, pool *pgxpool.Pool, key string, role claim.Rol
 	}
 }
 
+// stepStarts is each step record row of key's outbox that starts a run (stepWrites), in the order
+// they were written.
 func stepStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.StepRecord {
 	t.Helper()
 	return slices.DeleteFunc(stepWrites(t, pool, key), func(w record.StepRecord) bool { return w.EndedAt != nil })
@@ -239,7 +251,10 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 				ask := rankAsk(t, admission)
 				answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
 				applyTestRank(t, pool, admission, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+				// Inspect the promotion itself. A subsequent rank answer is another pass:
+				// it may stop the root on its open child before the outbox delivers this start.
 
+				// 1. The root's carried implementing starts, open child or not.
 				root := issue(t, pool, crRoot)
 				if root.Phase != phase.Implementing || root.ChildrenWait != nil || root.HandedOverFrom != "" || !treeOpen(t, pool, crRoot) {
 					t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q, tree open %t; want implementing in a tree of its own, nothing held",
@@ -249,6 +264,8 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					t.Fatalf("the root's worker starts = %+v, want the implementer's start of the phase it carries", starts)
 				}
 
+				// 2. The member under it waits on its open child with no launch queued; in the control
+				// row it has its implementer's start.
 				member := issue(t, pool, crMember)
 				if !row.child {
 					if starts := pwWorkerStarts(t, pool, crMember); member.Phase != phase.Implementing || len(starts) != 1 || starts[0].role != claim.RoleImplementer {
@@ -265,6 +282,9 @@ func TestAPromotedCarriedRootStartsItsPhaseWhileAMemberUnderItWaitsOnItsChild(t 
 					t.Fatalf("phase-ended messages to the root at its promotion = %+v, want none", ended)
 				}
 
+				// 3. The outbox delivers the root's start, and the first pass after that stops a root
+				// that has an open child, its worker told that the phase ended; the control row's root
+				// stays in implementing, told nothing.
 				token := putWorkerClaim(t, pool, crRoot, crRoot, claim.RoleImplementer, root.Generation, supervise.StateWorking, "")
 				pwDeliver(t, pool, crRoot, token, pnWorkerStart(t, pool, crRoot, claim.RoleImplementer))
 				spPass(t, pool, admission)
@@ -316,6 +336,9 @@ func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass
 			admission := quiet(t, 1)
 			readmittedTree(t, pool, admission, false)
 			earlierReleasePromotes(t, pool, admission)
+			// The member's worker took the start that promotion queued, so it is in the middle of
+			// implementing when its child is filed: the outbox delivered that start to the
+			// implementer's claim, which works it.
 			token := pwRoleToken(t, rmImplementing, claim.RoleImplementer)
 			pwDeliver(t, pool, rmImplementing, token, pnWorkerStart(t, pool, rmImplementing, claim.RoleImplementer))
 			if _, err := pool.Exec(context.Background(), `update claims set state = $2, suspended_by = '' where token = $1`,

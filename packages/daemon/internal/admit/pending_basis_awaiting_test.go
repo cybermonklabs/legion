@@ -17,14 +17,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// The ancestor LEGION-208's spec step waits on in these tests (dispatch://INFRA-3320, R1): its
+// primary document at version 4, which one more requirement block made, and the person's open
+// approval request of that version. The daemon records the ancestor in no tree, so no resting-root
+// notice is queued for it, and nothing here reads one: these tests are about the root's own wait.
 const (
 	pendingAncestor    = "LEGION-150"
 	pendingAncestorDoc = "artifact-150"
 	pendingAsk         = "ask-150"
 )
 
+// treeArchitect is the session seedArchitectClaim records as LEGION-208's architect: a close it
+// makes is a close by the root's own tree.
 var treeArchitect = dispatch.Actor{Kind: "session", ID: "ses_architect"}
 
+// pendingRegistration is LEGION-208's architect registering version 3 of its primary document on
+// version 4 of LEGION-150's primary document as a pending basis, register_gate's read beginning at
+// sequence 6. requestAsk is the root's own approval request that read found open on the person, ""
+// for none.
 func pendingRegistration(requestAsk string) intake.GateRegistered {
 	return intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: 6},
 		RequestAsk: requestAsk, ViewOf: pendingAncestor, Basis: &record.GateBasis{Issue: pendingAncestor, ArtifactID: pendingAncestorDoc, Version: 4,
@@ -32,11 +42,18 @@ func pendingRegistration(requestAsk string) intake.GateRegistered {
 			Pending: &record.PendingBasis{Ask: pendingAsk}}}
 }
 
+// ancestorAct is the person's review of kind on version 4 of LEGION-150's primary document, at seq
+// in LEGION-150's own event log: a cue for LEGION-208's spec step waiting on ask-150, which queues
+// that step's pending-basis seed and opens or ends nothing itself.
 func ancestorAct(kind intake.DispatchArtifactKind, seq int64, reason string) intake.DispatchArtifact {
 	mark := record.EventMark{Seq: seq, At: fixedNow.Add(-time.Duration(100-seq) * time.Minute)}
 	return intake.DispatchArtifact{Key: pendingAncestor, ArtifactID: pendingAncestorDoc, Kind: kind, Version: 4, Reason: reason, Actor: alice, Mark: mark}
 }
 
+// ancestorRead is the read of Dispatch LEGION-208's pending-basis seed makes once act, an
+// ancestorAct, is the last thing done to LEGION-150's document (intake.PendingBasisRead): act as
+// the latest review of version 4, the latest version, and LEGION-150 at work and labelled, for
+// the spec step of generation waiting on ask-150.
 func ancestorRead(act intake.DispatchArtifact, generation uint64) intake.PendingBasisRead {
 	read := dispatch.Approval{IssueKey: pendingAncestor, State: string(act.Kind), LatestVersion: 4, Version: new(4), At: act.Mark.At, Seq: act.Mark.Seq,
 		By: act.Actor}
@@ -48,6 +65,9 @@ func ancestorRead(act intake.DispatchArtifact, generation uint64) intake.Pending
 		Read: intake.BasisRead{Approval: read, Ancestor: intake.AncestorRead{Status: "in_progress", HandedOver: true}}}
 }
 
+// applyAct applies act, an ancestorAct, under id, and then the read of Dispatch the pending-basis
+// seed it queued makes (ancestorRead) under id-read: the act leaves LEGION-208's spec step waiting
+// on ask-150, and the read decides.
 func applyAct(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, act intake.DispatchArtifact) {
 	t.Helper()
 	applyFact(t, pool, admission, id, act)
@@ -57,6 +77,8 @@ func applyAct(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string,
 	applyFact(t, pool, admission, id+"-read", ancestorRead(act, issue(t, pool, "LEGION-208").Generation))
 }
 
+// basisNotices is every notice queued for LEGION-208's architect that tells a gate's opening, its
+// end or a review: what a root waiting on a person is told by its resume instead.
 func basisNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	t.Helper()
 	var told []record.Notice
@@ -66,6 +88,9 @@ func basisNotices(t *testing.T, pool *pgxpool.Pool) []record.Notice {
 	return told
 }
 
+// registeredPendingWhileWaiting applies the pending registration to LEGION-208, waiting on a
+// person, and holds what R1 says of it: the root keeps that wait, unanswered, beside its step's
+// wait on the ancestor's request, the registration declaring no hand-back, and nobody is told.
 func registeredPendingWhileWaiting(t *testing.T, pool *pgxpool.Pool, admission *Admission, requestAsk string) {
 	t.Helper()
 	applyFact(t, pool, admission, "register-pending", pendingRegistration(requestAsk))
@@ -81,6 +106,10 @@ func registeredPendingWhileWaiting(t *testing.T, pool *pgxpool.Pool, admission *
 	}
 }
 
+// requestWaitingRoot seeds LEGION-208 waiting on its own design gate at version 3: its architect
+// handed its approval request ask-approval of that version to the person at sequence 5, and it
+// holds the row it keeps through the wait, with LEGION-300 waiting in line behind it. It answers
+// that request's ask beside the pool and the admission.
 func requestWaitingRoot(t *testing.T) (*pgxpool.Pool, *Admission, string) {
 	t.Helper()
 	const ask = "ask-approval"
@@ -107,6 +136,10 @@ func requestWaitingRoot(t *testing.T) (*pgxpool.Pool, *Admission, string) {
 	return pool, admission, ask
 }
 
+// waitingRootFor is LEGION-208 waiting on a person, and the approval request of its own that its
+// pending registration finds open: waiting on its own approval request ask-approval
+// (requestWaitingRoot) where ownRequest is set, and otherwise on a question of its own
+// (waitingRoot), with no such request.
 func waitingRootFor(t *testing.T, ownRequest bool) (*pgxpool.Pool, *Admission, string) {
 	t.Helper()
 	if ownRequest {
@@ -137,7 +170,10 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 	t.Parallel()
 	const ancestorDocument = "the primary document of LEGION-150 (dispatch://LEGION-150/spec)"
 	for _, tc := range []struct {
-		name       string
+		name string
+		// ownRequest is a root waiting on its own approval request (requestWaitingRoot), whose
+		// pending registration found that request open; otherwise the root waits on a question of
+		// its own (waitingRoot).
 		ownRequest bool
 		act        intake.DispatchArtifact
 		by         record.Answer
@@ -174,6 +210,8 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 			pool, admission, requestAsk := waitingRootFor(t, tc.ownRequest)
 			registeredPendingWhileWaiting(t, pool, admission, requestAsk)
 
+			// The act answers the wait, and the pass that applied it resumes the root on the row
+			// it kept through the wait.
 			admission.HoldForCatchUp("LEGION-208")
 			applyAct(t, pool, admission, "act", tc.act)
 			root := issue(t, pool, "LEGION-208")
@@ -256,6 +294,8 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 				return
 			}
 
+			// The resolve answers the wait as closed, and the pass that applied it resumes the
+			// root on the row it kept.
 			resumes := architectResumes(t, pool, config.DesignGateRootIssues)
 			if root := issue(t, pool, "LEGION-208"); root.Awaiting != nil || root.Phase != phase.Admitted || len(resumes) != 1 {
 				t.Fatalf("the root after its architect resolved its request = %s (awaiting %+v) with architect starts %q, want it resumed at admitted",

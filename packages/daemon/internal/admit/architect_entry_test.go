@@ -20,6 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// phaseRow is role's phases row now of issue (recordtest.RowNow): the row of the step of the run
+// whose start raised role's highest entry, the architect's own row for the architect, and the zero
+// row stamped with role where the record holds none.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
 	t.Helper()
 	var row record.PhaseRow
@@ -42,11 +45,14 @@ func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) r
 	return row
 }
 
+// architectRow is root's architect phases row (phaseRow).
 func architectRow(t *testing.T, pool *pgxpool.Pool, root string) record.PhaseRow {
 	t.Helper()
 	return phaseRow(t, pool, root, claim.RoleArchitect)
 }
 
+// putArchitectRow records root's architect phases row as the transition that raised entry left
+// it: on that entry, carrying its work (seededArchitectTask) and the moment raisedAt it was raised.
 func putArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int64, raisedAt time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -57,11 +63,17 @@ func putArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int64,
 	})
 }
 
+// seededArchitectTask is the work a seeded architect entry carries: a task the derivation wrote,
+// as admission's promotion writes one, on a row that keeps no wait a resume answered, so the
+// sweep's send derives it again (workflow.Engine.SendArchitectStart). It is the derivation for a
+// generation no fixture's root stands at, so a send that derives again is told apart from one
+// that sends the row's text.
 func seededArchitectTask(root string) string {
 	return workflow.ArchitectStartTask(workflow.ArchitectStart{
 		Root: record.Issue{Key: root, Tree: root, Phase: phase.Admitted, Generation: 99}})
 }
 
+// architectStartsOf is every architect start the outbox holds for root, oldest first.
 func architectStartsOf(t *testing.T, pool *pgxpool.Pool, root string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -74,6 +86,10 @@ func architectStartsOf(t *testing.T, pool *pgxpool.Pool, root string) []record.S
 	return starts
 }
 
+// assertArchitectEntry holds the two writes of a root architect's start to each other: the
+// architect's phases row names entry, carries the work of that entry and the moment admission
+// raised it, and the one architect start of that root carries the same number and the same task.
+// It returns that start, for a case that reads what the task says.
 func assertArchitectEntry(t *testing.T, pool *pgxpool.Pool, root string, entry int64) record.SuperviseRequest {
 	t.Helper()
 	starts := architectStartsOf(t, pool, root)
@@ -89,6 +105,8 @@ func assertArchitectEntry(t *testing.T, pool *pgxpool.Pool, root string, entry i
 	return start
 }
 
+// raisedArchitectRow is root's architect phases row, failing the test unless it names entry and
+// carries the work of that entry and the moment admission raised it.
 func raisedArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int64) record.PhaseRow {
 	t.Helper()
 	row := architectRow(t, pool, root)
@@ -99,6 +117,14 @@ func raisedArchitectRow(t *testing.T, pool *pgxpool.Pool, root string, entry int
 	return row
 }
 
+// assertResumeStart holds the start a resume wrote (workflow.Engine.ResumeAwaitedRoot) to the
+// entry it raised: the one architect start of root carries entry, waiting, the wait it answers
+// (record.SuperviseRequest.Awaiting), and no text of its own, and rendered as its send renders it
+// (startText, under the single step spec that newAdmission's engine gates) it is task, the text
+// the resume kept on the architect's row. The send renders it from the record as it stands then,
+// and so does the sweep's send when that start is lost (workflow.Engine.SendArchitectStart), which
+// builds the same start from the wait the row keeps, since the root's own wait is gone once it
+// resumes.
 func assertResumeStart(t *testing.T, pool *pgxpool.Pool, root string, entry int64, waiting record.Awaiting, task string) {
 	t.Helper()
 	starts := architectStartsOf(t, pool, root)
@@ -116,6 +142,9 @@ func assertResumeStart(t *testing.T, pool *pgxpool.Pool, root string, entry int6
 	}
 }
 
+// sameWait says whether got is the wait want, each moment of it read as an instant: a start
+// carries its wait as JSON, which keeps the instant of a moment read back from the record but
+// not always the location it was read in.
 func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	if got == nil || (got.AnsweredAt == nil) != (want.AnsweredAt == nil) || !got.Since.At.Equal(want.Since.At) ||
 		got.AnsweredAt != nil && !got.AnsweredAt.Equal(*want.AnsweredAt) {
@@ -156,6 +185,8 @@ func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	parkedRoot(t, pool)
+	// The row the generation before left: the architect was handed its first entry then. The
+	// claim token is written rather than minted, because LEGION-ROOT is no issue key.
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: "LEGION-ROOT",
 			Role: claim.RoleArchitect, Claim: "claim-root-architect", Entry: 1,
@@ -188,6 +219,7 @@ func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *test
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	const oldRoot, root = "LEGION-700", "LEGION-301"
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Hour)
 	parent := oldRoot
 	putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
@@ -248,6 +280,7 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 		if err := records.PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
 			t.Fatalf("seed the closed gate: %v", err)
 		}
+		// The row the start that began this wait left: the architect stands on entry 2.
 		if err := records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect,
 			Claim: architectToken(t, root.Key), Entry: 2, EntryTask: "Register your spec.", EntryRaisedAt: handedBackAt}); err != nil {
 			t.Fatalf("record the architect row of the wait: %v", err)

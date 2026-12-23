@@ -19,16 +19,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+// Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
+// by the rule's own half (record.SlotRule.SignalsLet) from the snapshot its caller supplied
+// (Admission.UseSignals) and the kind of the fact it runs for. The rows below are the table of the
+// slot rule's readers (slotRuleReaders) for the choice Signals and the tests of what holds whatever
+// the snapshot says: no slot is taken back for a signal, a tick's releases and P0 starts stand, a
+// signal with no record or no limit holds nothing, and a pass with no snapshot admits under the cap.
+
+// killsSnapshot is the snapshot a pass reads where the kills read kills against a limit, and no
+// other signal has a reading.
 func killsSnapshot(kills, limit float64) signals.Snapshot {
 	return signals.Snapshot{Readings: map[string]signals.Reading{
 		signals.Kills: {Value: signals.Value{Recorded: true, Value: kills}, Limit: new(limit)},
 	}}
 }
 
+// signalsRule is record.MainRule admitting below P0 by signals with the cap as a ceiling
+// (signals.Ceiling), the start of a P0 issue outside the cap kept: the rule the rows below name
+// signals.
 func signalsRule() record.SlotRule {
 	return ruleWith("signals", func(rule *record.SlotRule) { rule.StartsNow, rule.Signals = true, signals.Ceiling })
 }
 
+// signalAdmission is an admission of cap over acmeProject judging by rule, which reads each issue's
+// priority as priorities names it (prioritized), and whose every pass reads snapshot, with
+// admission by signals on.
 func signalAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map[string]record.Priority, snapshot signals.Snapshot) *Admission {
 	t.Helper()
 	admission := prioritizedAdmission(t, cap, rule, priorities)
@@ -36,11 +51,16 @@ func signalAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map
 	return admission
 }
 
+// aPass is one kind of admission pass, applied through the daemon's own chain of handlers: the pass
+// of an event (the resume's fact, which promotes as every fact but the tick does), of a signal's
+// deadline (intake.SignalDeadline) and of the controller's tick.
 type aPass struct {
 	name  string
 	apply func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
 }
 
+// passesOfEveryKind is the three kinds of pass (signals.PassKind), each under an event id of its
+// own, so each applies once to a pool.
 func passesOfEveryKind() []aPass {
 	return []aPass{
 		{"an event", func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -58,6 +78,11 @@ func passesOfEveryKind() []aPass {
 	}
 }
 
+// signalRuleReaders is the rows of the table of the slot rule's readers (slotRuleReaders) for
+// admission by signals, under the main rule and under signals: a snapshot with one signal over its
+// limit starts no issue below P0 and a P0 issue still starts; and a snapshot under every limit
+// starts the next issue at an event's pass and at a deadline's pass and none below P0 at a tick's
+// pass. Each row's main run gives the cap its answer, the snapshot's mode being off.
 func signalRuleReaders() []slotRuleReader {
 	return []slotRuleReader{
 		{

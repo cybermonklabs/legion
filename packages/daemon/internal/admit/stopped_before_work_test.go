@@ -15,12 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// ownersVersion is register_plan's fact for key at generation 1: version of pathsArtifact, its one
+// task a with text and the steps implementer and reviewer, given by the architect of pathsRoot, the
+// owner of every issue of these tests, as the route records it.
 func ownersVersion(t *testing.T, key string, version int, text string) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: key, Generation: 1, GivenBy: architectClaim(t, pathsRoot), Plan: plan.Plan{ArtifactID: pathsArtifact, Version: version,
 		Tasks: []plan.Task{{ID: "a", Text: text, Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}}}}
 }
 
+// applyOwnersCall applies fact as the route of an owner's call applies it, and fails unless the
+// workflow took it: no refusal, and spent. Admission runs its pass after it where the pass rule
+// (Admission.Apply) gives one. A plan given carries the read of the plan in force register_plan
+// makes before its fact (asRead).
 func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
 	t.Helper()
 	result, err := applyRankedFact(t, context.Background(), pool, "api", id, asRead(t, pool, fact), admission.engine, admission)
@@ -29,6 +36,11 @@ func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id 
 	}
 }
 
+// asRead is fact, where it is a plan given that carries no read of the plan in force
+// (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the
+// version in force at its generation where it names a document. The tasks of every plan these
+// tests give name no part, parent or owner, so the read of their blocks holds none, and the version
+// is the whole of it.
 func asRead(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
 	t.Helper()
 	given, ok := fact.(intake.PlanGiven)
@@ -41,6 +53,7 @@ func asRead(t *testing.T, pool *pgxpool.Pool, fact intake.Fact) intake.Fact {
 	return given
 }
 
+// taskOf is the one task of key's plan at generation 1, which the test fails without.
 func taskOf(t *testing.T, pool *pgxpool.Pool, key string) record.PlanTask {
 	t.Helper()
 	stored := storedPlanAt(t, pool, key, 1)
@@ -50,6 +63,7 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, key string) record.PlanTask {
 	return stored.Tasks[0]
 }
 
+// implementerEntries is the phase entry of each start of key's implementer, oldest first.
 func implementerEntries(t *testing.T, pool *pgxpool.Pool, key string) []int64 {
 	t.Helper()
 	var entries []int64
@@ -61,6 +75,9 @@ func implementerEntries(t *testing.T, pool *pgxpool.Pool, key string) []int64 {
 	return entries
 }
 
+// stopWaitingTask has key take its owner's version 1 before its first step, and then has the owner
+// stop task a there (stop_task). It fails unless key then stands held from admitted for the stopped
+// task, task a stopped at no act, and no worker of key started.
 func stopWaitingTask(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, key, 1, "Build the widget."))
@@ -76,6 +93,9 @@ func stopWaitingTask(t *testing.T, pool *pgxpool.Pool, admission *Admission, key
 	}
 }
 
+// assertWaitsForItsFirstStep fails unless key stands at admitted with no hold, its task a waiting at
+// no act with no stop reason and no pass counted, and no worker of key started: what is still to
+// open (when) holds its first step.
 func assertWaitsForItsFirstStep(t *testing.T, pool *pgxpool.Pool, key, when string) {
 	t.Helper()
 	got, task := issue(t, pool, key), taskOf(t, pool, key)
@@ -90,6 +110,9 @@ func assertWaitsForItsFirstStep(t *testing.T, pool *pgxpool.Pool, key, when stri
 	}
 }
 
+// assertStartsItsFirstStepOnce fails unless key stands in implementing, the first step of its plan,
+// with no hold, its task a running at step 1 with no pass counted (the first start of its work, not
+// a restart), and the implementer's start of generation 1 is the one worker start key has had.
 func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	got, task := issue(t, pool, key), taskOf(t, pool, key)

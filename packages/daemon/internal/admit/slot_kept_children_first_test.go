@@ -18,6 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+// keptWorkerStart is the id of key's one start of role's phase worker — the supervise start that
+// names a phase and carries that phase's task (workflow.StartOrOwe) — and whether that start is
+// marked for the issue's admission slot. It fails unless key holds exactly one such start of role.
 func keptWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) (int64, bool) {
 	t.Helper()
 	var ids []int64
@@ -48,6 +51,9 @@ func keptWorkerStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Ro
 	return ids[0], marks[0]
 }
 
+// keptDue says whether the lifecycle lane's listing of key at fixedNow holds row id: record.Store's
+// DueRows read in a read-only transaction of its own, as the lane lists its rows (daemon's
+// outbox.listDue).
 func keptDue(t *testing.T, pool *pgxpool.Pool, key string, id int64) bool {
 	t.Helper()
 	due := false
@@ -66,6 +72,8 @@ func keptDue(t *testing.T, pool *pgxpool.Pool, key string, id int64) bool {
 	return due
 }
 
+// keptClaim is a lane's claim of row id at fixedNow, made in a transaction of its own as the lane
+// makes it (daemon's outbox.runRow): the row it leased, and whether the claim was its.
 func keptClaim(t *testing.T, pool *pgxpool.Pool, id int64) (record.OutboxRow, bool) {
 	t.Helper()
 	var row record.OutboxRow
@@ -80,6 +88,8 @@ func keptClaim(t *testing.T, pool *pgxpool.Pool, id int64) (record.OutboxRow, bo
 	return row, claimed
 }
 
+// keptClaimsStartOf fails unless a lane's claim of row id is its and leases role's start into at,
+// and then finishes the row under that lease, as the lane does once it has delivered the task.
 func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Role, at phase.Phase) {
 	t.Helper()
 	row, claimed := keptClaim(t, pool, id)
@@ -100,6 +110,8 @@ func keptClaimsStartOf(t *testing.T, pool *pgxpool.Pool, id int64, role claim.Ro
 	}
 }
 
+// keptAdmittedNow fails unless key holds a slot granted at fixedNow, the clock of this test's
+// passes: a slot an ordinary promotion of this test gave it, not one it carried from before.
 func keptAdmittedNow(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	for _, slot := range slots(t, pool) {
@@ -181,6 +193,8 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	}
 	standsIn(t, pool, parent, phase.Accepting, "a refused sign-off moves nothing")
 	assertSlots(t, pool, []record.Slot{kept})
+	// The read a release's own pass asks for, which the mirror write above runs no pass for: a
+	// decision that does not rank the child would start the root ranked behind it first.
 	seedFixtureRank(t, pool, admission)
 
 	spPass(t, pool, admission)

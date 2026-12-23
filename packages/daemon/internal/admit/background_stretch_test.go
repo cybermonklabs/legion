@@ -12,6 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
+// reportsBackgroundEvery writes the reports of key's worker's own session through the store's own
+// call, as the activity route writes them (store.Store.PutClaimActivity): one every ten minutes
+// from first to the last such moment a minute or more before the tick, each saying background
+// work runs but the one at stop, which says nothing runs, and the one at restart, a minute after
+// stop, which says work runs again. A zero stop writes neither. It answers the moment the
+// stretch the newest report is in began.
 func reportsBackgroundEvery(t *testing.T, pool *pgxpool.Pool, key string, first, stop time.Time) time.Time {
 	t.Helper()
 	ctx := context.Background()
