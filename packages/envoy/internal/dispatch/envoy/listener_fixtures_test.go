@@ -298,6 +298,9 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		frameDocumentEvent("PRIV", "artifact.updated", map[string]any{"version": 2}), "notifications.dispatch.document.PRIV.spec.artifact.updated", "", "")
 	frames["owner route: OTHER's issue event"] = routedFrame(t,
 		frameIssueEvent("OTHER", "comment.created", frameCommentPayload("OTHER-1", "OTHER's comment")), own, "", "")
+	frames["role forward: PRIV's issue event on a lane naming no project"] = routedFrame(t,
+		frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "PRIV's comment")), contracts.RoleTopicPrefix+"lead-reviewer",
+		contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: "dispatch-41"}, frameSession), "")
 	contradictory := frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "PRIV's comment"))
 	infraKey := "INFRA-1"
 	contradictory.IssueKey = &infraKey

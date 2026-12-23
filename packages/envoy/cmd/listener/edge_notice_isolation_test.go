@@ -264,17 +264,9 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			return item
 		}
 	}
-	decoded := func(t *testing.T, data []byte) contracts.Envelope {
-		t.Helper()
-		var item contracts.Envelope
-		if err := json.Unmarshal(data, &item); err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
 	dispatchEvent := func(project string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, session string) contracts.Envelope {
-			return decoded(t, readdressed(t, "owner route: "+project+"'s issue event", contracts.LegacyAgentSubject(session)))
+			return readdressed(t, "owner route: "+project+"'s issue event", session)
 		}
 	}
 	roleLane := func(role string) func(*testing.T, string) contracts.Envelope {
@@ -292,7 +284,11 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	// directMessage is Dispatch's frame of a person's message in payloadSession's own
 	// conversation, whose payload names that session, so its row runs as payloadSession.
 	directMessage := func(t *testing.T, _ string) contracts.Envelope {
-		return decoded(t, dispatchFrame(t, "a person's message in the session's own conversation"))
+		var item contracts.Envelope
+		if err := json.Unmarshal(dispatchFrame(t, "a person's message in the session's own conversation"), &item); err != nil {
+			t.Fatal(err)
+		}
+		return item
 	}
 	type original struct {
 		name   string

@@ -171,7 +171,7 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"a lane forward marked with PRIV's role", own, []byte(`{"topic":"` + freeLane + `","role":"legion-priv-priv-1-tester"}`), frameDrop},
 		{"forwarded issue", own, []byte(`{"topic":"notifications.dispatch.issue.PRIV.PRIV-1.comment.created"}`), frameDrop},
 		{"Dispatch issue", own, dispatchFrame(t, "owner route: PRIV's issue event"), frameDrop},
-		{"Dispatch issue on a lane naming no project", freeLane, readdressed(t, "owner route: PRIV's issue event", freeLane), frameDrop},
+		{"Dispatch issue on a lane naming no project", freeLane, dispatchFrame(t, "role forward: PRIV's issue event on a lane naming no project"), frameDrop},
 		{"public Dispatch issue", own, dispatchFrame(t, "owner route: PUB's issue event"), framePass},
 		{"the token's role", own, []byte(`{"topic":"notifications.role.INFRA.lead-reviewer"}`), framePass},
 		{"a person's message in its own conversation", own, person, framePass},
