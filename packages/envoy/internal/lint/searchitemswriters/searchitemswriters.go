@@ -93,7 +93,7 @@ type Stop struct {
 // the lock itself, and the upsert that the worker's batch and the fill's batch call under it. If a
 // rename or a refactor hid them from the rule, it would pass by seeing nothing.
 var Writers = []Function{
-	{"internal/dispatch/store/search_items.go", "Store.DrainSearchItemsQueue"},
+	{"internal/dispatch/store/search_items_worker.go", "Store.DrainSearchItemsQueue"},
 	{"internal/dispatch/store/search_items.go", "upsertSearchItems"},
 }
 
