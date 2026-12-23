@@ -1,0 +1,822 @@
+name: INFRA-8088 smoke diagnostic
+
+on:
+  push:
+    branches: [infra-8088/smoke-diagnostic]
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+      GOPROXY: https://proxy.golang.org|direct
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Create the bounded collector
+        shell: bash
+        run: |
+          export DIAG_OUT="$RUNNER_TEMP/infra-8088-smoke-diagnostic"
+          export DIAG_WORK="$RUNNER_TEMP/infra-8088-smoke-work"
+          printf 'DIAG_OUT=%s\nDIAG_WORK=%s\n' "$DIAG_OUT" "$DIAG_WORK" >> "$GITHUB_ENV"
+          mkdir -p "$DIAG_OUT" "$DIAG_WORK"
+          cat > "$DIAG_WORK/collect.py" <<'PY'
+          #!/usr/bin/env python3
+          import datetime
+          import hashlib
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import selectors
+          import signal
+          import socket
+          import struct
+          import subprocess
+          import sys
+          import tarfile
+          import threading
+          import time
+          import traceback
+          import urllib.parse
+
+          PIN = "a804f0228c503bf42b093234847cc41ac37475a5"
+          TARGET = "//packages/envoy/internal/smoke:smoke_test"
+          LOADERS = [
+              ("smoke", "//packages/envoy:smoke_image_built_load", "legion-built/packages/envoy:smoke_image"),
+              ("nats", "//bazel/images:ci_nats_2_15_4_alpine", "ghcr.io/cybermonklabs/legion/ci:nats-2.15.4-alpine-fa092d22"),
+          ]
+          OUT = Path(os.environ["DIAG_OUT"])
+          WORK = Path(os.environ["DIAG_WORK"])
+          ROOT = Path(os.environ["GITHUB_WORKSPACE"])
+          DAEMON = Path(os.environ["RUNNER_TEMP"]) / "legion-test-docker"
+          RC = WORK / "runtime.bazelrc"
+          ENV_KEYS = {
+              "HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TERM", "TMPDIR",
+              "RUNNER_TEMP", "CI", "GITHUB_ACTIONS", "GITHUB_SHA", "GITHUB_WORKSPACE", "GITHUB_EVENT_NAME",
+              "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "BAZELISK_HOME", "BAZELISK_VERIFY_SHA256",
+              "GOCACHE", "GOMODCACHE", "GOROOT", "GOPATH", "GOPROXY", "GOTOOLCHAIN",
+              "LEGION_PLATFORM", "LEGION_TEST_SANDBOX", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP",
+              "LEGION_SERVICE_IMAGES", "LEGION_SERVICE_SETTINGS", "TESTCONTAINERS_RYUK_DISABLED",
+          }
+          ENV = {key: value for key, value in os.environ.items() if key in ENV_KEYS}
+          if "LEGION_TEST_DOCKER_HOST" in ENV:
+              ENV["DOCKER_HOST"] = ENV["LEGION_TEST_DOCKER_HOST"]
+          CHILD_KEYS = {
+              "DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP",
+              "TESTCONTAINERS_RYUK_DISABLED", "TEST_SRCDIR",
+          }
+          CG_FILES = [
+              "cgroup.events", "cgroup.controllers", "cgroup.subtree_control",
+              "memory.current", "memory.peak", "memory.max", "memory.high", "memory.low", "memory.min",
+              "memory.events", "memory.events.local", "memory.stat", "memory.pressure",
+              "memory.swap.current", "memory.swap.peak", "memory.swap.max", "memory.swap.events",
+              "cpu.max", "cpu.weight", "cpu.stat", "cpu.pressure",
+              "pids.current", "pids.peak", "pids.max", "pids.events", "pids.events.local",
+          ]
+          ACTIVE = set()
+          ACTIVE_LOCK = threading.Lock()
+
+          def stamp():
+              return {"utc": datetime.datetime.now(datetime.timezone.utc).isoformat(), "monotonic_ns": time.monotonic_ns()}
+
+          def redact(text):
+              text = re.sub(r"((?:https?|nats|postgres(?:ql)?)://)[^\s/@]+@", r"\1[redacted]@", text)
+              text = re.sub(r"((?:https?|nats|postgres(?:ql)?)://[^\s?\"<>]+)\?[^\s\"<>]+", r"\1?[redacted]", text)
+              text = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+", r"\1[redacted]", text)
+              return re.sub(r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b", "[redacted]", text)
+
+          def safe(value):
+              if isinstance(value, str):
+                  return redact(value)
+              if isinstance(value, list):
+                  return [safe(item) for item in value]
+              if isinstance(value, dict):
+                  return {key: safe(item) for key, item in value.items()}
+              return value
+
+          class Store:
+              def __init__(self):
+                  OUT.mkdir(parents=True, exist_ok=True)
+                  self.lock = threading.Lock()
+                  self.sizes = {str(path.relative_to(OUT)): path.stat().st_size for path in OUT.rglob("*") if path.is_file()}
+                  self.total = sum(self.sizes.values())
+                  self.dropped = {}
+                  self.sequence = 0
+
+              def put(self, name, data, append=False, cap=4 * 1024 * 1024):
+                  if isinstance(data, str):
+                      data = redact(data).encode()
+                  with self.lock:
+                      path = OUT / name
+                      previous = self.sizes.get(name, 0)
+                      if not append:
+                          self.total -= previous
+                          previous = 0
+                      keep = min(len(data), max(0, cap - previous), max(0, 128 * 1024 * 1024 - self.total))
+                      path.parent.mkdir(parents=True, exist_ok=True)
+                      with path.open("ab" if append else "wb") as dest:
+                          dest.write(data[:keep])
+                      self.sizes[name] = previous + keep
+                      self.total += keep
+                      if keep < len(data):
+                          self.dropped[name] = self.dropped.get(name, 0) + len(data) - keep
+                      return keep
+
+              def obj(self, name, value, append=False, cap=4 * 1024 * 1024):
+                  self.put(name, json.dumps(safe(value), sort_keys=True) + "\n", append=append, cap=cap)
+
+              def event(self, kind, **fields):
+                  self.obj("collector.jsonl", {**stamp(), "kind": kind, **fields}, append=True)
+
+              def number(self):
+                  with self.lock:
+                      self.sequence += 1
+                      return self.sequence
+
+              def limits(self):
+                  with self.lock:
+                      value = {"per_file_default_bytes": 4194304, "total_limit_bytes": 134217728,
+                               "bytes_kept_this_process": self.total, "omitted_bytes": dict(self.dropped)}
+                  (OUT / ("limits-" + sys.argv[1] + ".json")).write_text(json.dumps(value, indent=2) + "\n")
+
+          S = Store()
+
+          def read_small(path, limit=65536):
+              try:
+                  with Path(path).open("rb") as source:
+                      data = source.read(limit + 1)
+                  return {"text": data[:limit].decode(errors="replace"), "truncated": len(data) > limit}
+              except OSError as error:
+                  return {"missing": str(error)}
+
+          def terminate(proc):
+              try:
+                  os.killpg(proc.pid, signal.SIGKILL)
+              except ProcessLookupError:
+                  pass
+              try:
+                  proc.wait(timeout=2)
+              except subprocess.TimeoutExpired:
+                  S.event("process_wait_missing", pid=proc.pid)
+
+          def command(name, argv, seconds=120, observer=None, allow_failure=False):
+              S.obj("commands/" + name + ".json", {**stamp(), "argv": argv, "timeout_seconds": seconds})
+              data = bytearray()
+              omitted = 0
+              started = time.monotonic()
+              proc = subprocess.Popen(argv, cwd=ROOT, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+              with ACTIVE_LOCK:
+                  ACTIVE.add(proc)
+              selector = selectors.DefaultSelector()
+              selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
+              selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
+              stdout = bytearray()
+              timed_out = False
+              try:
+                  while selector.get_map():
+                      if seconds is not None and time.monotonic() - started >= seconds:
+                          timed_out = True
+                          terminate(proc)
+                      if observer is not None:
+                          observer.check_bound()
+                      for key, _ in selector.select(0.1):
+                          chunk = os.read(key.fd, 65536)
+                          if not chunk:
+                              selector.unregister(key.fileobj)
+                              continue
+                          keep = min(len(chunk), max(0, 8 * 1024 * 1024 - len(data)))
+                          data.extend(chunk[:keep])
+                          omitted += len(chunk) - keep
+                          if key.data == "stdout":
+                              stdout.extend(chunk[:max(0, 8 * 1024 * 1024 - len(stdout))])
+                          if name == "test":
+                              S.obj("test-output-timed.jsonl", {**stamp(), "stream": key.data,
+                                    "text": chunk.decode(errors="replace")}, append=True)
+                      if timed_out:
+                          break
+                  status = proc.wait(timeout=2)
+              finally:
+                  selector.close()
+                  proc.stdout.close()
+                  proc.stderr.close()
+                  terminate(proc)
+                  with ACTIVE_LOCK:
+                      ACTIVE.discard(proc)
+              text = data.decode(errors="replace")
+              S.put("commands/" + name + ".log", bytes(data) if name == "test" else text, cap=8 * 1024 * 1024)
+              S.obj("commands/" + name + "-exit.json", {**stamp(), "exit": status, "timed_out": timed_out,
+                    "raw_output": name == "test",
+                    "output_omitted_bytes": omitted, "wall_seconds": time.monotonic() - started})
+              if timed_out or (status != 0 and not allow_failure):
+                  raise RuntimeError(name + " exited " + str(status) + (" at its command bound" if timed_out else ""))
+              return stdout.decode(errors="replace")
+
+          class Docker(http.client.HTTPConnection):
+              def __init__(self, timeout=1):
+                  super().__init__("localhost", timeout=timeout)
+                  self.transport = None
+
+              def connect(self):
+                  host = ENV.get("LEGION_TEST_DOCKER_HOST", "")
+                  expected = "unix://" + str(DAEMON / "docker.sock")
+                  if host != expected:
+                      raise RuntimeError("The diagnostic requires setup-bazel's dedicated Docker socket")
+                  self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                  self.sock.settimeout(self.timeout)
+                  self.sock.connect(host[len("unix://"):])
+                  self.transport = self.sock
+
+          def api(path, timeout=1):
+              conn = Docker(timeout)
+              try:
+                  conn.request("GET", path)
+                  response = conn.getresponse()
+                  data = response.read(2 * 1024 * 1024 + 1)
+                  if len(data) > 2 * 1024 * 1024:
+                      raise RuntimeError("Docker API response exceeded 2 MiB")
+                  if response.status != 200:
+                      raise RuntimeError("Docker API HTTP " + str(response.status) + ": " + data[:1024].decode(errors="replace"))
+                  return json.loads(data)
+              finally:
+                  conn.close()
+
+          def image_view(value):
+              config = dict(value.get("Config") or {})
+              config.pop("Env", None)
+              return {**{key: value.get(key) for key in ["Id", "RepoTags", "RepoDigests", "Os", "Architecture", "RootFS"]},
+                      "Config": config, "Config.Env": "not collected"}
+
+          def cgroup_paths(pid):
+              record = read_small("/proc/" + str(pid) + "/cgroup")
+              paths = []
+              for line in record.get("text", "").splitlines():
+                  if line.startswith("0::/"):
+                      path = Path("/sys/fs/cgroup") / line[4:]
+                      while path != Path("/sys/fs"):
+                          if path not in paths:
+                              paths.append(path)
+                          path = path.parent
+              return record, paths
+
+          def daemon_dump(label):
+              for name in ["dockerd.log", "containerd.log", "daemon.json", "containerd.toml", "dockerd.pid"]:
+                  source = DAEMON / name
+                  try:
+                      with source.open("rb") as handle:
+                          size = os.fstat(handle.fileno()).st_size
+                          cap = 4 * 1024 * 1024
+                          offset = max(0, size - cap)
+                          handle.seek(offset)
+                          data = handle.read(cap)
+                      S.put("daemon/" + label + "-" + name, data.decode(errors="replace"))
+                      S.obj("daemon/" + label + "-" + name + ".meta.json", {**stamp(), "source_bytes": size,
+                            "omitted_prefix_bytes": offset, "bytes_read": len(data)})
+                  except OSError as error:
+                      S.event("daemon_file_missing", source=str(source), phase=label, error=str(error))
+              pid = read_small(DAEMON / "dockerd.pid").get("text", "").strip()
+              if pid.isdigit():
+                  record, paths = cgroup_paths(pid)
+                  S.obj("daemon/" + label + "-process.json", {**stamp(), "pid": int(pid), "cgroup": record,
+                        "resolved_cgroups": [str(path) for path in paths], "cmdline": read_small("/proc/" + pid + "/cmdline")})
+
+          def source_identity():
+              head = command("source-head", ["git", "rev-parse", "HEAD"]).strip()
+              parent = command("source-parent", ["git", "rev-parse", "HEAD^"]).strip()
+              changed = command("source-changed", ["git", "diff", "--name-only", PIN, "HEAD"]).splitlines()
+              if parent != PIN or changed != [".github/workflows/infra-8088-smoke-diagnostic.yaml"]:
+                  raise RuntimeError("The diagnostic requires one workflow-only commit directly on the pinned source")
+              sources = [".bazelrc", ".github/workflows/ci.yaml", ".github/actions/setup-bazel/action.yml",
+                         ".github/actions/setup-bazel/test-docker.sh", ".github/scripts/ci-leg.sh",
+                         "packages/envoy/internal/smoke", "packages/envoy/image_targets.bzl", "packages/envoy/BUILD.bazel",
+                         "bazel/images", "bazel/go/defs.bzl", "bazel/tools", "bazel/sh"]
+              tree = command("source-tree", ["git", "ls-tree", "-r", "HEAD", "--", *sources])
+              S.obj("source.json", {"pin": PIN, "head": head, "parent": parent, "changed_paths": changed,
+                    "source_blob_ids": tree, "target": TARGET, "schedule": "unchanged source selection and serial/parallel declarations",
+                    "target_deadline_seconds": 300, "target_kill_grace_seconds": 30,
+                    "sleeper_limits": {"NanoCPUs": 1000000000, "Memory": 268435456}})
+
+          def output_path(name, expression, execution_root, groups=None):
+              argv = ["bazel", "cquery", "--config=ci", "--output=files"]
+              if groups:
+                  argv.append("--output_groups=" + groups)
+              rows = command(name, [*argv, expression]).splitlines()
+              paths = []
+              for row in rows:
+                  for path in [Path(row), execution_root / row]:
+                      if path.exists() and path not in paths:
+                          paths.append(path.resolve())
+                          break
+              if len(paths) != 1:
+                  raise RuntimeError(name + " did not resolve exactly one output: " + repr(rows))
+              return paths[0]
+
+          def json_file(name, path):
+              record = read_small(path, 2 * 1024 * 1024)
+              if record.get("truncated") or "text" not in record:
+                  raise RuntimeError("Missing or oversized image metadata " + str(path))
+              value = json.loads(record["text"])
+              S.put(name, record["text"])
+              return value
+
+          def prepare():
+              source_identity()
+              S.obj("docker-version.json", api("/version"))
+              info = api("/info")
+              S.obj("docker-info.json", {key: info.get(key) for key in [
+                    "ID", "ServerVersion", "Driver", "DockerRootDir", "CgroupDriver", "CgroupVersion",
+                    "MemoryLimit", "SwapLimit", "CpuCfsPeriod", "CpuCfsQuota", "PidsLimit",
+                    "NCPU", "MemTotal", "KernelVersion", "OperatingSystem", "Architecture", "SecurityOptions"]})
+              command("runtime-services", ["bazel", "run", "--config=ci", "//tools/bazelci/cmd/runtime-inputs", "--",
+                      "services", "--images-json", "{}", "--settings-json", "{}", "--bazelrc", str(RC)], 1200)
+              S.put("runtime.bazelrc", RC.read_text())
+              RC.chmod(0o444)
+              command("prepare-target", ["bazel", "--bazelrc=" + str(RC), "build", "--config=ci", TARGET], 1800)
+              command("prepare-archives", ["bazel", "build", "--config=ci", "--output_groups=+tarball",
+                      *[loader for _, loader, _ in LOADERS]], 1200)
+              execution_root = Path(command("execution-root", ["bazel", "info", "--config=ci", "execution_root"]).strip())
+              image_dir = output_path("oci-image-path", "//packages/envoy:smoke_image", execution_root)
+              index = json_file("images/smoke-oci-index.json", image_dir / "index.json")
+              descriptors = list(index["manifests"])
+              seen = set()
+              while descriptors:
+                  descriptor = descriptors.pop()
+                  digest = descriptor["digest"]
+                  if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                      raise RuntimeError("Unexpected OCI metadata digest")
+                  if digest in seen:
+                      continue
+                  seen.add(digest)
+                  path = image_dir / "blobs/sha256" / digest[7:]
+                  with path.open("rb") as source:
+                      raw = source.read(2 * 1024 * 1024 + 1)
+                  if len(raw) > 2 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest[7:]:
+                      raise RuntimeError("OCI metadata bytes do not match their digest")
+                  value = json.loads(raw)
+                  S.put("images/smoke-oci-" + digest[7:] + ".json", raw)
+                  descriptors.extend(value.get("manifests", []))
+                  if "config" in value:
+                      descriptors.append(value["config"])
+              identities = []
+              for name, loader, tag in LOADERS:
+                  archive = output_path(name + "-archive-path", loader, execution_root, "tarball")
+                  digest = command(name + "-archive-sha256", ["sha256sum", str(archive)], 180).split()[0]
+                  with tarfile.open(archive, mode="r:") as bundle:
+                      member = bundle.getmember("manifest.json")
+                      if member.size > 2 * 1024 * 1024:
+                          raise RuntimeError("Oversized Docker archive manifest")
+                      raw_manifest = bundle.extractfile(member).read()
+                      manifest = json.loads(raw_manifest)
+                      if len(manifest) != 1:
+                          raise RuntimeError("The loader archive must hold one image")
+                      config_member = bundle.getmember(manifest[0]["Config"])
+                      if config_member.size > 2 * 1024 * 1024:
+                          raise RuntimeError("Oversized Docker image config")
+                      config = bundle.extractfile(config_member).read()
+                  S.put("images/" + name + "-archive-manifest.json", raw_manifest)
+                  S.put("images/" + name + "-config.json", config)
+                  config_id = "sha256:" + hashlib.sha256(config).hexdigest()
+                  command(name + "-load", ["docker", "load", "--input", str(archive)], 180)
+                  loaded = api("/images/" + urllib.parse.quote(tag, safe="") + "/json")
+                  S.obj("images/" + name + "-loaded.json", image_view(loaded))
+                  if loaded.get("Id") != config_id or loaded.get("Os") != "linux" or loaded.get("Architecture") != "amd64":
+                      raise RuntimeError("Loaded image differs from its Bazel-built archive or required platform")
+                  identities.append({"name": name, "loader": loader, "tag": tag, "archive": str(archive),
+                                     "archive_bytes": archive.stat().st_size, "archive_sha256": digest,
+                                     "config_id": config_id, "RepoDigests": loaded.get("RepoDigests", [])})
+              S.obj("images/identity.json", {"images": identities, "smoke_oci_metadata_digests": sorted(seen),
+                    "archive_bytes_uploaded": False, "reason": "The archive hash and exact JSON metadata identify the prepared Bazel output"})
+              (WORK / "prepared").write_text("prepared\n")
+              daemon_dump("prepared")
+
+          class Observer:
+              def __init__(self):
+                  self.stop = threading.Event()
+                  self.started = time.monotonic()
+                  self.until = self.started + 330
+                  self.since = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                  self.lock = threading.Lock()
+                  self.connections = set()
+                  self.threads = []
+                  self.inspections = threading.BoundedSemaphore(8)
+                  self.cgroups = {Path("/sys/fs/cgroup/legion-test-containers"), Path("/sys/fs/cgroup")}
+                  self.ids = set()
+                  self.ryuk = set()
+                  self.children = set()
+                  self.logs = {}
+                  self.destroyed = set()
+                  self.snapshots = 0
+                  self.bound_reported = False
+                  for pid in [os.getpid(), read_small(DAEMON / "dockerd.pid").get("text", "").strip()]:
+                      if str(pid).isdigit():
+                          _, paths = cgroup_paths(pid)
+                          self.cgroups.update(paths)
+                  tests = ENV.get("LEGION_TEST_NET_CGROUP", "")
+                  if tests.startswith("/"):
+                      self.cgroups.add(Path("/sys/fs/cgroup") / tests[1:])
+
+              def remaining(self):
+                  return max(0, self.until - time.monotonic())
+
+              def connection(self):
+                  conn = Docker(min(1, max(0.01, self.remaining())))
+                  with self.lock:
+                      if self.stop.is_set():
+                          raise RuntimeError("The observer has stopped")
+                      conn.connect()
+                      self.connections.add(conn)
+                  return conn
+
+              def disconnect(self, conn):
+                  with self.lock:
+                      self.connections.discard(conn)
+                  conn.close()
+
+              def spawn(self, name, action, *args):
+                  thread = threading.Thread(name=name, target=self.guarded, args=(name, action, args))
+                  with self.lock:
+                      if self.stop.is_set():
+                          return None
+                      self.threads.append(thread)
+                      thread.start()
+                  return thread
+
+              def guarded(self, name, action, args):
+                  try:
+                      action(*args)
+                  except Exception as error:
+                      if name == "events":
+                          S.event("event_stream_missing", reason=str(error))
+                      S.event("trace_missing", trace=name, error=str(error), stopped=self.stop.is_set())
+
+              def inspect(self, cid, reason):
+                  if not re.fullmatch(r"[0-9a-f]{64}", cid) or self.stop.is_set() or self.remaining() <= 0:
+                      return
+                  with self.lock:
+                      if self.snapshots >= 256:
+                          S.event("snapshot_limit", container=cid, reason=reason)
+                          return
+                      self.snapshots += 1
+                  sequence = S.number()
+                  try:
+                      value = api("/containers/" + cid + "/json", min(1, self.remaining()))
+                  except Exception as error:
+                      S.event("inspect_missing", container=cid, reason=reason, error=str(error))
+                      return
+                  config = value.get("Config") or {}
+                  view = {key: value.get(key) for key in ["Id", "Name", "Created", "State", "Path", "Args", "Image", "HostConfig"]}
+                  view["Config"] = {key: config.get(key) for key in ["Cmd", "Entrypoint", "User", "Image", "Labels", "WorkingDir", "StopSignal", "StopTimeout"]}
+                  view["Config.Env"] = "not collected"
+                  S.obj("containers/" + cid + "/inspect-" + str(sequence) + ".json", {**stamp(), "reason": reason, "inspect": view})
+                  pid = (value.get("State") or {}).get("Pid", 0)
+                  if pid:
+                      record, paths = cgroup_paths(pid)
+                      with self.lock:
+                          self.cgroups.update(paths)
+                      S.obj("containers/" + cid + "/pid-" + str(sequence) + ".json", {**stamp(), "pid": pid,
+                            "proc_cgroup": record, "resolved_cgroups": [str(path) for path in paths]})
+                      S.obj("containers/" + cid + "/cgroup-" + str(sequence) + ".json", {**stamp(),
+                            "reason": reason, "cgroups": {str(path): {name: read_small(path / name) for name in CG_FILES} for path in paths}})
+                  else:
+                      S.event("live_pid_missing", container=cid, reason=reason, state=value.get("State"))
+                  image = str(config.get("Image", ""))
+                  ryuk = "ryuk" in image.lower() or "ryuk" in str(value.get("Name", "")).lower()
+                  with self.lock:
+                      self.ids.add(cid)
+                      if ryuk:
+                          self.ryuk.add(cid)
+                      if self.stop.is_set():
+                          return
+                      prior = self.logs.get(cid)
+                      if reason in ["create", "start", "initial"] and (image == LOADERS[0][2] or ryuk) and prior is None:
+                          self.logs[cid] = True
+                      else:
+                          return
+                  self.spawn("logs-" + cid, self.follow_logs, cid)
+
+              def follow_logs(self, cid):
+                  conn = self.connection()
+                  try:
+                      conn.request("GET", "/containers/" + cid + "/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail=1000")
+                      response = conn.getresponse()
+                      if response.status != 200:
+                          raise RuntimeError("Docker logs HTTP " + str(response.status))
+                      conn.transport.settimeout(None)
+                      count = 0
+                      while not self.stop.is_set():
+                          header = response.read(8)
+                          if not header:
+                              break
+                          if len(header) != 8 or header[0] not in [0, 1, 2] or header[1:4] != b"\0\0\0":
+                              raise RuntimeError("Unexpected Docker multiplexed log header")
+                          length = struct.unpack(">I", header[4:])[0]
+                          if length > 1024 * 1024 or count + length > 4 * 1024 * 1024:
+                              S.event("log_truncated", container=cid, bytes_kept=count, next_frame_bytes=length)
+                              break
+                          data = response.read(length)
+                          count += len(data)
+                          S.put("containers/" + cid + "/timestamped.log", data.decode(errors="replace"), append=True)
+                          if len(data) != length:
+                              raise RuntimeError("Incomplete Docker log frame")
+                      S.event("logs_ended", container=cid, bytes_read=count)
+                  finally:
+                      self.disconnect(conn)
+
+              def events(self, response):
+                  while not self.stop.is_set():
+                      line = response.readline(65537)
+                      if not line:
+                          if not self.stop.is_set():
+                              S.event("event_stream_missing", reason="Docker closed the subscription")
+                          return
+                      if len(line) > 65536:
+                          raise RuntimeError("Docker event exceeds 64 KiB")
+                      event = json.loads(line)
+                      S.obj("docker-events.jsonl", {**stamp(), "event": event}, append=True)
+                      cid = event.get("Actor", {}).get("ID", event.get("id", ""))
+                      action = event.get("Action", event.get("status", ""))
+                      kind = action.split(":", 1)[0]
+                      if kind in ["create", "start", "exec_create", "exec_start", "exec_die", "oom", "kill", "die", "stop"]:
+                          if self.inspections.acquire(blocking=False):
+                              self.spawn("inspect-" + str(S.number()), self.inspect_event, cid, kind)
+                          else:
+                              S.event("inspect_missing", container=cid, reason=kind, error="Eight event inspections are already active")
+                      if kind == "destroy":
+                          with self.lock:
+                              self.destroyed.add(cid)
+                          S.event("container_destroyed", container=cid, note="Later inspect cannot recover pre-removal state")
+
+              def inspect_event(self, cid, reason):
+                  try:
+                      self.inspect(cid, reason)
+                  finally:
+                      self.inspections.release()
+
+              def sample(self, reason):
+                  with self.lock:
+                      paths = sorted(self.cgroups)
+                  S.obj("host-memory.jsonl", {**stamp(), "reason": reason,
+                        "vmstat": read_small("/proc/vmstat"), "meminfo": read_small("/proc/meminfo"),
+                        "memory_psi": read_small("/proc/pressure/memory")}, append=True, cap=8 * 1024 * 1024)
+                  for path in paths:
+                      S.obj("cgroup-counters.jsonl", {**stamp(), "reason": reason, "path": str(path),
+                            "files": {name: read_small(path / name) for name in CG_FILES}}, append=True, cap=32 * 1024 * 1024)
+
+              def samples(self):
+                  while not self.stop.is_set() and self.remaining() > 0:
+                      self.sample("one-second")
+                      self.stop.wait(min(1, self.remaining()))
+
+              def child(self):
+                  path = Path("/sys/fs/cgroup") / ENV["LEGION_TEST_NET_CGROUP"].lstrip("/") / "cgroup.procs"
+                  while not self.stop.is_set() and self.remaining() > 0:
+                      for pid in read_small(path).get("text", "").split():
+                          if not pid.isdigit() or pid in self.children:
+                              continue
+                          try:
+                              executable = os.readlink("/proc/" + pid + "/exe")
+                              if not Path(executable).name.startswith("smoke_test_inner"):
+                                  continue
+                              with Path("/proc/" + pid + "/environ").open("rb") as source:
+                                  raw = source.read(131073)
+                              if len(raw) > 131072:
+                                  S.event("child_environment_truncated", pid=pid, maximum_bytes=131072)
+                              raw = raw[:131072]
+                              selected = {}
+                              for entry in raw.split(b"\0"):
+                                  key, _, value = entry.partition(b"=")
+                                  key = key.decode(errors="replace")
+                                  if key in CHILD_KEYS or key.startswith("ENVOY_SMOKE_"):
+                                      selected[key] = value.decode(errors="replace")
+                              argv = Path("/proc/" + pid + "/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                              S.obj("actual-child-" + pid + ".json", {**stamp(), "pid": int(pid), "executable": executable,
+                                    "argv": [arg.decode(errors="replace") for arg in argv], "environment": selected,
+                                    "proc_cgroup": read_small("/proc/" + pid + "/cgroup")})
+                              self.children.add(pid)
+                          except OSError as error:
+                              S.event("child_read_missing", pid=pid, error=str(error))
+                      self.stop.wait(min(0.05, self.remaining()))
+
+              def start(self):
+                  self.sample("before")
+                  conn = self.connection()
+                  query = urllib.parse.urlencode({"since": self.since, "filters": json.dumps({"type": ["container"]})})
+                  conn.request("GET", "/events?" + query)
+                  response = conn.getresponse()
+                  if response.status != 200:
+                      raise RuntimeError("Docker event subscription HTTP " + str(response.status))
+                  conn.transport.settimeout(None)
+                  S.event("events_subscribed", since=self.since, observer_bound_seconds=330,
+                          response_status=response.status, note="HTTP subscription acknowledged before the Bazel test starts")
+                  self.spawn("events", self.events, response)
+                  self.spawn("cgroup-host-sampler", self.samples)
+                  self.spawn("actual-child", self.child)
+                  try:
+                      for value in api("/containers/json?all=1", min(1, self.remaining())):
+                          self.inspect(value["Id"], "initial")
+                  except Exception as error:
+                      S.event("container_census_missing", phase="initial", error=str(error))
+
+              def check_bound(self):
+                  if self.remaining() <= 0 and not self.bound_reported:
+                      self.bound_reported = True
+                      S.event("observer_bound", note="The 330-second observer ended without changing the target's deadline")
+                      self.finish()
+
+              def finish(self):
+                  if not self.stop.is_set() and self.remaining() > 0:
+                      with self.lock:
+                          remaining_ids = sorted(self.ids - self.destroyed)
+                      for cid in remaining_ids:
+                          self.inspect(cid, "final")
+                      self.sample("after")
+                  self.stop.set()
+                  with self.lock:
+                      connections = list(self.connections)
+                  for conn in connections:
+                      try:
+                          if conn.transport is not None:
+                              conn.transport.shutdown(socket.SHUT_RDWR)
+                      except OSError:
+                          pass
+                  with self.lock:
+                      threads = list(self.threads)
+                  for thread in threads:
+                      thread.join()
+                  for conn in connections:
+                      conn.close()
+                  S.obj("observer-summary.json", {**stamp(), "observer_seconds": time.monotonic() - self.started,
+                        "bound_seconds": 330, "bound_reached": self.bound_reported, "actual_child_pids": sorted(self.children),
+                        "actual_child_missing": not bool(self.children), "ryuk_containers": sorted(self.ryuk),
+                        "ryuk": "observed" if self.ryuk else "none observed",
+                        "inspected_containers": sorted(self.ids), "destroyed_containers": sorted(self.destroyed),
+                        "limitations": ["Event-triggered inspect can lose to CleanupContainer removal. Missing state is unknown.",
+                                        "A cleanup kill or exit 137 does not establish the cause of an earlier assertion failure.",
+                                        "Docker events do not identify the client or host process that requested a kill.",
+                                        "No syscall, signal-sender, audit or eBPF trace was enabled.",
+                                        "The child environment probe samples every 50 ms and can miss a short-lived child.",
+                                        "The observer starts before the Bazel client, so startup consumes part of its 330-second window.",
+                                        "Logs and counters are bounded. Read limits and missing-evidence records before attributing a cause."]})
+
+          def finalize():
+              daemon_dump("final")
+              path = WORK / "bep.raw.json"
+              if path.exists():
+                  with path.open("rb") as source:
+                      raw = source.read(16 * 1024 * 1024 + 1)
+                  kept = S.put("bep.json", raw[:16 * 1024 * 1024], cap=16 * 1024 * 1024)
+                  S.obj("bep.meta.json", {"source_bytes": path.stat().st_size, "bytes_kept": kept,
+                        "truncated": path.stat().st_size > kept, "maximum_bytes": 16 * 1024 * 1024})
+              else:
+                  S.event("bep_missing", path=str(path))
+              location = WORK / "testlogs-root"
+              if location.exists():
+                  root = Path(location.read_text().strip()) / "packages/envoy/internal/smoke/smoke_test"
+                  artifacts = ["test.log", "test.xml", "test.outputs_manifest/MANIFEST"]
+                  outputs = root / "test.outputs"
+                  if outputs.exists():
+                      artifacts.extend(str(path.relative_to(root)) for path in outputs.rglob("*") if path.is_file())
+                  for name in artifacts:
+                      path = root / name
+                      try:
+                          with path.open("rb") as source:
+                              raw = source.read(8 * 1024 * 1024 + 1)
+                          kept = S.put("testlogs/" + name, raw[:8 * 1024 * 1024], cap=8 * 1024 * 1024)
+                          S.obj("testlogs/" + name + ".meta.json", {"source_bytes": path.stat().st_size, "bytes_kept": kept,
+                                "truncated": path.stat().st_size > kept, "maximum_bytes": 8 * 1024 * 1024})
+                      except OSError as error:
+                          S.event("test_artifact_missing", artifact=name, error=str(error))
+              else:
+                  S.event("testlogs_missing", reason="Preparation did not record bazel-testlogs")
+              since_file = WORK / "since"
+              if since_file.exists():
+                  since = since_file.read_text().strip()
+                  until = datetime.datetime.now(datetime.timezone.utc).isoformat()
+                  commands = [
+                      ("kernel-oom", ["journalctl", "-k", "--no-pager", "--output=short-iso-precise", "--lines=1000",
+                       "--since=" + since, "--until=" + until, "--grep=Out of memory|Killed process|oom-kill|Memory cgroup out of memory"]),
+                      ("userspace-killers", ["journalctl", "-u", "systemd-oomd", "-u", "earlyoom", "--no-pager",
+                       "--output=short-iso-precise", "--lines=1000", "--since=" + since, "--until=" + until]),
+                      ("killer-state", ["systemctl", "show", "systemd-oomd", "earlyoom", "--property=Id,LoadState,ActiveState,SubState,MainPID"]),
+                  ]
+                  for name, argv in commands:
+                      try:
+                          command(name, argv, 2)
+                      except Exception as error:
+                          S.event("host_trace_missing", trace=name, error=str(error))
+              S.obj("finalized.json", {**stamp(), "daemon_dump_before_stop": True,
+                    "note": "No Docker teardown runs until after this step and the artifact upload"})
+
+          def run_test():
+              if not (WORK / "prepared").exists():
+                  raise RuntimeError("The prepared target and exact image identities are missing")
+              testlogs = command("testlogs-root", ["bazel", "info", "--config=ci", "bazel-testlogs"]).strip()
+              (WORK / "testlogs-root").write_text(testlogs + "\n")
+              observer = Observer()
+              (WORK / "since").write_text(observer.since + "\n")
+              argv = ["bazel", "--bazelrc=" + str(RC), "test", "--config=ci", "--nocache_test_results",
+                      "--test_timeout_filters=short,moderate", "--test_tag_filters=-external",
+                      "--experimental_remote_cache_eviction_retries=0", "--build_event_json_file=" + str(WORK / "bep.raw.json"),
+                      "--nobuild_event_json_file_path_conversion", "--nozip_undeclared_test_outputs", TARGET]
+              try:
+                  observer.start()
+                  S.event("test_launch", argv=argv)
+                  command("test", argv, None, observer, allow_failure=True)
+              finally:
+                  observer.finish()
+                  daemon_dump("test-ended")
+              record = json.loads((OUT / "commands/test-exit.json").read_text())
+              if record["exit"] != 0:
+                  raise RuntimeError("The smoke test invocation failed")
+
+          def interrupted(signum, frame):
+              S.event("collector_signal", signal=signum)
+              raise KeyboardInterrupt("signal " + str(signum))
+
+          def main():
+              signal.signal(signal.SIGTERM, interrupted)
+              signal.signal(signal.SIGINT, interrupted)
+              mode = sys.argv[1] if len(sys.argv) == 2 else ""
+              status = 0
+              try:
+                  if mode == "prepare":
+                      prepare()
+                  elif mode == "run":
+                      run_test()
+                  elif mode == "finalize":
+                      finalize()
+                  else:
+                      raise RuntimeError("Use prepare, run or finalize")
+              except BaseException as error:
+                  status = 1
+                  S.event("collector_failed", mode=mode, error=str(error), traceback=traceback.format_exc())
+                  if mode == "run":
+                      record = OUT / "commands/test-exit.json"
+                      if record.exists():
+                          actual = json.loads(record.read_text()).get("exit", 1)
+                          status = actual if actual > 0 else 128 - actual if actual < 0 else 1
+                  print("::error::Smoke diagnostic " + mode + " failed. Read the bounded artifacts.")
+              finally:
+                  with ACTIVE_LOCK:
+                      processes = list(ACTIVE)
+                  for proc in processes:
+                      terminate(proc)
+                  S.limits()
+              return status
+
+          if __name__ == "__main__":
+              sys.exit(main())
+          PY
+          chmod +x "$DIAG_WORK/collect.py"
+      - name: Set up Bazel and the dedicated test Docker
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          export-go-env: 'true'
+          host-go: 'true'
+          test-docker: 'true'
+      - name: Prepare only the smoke target and its declared images
+        timeout-minutes: 45
+        shell: bash
+        run: python3 -I -S -B "$DIAG_WORK/collect.py" prepare
+      - name: Observe one unchanged smoke test invocation
+        timeout-minutes: 8
+        shell: bash
+        run: python3 -I -S -B "$DIAG_WORK/collect.py" run
+      - name: Capture artifacts before Docker teardown
+        if: always()
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          if [ -f "$DIAG_WORK/collect.py" ]; then
+            python3 -I -S -B "$DIAG_WORK/collect.py" finalize
+          else
+            mkdir -p "$DIAG_OUT"
+            printf '%s\n' 'Collector creation did not complete. No runtime capture exists.' > "$DIAG_OUT/collector-missing.txt"
+          fi
+      - name: Upload the diagnostic evidence
+        if: always()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: infra-8088-smoke-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.DIAG_OUT }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 90
+      - name: Stop the dedicated test Docker after capture
+        if: always()
+        timeout-minutes: 2
+        shell: bash
+        run: bash .github/actions/setup-bazel/test-docker.sh stop
