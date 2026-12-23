@@ -428,8 +428,9 @@ private def QuietAfter (r : Runner Original) (n : Nat) : Prop :=
 
 private theorem quietUrgent (r : Runner Original) (m : Nat) (e : RuleRunner.Event)
     (free : (r.state m).native.pendingInput = none) :
-    RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e :=
-  Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, free]))
+    RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e := by
+  rw [Runner.policy, ite_self]
+  exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, free]))
 
 private theorem trainResultRoundTrip (result : NativeFinalization.Result) :
     (TrainResult.ofNative result).native = result := by cases result <;> rfl

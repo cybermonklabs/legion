@@ -111,6 +111,7 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
     · exact observationFrame observed fact other
   case acceptReady => exact readyFleetFrame (by assumption) fact other
   case recoverReady => exact readyFleetFrame (by assumption) fact other
+  case redeliverReady => cases ‹Original.fleet = .redeliversWorkerFirstTurn›
   case applyStop =>
     cases fact <;> first | rfl | exact (other rfl).elim | next f =>
       cases f <;> first | rfl | exact (other rfl).elim
