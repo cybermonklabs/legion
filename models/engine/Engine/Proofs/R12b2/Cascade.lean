@@ -349,6 +349,45 @@ theorem cascadeFeedCanMissRetirementBound (merge : OpaqueMerge.State) :
     reachesStop merge, originalAnswer merge, rfl, rfl, rfl, rfl, .ingress _ _ rfl, .ingress _ _ rfl,
     .applyStop _ _ rfl, tickWithLateStop rfl rfl rfl rfl, tickWithLateStop rfl rfl rfl rfl, rfl, rfl, rfl⟩
 
+private def cascadeProbe : CascadeProbe := ⟨parentStop, 0, related, 3⟩
+
+/-- The finite prefix fixes exactly the row-25 disagreement; retirement in
+the original is witnessed by its actual child-feed application sample. -/
+theorem parentOnlyForkRefutesCascade (merge : OpaqueMerge.State) (good : Runner Original)
+    (bad : Runner onlyParent) (ib : InputTrace) {n m : Nat}
+    (atGood : good.state n = submitted merge) (atBad : bad.state n = submitted merge)
+    (goodOwner : good.owner n = .dispatch) (badOwner : bad.owner n = .dispatch)
+    (wroteGood : good.state (n + 1) = answered false merge)
+    (wroteBad : bad.state (n + 1) = answered true merge)
+    (retired : good.state m = retiredChild merge) (later : n < m) :
+    let w := cascadeProbe
+    NewStop good n w.stop ∧ NewStop bad n w.stop ∧
+      (world (good.state (n + 1))).dispatch.issues w.child =
+        some (w.row.withStop (w.row.key w.child) w.stop.actor) ∧
+      (world (bad.state (n + 1))).dispatch.issues w.child = some w.row ∧
+      (world (bad.state (n + 1))).daemon.attempts w.attempt = some ⟨w.row.key w.child, .architect, .running⟩ ∧
+      (∃ k > n, (world (good.state k)).daemon.attempts w.attempt = some ⟨w.row.key w.child, .architect, .ended⟩) ∧
+      ¬ (singleOwnership bad ∧ r9B bad (project bad ib) ∧ ParentStop bad ∧ Retirement bad (project bad ib)) := by
+  have goodStop : NewStop good n parentStop := by
+    unfold NewStop
+    rw [atGood, wroteGood]
+    exact ⟨goodOwner, root, root.withStop rootKey (.person 0), rfl, rfl, rfl, (by intro h; cases h), rfl, rfl⟩
+  have badStop : NewStop bad n parentStop := by
+    unfold NewStop
+    rw [atBad, wroteBad]
+    exact ⟨badOwner, root, root.withStop rootKey (.person 0), rfl, rfl, rfl, (by intro h; cases h), rfl, rfl⟩
+  have missed : (world (bad.state (n + 1))).dispatch.issues cascadeProbe.child = some cascadeProbe.row := by
+    rw [wroteBad]
+    rfl
+  refine ⟨goodStop, badStop, ?_, missed, ?_, ⟨m, later, ?_⟩, ?_⟩
+  · rw [wroteGood]; rfl
+  · rw [wroteBad]; rfl
+  · rw [retired]; rfl
+  · exact untouchedChildRefutesCascade (w := cascadeProbe) (by decide)
+      (by rw [atBad]; rfl) (by rw [atBad]; rfl) (by decide) badStop rfl missed
+
+#print axioms parentOnlyForkRefutesCascade
+
 #print axioms cascadeFeedCanMissRetirementBound
 
 #print axioms bootedCascadeFork
