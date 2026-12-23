@@ -587,8 +587,9 @@ const EffectTakeMerge EffectKind = "take_merge"
 // carries that start. Step names the task, the place it left and that place's role.
 const EffectCarryDefects EffectKind = "carry_defects"
 
-// PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
-// for the engine's Config.ReadMergeState.
+// PullRequestKey names a pull request by its repository and number.
+// The engine's workflow.PullRequestKey also carries RecheckClock, which only its
+// synchronize handler sets.
 type PullRequestKey struct {
 	Repo   string
 	Number int64

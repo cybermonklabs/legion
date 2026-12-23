@@ -126,6 +126,28 @@ func TestRed4SynchronizeReturnBeforeDeparture(t *testing.T) {
 	}
 }
 
+func TestNewerAmbiguousSynchronizeStillAsksForMergeState(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := reviewRoot()
+	root.Repo, root.GitHubRepo = "acme/widgets", "acme/widgets"
+	seedAt(t, pool, root, phase.Reviewing)
+	seedPR(t, pool, record.PullRequest{Repo: root.Repo, Number: 42, Branch: "legion/LEGION-208",
+		Issue: root.Key, State: record.PullRequestOpen, HeadSHA: headOne, HeadUpdatedAt: lateApplied})
+	var asked []PullRequestKey
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, pr) }
+
+	at := lateApplied.Add(time.Second)
+	applyRefusingNothing(t, pool, engine, recoverySync(headTwo, headThree, at))
+
+	ordinary := PullRequestKey{Repo: root.Repo, Number: 42}
+	delayed := PullRequestKey{Repo: root.Repo, Number: 42, RecheckClock: at}
+	if len(asked) != 2 || !slices.Contains(asked, ordinary) || !slices.Contains(asked, delayed) {
+		t.Fatalf("reads after newer ambiguous synchronize = %+v, want one ordinary read %+v and one delayed head read %+v", asked, ordinary, delayed)
+	}
+}
+
 func TestTwoMovesInOneSecondDeliveredReversedKeepTheHeadGitHubRead(t *testing.T) {
 	t.Parallel()
 	second := lateApplied.Add(time.Minute)

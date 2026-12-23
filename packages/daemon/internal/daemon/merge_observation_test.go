@@ -254,18 +254,20 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		supersede bool
+		replace   bool
 		retry     bool
 		stale     bool
 	}{
 		{name: "uses an unconditional read"},
 		{name: "newer synchronize wins", supersede: true},
+		{name: "newer ambiguous synchronize replaces the pending read", replace: true},
 		{name: "a failed read starts the ordinary ladder", retry: true},
 		{name: "an older GitHub answer cannot move the head", stale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			if tc.supersede || tc.stale {
+			if tc.supersede || tc.replace || tc.stale {
 				seedCapture(t, pool, phase.Done, "done")
 			} else {
 				captureInTesting(t, pool)
@@ -276,6 +278,8 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 			updated := captureHeadUpdated
 			if tc.stale {
 				updated = updated.Add(-time.Second)
+			} else if tc.replace {
+				updated = updated.Add(time.Second)
 			}
 			fresh := observedPull(t, cleanPull, "read-head", updated, false)
 			headers := make(chan string, 8)
@@ -337,6 +341,33 @@ func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
 			clock.Advance(29 * time.Second)
 			if got := len(headers); got != 0 {
 				t.Fatalf("%d GitHub reads before the delay ended, want none", got)
+			}
+			if tc.replace {
+				secondDue := clock.Now().Add(30 * time.Second)
+				synchronize("newer-ambiguous", "unseen", "newer-head", updated)
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "newer-head" {
+					t.Fatalf("head after the newer synchronize = %s, want newer-head", pr.HeadSHA)
+				}
+				waitForLadderTimer(t, clock, "the replacement delayed head read", secondDue)
+				clock.Set(due)
+				if got := len(headers); got != 0 {
+					t.Fatalf("%d GitHub reads at the first deadline, want none", got)
+				}
+				clock.Set(secondDue.Add(-time.Second))
+				if got := len(headers); got != 0 {
+					t.Fatalf("%d GitHub reads before the second deadline, want none", got)
+				}
+				clock.Set(secondDue)
+				if got := len(headers); got != 1 {
+					t.Fatalf("%d GitHub reads at the second deadline, want one", got)
+				}
+				if got := <-headers; got != "" {
+					t.Fatalf("the replacement read used If-None-Match %q, want no condition", got)
+				}
+				if _, pr := capturePhase(t, pool); pr.HeadSHA != "read-head" {
+					t.Fatalf("head after the replacement read = %s, want read-head", pr.HeadSHA)
+				}
+				return
 			}
 			if tc.supersede {
 				synchronize("newer", "code", "newer-head", captureHeadUpdated.Add(time.Second))

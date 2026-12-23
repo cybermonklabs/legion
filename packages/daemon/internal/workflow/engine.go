@@ -157,8 +157,10 @@ type Config struct {
 	// round waiting on GitHub's answer, which is what moves an approved issue on to its task's next
 	// step; a technical review recorded on a confirmed conflicting head; a CI settlement of the head
 	// that settlementRedecidesConflict owes a read for; or a head move of an issue still in the
-	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
-	// itself.
+	// workflow. A key with RecheckClock set asks instead for one delayed head read.
+	// pullRequestSynchronized asks for it when an open pull request's synchronize starts at a
+	// commit other than its recorded head, whether or not the fact owes a merge-state read.
+	// Nil asks for neither read.
 	ReadMergeState func(pr PullRequestKey)
 	// ResolveReview makes the reads of GitHub a review kept while its pull request was not recorded
 	// takes before the transaction that records the pull request applies it (intake's

@@ -54,8 +54,9 @@ import (
 const (
 	// callerPullRequestReads is the per-issue read (readIssuePullRequest).
 	callerPullRequestReads = "pull_request_reads"
-	// callerMergeStateReads is the merge-state reads of both ladders: the per-issue one
-	// (readMergeState) and the per-base batches a push to a base owes (readBaseMergeStates).
+	// callerMergeStateReads labels the per-issue ladder (readMergeState), the per-base batch
+	// ladder (readBaseMergeStates), and the delayed head read after an ambiguous synchronize
+	// (recheckHead).
 	callerMergeStateReads = "merge_state_reads"
 	// callerOutbox is every row the outbox runs (outbox.Run).
 	callerOutbox = "outbox"
