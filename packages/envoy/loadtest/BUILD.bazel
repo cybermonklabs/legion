@@ -213,20 +213,10 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
-        "replay_burst_test.go",
-        "replay_compare_test.go",
-        "replay_sample_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
-        "upkeepapplied_test.go",
-        "windowstatement_test.go",
     ],
-    # It starts no server: POSTGRES runs in loadtest_postgres_test.
-    args = [
-        "-test.skip",
-        anchored(POSTGRES),
-    ],  # keep
     data = glob(["testdata/**"]) + [
         "cluster/manifests/oidc-issuer.yaml",  # keep
         "open-docs-2026-11-30.json",  # keep
@@ -248,38 +238,15 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
-        "//packages/envoy/internal/dispatch/embedqueue",
-        "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/kepttriggers",
-        "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/textversions",
-        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
-        "@com_github_google_uuid//:uuid",
-        "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
-)
-
-# The rows of POSTGRES, with the PostgreSQL its services start.
-# keep
-go_test_part(
-    name = "loadtest_postgres_test",
-    of = "loadtest_test",
-    args = [
-        "-test.run",
-        anchored(POSTGRES),
-    ],
-    services = ["postgres"],
 )
 
 # gazelle:exclude codepaths_test.go
@@ -356,6 +323,57 @@ go_test(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# gazelle:exclude replay_burst_test.go
+# gazelle:exclude replay_compare_test.go
+# gazelle:exclude replay_sample_test.go
+# gazelle:exclude upkeepapplied_test.go
+# gazelle:exclude windowstatement_test.go
+# keep
+go_test(
+    name = "loadtest_comparison_test",
+    size = "small",
+    srcs = [
+        "replay_burst_test.go",
+        "replay_compare_test.go",
+        "replay_sample_test.go",
+        "upkeepapplied_test.go",
+        "windowstatement_test.go",
+    ],
+    # It starts no server: POSTGRES runs in loadtest_postgres_test.
+    args = [
+        "-test.skip",
+        anchored(POSTGRES),
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
+        "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# The rows of POSTGRES, with the PostgreSQL its services start.
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_comparison_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    services = ["postgres"],
 )
 
 # Job test-x86_64: the comparison Job's preparation, jobs/compare-replay.sh --prepare-only and
