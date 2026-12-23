@@ -363,17 +363,17 @@ func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
 	for range 3 {
 		ids = append(ids, commitComment(t, database, broker, textversionstest.Issue).id)
 	}
-	process := storetest.SecondProcess(t, database)
-	callers, err := process.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := ReserveLeases(callers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	horizon := events.NewHorizon(process.Pool)
 	testwait.Bubble(t, func(t testing.TB) {
+		process := storetest.SecondProcess(t, database)
+		callers, err := process.Pool.Leases()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leases, err := ReserveLeases(callers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		horizon := events.NewHorizon(process.Pool)
 		serving, wake := make(chan struct{}), make(chan struct{}, 1)
 		wake <- struct{}{}
 		ctx, cancel := context.WithCancel(t.Context())
