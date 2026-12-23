@@ -41,28 +41,22 @@ func main() {
 		port = p
 	}
 
-	// Load and validate config.
 	cfg, err := mcpbridge.LoadConfig(configPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
 
-	// Connect to NATS. The bridge publishes what its MCP servers report and owns nothing on the
-	// bus, so it never reconciles ENVOY_NOTIFICATIONS, and reaches only this machine's NATS
-	// unless ENVOY_ALLOW_REMOTE_NATS=1.
 	client, err := bus.Connect(natsURLs)
 	if err != nil {
 		log.Fatalf("nats: %v", err)
 	}
 	defer client.Close()
 
-	// Create and start bridge.
 	bridge := mcpbridge.NewBridge(cfg, client)
 	if err := bridge.Start(); err != nil {
 		log.Fatalf("bridge start: %v", err)
 	}
 
-	// Health check endpoint.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if !bridge.Healthy() {
@@ -81,7 +75,6 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// Handle shutdown signals.
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 

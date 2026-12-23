@@ -1295,6 +1295,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -1491,15 +1492,6 @@
           "implementer"
         ],
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
-      }
-    ],
-    "roles": [
-      {
-        "name": "checker",
-        "type": "testing",
-        "model": "checker-model",
-        "github_app": "review",
-        "prompt_file": "/etc/legion/roles/checker.md"
       }
     ],
     "review_round_cap": 3

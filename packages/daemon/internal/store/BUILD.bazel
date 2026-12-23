@@ -16,6 +16,7 @@ go_library(
         "controller.go",
         "controller_notices.go",
         "design_news_told.go",
+        "fact_gate.go",
         "fleet_alerts.go",
         "gateway_class.go",
         "idle.go",
@@ -36,10 +37,12 @@ go_library(
         "pod_replacement.go",
         "pool.go",
         "project_lock.go",
+        "project_release.go",
         "published_notice_keys.go",
         "release_cancel.go",
         "release_records.go",
         "role_holders.go",
+        "scoped.go",
         "state_events.go",
         "store.go",
         "task_branch_heads.go",
@@ -48,6 +51,7 @@ go_library(
         "volume_notices.go",
         "wake.go",
         "wake_take.go",
+        "worker_events.go",
         "workspace_no_reader_notice.go",
         "workspace_release.go",
     ],
@@ -70,8 +74,10 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/envoy/pgdsn",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -81,16 +87,14 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "long",  # keep
-    # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
-    data = [
+    data = glob(["*_way_back.sql"]) + [
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
     ] + glob(["testdata/**"]),  # keep
-    deadline = 900,  # keep
     embed = [":store"],
     services = ["postgres"],
-    # The test and its Postgres server used nearly four CPUs at their busiest.
+    shards = 12,  # keep
     tags = [
         "cpu:4",
         "resources:memory:1000",
@@ -111,6 +115,7 @@ go_test(
         "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
@@ -122,14 +127,15 @@ go_test(
         "//packages/daemon/internal/testrollback",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -139,7 +145,6 @@ go_test(
     ],
 )
 
-# The daemon's and the record's traced claims tests read the plan fixture's list of callers.
 exports_files(
     ["testdata/claims-statements.txt"],
     visibility = [

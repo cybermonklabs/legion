@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Both Dispatch OpenAPI documents (`schemas/dispatch-openapi.json` and
+  `schemas/dispatch-openapi-v2.json`) now include required `expires_at` on `AgentToken` and
+  `CreatedAgentToken` and optional nullable `expires_at` on `CreateAgentTokenInput`. The `/api/v2`
+  document adds `401 TOKEN_EXPIRED` and `503 PROOF_STORE_UNAVAILABLE` to the caller refusal codes.
+  The `dispatch_result` tool spec (`src/dispatch-tools.ts`, mirrored into Go) names
+  `503 PROOF_STORE_UNAVAILABLE` beside `429 BROKER_TOKEN_RATE_LIMITED` and
+  `503 BROKER_UNAVAILABLE` and states the 9 s reserve at the end of the 60 s call bound.
+time: 2026-12-02T14:01:38Z
+custom:
+  Issue: INFRA-7327

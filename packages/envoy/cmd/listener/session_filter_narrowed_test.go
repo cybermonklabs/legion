@@ -19,36 +19,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A session's consumer filter keeps every topic of its interest row while a hub move's quiesce has
-// narrowed the stream, so that a message stored on such a topic once the narrowing ends is
-// delivered: every build of the filter (a registration, each rebuild from the stored row, both
-// passes of a fenced write) holds the row's topics whatever the deployed stream captures, and none
-// is refused for a topic the stream does not capture now. The filter leaves out only five fixed
-// kinds: a topic the server refuses as a filter subject, a role lane or its exception lane, a
-// topic with a wildcard token reaching another session's private subjects (a literal topic is
-// never of this kind, so a controller notice lane the session holds stays), a topic that does not
-// begin with the literal notifications., and a wildcard topic that fed a merge of the filter's
-// reduction reaching another session's private subjects. The last two are named, logged and kept
-// out of the row (TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow), and the
-// reduction's cases are TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut.
-//
-// Before, the filter carried only the topics the deployed stream captured as the listener last
-// read it: a rebuild while narrowed dropped the session's stored topics, and once the stream
-// captured them again a message stored on one was stored and answered 200 and never delivered,
-// until a later registration put the topic back, the consumer having passed the message by.
-//
-// A registration adds every followed topic to the row (uncapturedTopics only warns), and warns of
-// a topic that neither this build nor the deployed stream captures with
-// listenerwire.UncapturedTopicWarning, never of a topic this build stores: the stream stores it
-// again once the narrowing ends.
-//
-// notifications.x.* stands for a subject only a newer build compiles: the stream is stamped with a
-// generation above this build's before the listener starts, so the listener leaves it as it is,
-// and a topic under it is one the deployed stream captures and this build does not store. Each
-// step reports its own result, so a step that fails does not hide the steps after it.
+//nolint:paralleltest // step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing.T) {
-	// Not parallel: step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it
-	// narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 	const (
 		teamT      = "notifications.team.t"
 		teamU      = "notifications.team.u"
@@ -129,8 +101,6 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			}
 		}
 	}
-	// Pull through a marker stored after the messages under test. The consumer
-	// returns messages in stream order, so an extra match precedes the marker.
 	delivered := func(t *testing.T, sessionID, markerSubject string) []string {
 		t.Helper()
 		ctx := testwait.Context(t)
@@ -238,12 +208,10 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 			passes++
 			switch passes {
 			case 1:
-				// Another listener's registration adds a topic under the first pass's write.
 				if _, err := registry.Upsert(store.Interest{SessionID: sesA, MachineID: "test-machine"}, []string{teamU}); err != nil {
 					t.Errorf("store %s on %s's row: %v", teamU, sesA, err)
 				}
 			case 2:
-				// The correction must build its filter from the newly narrowed subjects.
 				narrow(t, teamT, "notifications.team.>", "notifications.x.*")
 			}
 		}

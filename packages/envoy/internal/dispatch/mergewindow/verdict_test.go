@@ -109,6 +109,21 @@ func (r *verdictRig) issue(key, project string, priority int, rank string) {
 		on conflict (issue) do update set open = true, open_present = true`, key)
 }
 
+func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project string) {
+	t.Helper()
+	ctx, now := t.Context(), r.h.Clock.Now()
+	if err := pgx.BeginFunc(ctx, r.h.Store.Pool, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+			ID: uuid.NewString(), Issue: issue, Project: new(project), Task: new("default"), Place: new(1),
+			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)),
+			StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: mergewindowtest.Repo, Number: n},
+		}, model.Actor{Kind: "session", ID: "legion-daemon:" + project, Proven: true}, now)
+		return err
+	}); err != nil {
+		t.Fatalf("record the daemon's step naming #%d: %v", n, err)
+	}
+}
+
 // open opens pull request n of issue on main at a new commit that writes each of files, with its
 // checks settled clean and GitHub answering it mergeable, and approves it at that head where
 // approved says so. It answers the head.
@@ -202,7 +217,7 @@ func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 func (r *verdictRig) startStaging(t *testing.T, members ...mergebot.Member) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
-	started, err := r.store.StartStaging(t.Context(), mergebot.Staging{Repo: mergewindowtest.Repo, ID: id, Group: uuid.Must(uuid.NewV7()), BaseSHA: r.base, Members: members, StartedMode: mergebot.ModeStage})
+	started, err := r.store.StartStaging(t.Context(), mergebot.Staging{Repo: mergewindowtest.Repo, ID: id, Group: uuid.Must(uuid.NewV7()), BaseSHA: r.base, Members: members, StartedMode: mergebot.ModeStage}, nil)
 	if err != nil || !started {
 		t.Fatalf("start a staging of %v: started %t, %v", members, started, err)
 	}
@@ -218,6 +233,35 @@ func (r *verdictRig) endStaging(t *testing.T, id uuid.UUID, verdict mergebot.Sta
 	ended, err := r.store.EndStaging(t.Context(), mergewindowtest.Repo, id, 0, 0, verdict, left, nil, mergebot.ModeStage)
 	if err != nil || !ended {
 		t.Fatalf("end staging %s with %s: ended %t, %v", id, verdict, ended, err)
+	}
+}
+
+func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newVerdictRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	head := r.h.Commit(r.base, "change on a Legion branch", map[string]string{"s.txt": "branch change\n"})
+	const branch = "legion/ACME-1"
+	r.h.OpenLinked(1, "ACME-1", head, branch, "release")
+	r.h.OpenLinked(2, "ACME-1", head, branch, "main")
+	for _, number := range []int{1, 2} {
+		r.h.Settle(number, head)
+		r.h.Approve(number, head)
+		r.h.GitHub.Edit(number, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+	}
+	r.pass(true)
+	_, snapshot := r.last(t)
+	index := slices.IndexFunc(snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == 2 })
+	if index < 0 || snapshot.PullRequests[index].HeadRef != "" {
+		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
+	}
+	pr := snapshot.PullRequests[index]
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
+		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
+	}
+	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
+		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
 	}
 }
 
@@ -287,14 +331,18 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 
 	t.Run("a pull request that fails a fact of R1 at its head holds nothing", func(t *testing.T) {
 		t.Parallel()
+		closeGate := func(r *verdictRig) {
+			r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
+		}
 		for _, row := range []struct {
-			name string
-			fail func(r *verdictRig)
+			name   string
+			legion bool
+			holds  bool
+			fail   func(r *verdictRig)
 		}{
-			{"its issue's before_merge results fail", func(r *verdictRig) { r.results.fail("ACME-1") }},
-			{"its issue's design gate is not open", func(r *verdictRig) {
-				r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-			}},
+			{name: "its issue's before_merge results fail", fail: func(r *verdictRig) { r.results.fail("ACME-1") }},
+			{name: "its issue's design gate is not open", legion: true, fail: closeGate},
+			{name: "its issue's design gate is not open on a pull request no daemon names", holds: true, fail: closeGate},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -303,9 +351,16 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 				r.issue("ACME-2", "ACME", 2, "M")
 				r.open(1, "ACME-1", true, "s.txt")
 				r.open(2, "ACME-2", true, "s.txt")
+				if row.legion {
+					r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
+				}
 				row.fail(r)
 				r.pass(true)
-				r.requireFree(t, "the pass", 2)
+				if row.holds {
+					r.requireHeld(t, "the pass", 2, 1)
+				} else {
+					r.requireFree(t, "the pass", 2)
+				}
 			})
 		}
 	})
@@ -364,7 +419,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 						t.Errorf("#1 rank = %+v, want known=%t without an issue", pr.Rank, tc.known)
 					}
 					ready := mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-						snapshot.RequiredChecks, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
 					if got := string(ready.Reason); got != tc.reason || ready.Ready != (tc.reason == "") {
 						t.Errorf("#1 readiness = %+v, want reason %q", ready, tc.reason)
 					}
@@ -439,7 +494,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			if at >= 0 {
 				admission = e.Admissions[at]
 			}
-			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
+			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}
@@ -550,6 +605,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.issue("ACME-2", "ACME", 2, "M")
 		holder := r.open(1, "ACME-1", true, "s.txt")
 		r.open(2, "ACME-2", true, "s.txt")
+		r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
 		r.pass(true)
 		r.requireHeld(t, "the first pass", 2, 1)
 		requireCompleted(t, r)
@@ -584,7 +640,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.results.reject("ACME-1")
 		step := uuid.NewString()
 		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
 				ID: step, Issue: "ACME-1", Project: new("ACME"), Task: new("default"), Place: new(4),
 				Kind: new(workflowstore.StepKindStep), Role: new("acceptance"), Generation: new(int64(1)),
 				Result: new(workflowstore.ResultFailed), EndedAt: new(r.h.Clock.Now()),
@@ -604,7 +660,7 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		r.results.reject("ACME-1")
 		plan := uuid.NewString()
 		if err := pgx.BeginFunc(t.Context(), r.h.Store.Pool, func(tx pgx.Tx) error {
-			_, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
+			_, _, err := workflowstore.PutPlan(t.Context(), tx, workflowstore.PlanWrite{
 				ID: plan, Issue: "ACME-1", Project: new("ACME"), Generation: new(int64(2)), Source: new(workflowstore.PlanSourceDefault),
 				Tasks: []workflowstore.PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 			}, model.Actor{Kind: "session", ID: "legion-daemon:ACME"}, r.h.Clock.Now())

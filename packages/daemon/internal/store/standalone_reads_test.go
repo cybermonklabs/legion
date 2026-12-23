@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// sentStatements records every statement a pool's connections send (pgx.QueryTracer).
 type sentStatements struct {
 	mu  sync.Mutex
 	sql []string
@@ -33,12 +32,6 @@ func (s *sentStatements) statements() []string {
 	return slices.Clone(s.sql)
 }
 
-// A read the store opens a transaction of its own for, which writes nothing and takes no row or
-// advisory lock, opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write
-// the read would make, and the commit costs no read of the transaction's id, which only a
-// transaction that may write needs. Each method runs the store on a pool whose connections record
-// what they send. Controller is the control: a read that opened read-only before the others were
-// held to it.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	t.Parallel()
 	seed := migratedStore(t)
@@ -62,7 +55,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.IssueReleaseCheck(ctx, "legion", "LEGION-208", 1)
 			return err
 		}},
-		// The reads that run through ReadOnly, the one form of a standalone read.
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
 			return err
@@ -117,6 +109,14 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 		}},
 		{name: "DuePodBackstops", run: func(ctx context.Context, s *Store) error {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
+			return err
+		}},
+		{name: "OpenPausePodHolds", run: func(ctx context.Context, s *Store) error {
+			_, err := s.OpenPausePodHolds(ctx, "LEGION")
+			return err
+		}},
+		{name: "ProjectReleaseStopSet", run: func(ctx context.Context, s *Store) error {
+			_, err := s.ProjectReleaseStopSet(ctx, "legion")
 			return err
 		}},
 	} {

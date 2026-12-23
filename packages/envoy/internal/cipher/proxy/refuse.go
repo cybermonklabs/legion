@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/refuse.go
-// How a refusal of a grant read is answered: the 407 that asks a command for its credential
-// again, the one rule a failed read of a grant is answered by (grantRefusal), the codes of
-// those answers, and how such a refusal names the password no grant was read for
-// (presentedPlaceholder) and the grant a not-live password was minted for (endedOf). The writer
-// of every refusal of this port is refuse (bound.go).
 package proxy
 
 import (
@@ -32,7 +26,8 @@ const presentedHashChars = 16
 // whatever a command put there, which may be text short enough that a dictionary turns its hash
 // back into it, so it is named by nothing.
 func (s *Server) presentedPlaceholder(password string) string {
-	if password == "" || placeholderInPrefixes(password, placeholderPrefixes(s.grants.AirlockRules())) != password {
+	word, _ := placeholder.MintedFromProxyPassword(password)
+	if word == "" && (password == "" || placeholderInPrefixes(password, placeholderPrefixes(s.grants.AirlockRules())) != password) {
 		return ""
 	}
 	return placeholder.Hash(password)[:presentedHashChars]

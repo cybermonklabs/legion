@@ -1,7 +1,5 @@
 package delivery
 
-// The intake's durable hears no copy of a CI delivery the listener publishes on GitHub's lane.
-
 import (
 	"slices"
 	"strings"
@@ -16,9 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A copy or Event Streams message is stored first, so a filter that takes one hands it over before
-// the ordinary webhook or settlement events this durable should receive.
-func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
+func TestTheDeliveryDurableHearsEveryGitHubKindButTheNamedOnlyKinds(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -26,7 +22,6 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 	stop := runIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	deployed := deliveryConsumerInfo(t, natsClient).Config
-	// The intake handles nothing of what this stores: what the durable's filters take is the claim.
 	stop()
 
 	js, err := jetstream.New(natsClient.Conn, testnats.RequestTimeout(t))
@@ -37,7 +32,9 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		event, token, _ := strings.Cut(kind, ".")
 		publishSubject(t, js, contracts.GithubCICopySubject("acme", "widgets", event, token))
 	}
-	publishSubject(t, js, "notifications.github.acme.widgets.stream.7.read")
+	for _, kind := range []string{"stream.7.merge_conflict", "stream.7.read", "stream.7.unwatched"} {
+		publishSubject(t, js, contracts.GithubSubject("acme", "widgets", kind))
+	}
 	var wanted []string
 	for _, kind := range contracts.GithubTopicKinds {
 		if kind == contracts.GithubCIKind || kind == contracts.GithubEventStreamsKind {
@@ -69,7 +66,7 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 		heard = append(heard, msg.Subject())
 	}
 	if !slices.Equal(heard, wanted) {
-		t.Fatalf("the durable's filters %q %q take %q, want every kind but the CI copies, in order: %q",
+		t.Fatalf("the durable's filters %q %q take %q, want every kind but raw CI copies and Event Streams, in order: %q",
 			deployed.FilterSubject, deployed.FilterSubjects, heard, wanted)
 	}
 	info, err := probe.Info(t.Context())
@@ -81,9 +78,6 @@ func TestTheDeliveryDurableHearsEveryGitHubKindButTheCICopies(t *testing.T) {
 	}
 }
 
-// publishSubject stores a message of an empty envelope on subject, so a consumer's filter alone
-// decides whether it is handed over. The publish waits for the stream's answer as long as the test's
-// other waits do (testwait.Context).
 func publishSubject(t *testing.T, js jetstream.JetStream, subject string) {
 	t.Helper()
 	if _, err := js.Publish(testwait.Context(t), subject, []byte(`{}`)); err != nil {
