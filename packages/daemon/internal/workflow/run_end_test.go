@@ -14,11 +14,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every move of the table that leaves a step names the end of the run it leaves: the result the
-// table's trigger gives it, which the record does not hold, so a move that named none would end
-// its run stopped whatever it was. Each row is moved on an issue of its own, standing at the
-// row's phase with an open pull request; the move's named end is read before the fact's settle,
-// and the end the settle writes after it.
+// stepEndOfTrigger is the end each trigger of the table gives the step it leaves, written out: a
+// pass, an approval, a sign-off, a completion, a merge and the checks' pass move the work on and
+// pass the step; a fail, a request for changes and a move back send it back and fail the step.
+var stepEndOfTrigger = map[TriggerKind]StepResult{
+	TriggerGateOpened: ResultPassed, TriggerPlannerCompleted: ResultPassed, TriggerImplementationReady: ResultPassed,
+	TriggerTesterPassed: ResultPassed, TriggerTesterFailed: ResultFailed, TriggerReviewApproved: ResultPassed,
+	TriggerReviewRejected: ResultFailed, TriggerStepPassed: ResultPassed, TriggerStepFailed: ResultFailed,
+	TriggerRetroCompleted: ResultPassed, TriggerPullRequestMerged: ResultPassed, TriggerChecksPassed: ResultPassed,
+	TriggerSignOff: ResultPassed, TriggerBackward: ResultFailed,
+}
+
+// Every move of the table that leaves a step names the end of the run it leaves: the result its
+// trigger gives it (stepEndOfTrigger), which the record does not hold, so a move that named none
+// would end its run stopped whatever it was. Each row is moved on an issue of its own, standing at
+// the row's phase with an open pull request; the move's named end is read before the fact's
+// settle, and the end the settle writes after it.
 func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -64,7 +75,11 @@ func TestEveryMoveOutOfAStepNamesItsEnd(t *testing.T) {
 			named, found = runs.ends[runAt{issue: key, generation: 1, place: from}]
 			return nil
 		})
-		want, _ := endOf(row.Trigger)
+		want, stated := stepEndOfTrigger[row.Trigger]
+		if !stated {
+			t.Errorf("%s: the test states no end of the trigger %s", name, row.Trigger)
+			continue
+		}
 		if !found {
 			t.Errorf("%s leaves a step and names no end", name)
 			continue
@@ -130,7 +145,11 @@ func TestAMoveAnOpenChildHoldsNamesTheEndOfTheStepItLeaves(t *testing.T) {
 			continue
 		}
 		held++
-		want, _ := endOf(row.Trigger)
+		want, stated := stepEndOfTrigger[row.Trigger]
+		if !stated {
+			t.Errorf("%s: the test states no end of the trigger %s", name, row.Trigger)
+			continue
+		}
 		var ends []string
 		for _, w := range writesAt(stepWrites(t, pool, key), from.Kind, from.Place) {
 			if isEnd(w) {
