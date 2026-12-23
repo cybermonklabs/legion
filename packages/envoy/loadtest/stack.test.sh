@@ -147,7 +147,7 @@ case_historical() (
   expect_trace $'launch\nhealthz\nhealthz'
   ! grep -q DISPATCH_MIGRATE_STEP "$ROOT/launch.env" || fail 'historical binary was started step-on'
   grep -qxF 'declare -x LOADTEST_DISPATCH_PPROF_PORT="10004"' "$ROOT/launch.env" || fail 'historical pprof overlay lost its port'
-  grep -qxF 'declare -x DISPATCH_METRICS_ADDR="127.0.0.1:10005"' "$ROOT/launch.env" || fail 'historical metrics address was dropped'
+  ! grep -q '^declare -x DISPATCH_METRICS_ADDR=' "$ROOT/launch.env" || fail 'historical binary received the retired metrics setting'
 )
 
 case_record_without_key() (

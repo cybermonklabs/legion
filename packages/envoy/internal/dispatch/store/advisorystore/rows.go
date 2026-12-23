@@ -1,0 +1,729 @@
+// Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
+package advisorystore
+
+// Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
+// not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.
+type Mode uint8
+
+const (
+	Exclusive Mode = 1 << iota
+	Shared
+	Tried
+)
+
+// Scope is a bit (or set of bits) in a row's Scopes.
+type Scope uint8
+
+const (
+	Transaction Scope = 1 << iota
+	Session
+)
+
+// Extent says which writers can meet at a key, independently of its lifetime in PostgreSQL.
+type Extent uint8
+
+const (
+	Deployment Extent = iota + 1
+	PerEntity
+	PerProcess
+)
+
+// KeyPart is one component of a PostgreSQL advisory key. A pair of int4s and a bigint
+// occupy different key spaces, even where their bits are equal.
+type KeyPart struct {
+	Form      KeyForm
+	Number    int64          // Literal
+	Text      string         // HashLiteral, HashInput and ExtendedHashInput (literal or prefix)
+	Transform InputTransform // optional transform before hashing an entity
+}
+
+type KeyForm uint8
+
+const (
+	Literal KeyForm = iota + 1
+	HashLiteral
+	HashInput
+	ExtendedHashInput
+	BackendPID
+)
+
+type InputTransform uint8
+
+const LowerBTrim InputTransform = 1 // PostgreSQL lower(btrim(input))
+
+// Key has one bigint part, or two int4 parts when Second is nonzero.
+type Key struct {
+	First, Second KeyPart
+}
+
+func (k Key) hashesInput() bool {
+	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
+}
+
+func literal(n int64) KeyPart            { return KeyPart{Form: Literal, Number: n} }
+func hashName(name string) KeyPart       { return KeyPart{Form: HashLiteral, Text: name} }
+func hashInput(prefix string) KeyPart    { return KeyPart{Form: HashInput, Text: prefix} }
+func extendedHash(prefix string) KeyPart { return KeyPart{Form: ExtendedHashInput, Text: prefix} }
+func single(part KeyPart) Key            { return Key{First: part} }
+func pair(first, second KeyPart) Key     { return Key{First: first, Second: second} }
+
+// Statement is the text of a take for one supported mode and scope. Text can be a fragment.
+type Statement struct {
+	Mode  Mode
+	Scope Scope
+	sql   string
+}
+
+// SQLMode is a mode of a Go row's key that only a migration's SQL function takes: Function, which
+// SQLFunctions lists under the row, takes the key in Mode, which has no Statement, no take and no
+// timer. KeyCapturedAt is the commit at which that mode's key was captured, which can differ from
+// the row's.
+type SQLMode struct {
+	Mode          Mode
+	Function      string
+	KeyCapturedAt string // empty for a key captured at the registry's original base
+}
+
+// StatementCapture names the commit at which the key of a row's statements of one mode and scope
+// was captured, where a statement of that mode and scope joined the row after its keys were
+// captured (KeyCapturedAt).
+type StatementCapture struct {
+	Mode          Mode
+	Scope         Scope
+	KeyCapturedAt string
+}
+
+// Row describes a distinct key family: one advisory lock that Dispatch takes, and every key of
+// it. Name is the lock's class in the lock order (Order) and its timers' label; Key is its key
+// form; Modes are the modes it is taken in (exclusive, shared or tried); Scopes are the scopes it
+// is held for (transaction or session); and Extent says which writers can meet at a key. Guards
+// says what it guards, and Why, for a lock of the whole deployment, why one lock serves it. A row
+// whose key hashes a value of each entity says in ChanceMeeting that two such keys can meet by
+// chance (TestEveryRowStatesWhatItGuards holds each of these). KeyCapturedAt names the commit at
+// which its keys were captured (testdata/keys_at_base.txt), and StatementCaptures the commit of
+// each mode and scope whose statement joined the row later.
+//
+// Use the typed take constructors rather than forming parameters from Key. Statements holds the
+// text of each take, unexported, so outside the registry a lock is taken only through a take
+// (take.go). A lock that only the SQL of a migration's function or trigger takes, such as
+// owner-lock-gate, is a row with no Statements that names in ReachedBy the statement which
+// reaches it: it has no Go take and no timer. A row with a Go take lists in SQLModes each mode of
+// Modes that only SQL takes: each mode of Modes is a statement's or an SQL mode's, never both.
+type Row struct {
+	Name              string
+	Key               Key
+	Modes             Mode
+	Scopes            Scope
+	Extent            Extent
+	Guards            string
+	Why               string
+	ChanceMeeting     string
+	ReachedBy         string
+	KeyCapturedAt     string // empty for keys captured at the registry's original base
+	Statements        []Statement
+	StatementCaptures []StatementCapture
+	SQLModes          []SQLMode
+	unlockSQL         string
+}
+
+const (
+	OwnerLockNamespace             int32 = 0x4F574E52
+	OwnerLockGateNamespace         int32 = 0x4F574E47
+	OwnerLockGateKey               int32 = 0
+	PersonMarksNamespace           int32 = 0x4D41524B
+	TestHookNamespace              int32 = 0x484F4F4B
+	ConditionalEditQueueNamespace  int32 = 0x51554555
+	ProjectCopiesNamespace         int32 = 0x434F5059
+	LeaseNamespace                 int32 = 0x4C4F4F50
+	MergeWindowPostBudgetNamespace int32 = 0x4d575254
+	HNSWFreezeWorkNamespace        int32 = 0x46525A45
+	DecisionStepKey                int64 = 0x4444454349534E53
+	DecisionRestoreKey             int64 = 0x44524553544F5245
+	FilesBackfillKey               int64 = 0x4c45_4749_4f4e_3532
+	ProcessRegistryKey             int64 = 0x4450524F43524547
+	BuildAnnounceKey               int64 = 0x44414E4E4F554E43
+	ObservationsLockKey            int32 = 6901
+	SearchIndexLockKey             int64 = 0x5352434849445842
+	IndexRetirementKey             int64 = 0x5245544952454958
+	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
+	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
+	TextTreePartitionLockKey       int64 = 0x5454524550415254
+	MigrationKey                   int64 = 8150001
+	ClickHouseMigrationKey         int64 = 0x4348534348454D41
+	DeferredIndexKey               int64 = 0x494e424f58494458
+	SessionOwnerName                     = "dispatch-session-owner"
+	DashboardAssetsName                  = "dispatch-dashboard-assets"
+)
+
+const (
+	ownerLockStatement         = `select locked_key from public.owner_lock('exclusive', $1, $2::text[], 0, 0) as owner_lock`
+	ownersLockShared           = `select locked_key from public.owner_lock('shared', $1, $2::text[], 0, 0) as owner_lock`
+	ownersTryLock              = `select locked_key from public.owner_lock('try', $1, $2::text[], 0, 0) as owner_lock`
+	ownerWriteLock             = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
+	sessionOwnerSharedFragment = `select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))`
+	sessionOwnersHead          = `select count(pg_advisory_xact_lock(hashtext('` + SessionOwnerName + `'), hashtext(lost.login)))
+	from (select distinct tied.login `
+	sessionOwnersTail = `
+		order by tied.login offset 0) as lost`
+	sessionOwnersExclusive      = sessionOwnersHead + `from unnest($1::text[]) as tied (login)` + sessionOwnersTail
+	machineLoginExclusive       = `select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
+	machineLoginTry             = `select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim($1)), 0))`
+	accessGroupNameSQL          = `select pg_advisory_xact_lock(hashtextextended('access_group:' || $1, 0))`
+	slackChannelsSQL            = `select pg_advisory_xact_lock(hashtext('dispatch-slack-channel'), 0)`
+	groupOwnerSQL               = `select pg_advisory_xact_lock(hashtext('dispatch-group-owner'), hashtext($1))`
+	agentArtifactsSQL           = `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`
+	projectIssueDependenciesSQL = `
+		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
+	`
+	deploymentIssueDependenciesSQL = `
+		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
+	`
+	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	// issueRanksTry tries the distinct issue rank keys of the projects $1 once each, in ascending
+	// numeric key order, and stops at the first it is not granted, which is its one row: the least
+	// project name that gives it and the key. No row means every key was granted.
+	issueRanksTry = `with recursive keys as (
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
+	), tries as (
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		union all
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
+		from tries join keys on keys.n = tries.n + 1 where tries.granted
+	)
+	select p, k from tries where not granted`
+	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
+	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
+	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
+	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
+	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
+	dashboardAssetsShared    = `select pg_advisory_xact_lock_shared(hashtext($1))`
+	dashboardAssetsExclusive = `select pg_advisory_xact_lock(hashtext($1))`
+	deployProgramSQL         = `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`
+	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
+	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
+	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
+	decisionStepExclusive    = `select pg_advisory_lock($1)`
+	decisionStepTry          = `select pg_try_advisory_lock($1)`
+	decisionStepUnlock       = `select pg_advisory_unlock($1)`
+	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
+	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
+	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
+	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
+	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
+	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
+	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
+	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
+	filesBackfillUnlock      = `select pg_advisory_unlock($1)`
+	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
+	processRegistrySQL       = `select pg_advisory_xact_lock($1)`
+	buildAnnounceSQL         = `select pg_try_advisory_xact_lock($1)`
+	migrationSQL             = "select pg_try_advisory_lock($1)"
+	migrationUnlock          = "select pg_advisory_unlock($1)"
+	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
+	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
+	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
+	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
+	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
+	deliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
+	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
+	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
+	searchIndexBuildSQL      = `select pg_try_advisory_lock($1)`
+	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
+	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
+	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
+	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
+	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
+	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
+	// relation pr(number) that the statement around it binds.
+	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+	pullRequestLinkReadSQL  = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
+	pullRequestLinkReadsSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct ` + pullRequestLinkReadKey + ` as key
+		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
+	// pullRequestLinkReadPairsSQL is pullRequestLinkReadKey over pull requests of several
+	// repositories, the repository $1[i] beside the number $2[i].
+	pullRequestLinkReadPairsSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
+		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	mergeWindowPostBudgetSQL      = `select pg_advisory_xact_lock($1,hashtext($2))`
+	gitHubGraphQLSlotKey          = `hashtextextended('dispatch/github/graphql:' || $1::bigint::text || ':' || $2::boolean::text, 0)`
+	gitHubGraphQLSlotSQL          = `select pg_advisory_lock(` + gitHubGraphQLSlotKey + `)`
+	gitHubGraphQLSlotUnlock       = `select pg_advisory_unlock(` + gitHubGraphQLSlotKey + `)`
+	goingAgentSQL                 = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
+	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	priorityMembersSQL            = `select public.priority_members_lock()`
+	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
+	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
+	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
+	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
+	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
+	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
+	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
+	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
+	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
+	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
+	backlinkCountsExpansionTry    = `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`
+	// backlinkCountsMarkedAskTry and backlinkCountsAskToFillTry try an ask's backlink-count key in
+	// the where of a select over asks, each over the column its select names the ask by: the
+	// recount's marked asks m(target_id), and the fill's elements a of its array.
+	backlinkCountsMarkedAskTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`
+	backlinkCountsAskToFillTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
+)
+
+// The two storetest template locks take their class as $1, so a scheme of storetest's own rows
+// never meets the production scheme's keys.
+const (
+	storetestTemplateBuildSQL    = `select pg_advisory_lock(hashtext($1), 0)`
+	storetestTemplateBuildUnlock = `select pg_advisory_unlock(hashtext($1), 0)`
+	storetestTemplateHoldShared  = `select pg_advisory_lock_shared(hashtext($1), hashtext($2))`
+	storetestTemplateHoldTry     = `select pg_try_advisory_lock(hashtext($1), hashtext($2))`
+	storetestTemplateHoldUnlock  = `select pg_advisory_unlock(hashtext($1), hashtext($2))`
+)
+
+const (
+	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
+	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
+)
+
+// ownerRow is the row of one owner kind's lock. The owner lock is one row for each owner kind
+// (owner-lock/issue, owner-lock/artifact, owner-lock/project), so each kind is a class of its own
+// and its timers carry its own label, while the three share the owner lock's statements
+// (OwnerLocks, ownerOf). Waiting callers pass one kind's keys per statement
+// (store.ownerLockKeyGroups); only tries take the keys of several kinds in one statement.
+func ownerRow(kind, guards string) Row {
+	return Row{
+		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
+		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards: guards, ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, ownerLockStatement}, {Shared, Transaction, ownersLockShared}, {Tried, Transaction, ownersTryLock}, {Exclusive, Transaction, ownerWriteLock}},
+	}
+}
+
+var (
+	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
+	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
+	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
+	// No statement of this tree reaches OwnerLockGate: owner_lock and the protocol-0 refusals take
+	// no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands only while
+	// owner_lock_fleet, which tries it, does.
+	OwnerLockGate = Row{
+		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
+		Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:    "The last release's read-phase choice of owner locking protocol against an earlier build's arrival.",
+		Why:       "An earlier build had to be seen by every writer before it could use a different locking protocol, regardless of the owner it writes.",
+		ReachedBy: "owner_lock_fleet tries the gate shared; only the last release's owner_lock body calls it, in a call that resumes after migration 20261221082654_owner_lock_gate_retired commits.",
+	}
+	SessionOwner = Row{
+		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
+		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, sessionOwnersExclusive}, {Shared, Transaction, sessionOwnerSharedFragment}},
+	}
+	MachineLoginApprovals = Row{
+		Name: "machine-login-approvals", Key: single(KeyPart{Form: ExtendedHashInput, Text: "machine_login_approvals:", Transform: LowerBTrim}),
+		Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards: "A person's machine-login approvals in flight against revoking that person's grants.", ChanceMeeting: chance64,
+		Statements: []Statement{{Exclusive, Transaction, machineLoginExclusive}, {Tried, Transaction, machineLoginTry}},
+	}
+	AccessGroupName = Row{
+		Name: "access-group-name", Key: single(extendedHash("access_group:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "Writes to an access group and its membership by name.", ChanceMeeting: chance64,
+		Statements: []Statement{{Exclusive, Transaction, accessGroupNameSQL}},
+	}
+	SlackChannels = Row{
+		Name: "slack-channels", Key: pair(hashName("dispatch-slack-channel"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "The exclusion of a Slack channel from two private projects' channel lists.",
+		Why:        "A project reads other projects' lists before writing its own; two projects cannot check the same channel independently.",
+		Statements: []Statement{{Exclusive, Transaction, slackChannelsSQL}},
+	}
+	GroupOwner = Row{
+		Name: "group-owner", Key: pair(hashName("dispatch-group-owner"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "The number of access groups held by one owner.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, groupOwnerSQL}},
+	}
+	AgentArtifacts = Row{
+		Name: "agent-artifacts", Key: single(hashInput("agent-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "An agent session's artifact additions and the limit on its artifacts.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, agentArtifactsSQL}},
+	}
+	ProjectIssueDependencies = Row{
+		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "Blocker and parent changes involving a project before a writer reads its dependency edges.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, projectIssueDependenciesSQL}},
+	}
+	DeploymentIssueDependencies = Row{
+		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "Cycle checks for blocker and parent changes that can traverse several projects.",
+		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
+		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
+	}
+	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
+	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
+	// were captured.
+	IssueRank = Row{
+		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
+		Statements:        []Statement{{Exclusive, Transaction, issueRankSQL}, {Tried, Transaction, issueRanksTry}},
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "9f63309e"}},
+	}
+	SpecTerms = Row{
+		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "The term list of a spec root against concurrent updates.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, specTermsSQL}},
+	}
+	LensKind = Row{
+		Name: "lens-kind", Key: single(hashInput("lens-kind:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The lens catalogue's read of whether it holds a kind's id against a second add of that id.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "5e25760c",
+		Statements:    []Statement{{Exclusive, Transaction, lensKindSQL}},
+	}
+	PersonMarks = Row{
+		Name: "person-marks", Key: pair(literal(int64(PersonMarksNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards: "A person's Inbox read and dismissal marks against changes that read or clear them.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, personMarksExclusive}, {Shared, Transaction, personMarksShared}},
+	}
+	TestHook = Row{
+		Name: "test-hook", Key: pair(literal(int64(TestHookNamespace)), KeyPart{Form: BackendPID}), Modes: Tried, Scopes: Session, Extent: PerProcess,
+		Guards:     "A backend's entry in test-hook fanout: a holder is already listening. The hold ends only at connection close.",
+		Statements: []Statement{{Tried, Session, testHookSQL}},
+	}
+	StoretestTemplateBuild = Row{
+		Name: "storetest-template-build", Key: pair(hashInput(""), literal(0)), Modes: Exclusive, Scopes: Session, Extent: PerEntity,
+		Guards:        "The build of a storetest server template of one scheme: one test process at a time looks for the template again, creates its build, migrates it and renames it (storetest's serverTemplate), in the server's postgres database.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "e957641d",
+		Statements:    []Statement{{Exclusive, Session, storetestTemplateBuildSQL}}, unlockSQL: storetestTemplateBuildUnlock,
+	}
+	StoretestTemplateHold = Row{
+		Name: "storetest-template-hold", Key: pair(hashInput(""), hashInput("")), Modes: Shared | Tried, Scopes: Session, Extent: PerEntity,
+		Guards:        "A storetest server template against its sweep: each test process that may clone the template holds its key shared until its template connection closes, and a sweep drops a template only where it takes the key at once, in the server's postgres database.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "e957641d",
+		Statements:    []Statement{{Shared, Session, storetestTemplateHoldShared}, {Tried, Session, storetestTemplateHoldTry}}, unlockSQL: storetestTemplateHoldUnlock,
+	}
+	DashboardAssets = Row{
+		Name: "dashboard-assets", Key: single(hashName(DashboardAssetsName)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:     "Dashboard asset publication against pruning unlinked assets.",
+		Why:        "Builds share assets; a prune must not delete an asset between any publish's existence check and its link.",
+		Statements: []Statement{{Exclusive, Transaction, dashboardAssetsExclusive}, {Shared, Transaction, dashboardAssetsShared}},
+	}
+	DeployProgram = Row{
+		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Deploy writes of one program of a repository and the generation each records; two programs of one repository record their deploys side by side.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "87ea56b8",
+		Statements:    []Statement{{Exclusive, Transaction, deployProgramSQL}},
+	}
+	DeliverySessionGroups = Row{
+		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "The title rule for delivery sessions and the commit order of group updates.",
+		Why:        "A group write reads other groups; two concurrent changes could together strand a titled session.",
+		Statements: []Statement{{Exclusive, Transaction, deliverySessionGroupsSQL}},
+	}
+	ConditionalEditQueue = Row{
+		Name: "conditional-edit-queue", Key: pair(literal(int64(ConditionalEditQueueNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "Admission to a document's conditional edit queue.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, conditionalEditQueueSQL}},
+	}
+	ProjectCopies = Row{
+		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "Copies of asks and their source mappings in a project.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, projectCopiesSQL}},
+	}
+	DecisionStep = Row{
+		Name: "decision-step", Key: single(literal(DecisionStepKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:     "Phases one and two of the decisions data migration.",
+		Why:        "Only one process runs those phases at a time, and phase one must finish before any booting process serves.",
+		Statements: []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+	}
+	DecisionRestore = Row{
+		Name: "decision-restore", Key: single(literal(DecisionRestoreKey)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Phase three of the decisions data migration: the restore of answered asks to their specs and the conversion of decisions documents (docs.DecisionStep.RestoreAndConvert).",
+		Why:           "Only one process runs phase three at a time. It holds this key and never decision-step, which it releases first, so a booting process that waits for decision-step while phase one owes a row never waits behind phase three.",
+		KeyCapturedAt: "e8ab7618",
+		Statements:    []Statement{{Exclusive, Session, decisionStepExclusive}, {Tried, Session, decisionStepTry}}, unlockSQL: decisionStepUnlock,
+	}
+	ProjectArtifacts = Row{
+		Name: "project-artifacts", Key: single(hashInput("project-artifacts:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards: "The list and limits of documents within a project.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, projectArtifactsSQL}},
+	}
+	DocumentRoom = Row{
+		Name: "document-room", Key: single(hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: PerEntity,
+		Guards: "Durable document room writes, checkpoint and settlement ordering.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}}, unlockSQL: documentRoomUnlock,
+	}
+	DutyLease = Row{
+		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session, Extent: PerEntity,
+		Guards: "One pass of a named background duty, including work done outside transactions.",
+		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
+		Statements: []Statement{{Tried, Session, dutyLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
+	}
+	SearchCoverageCounts = Row{
+		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "Search coverage count folds, recounts and fills.",
+		Why:        "A fold must not add to a base row a concurrent recount or fill replaces, including across two builds serving during a rollout.",
+		Statements: []Statement{{Exclusive, Transaction, searchCoverageCountsSQL}},
+	}
+	FilesBackfill = Row{
+		Name: "files-backfill", Key: single(literal(FilesBackfillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:     "A backfill-files or restore pass over file versions.",
+		Why:        "Two passes would move or restore the same rows; the guard spans the whole pass and is released if the process dies.",
+		Statements: []Statement{{Tried, Session, filesBackfillSQL}}, unlockSQL: filesBackfillUnlock,
+	}
+	PriorityRank = Row{
+		Name: "priority-rank", Key: single(hashName("priority-rank")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "Rank allocation in the priority order.",
+		Why:        "A priority belongs to no project; every move reads neighbours in the same order.",
+		Statements: []Statement{{Exclusive, Transaction, priorityRankSQL}},
+	}
+	ProcessRegistry = Row{
+		Name: "process-registry", Key: single(literal(ProcessRegistryKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the reads that must see them: the dashboard prune's read of the live builds (dashboard.Prune) and of the live command-bar run capability (processes.LiveGoingRunShape).",
+		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
+		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
+	}
+	BuildAnnounce = Row{
+		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:     "Insertion and publication of build announcements.",
+		Why:        "Several processes can see the fleet agree on a build at once; only one inserts the announcement and only one publishes it.",
+		Statements: []Statement{{Tried, Transaction, buildAnnounceSQL}},
+	}
+	// The store's runner sends Migration's try in exec mode: pgx sends the key as text with no type,
+	// and Postgres reads it as the bigint of the one form of pg_try_advisory_lock that takes one
+	// argument.
+	Migration = Row{
+		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds.",
+		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
+		Statements: []Statement{{Tried, Session, migrationSQL}}, unlockSQL: migrationUnlock,
+	}
+	ClickHouseMigration = Row{
+		Name: "clickhouse-migration", Key: single(literal(ClickHouseMigrationKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "Application and recording of Dispatch's ClickHouse migrations.",
+		Why:           "Two replicas that boot at once must not apply ClickHouse's migrations together, and a key apart from Migration's keeps a ClickHouse that is slow or down from holding the Postgres migrations behind it.",
+		KeyCapturedAt: "055ea888",
+		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
+	}
+	DeferredIndexBuild = Row{
+		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The optional index migrations a serving process builds once it has started (store.MigrateDeferredIndexes): each concurrent build and the record of its version.",
+		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
+		KeyCapturedAt: "eebcf0e7",
+		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
+	}
+	// The change log's SQL functions take DeliveryChangeLog's key (SQLFunctions), and so does Go,
+	// ahead of a session-group write (delivery's queueLockChanges): it is a row with a take, and
+	// the registry times the Go take alone.
+	DeliveryChangeLog = Row{
+		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		Statements: []Statement{{Exclusive, Transaction, deliveryChangeLogSQL}},
+	}
+	LegionObservations = Row{
+		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The commit order of observation IDs so that a reader paging by ID does not skip a row.",
+		Why:           "All projects draw from one observation sequence and the reader pages across projects, so a higher ID must not commit ahead of a lower one.",
+		KeyCapturedAt: "fbf8cf6f",
+		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
+	}
+	SearchItems = Row{
+		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Reads and writes of search_items by the queue worker and the fill.",
+		Why:           "Any worker or fill batch can write an item the other reads; each batch must read after the previous one commits so an older read cannot overwrite a newer item.",
+		KeyCapturedAt: "fbf8cf6f",
+		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
+	}
+	SearchIndexBuild = Row{
+		Name: "search-index-build", Key: single(literal(SearchIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The build of the search_items indexes, including the drop of an INVALID leftover before rebuilding it.",
+		Why:           "Every process builds the same collection of indexes; a second build must neither race a build nor drop the INVALID index it is still building, even after its caller stops.",
+		KeyCapturedAt: "6881c83adf4f3c77fe5773b62c60240f3eed3a33",
+		Statements:    []Statement{{Tried, Session, searchIndexBuildSQL}}, unlockSQL: searchIndexBuildUnlock,
+	}
+	IndexRetirement = Row{
+		Name: "index-retirement", Key: single(literal(IndexRetirementKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The drops of the indexes a release retires, and of the leftovers of their concurrent rebuilds.",
+		Why:           "Every process retires the same indexes; two processes of a roll must never drop one index at once, so a process that finds the key held drops nothing.",
+		KeyCapturedAt: "c610ad92",
+		Statements:    []Statement{{Tried, Session, indexRetirementSQL}}, unlockSQL: indexRetirementUnlock,
+	}
+	PullRequestLinkRead = Row{
+		Name: "pull-request-link-read", Key: single(extendedHash("pull-request-link-read:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "7481eb71",
+		// The head write takes one pull request's key; the park takes those of several in key order,
+		// and the walk those of several repositories in key order.
+		Statements: []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+	}
+	MergeWindowPostBudget = Row{
+		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rolling budget of the merge window's check-run posts of one GitHub installation: a reservation counts the installation's recent attempts and records its own in one transaction.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "7481eb71",
+		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
+	}
+	GitHubGraphQLSlot = Row{
+		Name: "github-graphql-slot", Key: single(extendedHash("dispatch/github/graphql:")), Modes: Exclusive, Scopes: Session, Extent: PerEntity,
+		Guards:        "One GitHub installation's GraphQL lane across processes: a query of the targeted or the bulk lane (store.Pool.TakeGraphQLSlot) holds its installation's key on a session of that lane's pool from before it sends until it has recorded GitHub's answer, so each installation runs one query of a lane at a time.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "f4e9cc8c",
+		Statements:    []Statement{{Exclusive, Session, gitHubGraphQLSlotSQL}}, unlockSQL: gitHubGraphQLSlotUnlock,
+	}
+	GoingAgent = Row{
+		Name: "going-agent", Key: single(extendedHash("going_agent:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "A command-bar run worker instance's working runs: its claim (goingrun.Claim) and each renewal of its lease (goingrun.Renew) read and change them under it.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "676475de",
+		Statements:    []Statement{{Exclusive, Transaction, goingAgentSQL}},
+	}
+	GoingRuns = Row{
+		Name: "going-runs", Key: single(extendedHash("going_runs:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One person's command-bar runs: a create counts the person's queued runs before it admits one (goingrun.Create), and a renewal takes it after its instance's lock (goingrun.Renew); a claim and the conversation sweep only try it, before they lock run rows (goingrun.Claim, sweepGoingConversation).",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "676475de",
+		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
+	}
+	// Go takes PriorityMembers exclusive (LockPriorityMembers, through priority_members_lock), and
+	// only the SQL function priority_members_lock_shared (migration 20261206010100) takes it
+	// shared, so the row names that mode and its function apart (SQLModes), and the registry times
+	// only the Go take.
+	PriorityMembers = Row{
+		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) and each batch of the four boot fills (store.FillPriorityMembers, store.FillIssueResolved, store.FillPriorityMembersFields, store.FillPriorityMembersOrder) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
+		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
+		KeyCapturedAt: "3dbd603c",
+		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
+		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
+	}
+	MeaningVectorIndexBuild = Row{
+		Name: "meaning-vector-index-build", Key: single(literal(MeaningVectorsIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The build of each project partition's HNSW index on meaning_vectors, including the drop of an INVALID leftover before rebuilding it.",
+		Why:           "Every process builds the same partitions' indexes; a second build must neither race a build nor drop the INVALID index it is still building, even after its caller stops.",
+		KeyCapturedAt: "297b4489",
+		Statements:    []Statement{{Tried, Session, meaningVectorIndexBuildSQL}}, unlockSQL: meaningVectorIndexBuildUnlock,
+	}
+	MeaningVectorPartition = Row{
+		Name: "meaning-vector-partition", Key: single(literal(MeaningVectorsPartitionKey)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The attach of a project's partition to meaning_vectors, which moves the project's rows out of the default partition under its ACCESS EXCLUSIVE lock.",
+		Why:           "Every process ensures every project's partition, and each attach locks the one default partition, so one attach runs at a time and the others skip rather than queue behind it.",
+		KeyCapturedAt: "297b4489",
+		Statements:    []Statement{{Tried, Transaction, meaningVectorPartitionSQL}},
+	}
+	// An ensure of a display tree version's partition takes TextTreePartition's key for its
+	// transaction, waiting under the ensure's own lock_timeout; a repair of a detach-pending partition
+	// tries it for its session, one repair at a time, and the ensure that repair runs on its
+	// connection takes it again at once.
+	TextTreePartition = Row{
+		Name: "text-tree-partition", Key: single(literal(TextTreePartitionLockKey)), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: Deployment,
+		Guards:        "The partitions of text_trees: an ensure's read of them and its create and attach of a version's partition, and a repair's FINALIZE of a detach-pending partition and its attach again.",
+		Why:           "Every process ensures and repairs the same partitions of the one text_trees: two sessions making one version's partition at once both create the table and one fails on pg_type's unique key, and the processes repairing one pending partition must run its FINALIZE once.",
+		KeyCapturedAt: "2823edb399",
+		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
+	}
+	// No Go statement takes MeaningVectorsOwner's key: the functions that take it run in the
+	// triggers of embeddings and in the fill's batch, which Go calls through FillMeaningVectorsBatch.
+	MeaningVectorsOwner = Row{
+		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill tries it exclusive while it copies the owner's sources.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch.",
+		KeyCapturedAt: "297b4489",
+	}
+	GitHubSnippetCache = Row{
+		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
+		Why:           "The prune ranks every cached file of every repository against one byte bound, so two publications must not each prune by a ranking the other changes.",
+		KeyCapturedAt: "d1a34bbd",
+		Statements:    []Statement{{Exclusive, Transaction, gitHubSnippetCacheSQL}},
+	}
+	MergeBotStagingStart = Row{
+		Name: "merge-bot-staging-start", Key: single(extendedHash("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The start of one repository's merge bot staging: its read of the repository's in-flight staging and holds, and its insert of the new staging.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "5284aea0",
+		Statements:    []Statement{{Exclusive, Transaction, mergeBotStagingStartSQL}},
+	}
+	CIMergedHead = Row{
+		Name: "ci-merged-head", Key: single(hashInput("ci-merged-head:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The CI runs ci_merged_head_runs keeps of one repository's merged head: a write reads the head's kept runs and folds the listener's record into them, so two writers of one head, the merge and a settlement or either and a backfill, fold one after the other.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "a3763285",
+		Statements:    []Statement{{Exclusive, Transaction, ciMergedHeadSQL}},
+	}
+	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
+	// every pass off until both of its processes have booted.
+	HNSWFreezeWork = Row{
+		Name: "hnsw-freeze-work", Key: pair(literal(int64(HNSWFreezeWorkNamespace)), literal(0)), Modes: Exclusive | Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The VACUUMs of one HNSW freeze pass: the backend that runs them holds it, outside a transaction, for the whole pass.",
+		Why:           "A pass reads and freezes every HNSW heap of the database. A process that dies can leave its VACUUM backend working after its duty lease's backend has gone, and the key, held by the VACUUM backend itself, keeps the next pass off until that work ends.",
+		KeyCapturedAt: "23442222",
+		Statements:    []Statement{{Tried, Session, hnswFreezeWorkTry}, {Exclusive, Session, hnswFreezeWorkExclusive}}, unlockSQL: hnswFreezeWorkUnlock,
+	}
+	// The kept counts' worker (refs.KeptCounts), which every process runs, tries
+	// BacklinkCountsExpansion before it turns pending rows into marks, and BacklinkCountsAsk for each
+	// ask it counts, in the where of the select that picks the asks.
+	BacklinkCountsExpansion = Row{
+		Name: "backlink-counts-expansion", Key: pair(hashName("backlink_counts"), literal(0)), Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The kept backlink counts' expansion: a unit of the worker turns the oldest pending rows (backlink_pending) into marks of the asks they reach, and deletes them.",
+		Why:           "Each process's expansion reads the same oldest pending rows: two at once would mark the same asks from the same rows, and the later delete of those rows would fail on the earlier one's (40001), so a worker that finds the key held leaves the expansion to another unit. An ask whose id hashes to 0 gives this key too (backlink-counts-ask).",
+		KeyCapturedAt: "848e8ab9",
+		Statements:    []Statement{{Tried, Transaction, backlinkCountsExpansionTry}},
+	}
+	BacklinkCountsAsk = Row{
+		Name: "backlink-counts-ask", Key: pair(hashName("backlink_counts"), hashInput("")), Modes: Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The kept backlink count of one ask: a unit of the worker that counts marked asks again, or fills asks with no count, counts only the asks whose keys it was granted, so no two units count one ask at once, where the later commit would fail its whole unit on the ask's row (40001).",
+		ChanceMeeting: chance32 + " An ask whose id hashes to 0 gives backlink-counts-expansion's key. Every take of either row is a try, so such a meeting only leaves an ask's count, or the expansion, to a later unit.",
+		KeyCapturedAt: "848e8ab9",
+		Statements:    []Statement{{Tried, Transaction, backlinkCountsMarkedAskTry}, {Tried, Transaction, backlinkCountsAskToFillTry}},
+	}
+)
+
+// Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
+var Rows = []*Row{
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
+	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
+	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&StoretestTemplateHold, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&ProjectCopies, &DecisionStep, &DecisionRestore,
+	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
+	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
+	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk, &GitHubGraphQLSlot,
+	&DeferredIndexBuild, &GoingAgent, &GoingRuns,
+}
+
+// SQLFunctions names every live migration function that directly takes an advisory lock.
+var SQLFunctions = map[string][]*Row{
+	"delivery_change_log":                   {&DeliveryChangeLog},
+	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
+	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
+	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
+	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
+	"owner_lock_fleet":                      {&OwnerLockGate},
+	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"priority_members_lock":                 {&PriorityMembers},
+	"priority_members_lock_shared":          {&PriorityMembers},
+}
+
+// SQLMigrations names, by file, every migration whose own statements, outside any function,
+// take an advisory lock, with the rows those takes are. Such a take runs once, as the migration
+// applies.
+var SQLMigrations = map[string][]*Row{
+	// It fills legion_current under the observations' lock, so an intake write waits for the
+	// fill rather than lock a row the fill holds in the other order.
+	"20261222194310_legion_current_changed_at_fill.up.sql": {&LegionObservations},
+}

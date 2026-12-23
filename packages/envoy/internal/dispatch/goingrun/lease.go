@@ -10,13 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
 	leaseTerm        = 30 * time.Second
 	workingPerPerson = 3
 	claimBatch       = 32
-	instanceLock     = `select pg_advisory_xact_lock(hashtextextended('going_agent:' || $1, 0))`
 	historyFullTurns = 8
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
@@ -28,11 +28,13 @@ const (
 		greatest(` + workingBudgetMS + ` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)`
 )
 
-// lockInstanceRuns takes, for the rest of tx, the lock of instance's working runs: another claim or
-// renewal by that instance holds it to its commit. The wait lifts the session's default
-// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait).
+// lockInstanceRuns takes, for the rest of tx, the lock of instance's working runs
+// (advisorystore.GoingAgent): another claim or renewal by that instance holds it to its commit. The
+// wait lifts the session's default statement_timeout while keeping any bound the transaction set of
+// its own, as every registry take that waits does (advisorystore's lockwait.go).
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
-	return store.ExecLockWait(ctx, tx, instanceLock, instance)
+	_, err := advisorystore.LockGoingAgent(instance).Exec(ctx, tx)
+	return err
 }
 
 var (
@@ -111,8 +113,8 @@ func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) 
 			continue
 		}
 		// The sweep takes the person before the run rows. Don't wait with rows already held.
-		var locked bool
-		if err := tx.QueryRow(ctx, tryPersonLock, c.login).Scan(&locked); err != nil {
+		locked, err := advisorystore.TryGoingRuns(c.login).Try(ctx, tx)
+		if err != nil {
 			return nil, fmt.Errorf("lock the person's runs: %w", err)
 		}
 		if !locked {

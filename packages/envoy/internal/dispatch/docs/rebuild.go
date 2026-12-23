@@ -116,12 +116,17 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	// The owner's lock before the room lock the write below takes, as every writer that takes both
 	// does (lockDocumentRoom). Held, it also keeps the open asks the replacement must keep, and
-	// the approval request the version moves, from changing under this transaction. A retired
-	// document, which takes no new text, read beside that lock, is refused (retiredWriteRefusal):
-	// its history is not replaced and no version is written.
+	// the approval request the version moves, from changing under this transaction. The route
+	// refused a deleted document before this transaction opened, and a delete can commit between
+	// that read and this lock, so the mark read beside the lock refuses it again
+	// (ErrDocumentDeleted). A retired document, which takes no new text, is refused there too
+	// (retiredWriteRefusal). Either way its history is not replaced and no version is written.
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
+	}
+	if owner.Removed {
+		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s was deleted before its rebuild took its owner's lock", ErrDocumentDeleted, artifactID)
 	}
 	if err := s.retiredWriteRefusal(ctx, tx, artifactID, owner); err != nil {
 		return RebuildReport{}, VersionResult{}, err

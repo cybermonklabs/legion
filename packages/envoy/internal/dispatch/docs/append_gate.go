@@ -45,7 +45,8 @@ var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durabl
 // its listener redialing - stores nothing after the delete, nothing it took while the document
 // was deleted among it, and what it holds is not stored after the restore either. Its room is
 // closed (Service.refuseDeletedDocumentAppend), as the announcement closes it
-// (Service.documentRemoved).
+// (Service.documentRemoved). It also refuses a rebuild whose owner's lock reads the mark
+// (RebuildDocument).
 var ErrDocumentDeleted = errors.New("docs: the document is deleted")
 
 // errRoomDroppedRefusal refuses a run of a room instance that holds an update the store never

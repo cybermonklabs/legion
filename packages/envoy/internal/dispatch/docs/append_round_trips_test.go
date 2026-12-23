@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,8 +24,8 @@ import (
 // what a keystroke's store costs under the document's advisory lock, where every other writer of
 // the document waits, so the tests here count the trips of one store rather than its statements:
 // a batch is one trip whatever it queues (appendWrites), a statement is one of its own, and so is
-// the prepare of a statement the connection's cache misses. A statement run on its own is
-// prepared in a trip pgx reports (TracePrepareStart); a batch's uncached statements are prepared
+// the prepare of a statement the connection's cache misses. A statement prepared on its own is
+// prepared in a trip pgx reports (TracePrepareEnd); a batch's uncached statements are prepared
 // in a pipeline trip of its own that pgx reports nothing for, so the recorder counts that one
 // itself, from the SQL it has seen each connection send (TraceBatchStart, sawSQL).
 
@@ -71,20 +72,30 @@ func (r *roundTripRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 
 func (r *roundTripRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TracePrepareStart records a prepare as the round trip it is. The pool runs pgx's default
-// statement cache, which prepares a statement the connection has not seen before the trip that
-// runs it, so a prepare inside a store under the room's lock is part of what that store costs.
-// pgx reports a prepare of a statement the connection already holds too, which sends nothing
-// (TracePrepareEndData.AlreadyPrepared); nothing here prepares by hand, and the cache prepares
-// only on a miss, so every prepare recorded is a trip. The query that triggers one is reported
-// first (TraceQueryStart), so the prepare is recorded just after it.
-func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
-	r.sawSQL(conn, data.SQL)
-	r.record(roundTrip{conn: conn, sql: []string{data.SQL}, prepare: true})
-	return ctx
+// preparedSQLKey carries a prepare's SQL from its start to its end (TracePrepareEnd).
+type preparedSQLKey struct{}
+
+func (r *roundTripRecorder) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return context.WithValue(ctx, preparedSQLKey{}, data.SQL)
 }
 
-func (r *roundTripRecorder) TracePrepareEnd(context.Context, *pgx.Conn, pgx.TracePrepareEndData) {}
+// TracePrepareEnd records a prepare that went out as the round trip it is. The pool runs pgx's
+// default statement cache, which prepares a statement the connection has not seen before the trip
+// that runs it, and a lock wait prepares its statements under its lift before its pipeline
+// (advisorystore's lockwait.go), so a prepare inside a store under the room's lock is part of what
+// that store costs. pgx reports a prepare that sent nothing too: one of a statement the connection
+// already holds (TracePrepareEndData.AlreadyPrepared), and the lock wait's asking whether the
+// connection holds one, under a context that has ended, which pgconn answers before it sends
+// anything (pgconn.SafeToRetry). The query that triggers one is reported first
+// (TraceQueryStart), so the prepare is recorded after it.
+func (r *roundTripRecorder) TracePrepareEnd(ctx context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.AlreadyPrepared || pgconn.SafeToRetry(data.Err) {
+		return
+	}
+	sql, _ := ctx.Value(preparedSQLKey{}).(string)
+	r.sawSQL(conn, sql)
+	r.record(roundTrip{conn: conn, sql: []string{sql}, prepare: true})
+}
 
 // TraceBatchStart records the batch and, ahead of it, the prepare trip it owes. pgx prepares a
 // batch's uncached statements in a pipeline exchange of its own before it sends the batch
@@ -200,12 +211,12 @@ func takesRoomLock(trip roundTrip) bool {
 // connOf waits for a round trip naming room, a statement or a pipeline, one of whose statements
 // holds statement, and returns the connection it went on: the one the call that made it runs on,
 // whose backend a lock wait watches (storetest.WaitForQueuedBehind). A lock that waits goes in a
-// pipeline with the statements that lift its statement_timeout around it (store.ExecLockWait),
-// so the statement can stand anywhere in the trip. pgx reports a query or a pipeline as it
-// starts, before the server answers, so the connection is named while the call still waits on
-// its lock. The caller resets the recorder first, so the trip found is the call's own. A result
-// on answered, the call's, before that trip is found fails the wait at once: a call that answered
-// makes no more trips.
+// pipeline with the statements that lift its statement_timeout around it (advisorystore's
+// lockwait.go, store.ExecLockWait), so the statement can stand anywhere in the trip. pgx reports
+// a query or a pipeline as it starts, before the server answers, so the connection is named while
+// the call still waits on its lock. The caller resets the recorder first, so the trip found is
+// the call's own. A result on answered, the call's, before that trip is found fails the wait at
+// once: a call that answered makes no more trips.
 func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
@@ -626,7 +637,7 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 // it does not: the rule appendXidWindowFailure judges an append's queued statements by, which
 // stands in for the xid rig over a transaction the rig sees nothing of (room_appends.go's
 // appendRoomTx). The two an append's own writes do not cover are the pg_current_xact_id() an
-// event's write phase takes its id with (events.lockEventOwner) and a trailing row lock: neither
+// event's write phase takes its id with (store.QueueOwnerRow) and a trailing row lock: neither
 // writes a row, and each opens the window all the same, so a pipeline that queued one before the
 // commit would be a gap this guard must see. The call that asks whether an id was assigned
 // without assigning one is the near miss they must not drag in.

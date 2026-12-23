@@ -750,6 +750,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
   On a protocol-0 build, dashboard publish comes before the boot's repairs and background writes, and stops that image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
   A build started with no web files reaches the refusal at registration instead.
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
+  The previous release takes advisory locks for all owner kinds in one statement, sorted by hash.
+  This build takes one kind per statement: documents, then issues, then projects.
+  During a roll, writers on the two builds that share two owners of different kinds can deadlock, as two writers on the previous release could.
+  Postgres checks for the deadlock after `deadlock_timeout` and aborts one transaction; neither write is applied in part.
 
 - **Retiring the owner lock gate.**
   The rollback floor above keeps protocol-0 builds out of the fleet; the migration's three windows are a best-effort guard for a protocol-0 process already serving or booting, since a refused heartbeat can leave that process serving.

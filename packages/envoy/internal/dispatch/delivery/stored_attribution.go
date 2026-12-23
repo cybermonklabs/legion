@@ -10,8 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // AttributePullRequests judges again, from the database alone, the issue of up to limit stored
@@ -60,7 +60,7 @@ import (
 // (refs.IssueRepoTerms over the batch's whole candidate list), then each row takes its own best
 // held candidate. Resolving inside the lateral instead would pay for a recursive walk per row —
 // AttributionResolveBatch of them a pass. Then, for each row the pass may write and every row of
-// the same pull request, it takes the pull request's advisory lock (refs.PullRequestHeadLockKeyOf,
+// the same pull request, it takes the pull request's advisory lock (advisorystore.PullRequestLinkRead,
 // which a head write takes first), locks the head rows in key order, and reads the delivery rows again,
 // with whether each follows a head row now; a delivery row written since the judgement read it
 // (its updated_at moved: an edit's stale mark, a head write's copy, a re-read of its inputs), and
@@ -68,8 +68,9 @@ import (
 // locks the owners of the moves' events (events.Broker.LockOwners), then the delivery rows it
 // writes, which it reads once more, appends the events, moves the head rows, and writes the
 // delivery rows in its last statement, whose change trigger takes the change log's lock
-// (lockChangesStatement). A head write takes the advisory lock, its head row, the owners and then
-// its delivery row in that order too, and RecordDeployedEvents its owner and then its delivery row.
+// (advisorystore.DeliveryChangeLog). A head write takes the advisory lock, its head row, the
+// owners and then its delivery row in that order too, and RecordDeployedEvents its owner and then
+// its delivery row.
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -272,8 +273,8 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 
 // lockStoredPullRequests locks the rows the pass may write: each judged row that would write, and
 // every judged row of the same pull request, which may have to follow its move. It takes their
-// pull requests' advisory locks, in key order (refs.PullRequestHeadLockKeyOf, which a head write
-// takes first); then locks their head rows for no key update, in key order, and reads their issue,
+// pull requests' advisory locks, in key order (advisorystore.LockPullRequestLinkReadPairs, which a
+// head write takes first); then locks their head rows for no key update, in key order, and reads their issue,
 // state and completeness again; then reads the delivery rows again, in a statement of its own, so
 // it sees every write that committed before those locks were granted: the issue, the inputs mark,
 // the head repository, updated_at, which head row the row follows now (followedHeadJoin) and its
@@ -306,7 +307,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
+	if _, err := advisorystore.LockPullRequestLinkReadPairs(repos, numbers).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
 	heads := map[pullRequestKey]followedHead{}
@@ -593,7 +594,7 @@ const writeStoredRows = `
 // makes any move they call for, with its events (AttributePullRequests).
 //
 // The read of the head row and the write run in one transaction under the pull request's lock
-// (refs.PullRequestHeadLock), which a head write takes first and holds through its copy to the
+// (advisorystore.PullRequestLinkRead), which a head write takes first and holds through its copy to the
 // delivery row (followHeadIssue). So a head write either committed before the read, and the
 // completion sees its issue, or waits for the completion's commit, and its copy then finds the row
 // and marks it. Where the head row holds another issue than the completion's own inputs credit
@@ -673,15 +674,4 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 		return "", nil
 	}
 	return repo, nil
-}
-
-// lockStoredPullRequestHeads takes the head lock (refs.PullRequestHeadLockKeyOf) of each repository
-// of repos, in key order, waiting past the role's default statement_timeout (store.ExecLockWait): a
-// head write of one of those repositories holds it to its commit.
-func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers)
 }

@@ -137,6 +137,7 @@ exports_files(
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-visual-suite.sh",
         "dispatch-browser-wait-for-store.sh",
+        "dispatch-lock-order.sh",
         "edited-migrations-base.sh",
         "fetch-ci-tool.sh",
         "fetch-main-history.sh",

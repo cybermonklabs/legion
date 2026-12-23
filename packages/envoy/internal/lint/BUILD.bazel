@@ -8,6 +8,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/lint",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/lint/advisorylocks",
         "//packages/envoy/internal/lint/appendonly",
         "//packages/envoy/internal/lint/approvalreaders",
         "//packages/envoy/internal/lint/askedofexpr",

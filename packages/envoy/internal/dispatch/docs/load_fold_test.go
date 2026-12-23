@@ -366,12 +366,10 @@ func (w *waitBounds) mark() int {
 
 // earlyEnd describes the first statement recorded since mark that sets a lock_timeout or a
 // statement_timeout still in force - for the session, or for a transaction its connection has not
-// ended since (settled) - other than the lift of the role's default
-// (store.LiftDefaultStatementTimeout), or that was sent under a deadline earlier than notBefore
-// (under any deadline where notBefore is zero), as what the caller did, and answers "" when none
-// was.
+// ended since (settled) - other than the statements a registry take sends around its wait
+// (liftAround), or that was sent under a deadline earlier than notBefore (under any deadline where
+// notBefore is zero), as what the caller did, and answers "" when none was.
 func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
-	lift := strings.Join(strings.Fields(store.LiftDefaultStatementTimeout), " ")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, statement := range w.statements[since:] {
@@ -379,7 +377,7 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 		lower := strings.ToLower(sql)
 		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
 		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
-		if bounds && sql != lift && !ended {
+		if bounds && !liftAround[sql] && !ended {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -388,6 +386,25 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 	}
 	return ""
 }
+
+// liftAround holds, with their whitespace collapsed, the statements a registry take that waits
+// sends in its lock's own pipeline: the lift of the role's default (store.LiftDefaultStatementTimeout),
+// which a timed take sends with the server's clock beside it, and the keeping of the bound in force
+// before it in a placeholder setting (store.SaveStatementTimeout) and its return once the lock is
+// granted (store.RestoreStatementTimeout). None of them bounds the wait: the placeholder is no
+// timeout, and Postgres runs the return only after the lock statement ahead of it answers.
+var liftAround = func() map[string]bool {
+	around := map[string]bool{}
+	for _, sql := range []string{
+		store.LiftDefaultStatementTimeout,
+		store.LiftDefaultStatementTimeout + ", clock_timestamp()",
+		store.SaveStatementTimeout,
+		store.RestoreStatementTimeout,
+	} {
+		around[strings.Join(strings.Fields(sql), " ")] = true
+	}
+	return around
+}()
 
 // requireSessionTimeouts fails the test unless a session of pool runs with lock_timeout off and
 // statement_timeout at statement: what the server's, the database's and the role's settings and

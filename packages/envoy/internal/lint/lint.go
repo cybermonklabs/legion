@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/advisorylocks"
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
@@ -65,6 +66,7 @@ import (
 // rule and only gives other analyzers its facts or its result stays out of the list: the
 // multichecker runs it because the analyzers that require it are here.
 var Analyzers = []*analysis.Analyzer{
+	advisorylocks.Analyzer,
 	appendonly.Analyzer,
 	approvalreaders.Analyzer,
 	askedofexpr.Analyzer,

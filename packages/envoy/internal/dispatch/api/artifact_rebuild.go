@@ -82,6 +82,21 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		writeError(w, r, apicode.DocumentLoads, err.Error())
 		return
 	}
+	// The document was deleted after loadArtifactForRequest read it and before the rebuild took its
+	// owner's lock. Its mark is read again in the transaction that saw it, for the 410 that the
+	// read before the transaction answers.
+	if errors.Is(err, docs.ErrDocumentDeleted) {
+		deleted, readErr := s.loadArtifact(r.Context(), tx, artifact.ID)
+		if readErr != nil {
+			s.writeHandlerError(w, r, errors.Join(err, readErr))
+			return
+		}
+		if refusal := artifactDeletedError(deleted); refusal != nil {
+			err = refusal
+		}
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -24,7 +24,7 @@ import (
 // The outbox and lock-order tests assert which writes take the change log's lock and when.
 // They log hold times without asserting them, since the build farm measures the timing bound.
 
-// The two keys of the change log's lock, pg_advisory_xact_lock(6900, 0) (lockChangesStatement).
+// The two keys of the change log's lock, pg_advisory_xact_lock(6900, 0) (advisorystore.DeliveryChangeLog).
 const (
 	changeLockClass  = 6900
 	changeLockObject = 0
@@ -963,11 +963,11 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 
 // changeLockGoTakers is each function of the package's non-test files that takes the change log's
 // lock, written "<file>:<function> -> <name>" for the name its body takes it through
-// (queueLockChanges or lockChangesStatement), with the test that drives the lock it takes. The
-// code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
-// package's source in every vet run.
+// (queueLockChanges or the registry's take, advisorystore.LockDeliveryChangeLog), with the test
+// that drives the lock it takes. The code-rule analyzer changelocktakers
+// (internal/lint/changelocktakers) holds the list to the package's source in every vet run.
 var changeLockGoTakers = map[string]string{
-	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"changes.go:queueLockChanges -> LockDeliveryChangeLog": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:writeSessionGroup -> queueLockChanges":      "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:DeleteSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 }
