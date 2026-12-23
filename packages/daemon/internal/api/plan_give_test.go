@@ -251,7 +251,6 @@ func (w planWorld) notTaken(t *testing.T) []string {
 // route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a duplicate,
 // under which the first row passes and the second is answered 200).
 func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		giver func(w planWorld) liveClaim
@@ -303,7 +302,6 @@ func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 // record.Store.AddPlanGiver without its guard, under which a giver's give again rewrites the
 // version's givers and the time it was given, in place, which a count of rows does not see).
 func TestAGiveOfTheVersionInForceStoresNothing(t *testing.T) {
-	t.Parallel()
 	t.Run("taken at the issue's generation, given again by its giver and by another owner", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.sub, 1, "premise: the sub-architect's version 1")
@@ -349,7 +347,6 @@ func TestAGiveOfTheVersionInForceStoresNothing(t *testing.T) {
 // force (its control: versionRefusal taking a held version at or below the one in force as taken,
 // under which both gives answer 200 with version 1's plan while version 2 runs).
 func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given func(t *testing.T, w planWorld)
@@ -391,7 +388,6 @@ func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) 
 // reading no earlier owner's plan at the give, under which the same version keeps the departed
 // sub-architect as a giver and the lower version is refused).
 func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		earlier, given int
@@ -430,7 +426,6 @@ func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
 // reading given_by alone, as a release before this one does, under which the first step passes the
 // version over and runs the default steps).
 func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
-	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.taken(t, w.root, 1, "the root's architect's version 1")
 	w.taken(t, w.sub, 1, "the sub-architect's give of the same version")
@@ -459,7 +454,6 @@ func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 // (its control: versionRefusal reading no earlier owner's plan at the give, under which addGiver
 // adds the root's architect to the two who left).
 func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
-	t.Parallel()
 	given := func(t *testing.T) planWorld {
 		t.Helper()
 		w := newPlanWorld(t, true)
@@ -502,7 +496,6 @@ func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 // record.Store.AddPlanGiver without its guard, adding a giver the version names already, under
 // which the second delivery makes the sub-architect the last giver again).
 func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
-	t.Parallel()
 	w := newPlanWorld(t, false)
 	w.taken(t, w.sub, 1, "the sub-architect's version 1")
 	w.taken(t, w.root, 1, "the root's architect's give of the same version")
@@ -560,7 +553,6 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 // that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
 // false).
 func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
-	t.Parallel()
 	t.Run("a hand-over that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
@@ -617,7 +609,6 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // delivery rewrites the version's givers and the time it was given, in place, which a count of rows
 // does not see).
 func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
-	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.firstStep(t)
 	const id = "plan:LEGION-209:1:" + childDoc + ":1"
@@ -642,59 +633,9 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 	assertProcessedEvent(t, w.h, id)
 }
 
-// The plan in force of LEGION-209 is version 1 of childDoc, its task a with the one step
-// implementer, as a release before the check of attestation took it from the root's architect. A
-// later version given through register_plan, which the daemon's workflow decides, is judged
-// against it (workflow's compareVersion, plan.UnattestedSince): one that leaves a as it was is
-// taken and stored as version 2; one that changes a's steps and leaves it unattested is refused
-// naming a, and the workflow stores nothing. The control is a version that attests a, taken and
-// stored. The workflow's own tests read the line each give logs.
-func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.T) {
-	t.Parallel()
-	reason := PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
-		"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
-	for _, tc := range []struct {
-		name    string
-		steps   string // the steps of task a in version 2
-		refused bool
-	}{
-		{name: "a version that leaves a as it was", steps: "implementer"},
-		{name: "a version that changes a's steps and leaves it unattested", steps: "implementer planner", refused: true},
-		{name: "a version that attests a", steps: "implementer reviewer"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newPlanWorld(t, true)
-			if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-				v := record.PlanVersion{Issue: "LEGION-209", Generation: 1, Version: 1, ArtifactID: childDoc, Source: record.PlanSourceOwner,
-					GivenBy: w.root.token, GivenAt: time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)}
-				task := record.PlanTask{Issue: "LEGION-209", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Do the change.", State: record.TaskWaiting}
-				step := record.PlanStep{Issue: "LEGION-209", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}
-				return record.NewStore().PutPlan(ctx, tx, v, []record.PlanTask{task}, []record.PlanStep{step})
-			}); err != nil {
-				t.Fatalf("record version 1 of the plan of LEGION-209: %v", err)
-			}
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer"))
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", tc.steps))
-
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
-			want := []versionRow{ownersVersion(1, w.root), ownersVersion(2, w.root)}
-			if tc.refused {
-				assertPlanRefused(t, answer, reason)
-				want = want[:1]
-			} else if answer.Code != http.StatusOK {
-				t.Fatalf("register version 2 = %d %s, want 200", answer.Code, answer.Body)
-			}
-			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, want) {
-				t.Fatalf("the versions of LEGION-209 = %+v, want %+v", got, want)
-			}
-		})
-	}
-}
-
 // A later version taken on a closed child starts the task it adds, and the end of the child's
 // retro stops nothing of the issue, since the version takes it back into its work.
 func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {
-	t.Parallel()
 	const key, tree = "LEGION-209", "LEGION-208"
 	for _, tc := range []struct {
 		name     string

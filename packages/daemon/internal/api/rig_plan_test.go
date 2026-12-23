@@ -67,16 +67,12 @@ func TestRigPlanCheck(t *testing.T) {
 		holds string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// The rig's feature reader gives this plan to learn whether the label refuses an
-		// implementation task that no step attests (label-features.ts UNATTESTED_PLAN); the row
-		// above, whose reviewer attests the task, is its control.
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
-		// A role a file of the repository defines is judged by the type the file gives it. The same
-		// task shape, the file role right after the implementer, is taken where the file gives the
-		// type review, which attests the implementer's work, and refused where it gives the type
-		// implementation, which this release does not take after the implementer. A reader that
-		// typed every file role as review, or let any file role attest, would take both.
-		{"a file role of the type review attests the implementer's work", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
+		// The rig probes this shape to distinguish releases that require an attester from those
+		// that accept an implementer alone.
+		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
+		// A repository role keeps the type its file gives it. A reader that typed every file
+		// role as review would take both of these plans.
+		{"a file role of the type review is taken", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
 			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
 		{"a file role of the type implementation after the implementer is refused", []rigPlanBlock{task("rig-a", "implementer rig-coder")},
 			map[string]string{"rig-coder.md": "---\ntype: implementation\n---\n# Coder\n"}, http.StatusConflict, "a step of the type implementation after the step implementer"},
@@ -187,9 +183,8 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 // of the tree root LEGION-208, recorded at admitted in its first run, whose latest version is
 // req.LatestVersion, and answers what register_plan answers the root's architect for that version.
 // The route answers on the daemon's own workflow (newWorkflowHarnessWith), which judges the version
-// after the route's checks, attestation among it, so the answer is the one a label's daemon
-// gives. The route and the workflow judge against Legion's roles, the plan's, and, where RolesDir
-// is set, the roles its files define (rolesDirReader).
+// after the route's checks. Both judge against Legion's roles, the plan's, and, where RolesDir is
+// set, the roles its files define (rolesDirReader).
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
 	var withRoles func(*Options)

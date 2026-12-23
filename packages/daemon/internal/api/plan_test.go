@@ -983,6 +983,30 @@ func TestRegisterPlanNamesTheTasksItsVersionAdds(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a := taskBlock("a", "implementer reviewer")
+	x := needing(taskBlock("x", "implementer"), childRef("a"))
+	w.h.handoffs.givePlan(childDoc, 1, a)
+	w.h.handoffs.givePlan(childDoc, 2, a, x)
+	x.Text = "Do the follow-up change."
+	w.h.handoffs.givePlan(childDoc, 3, a, x)
+
+	for _, tc := range []struct {
+		version int
+		added   []string
+	}{
+		{1, []string{"a"}},
+		{2, []string{"x"}},
+		{3, nil},
+	} {
+		if got := w.registeredAdded(t, w.root, tc.version); !slices.Equal(got, tc.added) {
+			t.Errorf("version %d added %q, want %q", tc.version, got, tc.added)
+		}
+	}
+}
+
 // A plan whose tasks need each other in a cycle is refused, and among its reasons is the cycle's,
 // which names the chain. The fault is a cycle taken, whose tasks would wait for each other for
 // ever; the control is Validate without its check of cycles, under which the plan is taken.

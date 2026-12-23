@@ -2148,17 +2148,3 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 	}
 	return roles
 }
-
-// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
-// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
-// at for each step it keeps.
-func (p *StoredPlan) StepTypes() plan.StepTypes {
-	types := make(plan.StepTypes, len(p.Steps))
-	for task, steps := range p.Steps {
-		types[task] = make([]plan.Type, len(steps))
-		for i, step := range steps {
-			types[task][i] = step.Type
-		}
-	}
-	return types
-}
