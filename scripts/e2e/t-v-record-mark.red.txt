@@ -5,6 +5,7 @@ go packages/envoy/internal/cistore ^TestAMarkedRunIsOrdinaryCIOnceTheAppIsUnset$
 go packages/envoy/internal/cistore ^TestAnUnfinishedMarkedRunHoldsNoSettlementOnceTheAppIsUnset$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnUnsettledMarkedRunEndsAtANewerGenerationAfterTheAppIsUnset$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAMarkedConclusionChangeKeepsTheClaimAndResettles$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedPassWaitsForTheClaimGenerationToAdvance$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestTheVerifyAnswerThatRecordsAMarkedCompletionPublishesWithoutASecondRequest$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestRecordHeldRejectsForeignVerificationRuns$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/cistore ^TestAnAppLessVerificationUpdateKeepsItsKnownPublisher$ packages/envoy/internal/cistore/verification_run_test.go

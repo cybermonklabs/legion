@@ -378,6 +378,15 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 		ConcludedRuns:     concludedRuns,
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
+	if len(s.PendingVerificationPasses) > 0 {
+		for _, refs := range [][]CheckRunRef{sum.CheckRuns, sum.CheckRunsByApp} {
+			for i := range refs {
+				if refs[i].Name == checknames.DispatchVerificationCheck {
+					refs[i].Conclusion = s.verificationConclusion(checkRunID(refs[i].ID), refs[i].Conclusion)
+				}
+			}
+		}
+	}
 	const verification = checknames.DispatchVerificationCheck
 	addVerificationUpdate := func(run AppRun) {
 		if run.CheckRunID == 0 || !verificationOrderApplies(run) {

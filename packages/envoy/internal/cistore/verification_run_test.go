@@ -704,6 +704,44 @@ func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
 	}
 }
 
+func TestAMarkedPassWaitsForTheClaimGenerationToAdvance(t *testing.T) {
+	h := claimVerificationHead(t, WithVerificationApps([]string{windowApp, foreignApp}))
+	run := verificationObservation(3, "completed", "failure", "", windowApp)
+	other := verificationObservation(9, "completed", "success", "2026-11-22T00:09:00Z", foreignApp)
+	h.observe(t, run)
+	h.observe(t, other)
+	before, _ := recordRunsStored(t, h.s)
+	run.Conclusion, run.ObservedAt = "success", "2026-11-22T00:10:00Z"
+	h.observe(t, run)
+	pending, _ := recordRunsStored(t, h.s)
+	if pending.Generation != before.Generation || pending.Claim == nil {
+		t.Fatalf("pass replaced the original claim: generation %d, claim %+v", pending.Generation, pending.Claim)
+	}
+	checkConclusion := func(summary Summary, want string) {
+		t.Helper()
+		ref := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305, Conclusion: want}
+		if !slices.Contains(summary.CheckRunsByApp, ref) {
+			t.Fatalf("App results = %+v, want %+v", summary.CheckRunsByApp, ref)
+		}
+	}
+	checkConclusion(SummaryOf(pending, true), "")
+	checkConclusion(SummaryOf(pending, false), "")
+	h.answer(t, h.request, h.ciOK, h.window, run, other)
+	h.pass()
+	checkConclusion(h.settlement(t), "")
+	next, _ := recordRunsStored(t, h.s)
+	waitHeadCached(t, func(st State) bool { return st.Generation == next.Generation }, h.s)
+	h.pass()
+	after := h.settlement(t)
+	if h.pub.count() != 2 || after.Generation <= before.Generation || after.Snapshot != before.Hash() {
+		t.Fatalf("want publication at the next generation on the original snapshot: %+v", after)
+	}
+	checkConclusion(after, "success")
+	if revision, held := heldRequest(t, h.s); held {
+		t.Fatalf("a second verification request was written at revision %d", revision)
+	}
+}
+
 func TestANewerTimeOfAMarkedVerificationRunRepublishes(t *testing.T) {
 	for _, location := range []string{"primary", "secondary"} {
 		t.Run(location, func(t *testing.T) {
