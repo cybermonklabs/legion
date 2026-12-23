@@ -77,6 +77,7 @@ private theorem stepMirror {rules : Rules} {s t : RuleRunner.State} {p e i limit
     expose_names
     cases event <;> exact mirrorOfSame rfl rfl rfl rfl source
   case acceptReady => exact mirrorOfSame (congrFun (fleetControlUnchanged _ _ _) _) rfl rfl rfl source
+  case recoverReady => exact mirrorOfSame (congrFun (fleetControlUnchanged _ _ _) _) rfl rfl rfl source
   case eligibility => exact mirrorOfSame (congrFun (fleetControlUnchanged _ _ _) _) rfl rfl rfl source
   case releaseEndInput =>
     unfold RuleRunner.NativeState.recordReleaseEnd
@@ -92,7 +93,8 @@ private theorem stepMirror {rules : Rules} {s t : RuleRunner.State} {p e i limit
     | false =>
       obtain ⟨phaseEq, epochEq, processEq⟩ := opaqueUnmirrored move phase
       refine mirrorOfSame ?_ phaseEq epochEq processEq source
-      simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached, phase]
+      simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached, phase,
+        NativeDrain.State.switchAttachedGrantsKeepsControl]
     | true =>
       apply Or.inr
       simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
@@ -171,9 +173,10 @@ private theorem attachedBootFrame {rules : Rules} {s t : RuleRunner.State} {limi
     exact ⟨x, found, epoch, mode⟩
   refine ⟨reflectObservedKeepsFleet stillObserved, rfl, ?_, ?_⟩
   · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
-      NativeDrain.mirrorsControl, NativeDrain.State.setControl]
+      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrants]
   · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
-      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put]
+      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.switchAttachedGrants,
+      NativeDrain.State.ledger, put]
 
 /-- This service schedules the configured attached route for the same issue;
 its actual boot changes the process state, not the pending terminal payload. -/

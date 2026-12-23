@@ -1,4 +1,5 @@
 import Engine.Proofs.R9.NativeTerminalWindow
+import Engine.Proofs.R9.GrantHandoverFrames
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -21,22 +22,24 @@ private theorem reflectedAway (f : TimedFleet.State) (i j : IssueId) (mode : Opa
   change put rows i ((rows i).map _) j = rows j
   simp [put, other]
 
-private theorem controlAway (s : RuleRunner.NativeState) (i j : IssueId) (mode : OpaqueModeDrain.State)
-    (event : OpaqueModeDrain.Event) (other : j ≠ i) :
-    (s.afterAttachedMode i mode event).drain.control j = s.drain.control j := by
+private theorem controlAway (s : RuleRunner.NativeState) (f : TimedFleet.State) (i j : IssueId)
+    (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) (other : j ≠ i) :
+    (s.afterAttachedMode f i mode event).drain.control j = s.drain.control j := by
   unfold RuleRunner.NativeState.afterAttachedMode NativeDrain.State.followAttached
   split
   · split
-    · simp [NativeDrain.State.setControl, put, other]
-    · rfl
+    · simp [NativeDrain.State.setControl, put, other, NativeDrain.State.switchAttachedGrantsKeepsControl]
+    · rw [NativeDrain.State.switchAttachedGrantsKeepsControl]
   · rfl
 
-private theorem attachedRowsNeverDeflected (s : RuleRunner.NativeState) (i : IssueId)
-    (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
-    (s.afterAttachedMode i mode event).drain.rows = s.drain.rows := by
+private theorem attachedDispositionFrame (s : RuleRunner.NativeState) (f : TimedFleet.State)
+    (owner issue : IssueId) (address : NativeDrain.Addr) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event)
+    (notGrant : ∀ generation, address.1 ≠ .admissionGrant generation) :
+    ((s.afterAttachedMode f owner mode event).drain.rows issue).dispositions address =
+      (s.drain.rows issue).dispositions address := by
   unfold RuleRunner.NativeState.afterAttachedMode NativeDrain.State.followAttached
   split
-  · split <;> rfl
+  · split <;> exact switchAttachedKeepsOtherDisposition _ _ _ _ _ _ _ notGrant
   · rfl
 
 private theorem activePhaseAtSameOpaqueEpoch {v s t p e} {old : OpaqueModeDrain.Mode}
@@ -66,6 +69,7 @@ the coherent opaque pre-state; a stale draining mirror cannot come back. -/
 theorem attachedKeepsTerminalWindow {rules : Rules} {s t : RuleRunner.State} {p e owner i limits}
     (step : RuleRunner.Step rules s p (.mode e) t) (configured : s.native.limits = some limits)
     (attachment : s.modeIssue = some owner) (address : NativeDrain.Addr) (mode : OpaqueModeDrain.Mode)
+    (notGrant : ∀ generation, address.1 ≠ .admissionGrant generation)
     (active : (s.native.drain.ledger s.fleet i).phase = .active mode)
     {x y : Issue} (known : (world s).dispatch.issues i = some x) (stored : (world t).dispatch.issues i = some y)
     (sameEpoch : y.modeEpoch = x.modeEpoch) :
@@ -77,8 +81,7 @@ theorem attachedKeepsTerminalWindow {rules : Rules} {s t : RuleRunner.State} {p 
   expose_names
   have sameOwner := Option.some.inj (bound.symm.trans attachment)
   subst owner
-  have dispositions := congrArg (fun rows => (rows i).dispositions address)
-    (attachedRowsNeverDeflected s.native issue t e)
+  have dispositions := attachedDispositionFrame s.native s.fleet issue i address t e notGrant
   by_cases same : i = issue
   · subst i
     obtain ⟨row, found, previousEpoch, previousMode⟩ := observes
@@ -96,7 +99,8 @@ theorem attachedKeepsTerminalWindow {rules : Rules} {s t : RuleRunner.State} {p 
       have agree : NativeDrain.issueMode { x with modeEpoch := t.epoch, stepless := RuleRunner.modeIsA2 t } =
           NativeDrain.issueMode x := by simp [NativeDrain.issueMode, modeSame, previousMode]
       refine ⟨ordinaryWindow address known written sameEpoch agree ?_ dispositions, agree⟩
-      simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, configured, mirrors]
+      simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached,
+        NativeDrain.State.switchAttachedGrantsKeepsControl, configured, mirrors]
     | true =>
       have old := prior mirrors
       have new := after mirrors
@@ -109,7 +113,7 @@ theorem attachedKeepsTerminalWindow {rules : Rules} {s t : RuleRunner.State} {p 
   · have written := (reflectedAway s.fleet issue i t same).trans known
     have eq := Option.some.inj (stored.symm.trans written)
     subst y
-    exact ⟨ordinaryWindow address known written rfl rfl (controlAway s.native issue i t e same) dispositions, rfl⟩
+    exact ⟨ordinaryWindow address known written rfl rfl (controlAway s.native s.fleet issue i t e same) dispositions, rfl⟩
 
 #print axioms attachedKeepsTerminalWindow
 

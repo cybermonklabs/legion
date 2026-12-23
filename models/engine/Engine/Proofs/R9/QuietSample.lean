@@ -9,7 +9,7 @@ private theorem urgentExit {rules : Rules} {s t : RuleRunner.State} {p e buffer}
     t.native.pendingInput = none := by
   cases buffer with
   | ready id =>
-    rcases handles with rfl | rfl <;> cases step <;> rfl
+    rcases handles with rfl | rfl | rfl <;> cases step <;> rfl
   | stopFeed receipt =>
     change e = .applyStop receipt at handles
     subst e
@@ -27,7 +27,7 @@ theorem nextQuietSample (r : Runner Original) (limits : Limits) (k : Nat)
       intro action impossible
       rw [impossible] at handling
       cases buffer with
-      | ready id => rcases handling with nope | nope <;> cases nope
+      | ready id => rcases handling with nope | nope | nope <;> cases nope
       | stopFeed receipt => cases handling)
     exact ⟨k + 1, Nat.le_succ k, urgentExit native handling⟩
 

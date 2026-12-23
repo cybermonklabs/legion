@@ -70,8 +70,14 @@ theorem terminalStampOnSubmission (r : Runner Original) (n id : Nat)
   obtain ⟨_, noEffect, y, stored, authorized⟩ := gate.2.1 _ _ _ queued
   have exactIssue := Option.some.inj (stored.symm.trans found)
   subst y
-  refine ⟨req, x, effect, fresh, written, auth, found, rfl, noEffect, ?_, authorized⟩
-  rw [capture]
+  have active : ((r.state n).native.drain.ledger (timed (r.state n)) req.key.issue).activeAt x effect := by
+    by_cases checked : (r.policy n).mode = .uncheckedEpoch
+    · rw [ite_eq_left checked] at authorized
+      rcases authorized with actual | ⟨intent, bad, _⟩
+      · exact actual
+      · cases (congrArg Prod.fst bad)
+    · rwa [ite_eq_right checked] at authorized
+  refine ⟨req, x, effect, fresh, written, auth, found, rfl, noEffect, ?_, active⟩
   change (NativeDrain.captureQueue (r.state n).native.drain (timed (r.state n))
         (timed (r.state (n + 1))) (submitEvent id) req.key.issue (.terminalRequest, id)).orElse _ = _
   rw [queued]
@@ -136,13 +142,15 @@ private theorem cutoverReceiptFrame {s t : NativeDrain.State} {f after : TimedFl
   | exact Or.inl rfl
   | exact capturedReceiptFrame _ _ _ _ _ _
   | exact Or.inl (setRowsKeepsReceipt _ _ _ _ _ rfl)
+  | exact Or.inl (congrFun (NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _) _)
 
-private theorem attachedReceiptFrame (s : RuleRunner.NativeState) (f : TimedFleet.State)
+private theorem attachedReceiptFrame (s : RuleRunner.NativeState) (before f : TimedFleet.State)
     (issue i id : Nat) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
-    ReceiptFrame s.drain (s.afterAttachedMode issue mode event).drain f i id := by
+    ReceiptFrame s.drain (s.afterAttachedMode before issue mode event).drain f i id := by
   unfold RuleRunner.NativeState.afterAttachedMode
   split
-  · cases event <;> exact Or.inl rfl
+  · unfold NativeDrain.State.followAttached
+    split <;> exact Or.inl (congrFun (switchAttachedKeepsReceipts _ _ _ _ _ _) _)
   · exact Or.inl rfl
 
 private theorem stepReceiptFrame {rules : Rules} {s t : RuleRunner.State} {p e}
@@ -152,7 +160,7 @@ private theorem stepReceiptFrame {rules : Rules} {s t : RuleRunner.State} {p e}
   | exact capturedFleetReceiptFrame _ _ _ _ _
   | exact gapReceiptFrame _ _ _ _ _
   | exact cutoverReceiptFrame (by assumption) _ _
-  | exact attachedReceiptFrame _ _ _ _ _ _ _
+  | exact attachedReceiptFrame _ _ _ _ _ _ _ _
   | expose_names; cases event <;> exact Or.inl rfl
   | unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact Or.inl rfl
 
