@@ -76,7 +76,7 @@ go_library(
 
 go_test(
     name = "supervise_test",
-    size = "medium",  # keep
+    size = "small",
     srcs = [
         "abandonedsession_test.go",
         "agedsession_test.go",
@@ -254,7 +254,6 @@ go_test(
         "-test.skip",
         anchored(TABLE_PINS),
     ],  # keep
-    deadline = 900,  # keep
     embed = [":supervise"],
     # The tests that read a claim back from a real store clone their databases from the target's
     # postgres service, a Postgres of its own, which gives them LEGION_TEST_PG_DSN (testpg).
@@ -298,13 +297,12 @@ go_test(
 # keep
 go_test_part(
     name = "supervise_table_pins_test",
-    size = "medium",
+    size = "small",
     of = "supervise_test",
     args = [
         "-test.run",
         anchored(TABLE_PINS),
     ],
-    deadline = 900,
     # It opens no database: no Postgres of supervise_test's.
     services = [],
     # Its own tags, not supervise_test's: no x86_64, so it runs in test-arm64.

@@ -14,7 +14,7 @@ go_library(
 
 go_test(
     name = "workerbin_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",

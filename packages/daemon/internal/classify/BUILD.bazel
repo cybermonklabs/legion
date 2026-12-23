@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "classify_test",
+    size = "small",
     srcs = [
         "conflict_needs_merge_test.go",
         "decisions_export_test.go",
@@ -49,7 +50,6 @@ go_test(
         "//packages/contracts:files_fixtures_classification_all",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":classify"],
     env_inherit = ["LEGION_RUN_FUZZ_ITERS"],  # keep
     tags = ["x86_64"],
