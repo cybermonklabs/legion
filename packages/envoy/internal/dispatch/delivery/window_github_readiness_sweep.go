@@ -88,6 +88,10 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {
 		return err
 	}
+	if _, err := r.pool.Exec(ctx, `delete from merge_window_readiness_check_runs
+		where repo = $1 and recorded_at < clock_timestamp() - $2::interval`, repo.full, windowGapKeep); err != nil {
+		return err
+	}
 	scope := windowReadinessRepo{windowRepo: repo, trunk: queue.branch}
 	var cursor *string
 	seen := map[int]bool{}
@@ -206,11 +210,19 @@ type windowReadinessSubject struct {
 }
 
 func (r *WindowReconcile) readReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, cost *windowPassCost) error {
+	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
+	if err != nil {
+		return err
+	}
 	vars := map[string]any{"owner": repo.owner, "name": repo.name}
 	var declared, fields strings.Builder
 	for i, number := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
-		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, windowReadinessIdentity+windowReadinessSelection)
+		selection := windowReadinessIdentity + windowReadinessSelection
+		if len(reviewFences[number].requests) != 0 {
+			selection += ` latestOpinionatedReviews(` + windowReviewArgs + `){nodes{databaseId state submittedAt author{login ... on Node{id}} commit{oid}}}`
+		}
+		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
 		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
@@ -244,7 +256,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 	if len(subjects) == 0 {
 		return nil
 	}
-	dismissals, err := r.readinessDismissals(ctx, repo.full, cost)
+	reviewFences, err := r.readinessReviewFences(ctx, repo.full, cost)
 	if err != nil {
 		return err
 	}
@@ -255,7 +267,7 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				p.dismissedReadinessReviews = r.readAppliedDismissals(ctx, repo.windowRepo, p, observation.Review, dismissals[p.Number], cost)
+				p.verifiedReadinessReviews = r.readVerifiedReadinessReviews(ctx, repo.windowRepo, p, observation.Review, reviewFences[p.Number].reviewsToVerify(p), cost)
 			}
 		}
 		covered, err := r.storeReadinessSubject(ctx, repo, p, subject.started, observation)
@@ -305,6 +317,10 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, repo.full); err != nil {
 		return false, err
 	}
+	recent, err := recentReadinessChecks(ctx, tx, repo.full, o)
+	if err != nil {
+		return false, err
+	}
 	if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
 		on conflict do nothing`, repo.full, p.Number, p.Head); err != nil {
 		return false, err
@@ -331,19 +347,29 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		// The event explicitly marked this subject unread. Leave the old answer masked
 		// and let the event reader repair it without expiring repository coverage.
-		return true, nil
+		return true, tx.Commit(ctx)
 	}
-	if held != nil && held.ReadAt.After(started) {
-		return o != nil && held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && repo.covered(p, held), nil
+	newerHeld := held != nil && held.ReadAt.After(started)
+	if newerHeld {
+		if o == nil || held.Head != o.Head || held.BaseRef != o.BaseRef || held.Base != o.Base {
+			return false, tx.Commit(ctx)
+		}
+		o = held
 	}
 	if o != nil {
 		if policyAt != nil && o.Rules != nil && !o.Rules.PolicyAt.Equal(*policyAt) {
 			o.Rules, o.HeadChecks, o.MergeChecks = nil, nil, nil
 		}
-		if fence != nil {
-			fence.apply(o, p.dismissedReadinessReviews)
+		if fence == nil && len(recent) > 0 {
+			fence = &windowReadinessFence{Head: o.Head}
 		}
-		if !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
+		if fence != nil {
+			if !newerHeld {
+				fence.apply(o, p)
+			}
+			fence.applyChecks(o, recent)
+		}
+		if !newerHeld && !readinessChecksNotBehind(o.HeadChecks, o.Rules, settlement) {
 			o.HeadChecks = nil
 		}
 	}
@@ -355,6 +381,10 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	// facts lock was contended. Recheck its version at the write's fresh snapshot.
 	// Do not take the checks lock here: its writer takes checks before facts.
 	var checksUnchanged bool
+	checkedHead := checkHead
+	if newerHeld {
+		checkedHead = ""
+	}
 	err = tx.QueryRow(ctx, `
 		with checks as materialized (
 			select $3 = '' or $4::bigint is not distinct from (
@@ -365,9 +395,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 			from checks where f.repo = $1 and f.number = $2 and checks.unchanged
 				and (f.github_readiness is distinct from $5 or f.github_readiness_fence is distinct from $6)
 		)
-		select unchanged from checks`, repo.full, p.Number, checkHead, checkVersion, o, fence).Scan(&checksUnchanged)
-	if err != nil || !checksUnchanged {
+		select unchanged from checks`, repo.full, p.Number, checkedHead, checkVersion, o, fence).Scan(&checksUnchanged)
+	if err != nil {
 		return false, err
+	}
+	if !checksUnchanged {
+		return false, tx.Commit(ctx)
 	}
 	return covered, tx.Commit(ctx)
 }

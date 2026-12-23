@@ -16,6 +16,9 @@
     "offset": {
       "type": "integer"
     },
+    "revision": {
+      "type": "string"
+    },
     "total": {
       "type": "integer"
     }
@@ -24,7 +27,8 @@
     "items",
     "total",
     "limit",
-    "offset"
+    "offset",
+    "revision"
   ],
   "type": "object"
 }

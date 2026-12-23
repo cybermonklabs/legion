@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,8 +69,6 @@ func (r *WindowReconcile) readReadinessPolicies(ctx context.Context, repo string
 
 // A ruleset that explicitly stopped applying must disappear from the effective branch
 // rules. For an active ruleset, the exact contribution must match the witnessed revision.
-// Do not simulate GitHub's pattern matching: only an explicit exclusion or a wholly
-// literal inclusion list can prove that an absent ruleset is outside this branch's scope.
 func (p windowReadinessPolicy) matches(branch string, effective []githubapp.BranchRuleEvidence) bool {
 	if p.ID <= 0 {
 		return false
@@ -82,13 +81,13 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 	}
 	if ref := p.Conditions.RefName; ref != nil {
 		full := "refs/heads/" + branch
-		if slices.Contains(ref.Exclude, full) || slices.Contains(ref.Exclude, "~DEFAULT_BRANCH") || slices.Contains(ref.Exclude, "~ALL") {
+		excluded, excludesKnown := matchesReadinessRefPatterns(ref.Exclude, full)
+		included, includesKnown := matchesReadinessRefPatterns(ref.Include, full)
+		if excluded || ref.Include != nil && includesKnown && !included {
 			return len(effective) == 0
 		}
-		if len(ref.Include) > 0 && !slices.ContainsFunc(ref.Include, func(s string) bool {
-			return s == full || s == "~DEFAULT_BRANCH" || s == "~ALL" || strings.ContainsAny(s, "*?[]\\~")
-		}) {
-			return len(effective) == 0
+		if !excludesKnown || !includesKnown {
+			return false
 		}
 	}
 	if len(effective) != len(p.Rules) {
@@ -97,6 +96,68 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 	want := readinessRuleValues(p.Rules)
 	got := readinessRuleValues(effective)
 	return want != nil && got != nil && slices.Equal(want, got)
+}
+
+func matchesReadinessRefPatterns(patterns []string, ref string) (matched, known bool) {
+	known = true
+	for _, pattern := range patterns {
+		hit, valid := matchesReadinessRefPattern(pattern, ref)
+		if hit {
+			return true, true
+		}
+		known = known && valid
+	}
+	return false, known
+}
+
+func matchesReadinessRefPattern(pattern, ref string) (matched, known bool) {
+	switch pattern {
+	case "~ALL", "~DEFAULT_BRANCH":
+		return true, true
+	}
+	if strings.HasPrefix(pattern, "~") || strings.ContainsAny(pattern, `\`) || strings.Contains(pattern, "[^") {
+		return false, false
+	}
+	for remaining := pattern; ; {
+		_, after, hasSet := strings.Cut(remaining, "[")
+		if !hasSet {
+			break
+		}
+		set, rest, closed := strings.Cut(after, "]")
+		if !closed || strings.ContainsAny(set, "/[") {
+			return false, false
+		}
+		remaining = rest
+	}
+	pattern = strings.ReplaceAll(pattern, "[!", "[^")
+	if !strings.HasPrefix(pattern, "**/") && !strings.Contains(pattern, "/**/") {
+		hit, err := path.Match(pattern, ref)
+		return hit, err == nil
+	}
+	if _, err := path.Match(pattern, ""); err != nil {
+		return false, false
+	}
+	fallbackPattern, fallbackRef := "", ""
+	for {
+		p, patternTail, patternSlash := strings.Cut(pattern, "/")
+		if p == "**" && patternSlash {
+			pattern, fallbackPattern, fallbackRef = patternTail, patternTail, ref
+			continue
+		}
+		part, refTail, refSlash := strings.Cut(ref, "/")
+		if hit, _ := path.Match(p, part); hit && patternSlash == refSlash {
+			if !patternSlash {
+				return true, true
+			}
+			pattern, ref = patternTail, refTail
+			continue
+		}
+		_, tail, more := strings.Cut(fallbackRef, "/")
+		if !more {
+			return false, true
+		}
+		pattern, ref, fallbackRef = fallbackPattern, tail, tail
+	}
 }
 
 func readinessRuleValues(rules []githubapp.BranchRuleEvidence) []string {
