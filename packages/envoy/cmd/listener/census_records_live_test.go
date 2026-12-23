@@ -350,11 +350,20 @@ func TestEveryCensusRecordIsWrittenOnceWithItsSequenceAndLifetime(t *testing.T) 
 				t.Fatalf("the five sockets of two sessions were paired under %v, want five numbers", pairings)
 			}
 		})
-		t.Run("the pairing numbers are apart from the record sequence", func(t *testing.T) {
-			if !slices.ContainsFunc(sockets, func(socket socketWant) bool {
-				return recordSeq(socket.opened) != uint64(socket.opened["pairing"].(float64))
-			}) {
-				t.Fatalf("every opened record is numbered its pairing number: want the two series apart")
+		// The sockets open one after another across both sessions, so the one pairing counter
+		// numbers them in that order.
+		t.Run("the pairing numbers are a series apart from the record sequence", func(t *testing.T) {
+			for i, socket := range sockets {
+				pairing := uint64(socket.opened["pairing"].(float64))
+				if pairing == recordSeq(socket.opened) {
+					t.Fatalf("socket %d's opened record is numbered %d, its pairing number: want the pairing numbers apart from the record sequence", i+1, pairing)
+				}
+				if i == 0 {
+					continue
+				}
+				if before := uint64(sockets[i-1].opened["pairing"].(float64)); pairing != before+1 {
+					t.Fatalf("socket %d is paired under %d after socket %d's %d: want one series, one more at each open", i+1, pairing, i, before)
+				}
 			}
 		})
 		t.Run("no record holds a token, a proof, a header, a body or a frame", func(t *testing.T) {
