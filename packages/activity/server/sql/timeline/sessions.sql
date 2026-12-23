@@ -17,23 +17,25 @@ WITH
             coalesce(nullIf(title, ''), nullIf(role, ''), 'Agent session') AS label,
             parent_session AS parentId,
             started_at,
+            ended_at,
+            coalesce(nullIf(extract(coalesce(title, ''), '^Legion ([^·]+) · [A-Z][A-Z0-9]*-[0-9]+$'), ''),
+                nullIf(t.role, '')) AS role,
             extract(coalesce(title, ''), '^Legion [^·]+ · ([A-Z][A-Z0-9]*-[0-9]+)$') AS titleKey,
             upperUTF8(extract(coalesce(cwd, ''), '^/legion/workspaces/[^/]+/[^/]+/([a-z][a-z0-9]*-[0-9]+)(?:/|$)')) AS folderKey
-        FROM transcripts.sessions_latest
+        FROM transcripts.sessions_latest AS t
         WHERE started_at < upper AND coalesce(ended_at, started_at) >= lower
     ),
     ties AS (
-        SELECT id, host, label, parentId, started_at,
+        SELECT id, host, label, parentId, started_at, ended_at, role,
             if(titleKey != '', titleKey, folderKey) AS issueKey,
             'direct' AS level,
             if(titleKey != '', 'Legion session title', 'Legion working folder') AS source
         FROM sessions WHERE issueKey IN {keys:Array(String)}
         UNION ALL
-        SELECT id, host, label, parentId, started_at, claimIssue AS issueKey,
+        SELECT id, host, label, parentId, started_at, ended_at, role, claimIssue AS issueKey,
             'claim' AS level, 'Dispatch claim' AS source
         FROM sessions INNER JOIN claims ON sessions.id = claims.claimSession
         WHERE claimIssue != if(titleKey != '', titleKey, folderKey)
     )
-SELECT id, host, label, parentId, issueKey, level, source
-FROM ties ORDER BY started_at, id, issueKey
-LIMIT 2001
+SELECT id, host, label, parentId, issueKey, level, source, started_at, ended_at, role
+FROM ties
