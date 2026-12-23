@@ -1649,8 +1649,12 @@ theorem pendingReleaseSendWithJointRecovery (merge : OpaqueMerge.State) :
         · cases stored : (s.native.drain.rows i).effects (.start, 3) with
           | none => simp [NativeDrain.captureQueue, stored] at queued
           | some stamp =>
-            simp [NativeDrain.captureQueue, NativeDrain.world, s, pendingReleased, pendingSentFleet,
-              root, put, stored, Ne.symm exactIssue] at queued
+            change (match (s.native.drain.rows i).effects (.start, 3) with
+              | some effect => if 0 = i ∧ t.sent 3 = some () then
+                  some { effect with kind := .executionGrant } else none
+              | none => none) = some effect at queued
+            rw [stored] at queued
+            simp [Ne.symm exactIssue] at queued
       · simp [NativeDrain.captureQueue, exactId] at queued
     · rintro i ⟨kind, id⟩ commit
       cases kind <;> try cases commit
