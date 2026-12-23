@@ -182,7 +182,7 @@ func (k *podSessionKeeper) write() error {
 	defer k.flying.Done()
 	writing, cancel := k.ctx, context.CancelFunc(func() {})
 	if k.r.Bound > 0 {
-		writing, cancel = context.WithTimeout(k.ctx, k.r.Bound)
+		writing, cancel = k.client.clockOrReal().WithTimeout(k.ctx, k.r.Bound)
 	}
 	expires, stage, err := k.attempt(writing)
 	cancel()
