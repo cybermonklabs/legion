@@ -588,16 +588,6 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
-// or holds no task. A plan the daemon carries out holds exactly one, or one that takes its issue's
-// merge (MergingTask).
-func (p *StoredPlan) Sinks() []string {
-	if p == nil {
-		return nil
-	}
-	return sinksOf(p.Tasks)
-}
-
 // sinksOf is each of tasks that no task of tasks needs (plan.Sinks), in id order.
 func sinksOf(tasks []PlanTask) []string {
 	shape := make([]plan.Task, len(tasks))

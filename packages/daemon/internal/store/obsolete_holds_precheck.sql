@@ -30,23 +30,20 @@ unplanned_work as (
     and (i.old_place not in ('admitted','awaiting_person') or exists (
       select 1 from step_starts s where s.issue=i.issue and s.generation=i.generation and s.run='open'))
 ),
-hold_phases (role, phase, rank) as (
-  values ('planner','planning',1), ('implementer','implementing',2), ('tester','testing',3), ('reviewer','reviewing',4),
-    ('architect','accepting',5), ('acceptance','accepting',5)
+hold_phases (role, phase) as (
+  values ('planner','planning'), ('implementer','implementing'), ('tester','testing'), ('reviewer','reviewing'),
+    ('architect','accepting'), ('acceptance','accepting')
 ),
 hold_tasks as (
-  select t.*, i.project, i.tree, i.next_change, i.next_change_start_number, i.next_change_start_base,
-    i.default_branch, i.slot_binding_tree, i.slot_binding_generation,
+  select t.*, i.project, i.tree,
     coalesce(nullif(t.branch, ''), 'legion/' || i.key) as work_branch,
     coalesce(retro.retro_beside_merge, false) as beside_merge, retro.opened_at as retro_opened_at,
-    case when h.held_copy then held.held_at end as held_at,
     coalesce(i.children_wait_owner=t.task and i.children_wait_start is not null,false) as kept_child_wait,
     regexp_replace(lower(i.project), '[^a-z0-9]', '', 'g') as project_token
   from hold_issues h
   join issues i on i.key = h.issue and i.generation = h.generation
   join plan_tasks t on t.issue = h.issue and t.generation = h.generation
   left join run_retros retro on retro.issue = h.issue and retro.generation = h.generation
-  left join issue_holds held on held.issue = h.issue
   where t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')
 ),
 -- Each task the migration does not skip, with what it reads of the task before its members.
@@ -86,26 +83,20 @@ tasks as (
   where w.no_place is not true
 ),
 members as (
-  select w.*, m.position as m_position, m.place as m_place, m.role as m_role, m.phase as m_phase, m.agent_key as m_agent_key,
+  select w.*, m.position as m_position, m.place as m_place, m.role as m_role,
     exists (select 1 from step_starts s
       where (s.issue,s.generation,s.task,s.kind) = (w.issue,w.generation,w.task,w.running_kind)
         and s.place between w.position and w.group_end and s.run = 'open') as has_member_run
   from tasks w
   cross join lateral (
     select s.position as position, s.position as place,
-      case when s.agent_key = 'owner' then 'architect' else s.role end as role,
-      coalesce(p.phase, 'step') as phase, s.agent_key
-    from plan_steps s left join hold_phases p on p.role = case when s.agent_key = 'owner' then 'architect' else s.role end
+      case when s.agent_key = 'owner' then 'architect' else s.role end as role
+    from plan_steps s
     where w.running_kind = 'step' and (s.issue, s.generation, s.task) = (w.issue, w.generation, w.task)
       and s.position between w.position and w.group_end
     union all
     select 0, w.steps + case when w.running_kind = 'merge' and not w.beside_merge then 2 else 1 end,
-      case w.running_kind when 'merge' then 'merger' else 'implementer' end,
-      w.queue_phase, implementation.agent_key
-    from (values (1)) as synthetic(n) left join lateral (
-      select s.agent_key from plan_steps s where (s.issue, s.generation, s.task) = (w.issue, w.generation, w.task)
-        and w.running_kind = 'retro' and s.type = 'implementation' order by s.position desc limit 1
-    ) implementation on true
+      case w.running_kind when 'merge' then 'merger' else 'implementer' end
     where w.running_kind in ('merge', 'retro')
   ) m
   where (m.role = 'architect' or w.running_kind = 'step' and m.position = any(w.join_reported)) is not true

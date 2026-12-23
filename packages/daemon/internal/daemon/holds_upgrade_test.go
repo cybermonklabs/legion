@@ -333,9 +333,9 @@ func TestStoppedTaskCopyThroughMigration(t *testing.T) {
 
 // stoppedTaskCopy seeds an issue of two tasks: a stopped by its owner after its implementer's run
 // ended, and b held for a failed claim, at its tester's step 2 with that run open at entry 2 where
-// bAtStep, else at no act; a waiting task c needs both, so it is the plan's one sink (the record
-// holds a plan of two sinks for plan-sinks). The issue's copy is held from heldFrom for reason. It
-// migrates once and reads the copy (phase, held_from, hold_reason), b's state and the starts queued.
+// bAtStep, else at no act; a waiting task c needs both, so it is the plan's one sink. The issue's
+// copy is held from heldFrom for reason. It migrates once and reads the copy (phase, held_from,
+// hold_reason), b's state and the starts queued.
 func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep bool, want [3]string, wantB string, starts int) {
 	t.Helper()
 	const key, work = "LEGION-412", "Test task b's revised behavior."
@@ -482,8 +482,8 @@ func TestStoppedTaskAtNoActCopyThroughMigration(t *testing.T) {
 // stoppedTaskAtNoActCopy seeds an issue of two tasks at no act: a stopped by its owner, its hold's
 // origin unknown where originUnknown, and b held for a failed claim, the hold the issue's copy names
 // (from admitted, or from no phase where originUnknown, as the step-run upgrade keeps the two
-// alike); a waiting task c needs both, so it is the plan's one sink (the record holds a plan of two
-// sinks for plan-sinks). It migrates once and reads the copy (phase, held_from, hold_reason).
+// alike); a waiting task c needs both, so it is the plan's one sink. It migrates once and reads the
+// copy (phase, held_from, hold_reason).
 func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	t.Helper()
 	const key = "LEGION-413"
