@@ -2875,6 +2875,15 @@ theorem retirementIdleNativeServices (merge : OpaqueMerge.State)
       congrArg (fun f : QuietFiles => f.saved id) (retirementIdleFiles merge n)
     cases move
     cases absent.symm.trans (by assumption : _ = some _)
+  | carriedWorkerNudge attempt owed =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    have absent : ((retirementIdleTail merge).state n).native.drain.workerCancellations attempt = none :=
+      (congrArg (fun files : QuietFiles => files.workerCancellations attempt) (retirementIdleFiles merge n)).trans rfl
+    cases move
+    expose_names
+    obtain ⟨_, recorded, _⟩ := allowed
+    cases absent.symm.trans recorded
   | cancel i id | authorizeCancel i id =>
     apply retirementIdleAbsent merge
     rintro n _ _ rfl move
@@ -2992,6 +3001,9 @@ theorem retirementIdleScopedServices (merge : OpaqueMerge.State) {selects}
     obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
     obtain ⟨_, active⟩ := (retirementIdleOldMode merge m i).2
     cases active.symm.trans draining
+  | preTicketCancellation i attempt source =>
+    obtain ⟨_, _, enabled⟩ := selected
+    exact retirementIdleNoDrain merge m i enabled.1
   | rejectDecision obligation decision =>
     obtain ⟨guard, _⟩ := selected
     obtain ⟨owed, row, known, _⟩ := guard.1
