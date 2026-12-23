@@ -111,6 +111,192 @@ func verdictOf(t *testing.T, verdicts []mergewindow.HeadVerdict, n int) (mergewi
 	return mergewindow.HeadVerdict{}, mergewindow.PullRequestVerdict{}
 }
 
+func TestUnreadReadinessVerdicts(t *testing.T) {
+	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
+	reviewsUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadReviews} }
+	t.Run("lower layer limit", func(t *testing.T) {
+		stack := func(lower int, subject ...func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+			var prs []mergewindow.PullRequest
+			base := "main"
+			for n := 11; n < 11+lower; n++ {
+				prs = append(prs, pull(n, issueAt("ACME", 30+n), layerOf(5, base), codeOwnersUnread))
+				base = fmt.Sprintf("b%d", n)
+			}
+			return window(append(prs, pull(11+lower, issueAt("ACME", 10), append([]func(*mergewindow.PullRequest){layerOf(5, base)}, subject...)...))...)
+		}
+		t.Run("four lower layers can agree on Free", func(t *testing.T) {
+			s := stack(4)
+			requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 15, mergewindow.Free, freeTitle(15))
+		})
+		t.Run("five lower layers exceed the limit even without a hold", func(t *testing.T) {
+			s := stack(5)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 16)
+			want := []string{"the code owners of #11", "the code owners of #12", "the code owners of #13", "the code owners of #14", "the code owners of #15"}
+			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) || h.Conclusion != "failure" {
+				t.Fatalf("got %v, %q, %s; want Not judged on %q, failure", v.Kind, v.Unread, h.Conclusion, want)
+			}
+		})
+		t.Run("GiveWay still gives way", func(t *testing.T) {
+			s := stack(5)
+			s.GiveWay, s.Unread = true, "the repository was not read"
+			requireKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 16, mergewindow.GivesWay, "")
+		})
+		t.Run("queued still passes the head", func(t *testing.T) {
+			s := stack(5, queued)
+			heads := mergewindow.Evaluate(s, answer(s)).Heads
+			requireKind(t, heads, 16, mergewindow.Queued, "In the merge queue: #16 lands")
+			if h, _ := verdictOf(t, heads, 16); h.Conclusion != "success" {
+				t.Fatalf("queued head = %s; want success", h.Conclusion)
+			}
+		})
+	})
+	t.Run("a holder could borrow an unread upper layer's rank", func(t *testing.T) {
+		for _, row := range []struct {
+			name  string
+			edit  func(*mergewindow.PullRequest)
+			kind  mergewindow.VerdictKind
+			title string
+			holds []int
+		}{
+			{"read ready", func(*mergewindow.PullRequest) {}, mergewindow.Held, "", []int{21}},
+			{"read not ready", changesRequested, mergewindow.Free, freeTitle(23), nil},
+			{"code owners unread", codeOwnersUnread, mergewindow.NotJudged, "Not judged: the code owners of #22", nil},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				s := window(
+					pull(21, issueAt("ACME", 40), layerOf(9, "main")),
+					pull(22, issueAt("ACME", 5), layerOf(9, "b21"), row.edit),
+					pull(23, issueAt("ACME", 20)),
+				)
+				heads := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(23), headOf(21))...)).Heads
+				requireKind(t, heads, 23, row.kind, row.title, row.holds...)
+			})
+		}
+		t.Run("the merge bot did not read an offer for the unread layer", func(t *testing.T) {
+			s := window(
+				pull(21, issueAt("ACME", 40), layerOf(9, "main")),
+				pull(22, issueAt("ACME", 5), layerOf(9, "b21"), codeOwnersUnread),
+				pull(23, issueAt("ACME", 20)),
+			)
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 23: {Take: true}}}
+			edges := conflictEdges(headOf(23), headOf(21))
+			heads := mergewindow.Evaluate(s, answer(s, edges...)).Heads
+			requireKind(t, heads, 23, mergewindow.NotJudged, "Not judged: the code owners of #22")
+			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 22, Head: headOf(22)}}
+			heads = mergewindow.Evaluate(s, answer(s, edges...)).Heads
+			requireKind(t, heads, 23, mergewindow.Free, freeTitle(23))
+		})
+	})
+	t.Run("a base conflict found in one completion counts in every completion", func(t *testing.T) {
+		for _, row := range []struct {
+			name string
+			edit func(*mergewindow.PullRequest)
+			kind mergewindow.VerdictKind
+		}{
+			{"read ready asks no question about the change", func(*mergewindow.PullRequest) {}, mergewindow.Free},
+			{"read not ready finds the base conflict", changesRequested, mergewindow.ConflictsWithBase},
+			{"code owners unread retains the base conflict", codeOwnersUnread, mergewindow.ConflictsWithBase},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				s := window(
+					pull(1, issueAt("ACME", 10), layerOf(5, "main"), row.edit),
+					pull(2, issueAt("ACME", 30), layerOf(5, "b1"), func(p *mergewindow.PullRequest) { p.PassedChecks = nil }),
+					pull(3, issueAt("ACME", 20)),
+				)
+				a := answer(s)
+				key := mergewindow.ConflictKey{Base: "base", Below: "h1", Head: "h2", Protected: "h3"}
+				if given, ok := a[key]; ok {
+					given.Verdict = conflicts.VerdictChangeConflictsBase
+					a[key] = given
+				}
+				h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, 2)
+				if v.Kind != row.kind || h.Conclusion != "success" {
+					t.Fatalf("#2 = kind %d, %s %q; want kind %d and success", v.Kind, h.Conclusion, h.Title, row.kind)
+				}
+			})
+		}
+	})
+	t.Run("unread facts are combined and ordered across completions", func(t *testing.T) {
+		t.Run("agreeing verdicts", func(t *testing.T) {
+			s := window(
+				pull(1, issueAt("ACME", 30), layerOf(5, "main"), reviewsUnread),
+				pull(2, issueAt("ACME", 20), layerOf(5, "b1"), codeOwnersUnread),
+				pull(3, issueAt("ACME", 25), reviewsUnread),
+			)
+			// Neither completion can judge #2's own approval. Only the completion with #1
+			// ready judges the run at rank 30 and needs #3's reviews.
+			_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h2", "h3"})).Heads, 2)
+			want := []string{"the code owners of #2", "the reviews of #3"}
+			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) {
+				t.Fatalf("#2 = kind %d, unread %q; want Not judged on %q", v.Kind, v.Unread, want)
+			}
+		})
+		t.Run("differing verdicts", func(t *testing.T) {
+			s := window(
+				pull(1, issueAt("ACME", 10), layerOf(5, "main"), reviewsUnread),
+				pull(2, issueAt("ACME", 30), layerOf(5, "b1"), codeOwnersUnread),
+				pull(3, issueAt("ACME", 20)),
+			)
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{"h2", "h3"})).Heads, 2)
+			want := []string{"the code owners of #2", "the reviews of #1"}
+			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, want) || h.Title != "Not judged: the code owners of #2" {
+				t.Fatalf("#2 = kind %d, unread %q, title %q; want Not judged on %q with the first fact in the title", v.Kind, v.Unread, h.Title, want)
+			}
+		})
+	})
+	t.Run("strict checks with the subject's queue place unread", func(t *testing.T) {
+		queueUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }
+		t.Run("agreeing ranks keep Free and the published head", func(t *testing.T) {
+			s := window(pull(1, issueAt("ACME", 10), queueUnread))
+			s.BotHeadChecks = true
+			if h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 1); v.Kind != mergewindow.Free || h.Conclusion != "success" {
+				t.Errorf("#1 = kind %d, %s %q; want Free and a passing check", v.Kind, h.Conclusion, h.Title)
+			}
+
+			s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+			s.QueueCap = 2
+			s.Queue = []mergewindow.QueueEntry{{Number: 1, Position: 1, Head: "h0"}}
+			s.Published = []string{headOf(1)}
+			h, _ := verdictOf(t, mergewindow.Evaluate(s, answer(s)).Heads, 1)
+			if !h.Kept {
+				t.Errorf("published head not kept: %s %q", h.Conclusion, h.Title)
+			}
+		})
+		t.Run("a shared head keeps its verdict when only the lower layer matters", func(t *testing.T) {
+			successful := func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }
+			s := window(
+				pull(1, issueAt("ACME", 25), layerOf(5, "main"), queueUnread),
+				pull(2, issueAt("ACME", 36), layerOf(5, "b1"), queueUnread),
+				pull(11, issueAt("ACME", 26), atHead("h2"), successful),
+				pull(12, issueAt("ACME", 26), successful),
+			)
+			s.BotHeadChecks = true
+			heads := mergewindow.Evaluate(s, answer(s, edge{"h2", "h12"})).Heads
+			requireKind(t, heads, 2, mergewindow.Free, freeTitle(11))
+		})
+		t.Run("differing verdicts name the queue place and do not keep", func(t *testing.T) {
+			s := window(
+				pull(1, issueAt("ACME", 30), layerOf(5, "main"), func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }),
+				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), queueUnread),
+				pull(3, issueAt("ACME", 20), func(p *mergewindow.PullRequest) { p.SuccessfulChecks = []string{"ci-ok"} }),
+			)
+			s.BotHeadChecks, s.QueueCap = true, 2
+			s.Queue = []mergewindow.QueueEntry{{Number: 2, Position: 1, Head: "h0"}}
+			s.Published = []string{headOf(2)}
+			edges := []edge{{"h2", "h3"}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2)
+			if v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, []string{"the queue of #2"}) || h.Kept {
+				t.Errorf("#2 = kind %d, unread %q, kept %t; want Not judged only on its queue place and not kept", v.Kind, v.Unread, h.Kept)
+			}
+			s.PullRequests[1].Unread = nil
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, mergewindow.Held, "", 3)
+			s.PullRequests[1].SuccessfulChecks = []string{"ci-ok"}
+			s.QueueCap = 0
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, mergewindow.Free, freeTitle(2))
+		})
+	})
+}
+
 // holders is the numbers of v's holders.
 func holders(v mergewindow.PullRequestVerdict) []int {
 	var numbers []int

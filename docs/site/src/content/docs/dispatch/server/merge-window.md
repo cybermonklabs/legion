@@ -396,12 +396,18 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
-A pull request's own verdict holds whatever the readiness of each lower layer of its run that may be ready but whose readiness was not read turns out to be: the window judges the run with each set of those layers counted ready, and where any of those verdicts differs from the one with none of them ready, the pull request is not judged and names those layers' unread facts; with more than four such layers it is not judged.
-So such a layer frees nothing its readiness decides, and changes no verdict that every readiness of it gives, a hold, a pass or a conflict with the base; a head the pull request shares is still judged at its top pull requests, and a queued one keeps the shared check a success.
+A pull request's own verdict holds for every way its unread lower layers could turn out to be ready or not ready.
+If those outcomes give different verdicts, or if more than four lower layers may be ready but were not read, the pull request is not judged and names the unread facts.
+A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
+A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
 A layer that a read fact keeps from being ready is no such layer: a required check that has not passed at its head, a request for changes that stands, too few approvals, a set of code owners that no approval meets, an approval check that has not passed at its head, or no approval at all; and so is a draft whose state was read, while a draft flag beside a state not read counts for nothing here, since a read of the state that fails leaves the flag of the last one.
-Under the merge bot's head checks, a required check with no successful run leaves a pull request whose queue place was not read unread, since it may be queued, and queued work is ready whatever its checks say.
+Under the merge bot's strict head checks, an otherwise ready pull request with no successful required check can still be ready if it is queued.
+If its queue place was not read, the window judges its run both with and without its rank as a ready layer.
+If that changes the verdict, the pull request is not judged and names the unread queue place.
+If both outcomes agree, the verdict stands and a free head can still keep its published check under the queue cap.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
+If the upper layer's readiness was not read and its rank would make a holder's conflicting change hold, the window names the unread readiness rather than passing that conflict.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
