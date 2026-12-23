@@ -840,7 +840,7 @@ func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 	}
 	defer client.Close()
 
-	if client.SubOK() {
+	if client.SubOKForTest() {
 		t.Fatal("SubOK should be false without a subscription")
 	}
 
