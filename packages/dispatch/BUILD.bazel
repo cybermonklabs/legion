@@ -97,11 +97,11 @@ bun_test(
 
 web_test_shards(
     name = "bun_test_web_main",
+    data = _WEB_DATA,
     files = glob(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
     ),
-    data = _WEB_DATA,
 )
 
 test_suite(
