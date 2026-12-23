@@ -19,6 +19,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { z } from "zod";
 import { prebuiltProgram } from "../../test/prebuilt";
 import { parsedJson } from "./json-text";
@@ -199,6 +200,16 @@ export function labelFeaturesCommand(): string[] {
   return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
 }
 
+/** What label-features.go prints for args in label, run as labelFeaturesCommand says: `go run`
+ * through goOutputSync, so go's standard error reaches this process's as go writes it, and a
+ * prebuilt program through command. */
+function runLabelFeatures(label: string, args: string[], env: Environment): string {
+  const argv = [...labelFeaturesCommand(), ...args];
+  return argv[0] === "go"
+    ? goOutputSync(argv.slice(1), { cwd: label, env })
+    : command(label, argv, env);
+}
+
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
  * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
  * under: it checks each git step and the hash, so a failed one fails the key and no record is
@@ -295,7 +306,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(JSON.parse(command(label, [...labelFeaturesCommand(), label], env)));
+      .parse(JSON.parse(runLabelFeatures(label, [label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -398,9 +409,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
     const stepRoles =
       !attested && !subOwnerLaunched
         ? undefined
-        : StepRoles.parse(
-            JSON.parse(command(label, [...labelFeaturesCommand(), "-step-roles", label], env))
-          );
+        : StepRoles.parse(JSON.parse(runLabelFeatures(label, ["-step-roles", label], env)));
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
     // plan means no plan of the label names such a sub-owner, so none starts; a taken one that the
