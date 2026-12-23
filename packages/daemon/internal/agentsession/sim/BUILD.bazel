@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
@@ -62,12 +62,21 @@ go_test(
         "model_test.go",
         "random_test.go",
         "replay_test.go",
+        "sim_parts_test.go",
         "sim_test.go",
         "world_test.go",
     ],
-    args = ["-test.skip", "^TestSimulation$$"],  # keep
+    args = [
+        "-test.run",
+        anchored([
+            "TestEndsTurnAfterTheLastResult",
+            "TestReadModelNamesMissingVariable",
+            "TestSimModelDoesNotSendCanceledRequest",
+        ]),
+    ],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
+    gotags = ["simparts"],  # keep
     shared_inner = True,  # keep
     tags = [
         "block-network",  # keep
@@ -108,7 +117,7 @@ go_test(
         of = "sim_test",
         args = [
             "-test.run",
-            "^TestSimulation$$/^%s$$" % kind,
+            anchored(["TestSimulation%s%d" % (kind[0].upper() + kind[1:], part + 1)]),
             "-sim-part-index=%d" % part,
             "-sim-part-count=%d" % count,
         ],

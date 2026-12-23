@@ -26,9 +26,9 @@
 // schedules each name the situation they must reach. With -update they write what the drivers fed
 // the core to internal/core/agentsession/leancopy/testdata/schedules, which the Lean comparison runs.
 // Bazel runs the four groups in disjoint sim_quint_*, sim_saved_*, sim_sweep_* and
-// sim_random_* targets. The Quint targets share one generated sample; every trace
-// in that sample is replayed once. A native TestSimulation run without partition
-// flags still runs all four groups.
+// sim_random_* targets. Each target selects a distinct top-level test in sim_parts_test.go.
+// The Quint targets share one generated sample; every trace in that sample is replayed once.
+// Native Go's TestSimulation runs all four groups unless the caller selects a part.
 //
 // Each fake tool appends its token to a journal outside the harness, so a test counts real runs.
 //
