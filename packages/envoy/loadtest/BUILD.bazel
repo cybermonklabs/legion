@@ -146,6 +146,21 @@ go_library(
     ],
 )
 
+# Drive the polling workload and its seed with synthetic inputs.
+# gazelle:exclude polls_mix_test.go
+# gazelle:exclude seed_polls_test.go
+# keep
+go_test(
+    name = "loadtest_poll_workload_test",
+    size = "medium",
+    srcs = [
+        "polls_mix_test.go",
+        "seed_polls_test.go",
+    ],
+    data = ["routes-polls.txt"],  # keep
+    embed = [":loadtest_lib"],
+)
+
 # Check scheduled session counts and event stream parsing with fixed inputs.
 # gazelle:exclude main_test.go
 # gazelle:exclude sse_test.go
