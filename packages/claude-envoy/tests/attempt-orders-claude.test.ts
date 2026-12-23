@@ -142,6 +142,51 @@ test("beside the mod, a new delivery of a Send handed over before a restart, whi
   expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
 })
 
+// The same Send, and a Stop after the restart before any frame decides it: the mod may have written
+// it, so the Stop withdraws nothing and names nothing, and leaves it unknown. A frame of it then
+// asks nothing, and the first pass that starts after the Stop posts its cannot-tell reply, its
+// bound having passed: the reply waits for the wait for a row of the Send's words, which a pass
+// ends as it starts. Each order stops it at another point: before any frame, with a pass after the
+// Stop, while a new delivery's recovery is still out, whose answer then hands nothing over and
+// posts nothing, and while a pass that began before the Stop still asks Dispatch, whose answer
+// posts nothing until the next pass. Control: a reference whose Stop withdraws such a Send.
+for (const [name, labels] of [
+  ["before any frame of it", ["stop@1.1", "stop-answer@1.1"]],
+  [
+    "and a pass then posts its reply",
+    ["stop@1.1", "stop-answer@1.1", "pass@1.1", "recover(1/recover/1)", "reply(1/reply/1)"],
+  ],
+  [
+    "while a new delivery's recovery is out",
+    ["redeliver@1.1", "stop@1.1", "recover(1/recover/1)", "stop-answer@1.1"],
+  ],
+  [
+    "while a pass that began before it asks Dispatch",
+    [
+      "pass@1.1",
+      "stop@1.1",
+      "recover(1/recover/1)",
+      "stop-answer@1.1",
+      "pass@1.2",
+      "recover(1/recover/2)",
+      "reply(1/reply/1)",
+    ],
+  ],
+] as const) {
+  test(`beside the mod, a Stop after a restart leaves a Send handed over before it, which the mod never answered, unknown, and it gets the cannot-tell reply: ${name}`, async () => {
+    const variant = { kind: "plain", mode: "mod-prompt" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "restart@0.1",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
+  })
+}
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [

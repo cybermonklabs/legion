@@ -1905,10 +1905,15 @@ export interface AttemptModel {
    * the mod to its write. The mod writes an Envoy event once (`writeOnce`), so only a frame under
    * the event id of the frame that handed it over may hand it over again: the broker's redelivery
    * of that frame (`covered`). A new delivery of the attempt (`redeliver`) comes under an id of its
-   * own, ahead of any redelivery, and its frame answers the Send cannot-tell and hands nothing over
-   * (`new-delivery`). The first frame after the restart decides it, and `none` follows.
+   * own, ahead of any redelivery, and its frame, at its recovery's answer, answers the Send
+   * cannot-tell and hands nothing over (`new-delivery`); the first frame's answer after the restart
+   * decides it, and `none` follows. The write may have run, so a Stop before that answer withdraws
+   * nothing: it leaves the Send unknown (`marked`), and from then on a frame of it asks nothing and
+   * hands nothing over. The mark's reply waits for the wait for a row of the Send's words, which a
+   * pass ends as it starts, so no action begun before the Stop posts it; the first pass that starts
+   * after the Stop walks it (`due`) and posts its cannot-tell reply.
    */
-  restoredHanding: "none" | "covered" | "new-delivery";
+  restoredHanding: "none" | "covered" | "new-delivery" | "marked" | "due";
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -2221,10 +2226,12 @@ function act(
     }
     return false;
   }
-  if (entry === "frame" && attempt.restoredHanding !== "none") {
-    if (attempt.restoredHanding === "new-delivery" && !attempt.withdrawn) attempt.cannotTell = true;
-    attempt.restoredHanding = "none";
-  }
+  if (
+    entry === "frame" &&
+    (attempt.restoredHanding === "marked" || attempt.restoredHanding === "due") &&
+    attempt.stored === "none"
+  )
+    return false;
   addRequest(state, attempt, fresh ? "accept" : "recover", entry);
   return true;
 }
@@ -2337,6 +2344,13 @@ function acceptAnswer(
     else attempt.hostHandoffComplete = true;
     return;
   }
+  if (attempt.restoredHanding === "marked") return;
+  if (request.entry === "frame" && attempt.restoredHanding !== "none") {
+    const handing = attempt.restoredHanding;
+    if (handing === "due") return;
+    attempt.restoredHanding = "none";
+    if (handing === "new-delivery") attempt.cannotTell = true;
+  }
   if (attempt.cannotTell) {
     // Claude Code's record of the attempt holds the held row's link, which `decide` answers
     // cannot-tell for its frame and for a pass alike, since its frame may never come back: either
@@ -2425,6 +2439,11 @@ function recoveryPass(state: OrderModelState, variant: OrderVariant): void {
     !retry.refused &&
     (retry.asked || (variant.host === "claude" && retry.withdrawn && retry.stopDue));
   if (state.passHolds || retry?.passHolds === true || retry?.walkPending === true) return;
+  // A pass that starts ends the wait for a row of the words of a Send a Stop left unknown, so the
+  // mark's reply is due, at this pass's step or at one an earlier pass left queued.
+  for (const attempt of attemptsOf(state)) {
+    if (attempt.restoredHanding === "marked") attempt.restoredHanding = "due";
+  }
   walkStep(state, state, variant);
   if (!walked) return;
   if (state.passHolds) retry.walkPending = true;
@@ -2863,6 +2882,13 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       variant.mode === "mod-prompt" &&
       variant.kind === "plain" &&
       attempt.ready;
+    // A Send handed over to the mod before a restart that no frame has decided since may have been
+    // written: the Stop leaves it unknown (`coverHanded`) and withdraws nothing.
+    if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "new-delivery") {
+      attempt.restoredHanding = "marked";
+      attempt.cannotTell = true;
+      continue;
+    }
     const unstarted = attempt.command === "none" || attempt.command === "queued";
     if (
       held &&
@@ -3225,7 +3251,11 @@ export function settleOrderStep(
   if (attempt === undefined) throw new Error("Settlement found no unsettled attempt");
   attempt.owner = false;
   attempt.frameHolds = false;
-  attempt.queue.push(attempt.withdrawn || attempt.restoredCommand ? "pass" : "frame");
+  // A Send a Stop left unknown asks nothing at a frame of it, and settlement's heartbeat pass
+  // posts its reply.
+  const unknown = attempt.restoredHanding === "marked" || attempt.restoredHanding === "due";
+  if (unknown) attempt.restoredHanding = "due";
+  attempt.queue.push(attempt.withdrawn || attempt.restoredCommand || unknown ? "pass" : "frame");
   pumpAll(state, variant);
   return { state, settled: false };
 }
@@ -3515,7 +3545,7 @@ const effects: Record<OrderEvent, string> = {
     "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal. Oh My Pi's frame of a withdrawal whose answer is not owed asks nothing.",
   pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer. A Codex pass asks nothing of a Send this process queued to Codex until Codex writes it.",
   restart:
-    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame, or a pass, posts the cannot-tell reply and hands nothing over, and no Stop withdraws it. One the mod holds with no answer to its write is handed over again only by a frame under the event id of the frame that handed it over, which the mod writes once; a new delivery of it posts the cannot-tell reply and hands nothing over.",
+    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame, or a pass, posts the cannot-tell reply and hands nothing over, and no Stop withdraws it. One the mod holds with no answer to its write is handed over again only by a frame under the event id of the frame that handed it over, which the mod writes once; a new delivery of it posts the cannot-tell reply and hands nothing over; and a Stop before a frame decides it withdraws nothing and leaves it unknown, and a pass that starts after that Stop posts its cannot-tell reply.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
   "stop-answer":
     "Record only the actual stopped agent-stream answer's named withdrawals, preserving Not run.",
