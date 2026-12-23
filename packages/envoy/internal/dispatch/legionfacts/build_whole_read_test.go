@@ -14,20 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts/independent"
 )
 
-// otherBuild is the build k8 writes into the project's record before the third pass. No build
-// of this repository is called it, so the pass that reads the record finds a build that is not
-// its own, which is what a release leaves behind.
 const otherBuild = "legion-envoy-v0.0.0-another-build"
 
-// readingHourTolerance is how far apart the stored hours and the independent reading's hours may
-// stand: a tenth of an hour, which is what R1's own check holds its two sides to
-// (independent/independent_test.go).
 const readingHourTolerance = 0.1
 
-// passReading is what one pass of the loop did, as k30 records it: the build the pass ran under,
-// the build the record held for the project when the pass started, whether the pass read the
-// project whole, how many issues a whole read read, how many rows the pass wrote, and how long it
-// took.
 type passReading struct {
 	ranUnder string
 	held     string
@@ -37,7 +27,6 @@ type passReading struct {
 	took     time.Duration
 }
 
-// String is the one line k30 asks a reader to record for each pass.
 func (p passReading) String() string {
 	read := "read nothing whole"
 	if p.whole {
@@ -47,23 +36,6 @@ func (p passReading) String() string {
 		p.ranUnder, p.held, read, p.wrote, p.took.Round(time.Millisecond))
 }
 
-// TestEachBuildReadsTheProjectWholeOnceAndNeverAgain is k8, the check of R27: a process whose
-// build is not the one the project's record names, where that record was written before the
-// process started, reads that project whole, and a process of the recorded build reads nothing
-// whole and, with no input moving, writes no row.
-//
-// Four passes run over one seeded project. The first finds no record and reads the project
-// whole, which writes the record and the build that made it. The second is the first pass of a
-// second process of that same build, which reads nothing whole and writes no row. The third
-// runs after another build string is written into the record, which keeps its old time, older
-// than the second process's start, and reads the project whole again. The fourth runs after the
-// record is deleted and reads the project whole once more.
-//
-// Between the second pass and the third the test writes the input R27 exists for: an issue a
-// release gives Legion phase work, which no feed names (gainedPhaseWork). The third pass's rows
-// are then read against the independent reading of the same moment, which has that issue among
-// its own, so a pass that read nothing whole is caught by the row it never wrote rather than by
-// the record alone.
 func TestEachBuildReadsTheProjectWholeOnceAndNeverAgain(t *testing.T) {
 	run := newConsumer(t, 6)
 	project := run.fixture.Project
@@ -92,8 +64,6 @@ func TestEachBuildReadsTheProjectWholeOnceAndNeverAgain(t *testing.T) {
 		t.Errorf("the second process wrote %d rows with no input moving, want none", second.wrote)
 	}
 
-	// The release. It falls between the second process's pass and the pass under the new build,
-	// as a release falls between two passes of the loop.
 	gained := gainedPhaseWork(t, run)
 	if _, has := run.rows(t)[gained]; has {
 		t.Fatalf("%s holds a stored row before any pass under the new build ran, so no pass has to find it: this test examined nothing",
@@ -130,15 +100,6 @@ func TestEachBuildReadsTheProjectWholeOnceAndNeverAgain(t *testing.T) {
 	}
 }
 
-// makePass runs one pass over the seeded project and answers what that pass did.
-//
-// Whether the pass read the project whole is read from the record the pass writes in the
-// transaction that wrote its rows (markComputedWhole): a whole read moves that record to the
-// moment its page computed at, and a pass that read no project whole writes no record. The
-// moment is the test's own clock, which each caller moves before its pass, so a record left by an
-// earlier pass cannot be read as this pass's own. How many issues a whole read read is the
-// project's issues, which is what ComputeProject reads (metrics.ReadProject reads every issue of
-// the project), counted before the pass runs.
 func makePass(t *testing.T, run *consumer) passReading {
 	t.Helper()
 	build, recorded := markedBuild(t, run)
@@ -164,8 +125,6 @@ func makePass(t *testing.T, run *consumer) passReading {
 	return reading
 }
 
-// markedBuild is the build the project's record of its last whole read names, and false where
-// the table holds no record of the project at all.
 func markedBuild(t *testing.T, run *consumer) (string, bool) {
 	t.Helper()
 	var build string
@@ -180,7 +139,6 @@ func markedBuild(t *testing.T, run *consumer) (string, bool) {
 	return build, true
 }
 
-// projectIssues is how many issues the project holds, which is what a whole read of it reads.
 func projectIssues(t *testing.T, run *consumer) int {
 	t.Helper()
 	var issues int
@@ -191,18 +149,6 @@ func projectIssues(t *testing.T, run *consumer) int {
 	return issues
 }
 
-// gainedPhaseWork writes the issue a release gives Legion phase work to and answers its key.
-//
-// R27's seventh input is a release that makes an issue Legion's work, and no feed carries it: the
-// rule is the build's own (legion.PhaseWorkKeys over the role names and title shape of
-// legion/session_title.go and over the handoffs), so such a release writes no event, no
-// observation and no delivery change. A handoff row written with no event of its own is that
-// input as a test can write it, because legion.PhaseWorkKeys takes every issue a handoff names,
-// and a write to handoffs outside Dispatch reaches the rule the same silent way (legionProjects).
-//
-// The issue is closed and holds no stored row, and no feed names it, so only a whole read
-// reaches it. It stands at the top of a tree of its own, so the descent from a key a feed names
-// does not reach it either (rowsTouchedBy).
 func gainedPhaseWork(t *testing.T, run *consumer) string {
 	t.Helper()
 	key := fmt.Sprintf("%s-9001", run.fixture.Project)
@@ -218,12 +164,6 @@ func gainedPhaseWork(t *testing.T, run *consumer) string {
 	return key
 }
 
-// storedRowsAgainstTheReading reads every stored row of the project, closed at the consumer's
-// clock (Row.At), against the independent reading of the same project at the same moment
-// (package independent, the second side of R1's own check): every issue that reading holds
-// Legion phase work for has a stored row, no stored row stands for an issue it does not hold, and
-// the facts of each agree. It answers how many issues it compared, and a run that compared none
-// fails.
 func storedRowsAgainstTheReading(t *testing.T, run *consumer) int {
 	t.Helper()
 	reading, err := independent.Read(t.Context(), run.database.Pool,
@@ -249,9 +189,6 @@ func storedRowsAgainstTheReading(t *testing.T, run *consumer) int {
 		compared++
 		differed += factsAgree(t, key, mine, row.At(run.at))
 	}
-	// A run that compared nothing fails here rather than ending the test, so the passes after
-	// this comparison are run and recorded too: what a pass did is the reading this check is
-	// made of.
 	if compared == 0 {
 		t.Errorf("the independent reading holds %d issues and the table %d stored rows, and the two sides compared none of them: this test examined nothing",
 			len(reading.Issues), len(stored))
@@ -263,9 +200,6 @@ func storedRowsAgainstTheReading(t *testing.T, run *consumer) int {
 	return compared
 }
 
-// factsAgree reads one issue's stored row against the independent reading of it and answers how
-// many of its facts differ: the hours to a tenth of an hour, as R1's own check compares them,
-// and the review rounds and the tree root exactly.
 func factsAgree(t *testing.T, key string, mine independent.Facts, row Row) int {
 	t.Helper()
 	differences := 0
@@ -284,8 +218,6 @@ func factsAgree(t *testing.T, key string, mine independent.Facts, row Row) int {
 			key, mine.Tree, row.Tree)
 		differences++
 	}
-	// A phase one side left out holds no hours of that phase, so the two are compared over every
-	// phase either side names.
 	for _, phase := range slices.Sorted(maps.Keys(eitherSide(mine.PhaseHours, row.PhaseHours))) {
 		if math.Abs(mine.PhaseHours[phase]-row.PhaseHours[phase]) > readingHourTolerance {
 			t.Errorf("%s spent %g h in %s by the independent reading and %g h by its stored row",
@@ -296,7 +228,6 @@ func factsAgree(t *testing.T, key string, mine independent.Facts, row Row) int {
 	return differences
 }
 
-// eitherSide is every key either side holds.
 func eitherSide[Left, Right any](left map[string]Left, right map[string]Right) map[string]struct{} {
 	keys := make(map[string]struct{}, len(left)+len(right))
 	for key := range left {

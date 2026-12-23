@@ -23,34 +23,13 @@ import (
 
 func init() { Register(manifest.GoDeclExtract, extractTree) }
 
-// A go_decl_extract map reads its fields so:
-//
-//   - sources[0] is the source package's directory, and each further source is a test file of
-//     that directory that moves whole, to the destination at the same index.
-//   - destinations[0] is the Go file of the destination package that receives the moved
-//     declarations; its directory is the destination package's.
-//   - source_package and dest_package are the two packages' import paths, held to the module
-//     the tree's go.mod files make of the two directories where the tree has one.
-//   - types, funcs and consts are the top-level names that move. A production method on a
-//     moved type moves with it; a var never moves, since an alias cannot keep its identity.
-//   - aliases leaves, at the source package, a //go:fix inline alias or forwarding function for
-//     each exported name that moved, so its callers build unchanged; without it, every reference
-//     to a moved name, in the source package and in every Go file importing it, is rewritten to
-//     the destination package.
-
-// declMap is a go_decl_extract map as the transform applies it.
 type declMap struct {
 	manifest.Manifest
 	srcDir, destFile, destDir string
-	// tests maps each test file that moves whole to where it goes.
-	tests map[string]string
-	// kinds maps each name the map moves to the kind it moves as: token.TYPE, token.FUNC or
-	// token.CONST.
-	kinds map[string]token.Token
+	tests                     map[string]string
+	kinds                     map[string]token.Token
 }
 
-// readDeclMap checks what a go_decl_extract map says on its own, before any tree is read, and
-// refuses every problem it finds in one pass.
 func readDeclMap(m manifest.Manifest) (*declMap, error) {
 	x := &declMap{Manifest: m, tests: map[string]string{}, kinds: map[string]token.Token{}}
 	var problems []string
@@ -117,15 +96,12 @@ func (x *declMap) invalid(problems []string) error {
 	}
 }
 
-// finding is one thing in the tree that keeps the move from being made: its kind, where it is
-// (a path, or path:line) and what it is.
 type finding struct {
 	kind, where, text string
 	path              string
 	offset            int
 }
 
-// findingKinds orders the kinds a refusal lists, and so which kind names the refusal.
 var findingKinds = []string{
 	"unparsable", "declaration-kind", "grouped-declaration", "build-constrained", "cgo", "dot-import",
 	"occupied-destination", "import-cycle", "unmoved-dependency", "destination-import", "unknown-import",
@@ -133,7 +109,6 @@ var findingKinds = []string{
 	"moved-test-dependency", "test-method",
 }
 
-// next is the author's next step for a kind of finding.
 func (x *declMap) next(ctx context.Context, kind string) string {
 	switch kind {
 	case "unparsable":
@@ -180,8 +155,6 @@ func (x *declMap) next(ctx context.Context, kind string) string {
 	return "merge the target by hand (`git merge`)"
 }
 
-// refuse is the one refusal of findings: named by the first kind of findingKinds among them, its
-// subject the first finding's place, every finding listed on a line of its own.
 func (x *declMap) refuse(ctx context.Context, findings []finding) error {
 	rank := func(kind string) int { return slices.Index(findingKinds, kind) }
 	slices.SortStableFunc(findings, func(a, b finding) int {
@@ -210,7 +183,6 @@ func (x *declMap) refuse(ctx context.Context, findings []finding) error {
 	return &refuse.Refusal{Kind: first.kind, Subject: first.where, Reason: reason.String(), Next: strings.Join(nexts, "; and ")}
 }
 
-// goFile is one Go file of the tree: its path, its bytes and its syntax.
 type goFile struct {
 	path string
 	src  []byte
@@ -230,15 +202,12 @@ func (g *goFile) finding(kind string, p token.Pos, text string) finding {
 	return finding{kind: kind, where: g.at(p), text: text, path: g.path, offset: g.offset(p)}
 }
 
-// movedDecl is one declaration that moves: its file, its syntax, and its span, from its doc
-// comment to the end of a comment on its last line.
 type movedDecl struct {
 	file       *goFile
 	decl       ast.Decl
 	start, end token.Pos
 }
 
-// extraction is one application of a go_decl_extract map to one tree.
 type extraction struct {
 	x       *declMap
 	r       *gitx.Repo
@@ -247,55 +216,41 @@ type extraction struct {
 	entries []gitx.Entry
 	byPath  map[string]gitx.Entry
 
-	name       string             // the source package's name
-	pkgFiles   []*goFile          // its production and internal test files
-	external   []*goFile          // its external test files
-	pkgByPath  map[string]*goFile // pkgFiles by path
-	others     []*goFile          // the destination directory's Go files the move does not write
-	existing   map[string][]byte  // what the tree holds where the move writes a destination file
-	destName   string             // the destination package's name
-	newPackage bool               // whether the move makes the destination package
+	name       string
+	pkgFiles   []*goFile
+	external   []*goFile
+	pkgByPath  map[string]*goFile
+	others     []*goFile
+	existing   map[string][]byte
+	destName   string
+	newPackage bool
 
 	localImports        map[string][]*gitx.Entry
 	imports             map[string][]string
 	standardUnavailable bool
 
 	moving []*movedDecl
-	tests  []*goFile       // the test files that move whole
-	types  map[string]bool // the types that move
-	spans  [][2]token.Pos  // what moves, sorted and merged: the moved declarations and test files
+	tests  []*goFile
+	types  map[string]bool
+	spans  [][2]token.Pos
 	files  map[*token.File]*goFile
 	pkg    *types.Package
 	info   *types.Info
-	names  map[string]pkgName // each import path's package name
+	names  map[string]pkgName
 	fwd    map[types.Object]bool
-	fwdIDs map[string]bool // the names of fwd's objects
-	// For each file of the source package: the uses of fwd's objects outside what moves, which a
-	// move without aliases rewrites; the names the name for the destination package must not
-	// take, as declared below package scope (with aliases, by the signatures a forwarder copies;
-	// without, anywhere in the file); and the names it refers to its imports by (localNames).
-	refs  map[*goFile][]*ast.Ident
-	inner map[*goFile]map[string]bool
-	local map[*goFile]map[string]string
+	fwdIDs map[string]bool
+	refs   map[*goFile][]*ast.Ident
+	inner  map[*goFile]map[string]bool
+	local  map[*goFile]map[string]string
 
 	findings []finding
 }
 
-// pkgName is the name an import path's package declares, and whether it was read rather than
-// guessed from the path.
 type pkgName struct {
 	name string
 	sure bool
 }
 
-// extractTree moves the declarations a go_decl_extract map names, and the production methods on
-// its types, from the source package into the destination file, with the map's test files;
-// leaves //go:fix inline forwarders at the source package where the map asks, and otherwise
-// rewrites every reference; and leaves every other file byte for byte. It parses the tree,
-// discovers the moved declarations, analyzes the move, and generates its edits in that order.
-// Each stage refuses every offending line it finds before the next stage begins. A tree whose
-// source package holds none of the names, or holds only the forwarders a move left, is the move
-// already made, or a tree from before the names existed, and is returned as it is.
 func extractTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	x, err := readDeclMap(m)
 	if err != nil {
@@ -336,8 +291,6 @@ func extractTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Mani
 	return r.EditTree(ctx, treeOID, edits)
 }
 
-// checkImportPaths holds source_package and dest_package to the import paths the tree's go.mod
-// files give the two directories, where the tree has a go.mod above them.
 func (e *extraction) checkImportPaths(ctx context.Context) error {
 	var problems []string
 	for _, p := range []struct{ field, dir, want string }{{"source_package", e.x.srcDir, e.x.SourcePackage}, {"dest_package", e.x.destDir, e.x.DestPackage}} {
@@ -355,7 +308,6 @@ func (e *extraction) checkImportPaths(ctx context.Context) error {
 	return nil
 }
 
-// parse reads and parses the Go files of entries, recording a syntax error as a finding.
 func (e *extraction) parse(ctx context.Context, entries []gitx.Entry) ([]*goFile, error) {
 	oids := make([]string, 0, len(entries))
 	for _, en := range entries {
@@ -380,7 +332,6 @@ func (e *extraction) parse(ctx context.Context, entries []gitx.Entry) ([]*goFile
 	return files, nil
 }
 
-// unparsable is the finding for a Go file at p that does not parse.
 func unparsable(p string, err error) finding {
 	where := p
 	if list, ok := err.(scanner.ErrorList); ok && len(list) > 0 && list[0].Pos.Line > 0 {
@@ -389,8 +340,6 @@ func unparsable(p string, err error) finding {
 	return finding{kind: "unparsable", where: where, text: err.Error(), path: p}
 }
 
-// load reads the source package and the destination directory, and finds what moves. It reports
-// false where nothing does.
 func (e *extraction) load(ctx context.Context) (bool, error) {
 	var srcEntries, destEntries []gitx.Entry
 	for _, en := range e.entries {
@@ -464,11 +413,6 @@ func (e *extraction) load(ctx context.Context) (bool, error) {
 	return len(e.moving) > 0 || len(e.tests) > 0, nil
 }
 
-// findMoving lists the declarations of the source package's production files that move: each
-// one the map names, unless it is already the forwarder a move leaves, and each method on a type
-// that moves. It records a name declared as another kind than the map says, a grouped
-// declaration the move would split, and a moved declaration in a file with a build constraint,
-// a cgo file or a dot import.
 func (e *extraction) findMoving() {
 	e.types = map[string]bool{}
 	var methods []*movedDecl
@@ -519,7 +463,6 @@ func (e *extraction) findMoving() {
 	}
 }
 
-// findGeneral handles one type, const or var declaration of a production file.
 func (e *extraction) findGeneral(g *goFile, d *ast.GenDecl, local string) {
 	if d.Tok == token.IMPORT {
 		return
@@ -586,7 +529,6 @@ func (e *extraction) findGeneral(g *goFile, d *ast.GenDecl, local string) {
 	}
 }
 
-// span is d with its doc comment and a comment that ends its last line.
 func (e *extraction) span(g *goFile, d ast.Decl) *movedDecl {
 	start, end := d.Pos(), d.End()
 	var doc *ast.CommentGroup
@@ -611,8 +553,6 @@ func (e *extraction) span(g *goFile, d ast.Decl) *movedDecl {
 	return &movedDecl{file: g, decl: d, start: start, end: end}
 }
 
-// importedAs is the name f refers to the import of p by, its own or else the package's, name;
-// or "" where f does not import p by a name it can use.
 func importedAs(f *ast.File, p, name string) string {
 	for _, spec := range f.Imports {
 		if imported, err := strconv.Unquote(spec.Path.Value); err != nil || imported != p {
@@ -628,7 +568,6 @@ func importedAs(f *ast.File, p, name string) string {
 	return ""
 }
 
-// qualified reports whether x is local.name.
 func qualified(x ast.Expr, local, name string) bool {
 	sel, ok := x.(*ast.SelectorExpr)
 	if !ok || local == "" {
@@ -638,7 +577,6 @@ func qualified(x ast.Expr, local, name string) bool {
 	return ok && id.Name == local && sel.Sel.Name == name
 }
 
-// generic is x without its type arguments.
 func generic(x ast.Expr) ast.Expr {
 	switch ix := x.(type) {
 	case *ast.IndexExpr:
@@ -649,8 +587,6 @@ func generic(x ast.Expr) ast.Expr {
 	return x
 }
 
-// isForwardType, isForwardConst and isForwardFunc report whether a declaration is the forwarder
-// a move leaves at the source package for the same name in the destination, which local names.
 func isForwardType(s *ast.TypeSpec, local string) bool {
 	return s.Assign.IsValid() && qualified(generic(s.Type), local, s.Name.Name)
 }
@@ -675,8 +611,6 @@ func isForwardFunc(d *ast.FuncDecl, local string) bool {
 	return call != nil && qualified(generic(call.Fun), local, d.Name.Name)
 }
 
-// receiverBase is the name of the type a method's receiver is, without a pointer or type
-// parameters.
 func receiverBase(recv *ast.FieldList) string {
 	if recv == nil || len(recv.List) == 0 {
 		return ""
@@ -691,8 +625,6 @@ func receiverBase(recv *ast.FieldList) string {
 	return ""
 }
 
-// declName names the top-level declaration of g that holds p as an author reads it: a func or
-// type by its name, a method as <Type>.<Method>, a const or var by the name of its spec.
 func declName(g *goFile, p token.Pos) string {
 	for _, d := range g.f.Decls {
 		if p < d.Pos() || p >= d.End() {
@@ -720,16 +652,11 @@ func declName(g *goFile, p token.Pos) string {
 	return path.Base(g.path)
 }
 
-// knownOS and knownArch are go/build's lists (syslist.go): a file named with one as its last
-// _-separated element, or a GOOS_GOARCH pair, builds only there.
 var (
 	knownOS   = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos")
 	knownArch = strings.Fields("386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
 )
 
-// constrained reports whether g builds only under a constraint: a //go:build or // +build line
-// above its package clause, or a GOOS or GOARCH suffix in its name, as go/build reads them (the
-// name up to its first dot).
 func constrained(g *goFile) bool {
 	if buildConstrained(g.f) {
 		return true
@@ -748,8 +675,6 @@ func constrained(g *goFile) bool {
 	return slices.Contains(knownOS, parts[n-1]) || slices.Contains(knownArch, parts[n-1])
 }
 
-// buildConstrained reports whether a //go:build or // +build line stands above f's package
-// clause.
 func buildConstrained(f *ast.File) bool {
 	for _, c := range f.Comments {
 		if c.Pos() >= f.Package {
@@ -766,9 +691,6 @@ func buildConstrained(f *ast.File) bool {
 
 var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
 
-// guessName is the package name an import path's last element gives, by Go's convention. Only a
-// standard-library path is settled by that convention: a module may choose any package name.
-// gopkg.in's .vN, a go- prefix and a -go suffix are guesses too.
 func guessName(p string) (string, bool) {
 	elems := strings.Split(p, "/")
 	last := elems[len(elems)-1]
@@ -789,8 +711,6 @@ func guessName(p string) (string, bool) {
 	return last, false
 }
 
-// destPackageName is the destination package's name, and whether the move makes the package: the
-// name its production files already declare, else the one dest_package's last element gives.
 func (e *extraction) destPackageName() (string, bool, error) {
 	for _, g := range e.others {
 		if !g.test() {
