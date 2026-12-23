@@ -25,15 +25,20 @@ import (
 // names.
 const lostTestMailboxIdentity = "mailboxes-1"
 
+// lostTestControlIdentity is ENVOY_CONTROL's identity in a lostTestRig, which each pass record
+// names.
+const lostTestControlIdentity = "control-1"
+
 // lostTestRig is a native step's streams once it settled, on one server: ENVOY_NOTIFICATIONS of
-// identity and ENVOY_MAILBOXES, each read through its account's operator connection as a native run
-// reads it, and the run's ledger, in which the workload's project holds the repositories it was
-// given.
+// identity, which holds the authority index at index, and ENVOY_MAILBOXES, each read through its
+// account's operator connection as a native run reads it, and the run's ledger, in which the
+// workload's project holds the repositories it was given.
 type lostTestRig struct {
 	t        *testing.T
 	ctx      context.Context
 	js       jetstream.JetStream
 	identity string
+	index    uint64
 	w        *loadWorkload
 	lastPass uint64
 }
@@ -49,7 +54,7 @@ func newLostTestRig(t *testing.T, repositories ...string) *lostTestRig {
 	}
 	r := &lostTestRig{t: t, ctx: ctx, js: js, identity: "notifications-1",
 		w: &loadWorkload{native: &nativeWorkload{storeConns: map[string]*nats.Conn{}, ledger: newNativeLedger(map[string][]string{workloadProject: repositories})}}}
-	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{native.AuthorityPassSubject, contracts.GithubTopicPrefix + ">"},
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{native.AuthorityPassSubject, native.AuthorityIndexSubject, contracts.GithubTopicPrefix + ">"},
 		Metadata: map[string]string{bus.StreamIDMetadataKey: r.identity}}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +64,11 @@ func newLostTestRig(t *testing.T, repositories ...string) *lostTestRig {
 	for _, account := range nativeaccounts.StoreAccounts {
 		r.w.native.storeConns[account] = conn
 	}
+	index, err := listenerwire.EncodeCatchup(listenerwire.CatchupAuthorityIndex{Keys: []listenerwire.CatchupAuthorityIndexKey{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.index = r.publish(native.AuthorityIndexSubject, nil, index)
 	return r
 }
 
@@ -89,10 +99,25 @@ func (r *lostTestRig) source(repository string) StoredMessage {
 	return StoredMessage{StreamSeq: seq, Subject: subject, StoredAt: msg.Time}
 }
 
-// pass stores a pass record whose read of the workload's project ended in outcome.
+// pass stores a pass record whose read of the workload's project ended in outcome, named as
+// fan-out's authority writer names one before its reads (fanouttest.NamedPass): both stores'
+// identities and the sequence and stored time of ENVOY_NOTIFICATIONS' newest message.
 func (r *lostTestRig) pass(outcome listenerwire.CatchupPassOutcome) {
-	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: r.lastPass, AuthorityIndexSeq: 1,
-		Projects: []listenerwire.CatchupPassProject{{Project: workloadProject, Outcome: outcome}}})
+	stream, err := r.js.Stream(r.ctx, bus.Stream)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	info, err := stream.Info(r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	newest, err := stream.GetMsg(r.ctx, info.State.LastSeq)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	data, err := listenerwire.EncodeCatchup(listenerwire.CatchupPassRecord{PredecessorSeq: r.lastPass, AuthorityIndexSeq: r.index,
+		Projects:        []listenerwire.CatchupPassProject{{Project: workloadProject, Outcome: outcome}},
+		ControlStreamID: lostTestControlIdentity, NotificationsStreamID: r.identity, CoveredSeq: newest.Sequence, CoveredAt: newest.Time})
 	if err != nil {
 		r.t.Fatal(err)
 	}
