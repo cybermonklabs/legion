@@ -181,36 +181,33 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   // Catches: a judge that reads the run's transcript, other runs or the operator's files beside its
   // own directory (as a findings judge did, given no check), or that writes anything but its one
   // answer file and its sessions.
-  test(
-    "a judge sees only its own directory, read-only, with its answer file and sessions writable",
-    () => {
-      const dir = judgeDir();
-      const result = judge("ste", dir);
-      const log = path.join(dir, "out.txt");
-      expect({
-        ...judged(result),
-        log: existsSync(log) ? readFileSync(log, "utf8") : "<judge did not start>",
-      }).toEqual({ ...judgedCleanly, log: "judged\nexit=0\n" });
-      const namespaces = recorded(dir, "mount-namespace");
-      expect(namespaces).toEqual([expect.stringMatching(/^mnt:\[\d+\]$/)]);
-      expect(namespaces[0]).not.toBe(readlinkSync("/proc/self/ns/mnt"));
-      expect(Object.fromEntries(recorded(dir, "probe").map((line) => line.split(" ")))).toEqual({
-        "read-outside": "denied",
-        "read-home-ssh": "denied",
-        "list-work": "denied",
-        "read-own": "allowed",
-        "write-own-dir": "denied",
-        "write-sessions": "allowed",
-        "read-skill": "allowed",
-        "read-models": "allowed",
-        "key-command": "allowed",
-        "gateway-base-url": "denied",
-        "token-is-jwt": "denied",
-        "dbus-set": "denied",
-      });
-      expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
-    }
-  );
+  test("a judge sees only its own directory, read-only, with its answer file and sessions writable", () => {
+    const dir = judgeDir();
+    const result = judge("ste", dir);
+    const log = path.join(dir, "out.txt");
+    expect({
+      ...judged(result),
+      log: existsSync(log) ? readFileSync(log, "utf8") : "<judge did not start>",
+    }).toEqual({ ...judgedCleanly, log: "judged\nexit=0\n" });
+    const namespaces = recorded(dir, "mount-namespace");
+    expect(namespaces).toEqual([expect.stringMatching(/^mnt:\[\d+\]$/)]);
+    expect(namespaces[0]).not.toBe(readlinkSync("/proc/self/ns/mnt"));
+    expect(Object.fromEntries(recorded(dir, "probe").map((line) => line.split(" ")))).toEqual({
+      "read-outside": "denied",
+      "read-home-ssh": "denied",
+      "list-work": "denied",
+      "read-own": "allowed",
+      "write-own-dir": "denied",
+      "write-sessions": "allowed",
+      "read-skill": "allowed",
+      "read-models": "allowed",
+      "key-command": "allowed",
+      "gateway-base-url": "denied",
+      "token-is-jwt": "denied",
+      "dbus-set": "denied",
+    });
+    expect(existsSync(path.join(dir, "new.txt"))).toBe(false);
+  });
 
   /**
    * A `docker` first on PATH for a daemon that never answers one kind of call, `hang` (it sleeps
@@ -424,40 +421,37 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
 
     // Catches: a judge that cannot start, gets the operator's home or session bus,
     // reads the host key command, mints more than once or leaves the token on disk.
-    test(
-      "a gateway judge starts on a token the host minted once, and the token file is gone after",
-      () => {
-        // The first judge-omp call builds both profiles, and each install's preflight mints once.
-        // Count only a later call's mints: one judge run is one call of the key command.
-        expect(gatewayJudge("bare", gatewayDir()).exitCode).toBe(0);
-        const dir = gatewayDir();
-        const before = mintCount();
-        const result = gatewayJudge("ste", dir);
-        expect(judged(result)).toEqual(judgedCleanly);
-        expect(mintCount() - before).toBeLessThanOrEqual(1);
-        expect(recorded(dir, "env")).toEqual([
-          `PWD=${dir}`,
-          "HOME=/home/judge",
-          "OMP_PROFILE=judge-ste",
-        ]);
-        expect(Object.fromEntries(recorded(dir, "probe").map((line) => line.split(" ")))).toEqual({
-          "read-outside": "denied",
-          "read-home-ssh": "denied",
-          "list-work": "denied",
-          "read-own": "allowed",
-          "write-own-dir": "denied",
-          "write-sessions": "allowed",
-          "read-skill": "allowed",
-          "read-models": "allowed",
-          "key-command": "allowed",
-          "gateway-base-url": "allowed",
-          "token-is-jwt": "allowed",
-          "dbus-set": "denied",
-        });
-        expect(existsSync(`${dir}.key`)).toBe(false);
-        expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
-      }
-    );
+    test("a gateway judge starts on a token the host minted once, and the token file is gone after", () => {
+      // The first judge-omp call builds both profiles, and each install's preflight mints once.
+      // Count only a later call's mints: one judge run is one call of the key command.
+      expect(gatewayJudge("bare", gatewayDir()).exitCode).toBe(0);
+      const dir = gatewayDir();
+      const before = mintCount();
+      const result = gatewayJudge("ste", dir);
+      expect(judged(result)).toEqual(judgedCleanly);
+      expect(mintCount() - before).toBeLessThanOrEqual(1);
+      expect(recorded(dir, "env")).toEqual([
+        `PWD=${dir}`,
+        "HOME=/home/judge",
+        "OMP_PROFILE=judge-ste",
+      ]);
+      expect(Object.fromEntries(recorded(dir, "probe").map((line) => line.split(" ")))).toEqual({
+        "read-outside": "denied",
+        "read-home-ssh": "denied",
+        "list-work": "denied",
+        "read-own": "allowed",
+        "write-own-dir": "denied",
+        "write-sessions": "allowed",
+        "read-skill": "allowed",
+        "read-models": "allowed",
+        "key-command": "allowed",
+        "gateway-base-url": "allowed",
+        "token-is-jwt": "allowed",
+        "dbus-set": "denied",
+      });
+      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
+    });
 
     // Catches: a token directory or file that others can read while the judge runs. The modes
     // are the judge's own reading of them, recorded while it ran
@@ -474,31 +468,28 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
 
     // Catches: a token file left behind when the judge fails, and a failed mint that starts the
     // judge anyway.
-    test(
-      "removes the token file when the judge fails, and starts no judge when the key command fails",
-      () => {
-        const dir = gatewayDir();
-        writeFileSync(path.join(dir, "exit-status"), "3\n");
-        expect(gatewayJudge("bare", dir).exitCode).toBe(3);
-        expect(existsSync(`${dir}.key`)).toBe(false);
-        const refused = gatewayDir();
-        const broken = freshDir("judge-gateway-broken");
-        writeFileSync(path.join(broken, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
-          mode: 0o755,
+    test("removes the token file when the judge fails, and starts no judge when the key command fails", () => {
+      const dir = gatewayDir();
+      writeFileSync(path.join(dir, "exit-status"), "3\n");
+      expect(gatewayJudge("bare", dir).exitCode).toBe(3);
+      expect(existsSync(`${dir}.key`)).toBe(false);
+      const refused = gatewayDir();
+      const broken = freshDir("judge-gateway-broken");
+      writeFileSync(path.join(broken, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
+        mode: 0o755,
+      });
+      rmSync(path.join(gatewayWork, "judge-profiles/cache"), { recursive: true, force: true });
+      for (const kind of ["ste", "bare"])
+        rmSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`), {
+          recursive: true,
+          force: true,
         });
-        rmSync(path.join(gatewayWork, "judge-profiles/cache"), { recursive: true, force: true });
-        for (const kind of ["ste", "bare"])
-          rmSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`), {
-            recursive: true,
-            force: true,
-          });
-        const result = gatewayJudge("ste", refused, { PATH: `${broken}:${capBin}:${callerPath}` });
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr.toString()).toContain(
-          "judge-omp: the gateway's key command gave no key"
-        );
-        expect(existsSync(path.join(refused, "answer.json"))).toBe(false);
-      }
-    );
+      const result = gatewayJudge("ste", refused, { PATH: `${broken}:${capBin}:${callerPath}` });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr.toString()).toContain(
+        "judge-omp: the gateway's key command gave no key"
+      );
+      expect(existsSync(path.join(refused, "answer.json"))).toBe(false);
+    });
   });
 });
