@@ -23,7 +23,6 @@
     "scripts/skill-scenarios/gh-standin.test.ts": 400,
     "scripts/skill-scenarios/label-comments.test.ts": 79,
     "scripts/skill-scenarios/label-texts.test.ts": 446,
-    "scripts/skill-scenarios/pod-standin.test.ts": 615,
     "scripts/skill-scenarios/production-dispatch.test.ts": 79,
     "scripts/skill-scenarios/rig.test.ts": 44852,
     "scripts/skill-scenarios/score.test.ts": 2067,

@@ -87,15 +87,16 @@ func outboxEvent(t *testing.T, database *dispatchstore.Store, broker *events.Bro
 // that client, and the kept lanes read through it too.
 func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker) {
 	t.Helper()
-	runOutboxThrough(t, harness, database, broker, harness.client)
+	runOutboxThrough(t, harness, database, broker, harness.client, nil)
 }
 
 // runOutboxThrough is runOutbox publishing through publisher, for a test that takes a hand in
-// what one of the outbox's own publishes does (keptUnderAClaim). The outbox judges each role
-// holder's record at the harness's session clock (roles.Windows.Now), the still fake the harness's
-// session registry stamps each registration with, so a holder the row registered live stays live
-// to the outbox however long the row runs.
-func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
+// what one of the outbox's own publishes does (keptUnderAClaim), and relaying a Dispatch API's
+// delivery intents through intents where it is set (outbox.Deps.Intents), as cmd/dispatch's one
+// outbox does. The outbox judges each role holder's record at the harness's session clock
+// (roles.Windows.Now), the still fake the harness's session registry stamps each registration
+// with, so a holder the row registered live stays live to the outbox however long the row runs.
+func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc) {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -103,7 +104,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client,
+			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Intents: intents,
 		}).Run(ctx)
 		close(stopped)
 	}()
@@ -449,7 +450,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// a claim that lands between the batch's resolution of the role and its keep does.
 	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
 		lane.register(t, holder)
-		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
 		}
 	}}
@@ -457,7 +458,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// The first event is kept while nobody holds the role, and the claim that follows hands it
 	// over: that walk is what writes the role's drain cursor.
 	first := outboxRoleEvent(t, database, broker, key, role)
-	runOutboxThrough(t, harness, database, broker, publisher)
+	runOutboxThrough(t, harness, database, broker, publisher, nil)
 	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil
 	})
