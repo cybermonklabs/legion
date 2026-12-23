@@ -86,6 +86,18 @@ private theorem timedReleaseFrame {s t : TimedFleet.State} {p e} (edge : TimedFl
   intro id selected
   cases e <;> cases selected <;> rfl
 
+private theorem finalizationPreservesSlots {s t : NativeFinalization.State} {f g p e flag}
+    (move : NativeFinalization.StepWith flag s f p e t g) : g.fleet.occupied = f.fleet.occupied := by
+  cases move <;> try rfl
+  case observeOpen => unfold NativeFinalization.observeOpenFleet; split <;> rfl
+  case record => unfold NativeFinalization.recordFleet; split <;> rfl
+
+private theorem typedPreservesSlots {s t : NativeDuties.State} {f g z z' p e}
+    (move : NativeDuties.Step s f z p e t g z') : g.fleet.occupied = f.fleet.occupied := by
+  cases move <;> try rfl
+  case delivery => expose_names; cases duty <;> rfl
+  case finalized => expose_names; have unchanged := finalizationPreservesSlots recorded; exact unchanged
+
 private theorem nativeReleaseFrame {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     ReleaseFrame (fleet s) (fleet t) (fun id => timedEvent e = some (releaseLabel id)) := by
   cases step <;> try exact includesSlots rfl
@@ -102,13 +114,20 @@ private theorem nativeReleaseFrame {s t : RuleRunner.State} {p e} (step : RuleRu
     · cases observation <;> exact includesSlots rfl
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> first | exact includesSlots rfl |
-      exact liftReleaseFrame (timedReleaseFrame (by assumption)) (fun _ same => by cases same; rfl)
-  case acceptReady | recoverReady => unfold NativeTiming.acceptReady; split <;> exact includesSlots rfl
+      exact liftReleaseFrame (timedReleaseFrame (by assumption)) (fun _ same => by cases same <;> rfl)
+  case workerClock => expose_names; cases move <;> exact includesSlots rfl
+  case workerDueSource => expose_names; cases move <;> exact includesSlots rfl
+  case drain => expose_names; cases move <;> first | exact includesSlots rfl | cases identified
+  case dutyInput => expose_names; cases move <;> first | exact includesSlots rfl | exact includesSlots (typedPreservesSlots (by assumption))
+  case trainInput => expose_names; cases move <;> first | exact includesSlots rfl | exact includesSlots (finalizationPreservesSlots (by assumption))
+  case duties => exact includesSlots (typedPreservesSlots (by assumption))
+  case finalization => exact includesSlots (finalizationPreservesSlots (by assumption))
   case eligibility =>
     expose_names
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact liftReleaseFrame (timedReleaseFrame (Audit.originalStep publish)) (fun _ impossible => by cases impossible)
     · exact includesSlots rfl
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 private theorem releaseFrameAt (r : Runner Original) (n : Nat) :
     ReleaseFrame (fleet (r.state n)) (fleet (r.state (n+1))) (fun id => Seen r n (releaseLabel id)) := by

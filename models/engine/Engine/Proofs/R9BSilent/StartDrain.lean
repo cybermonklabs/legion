@@ -123,6 +123,7 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
         change effect.kind = .start at same
         rw [bad] at same
         cases same
+    have dispatchService := dispatch
     obtain ⟨_, _, _, _, _, _, _, _, _, auth, _, dispose, _⟩ := dispatch
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, cancel, _⟩ := daemon
     obtain ⟨a, fromA, absentA⟩ := eventuallyUnavailable r begin .dispatch _
@@ -142,7 +143,7 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
         (timed (r.state m)).pending id ticket ∧ ticket.key.issue = issue ∧ (timed (r.state m)).sent id = none ∧
         (r.state m).native.pendingInput = none := by
       have inDrain : begin ≤ k := Nat.le_trans fromA (Nat.le_trans (Nat.le_max_left a b) after)
-      obtain ⟨m, later, quiet, process⟩ := Outbox.quietLiveIssueRecurs r boot dispatch limits config k issue
+      obtain ⟨m, later, quiet, process⟩ := Outbox.quietLiveIssueRecurs r boot dispatchService limits config k issue
         (fun j more => mode j (Nat.le_trans inDrain more))
       have past := Nat.le_trans inDrain later
       have live : NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue :=
@@ -178,11 +179,15 @@ theorem workingDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatc
           have eq := authorizeStampAtThisFence r boot limits config fence issue epoch m id stamp
             target fenced (fun j past => (stays j past).2) atDrain saved (stillOpen m atDrain).2.2.1
           exact (offerCancel m (by omega) ticket live opened pending scope unsent quiet (eq ▸ saved)).elim
-      have original : r.policy m = Original := by simp [Runner.policy]
-      refine ⟨m, after, _, _, rfl, ?_, ?_⟩ <;> rw [original]
-      · exact .drain _ rfl (.authorizeStartCancellation _ _ issue id effect ticket live opened pending scope unsent empty)
-          (mode m atDrain) (Or.inr (Or.inl rfl))
-      · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])))
+      have offered : Offered r m .dispatch (fun _ e => e = .drain (.authorizeStartCancellation issue id)) := by
+        have original : r.policy m = Original := by simp [Runner.policy]
+        unfold Offered
+        rw [original]
+        exact ⟨_, _, rfl,
+          .drain _ rfl (.authorizeStartCancellation _ _ issue id effect ticket live opened pending scope unsent empty)
+            (mode m atDrain) (Or.inr (Or.inl rfl)),
+          Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+      exact ⟨m, after, offered⟩)
     have stamp := (r.nativeStepAt j _ chosen (by intro _ impossible; cases impossible)).drainEffect.authorizedStartCancellationStamp
     obtain ⟨m, after, ticket, live, opened, pending, scope, unsent, quiet⟩ := eventually (j + 1) (by omega)
     have persisted := Outbox.cancellationAuthorizationPersists r (j + 1) issue id _ stamp.2.2.2 m after

@@ -32,7 +32,11 @@ private theorem nativeMarkerFrame {s t : RuleRunner.State} {p event}
     expose_names
     cases e <;> try rfl
     case fence | finishSwitch | abortSwitch => exact rulesKeepFrozenMarker _ _ _ _ _
-    case transfer => unfold RuleRunner.Rules.afterNativeDutyDrain; split <;> rfl
+    case transfer =>
+      cases move
+      cases identified
+      unfold RuleRunner.Rules.afterNativeDutyDrain
+      split <;> rfl
   case dutyDrain =>
     expose_names
     cases conclusion : disposition.conclusion <;> simp [NativeDutyDrain.State.record, conclusion]

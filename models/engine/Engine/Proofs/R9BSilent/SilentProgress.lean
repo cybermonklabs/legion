@@ -22,6 +22,7 @@ import Engine.Proofs.R9BSilent.ConclusionSlot
 import Engine.Proofs.R9BSilent.AdmittedConclusion
 import Engine.Proofs.R9BSilent.TerminalRelease
 import Engine.Proofs.R9BSilent.PeripheralTypedSources
+import Engine.Proofs.R9BSilent.TypedProvenance
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 

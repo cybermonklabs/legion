@@ -53,17 +53,16 @@ private theorem fleetNudgeChange {s t : Fleet.State} {p e} (move : Fleet.Step s 
   cases move <;> try exact nudgeNoChange rfl
   case engine =>
     expose_names
-    apply liftNudgeChange (worldNudgeChange (V7.projectsWorldStep move) id)
-    exact fun same => congrArg Fleet.Action.engine (engineNudgeLabel same)
+    exact liftNudgeChange (worldNudgeChange (V7.projectsWorldStep move) id)
+      (fun same => congrArg Fleet.Action.engine (engineNudgeLabel same))
   case work => exact nudgeNoChange (workNudgesKeep (by assumption) (by assumption))
   case terminal => exact nudgeNoChange (terminalNudgesKeep (by assumption) (by assumption))
   case admission => exact nudgeNoChange (admissionNudgesKeep (by assumption) (by assumption))
 
 private theorem timedNudgeChange {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) (id : Nat) :
     NudgeChange (NativeDuties.world s) (NativeDuties.world t) id (e = label id) := by
-  apply liftNudgeChange (fleetNudgeChange (TimedFleet.projectsFleet step) id)
-  intro seen
-  cases e <;> first | exact congrArg TimedFleet.Event.base seen | cases seen
+  exact liftNudgeChange (fleetNudgeChange (TimedFleet.projectsFleet step) id) (fun seen => by
+    cases e <;> first | exact congrArg TimedFleet.Event.base seen | cases seen)
 
 private theorem finalizationNudgeChange {flag} {s t : NativeFinalization.State} {a b p e label}
     (step : NativeFinalization.StepWith flag s a p e t b) (id : Nat) :
