@@ -152,46 +152,64 @@ func TestAWorkerEventOfAnotherProjectsIssueNamesThatProject(t *testing.T) {
 	}
 }
 
-// A worker row the listener refuses however often it is sent ends, logged, and the project's next
-// worker row goes out: the lane runs a project's worker rows in their order (record's
-// outboxInOrder), so a refused row left to retry would hold every later event behind it for ever.
+// A worker row the listener refuses however often it is sent ends with one ERROR line naming the
+// refusal, and the project's next worker row goes out: the lane runs a project's worker rows in
+// their order (record's outboxInOrder), so a refused row left to retry would hold every later
+// event behind it for ever. The listener refuses the message itself (a 413 past the max payload),
+// or the message bus stream refuses it (409 stream_refused: a sealed stream, a message past its
+// maxima), which it does until an operator changes the stream.
 func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	t.Parallel()
-	r := newStateRig(t)
-	w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
-	ctx := context.Background()
-	queue := func(session string) {
-		t.Helper()
-		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return w.queueWorkerEvent(ctx, tx, workerevent.Event{Kind: workerevent.End, Issue: "LEGION-1", Role: "implementer", Session: session})
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	drain := func() {
-		t.Helper()
-		if drained, _ := r.runner.drain(pg.ForConcurrentWorker(ctx), "LEGION", []record.OutboxKind{record.OutboxKindWorkerEvent}); !drained {
-			t.Fatalf("the worker lane did not drain; log:\n%s", r.logged.String())
-		}
-	}
-	r.publisher.refuseWith(fmt.Errorf("publish notice to %s: listener returned 413 Request Entity Too Large: %w", notify.WorkerTopic("legion"),
-		notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"}))
-	queue("refused-session")
-	drain()
-	r.publisher.refuseWith(nil)
-	queue("next-session")
-	drain()
-	var left int
-	if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("worker rows left = %d (%v), want none: the refused row finished and the next one sent", left, err)
-	}
-	sent := r.publisher.publishes()
-	last, ok := sent[len(sent)-1].payload.(record.WorkerEvent)
-	if !ok || last.Events[0].Session != "next-session" {
-		t.Fatalf("the last worker publish = %#v, want the next session's end", sent[len(sent)-1])
-	}
-	if refused := strings.Count(r.logged.String(), "outbox worker event refused by the listener and dropped"); refused != 1 {
-		t.Fatalf("logged %d refusals of a worker event, want one; log:\n%s", refused, r.logged.String())
+	topic := notify.WorkerTopic("legion")
+	for _, refusal := range []struct {
+		name string
+		err  error
+	}{
+		{"the listener refuses the message itself", fmt.Errorf("publish notice to %s: listener returned 413 Request Entity Too Large: %w", topic,
+			notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"})},
+		{"the message bus stream refuses the message", fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", topic,
+			notify.ErrStreamRefused{Message: streamRefusal})},
+	} {
+		t.Run(refusal.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStateRig(t)
+			w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
+			ctx := context.Background()
+			queue := func(session string) {
+				t.Helper()
+				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return w.queueWorkerEvent(ctx, tx, workerevent.Event{Kind: workerevent.End, Issue: "LEGION-1", Role: "implementer", Session: session})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drain := func() {
+				t.Helper()
+				if drained, _ := r.runner.drain(pg.ForConcurrentWorker(ctx), "LEGION", []record.OutboxKind{record.OutboxKindWorkerEvent}); !drained {
+					t.Fatalf("the worker lane did not drain; log:\n%s", r.logged.String())
+				}
+			}
+			r.publisher.refuseWith(refusal.err)
+			queue("refused-session")
+			drain()
+			r.publisher.refuseWith(nil)
+			queue("next-session")
+			drain()
+			var left int
+			if err := r.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'worker_event'`).Scan(&left); err != nil || left != 0 {
+				t.Fatalf("worker rows left = %d (%v), want none: the refused row finished and the next one sent", left, err)
+			}
+			sent := r.publisher.publishes()
+			last, ok := sent[len(sent)-1].payload.(record.WorkerEvent)
+			if !ok || last.Events[0].Session != "next-session" {
+				t.Fatalf("the last worker publish = %#v, want the next session's end", sent[len(sent)-1])
+			}
+			lines := loggedLines(t, r.logged.String(), `"level":"ERROR"`)
+			if len(lines) != 1 || lines[0]["msg"] != "outbox worker event refused by the listener and dropped" ||
+				!strings.Contains(fmt.Sprint(lines[0]["error"]), refusal.err.Error()) {
+				t.Fatalf("ERROR lines = %v, want one, the worker event's refusal naming %v; log:\n%s", lines, refusal.err, r.logged.String())
+			}
+		})
 	}
 }
 
