@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -45,6 +46,7 @@ func owedStartRowAt(t *testing.T, issue string, task string, generation uint64, 
 // stands in no part of the line, and admission's repair (finishFencedStarts) walks the same
 // read.
 func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -85,6 +87,7 @@ func TestALapsedLeaseLeavesTheStartOwedAndItsRowTakenOutByTheNextStart(t *testin
 // would deliver the earlier task while the phases row already names the later entry, and the
 // worker's completion of it would be refused.
 func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -119,8 +122,12 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 		}
 		done <- tx.Commit(ctx)
 	}()
-	// The start reaches the lane's row lock and waits there; the lane then commits.
-	time.Sleep(500 * time.Millisecond)
+	testwait.Eventually(t, "the start to wait on the lane's row lock", func() bool {
+		var waiting int
+		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
 	if err := lane.Commit(ctx); err != nil {
 		t.Fatalf("commit the lane's claim: %v", err)
 	}
@@ -156,6 +163,7 @@ func TestEnqueueStartLeavesARowALaneTakesWhileItRuns(t *testing.T) {
 // again, which is the row the waiting line puts the issue in the line by (Waiting, OwedStarts)
 // and the row admission's repair reads first.
 func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -204,6 +212,7 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 // that names its own place keeps it, an owed row of another generation gives nothing, and an
 // owed row that names no place gives none; each case leaves the issue one start.
 func TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -290,6 +299,7 @@ func owedEffectStartRow(t *testing.T, issue, task string, entry, effect int64) O
 // The controls: a start of another entry keeps no effect of the replaced one, and a start that
 // carries an effect of its own keeps its own.
 func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -340,6 +350,7 @@ func TestAStartThatReplacesAnOwedStartOfTheSameEntryKeepsItsOwedEffect(t *testin
 // which no reader decides on (pods.StartWaitsForPodSQL). The control is EnqueueStart copying the
 // column.
 func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -442,6 +453,7 @@ func TestOwedStartsProjectsItsRunFenceWithoutLosingStaleRowsOrQueueMetadata(t *t
 // place, that lane could renew, deliver the earlier task it had already read, and then finish
 // the row now carrying the later one — deleting the later task with nothing to re-place it.
 func TestAStartOverALapsedOwedRowTakesItFromItsLane(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
