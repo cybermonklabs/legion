@@ -279,9 +279,11 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
-# The command client, relay receipts, and latency reducer use synthetic run evidence.
+# Run the client, route and document planners, relay, and latency reducer on synthetic inputs.
 # gazelle:exclude api_test.go
+# gazelle:exclude plandocs_test.go
 # gazelle:exclude relay_test.go
+# gazelle:exclude routes_test.go
 # gazelle:exclude server_latency_test.go
 # keep
 go_test(
@@ -289,9 +291,12 @@ go_test(
     size = "medium",
     srcs = [
         "api_test.go",
+        "plandocs_test.go",
         "relay_test.go",
+        "routes_test.go",
         "server_latency_test.go",
     ],
+    data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/bus",
