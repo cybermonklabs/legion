@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,7 +89,13 @@ var laterPlanSizes = []int{1000, 16000}
 //     mirrored to the comment side, pending there under a claim that lapsed 66 hours ago; and
 //     posts on T-1 the later release carried into comments, to s-named, whose message attempt is
 //     pending under a claim that lapsed 65 hours ago and whose comment side was sent under its
-//     comment intent.
+//     comment intent;
+//   - two posts to the role later-kept that it carried into comments, one on T-2 and one on no
+//     issue and no document, each with its attempt on both sides queued with no session and no
+//     reply under the copy of its delivery kept on the role's kept lane, which names it as a
+//     comment; the expiry notice of each, the second's with its forward unconfirmed, comes just
+//     before the notice of a post of this build on T-1 to the role, a message behind the first and
+//     a comment behind the second, its attempt queued under a copy of its own.
 //
 // Beside them go a carried message to s-moved whose pending attempt, its claim lapsed, no comment
 // intent names, which this build adopts and sends; two direct messages of this build whose intents
@@ -95,14 +103,19 @@ var laterPlanSizes = []int{1000, 16000}
 // not published yet and one to s-flaky, whose listener is down until the test brings it up; a direct
 // message to s-early committed 30 hours ago and first tried in its first minute; a direct message to
 // s-window whose intent committed 73 hours ago and was never tried; and a message to s-adopted that
-// an older build left pending 60 hours ago, whose listener answers maybe_stored.
+// an older build left pending 60 hours ago, whose listener answers maybe_stored. The outbox reads
+// the kept lanes and the expiry notices from a NATS server of the test's own.
 //
 // The outbox's first intent pass adopts the messages to s-moved and to s-adopted, past the batches
 // of later attempts older than them; sends each message of this build behind an intent of the later
 // release, and the one to s-moved, each by its one relay in that pass; tries the messages to s-flaky
 // and to s-adopted and backs them off, not failed; and fails the messages to s-early, past the day
-// it was first tried in, and to s-window, past its window, with no send. After a pass the test
-// woke, the message to s-late is not sent ahead of the
+// it was first tried in, and to s-window, past its window, with no send. While another transaction
+// holds T-2's owner lock, the expiry pass reads past every notice of later-kept and records the end
+// of each copy as its notice names it, which the later release reads to settle its own attempts,
+// and settles the attempt of each post of this build behind the carried posts; once the ends are
+// past their 73 hours, the prune deletes those of this build's posts and keeps the carried posts'.
+// After a pass the test woke, the message to s-late is not sent ahead of the
 // one before it. Once the earlier event is published and s-flaky's listener is up, both messages to
 // s-late are sent, in their lane's order, and the one to s-flaky is sent. Once the adopted message's
 // attempt is past its 72 hours, its intent is failed by a relay that read it past its bound and sent
@@ -129,6 +142,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	rig := newRelayRig(t, listener)
 	db := rig.database
 	laterExec(t, db, "the drop of comments_one_owner", `alter table comments drop constraint comments_one_owner`)
+	_, keptLanes := streamClient(t)
 	laterExec(t, db, "T-1's route to the session the edit mentions",
 		`update issues set route = $2 where key = $1`, relayIssue, "session:"+laterEdited)
 
@@ -156,6 +170,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	adopted := seedOldBuildMessage(t, db, rig)
 	mirrors := seedLaterRetryMirrors(t, db, batchSize)
 	named := seedLaterNamedMessageAttempts(t, db, batchSize)
+	roleExpiries := seedLaterRoleExpiries(t, db, keptLanes)
 
 	behind := map[string]model.DeliveryIntent{
 		"the direct message behind the direct post in back-off":             requireCommittedIntents(t, db, message, 1)[0],
@@ -202,6 +217,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 
 	laterPosts := append([]string{direct.post, direct.abandonedPost, past, carried, claimFree, retried, cast, owedCopy}, mirrors...)
 	laterPosts = append(laterPosts, named...)
+	laterPosts = append(laterPosts, roleExpiries.carried...)
 	before := storetest.LaterReleaseRows(t, db, laterPosts, laterRowReads...)
 	mirroredBefore := storetest.LaterReleaseRows(t, db, []string{reply}, laterMirroredReads...)
 
@@ -209,6 +225,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	deps := rig.deps(t)
 	traced := tracedStore(t, db, statements)
 	deps.Store, deps.IntentStore = traced, traced
+	deps.KeptLanes = keptLanes
 	relays := &laterRelays{
 		t: t, listener: listener, statements: statements, database: db, parked: adopted,
 		made: map[string][]laterRelay{},
@@ -220,6 +237,15 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	outbox.clock = timers
 	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
 	atRest := restReading(t, outbox)
+	// A pass that took a carried post's owner lock would wait on this one.
+	ownerLock, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %s's owner lock: %v", laterOwnedIssue, err)
+	}
+	defer ownerLock.Rollback(context.Background())
+	if err := store.LockOwner(ctx, ownerLock, store.IssueOwner(laterOwnedIssue)); err != nil {
+		t.Fatalf("take %s's owner lock: %v", laterOwnedIssue, err)
+	}
 	t.Cleanup(runOn(t, outbox))
 
 	waitFor(t, "the outbox's first intent pass to end", func() bool {
@@ -273,6 +299,15 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		}
 	}
 	laterAwaitSettled(t, db, "the relay to settle each intent behind the later release's rows, and the reply's", intents)
+	testwait.Until(t, "the expiry pass to read past the notices of the later release's carried role posts", func() (int64, bool) {
+		cursor := expiryCursor(t, db)
+		return cursor, cursor == int64(roleExpiries.last)
+	})
+	requireLaterRoleExpiriesPassed(t, db, roleExpiries)
+	if err := ownerLock.Rollback(ctx); err != nil {
+		t.Fatalf("release %s's owner lock: %v", laterOwnedIssue, err)
+	}
+	requireCarriedEndsOutliveThePrune(t, db, outbox.instance, roleExpiries)
 
 	waitFor(t, "a pass to arm its timer for a back-off", func() bool { return arms.Load() > 0 })
 	passes := arms.Load()
@@ -457,6 +492,48 @@ func laterAwaitSettled(t *testing.T, db *store.Store, what string, intents map[s
 		}
 		return strings.Join(reading, "; "), settled
 	})
+}
+
+// requireLaterRoleExpiriesPassed fails t unless the expiry pass recorded the end of each copy whose
+// notice it read, and no other, and settled the attempt of each post of this build behind the later
+// release's carried posts: failed with its envelope cleared, and one receipt of it.
+func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries laterRoleExpiries) {
+	t.Helper()
+	ends := map[string]keptDeliveryExpiryRow{}
+	for _, end := range keptDeliveryExpiryRows(t, db) {
+		ends[end.envelope] = end
+	}
+	if !maps.Equal(ends, expiries.ends) {
+		t.Errorf("the recorded ends of kept deliveries are %+v, want the end of each copy whose notice the pass read, %+v", ends, expiries.ends)
+	}
+	for _, behind := range expiries.behind {
+		if got := roleAttempts(t, db, behind.post); !slices.Equal(got, []roleAttempt{expiredAttempt(behind.queued)}) {
+			t.Errorf("the %s %s behind a carried post has the attempts %+v, want its queued one settled", behind.post.Kind, behind.post.ID, got)
+		}
+		checkExpiredReceipts(t, deliveryReceipts(t, db, behind.post), behind.post, laterRole, []roleAttempt{behind.queued},
+			model.KeptDeliveryExpiredError(false))
+	}
+}
+
+// requireCarriedEndsOutliveThePrune moves every recorded end of a kept delivery past its 73 hours,
+// prunes them as holder's expiry pass does (store.PruneKeptDeliveryExpiries), and fails t unless the
+// prune kept the ends of the later release's carried posts and deleted the rest.
+func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uuid.UUID, expiries laterRoleExpiries) {
+	t.Helper()
+	laterExec(t, db, "the 74 hours since each end was recorded",
+		`update kept_delivery_expiries set recorded_at = recorded_at - interval '74 hours'`)
+	if _, err := store.PruneKeptDeliveryExpiries(context.Background(), db.Pool, publisherHold, holder); err != nil {
+		t.Fatalf("prune the recorded ends of kept deliveries: %v", err)
+	}
+	want := maps.Clone(expiries.ends)
+	maps.DeleteFunc(want, func(_ string, end keptDeliveryExpiryRow) bool { return !slices.Contains(expiries.carried, end.post) })
+	ends := map[string]keptDeliveryExpiryRow{}
+	for _, end := range keptDeliveryExpiryRows(t, db) {
+		ends[end.envelope] = end
+	}
+	if !maps.Equal(ends, want) {
+		t.Errorf("the ends of kept deliveries past their retention after the prune are %+v, want only the carried posts', %+v", ends, want)
+	}
 }
 
 // laterRelay is one relay the outbox made of an intent: the intent pass it ran in, counted by the

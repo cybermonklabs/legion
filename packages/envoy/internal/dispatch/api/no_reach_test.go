@@ -1566,7 +1566,7 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // different set. They are pinned rather than derived, because a derivation from the same
 // statement would move with it.
 //
-// Three relations are not the fork point's, and two of them are artifact_deletions, the deleted
+// Four relations are not the fork point's, and two of them are artifact_deletions, the deleted
 // mark of a document (migration 20261210055750_artifact_deletions). In the comment read, where a
 // room holds the document, the read of its anchor block reads the stored head and the document's
 // count of deletes, its row's delete_count, in one statement
@@ -1579,8 +1579,11 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // document check, which read the project of the document its path names (withinSeenDocument,
 // artifactProject), mounts nothing on it, and the sight gate reads no row for a caller that sees
 // every row, as this seed's reader does.
+// The fourth is messages, which the comment read's guard probes by its primary key: a later build
+// copies each message into a comment under the message's own id, so the guard answers an id a
+// message holds and no comment does as a comment nobody holds (refuseOwnerlessComment).
 var readRelations = map[string][]string{
-	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates"},
+	"GET /api/v1/comments/{id}":         {"artifact_deletions", "comment_deliveries", "comment_mentions", "comments", "doc_updates", "messages"},
 	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifacts", "asks", "comments", "doc_updates", "embeddings"},
 }
 

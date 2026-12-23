@@ -8,8 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // laterDirectPost is the later release's direct post on agent:s-direct and the direct post whose
@@ -436,6 +438,97 @@ func seedLaterNamedMessageAttempts(t *testing.T, db *store.Store, count int) []s
 		from unnest($1::uuid[], $2::text[]) p(id, key)
 	`, posts, keys, target, relayIssue, laterNamed)
 	return posts
+}
+
+// laterRole is the role of TestTheOutboxLeavesARelease1PostAlone's kept deliveries, and
+// laterOwnedIssue the issue of the later release's carried post to it that has an owner.
+const (
+	laterRole       = "later-kept"
+	laterOwnedIssue = "T-2"
+)
+
+// laterRoleDelivery is a post of this build to laterRole and its attempt, queued under the
+// envelope of the copy of its delivery that the role's kept lane holds.
+type laterRoleDelivery struct {
+	post   listenerwire.DispatchPost
+	queued roleAttempt
+}
+
+// laterRoleExpiries is what seedLaterRoleExpiries wrote: the later release's carried posts to
+// laterRole, the post of this build whose expiry notice follows each one's, the end of each of the
+// four copies, by its envelope, as the expiry pass records it, and the stream sequence of the last
+// notice.
+type laterRoleExpiries struct {
+	carried []string
+	behind  []laterRoleDelivery
+	ends    map[string]keptDeliveryExpiryRow
+	last    uint64
+}
+
+// seedLaterRoleExpiries writes two posts to laterRole that the later release carried from messages
+// into comments, each a comment and the message of one id with no comment.created: one on
+// laterOwnedIssue, an issue of its own, and one on no issue and no document, as that release keeps
+// a message with no issue to a role until an attempt reaches a session. Each has its mention of the
+// role and attempt 1 on both sides, queued with no session pinned and no reply under the envelope
+// of the copy of its delivery that client keeps on the role's kept lane, which names it as a
+// comment; the ownerless post's notice says its forward may have reached a holder. Behind the owned
+// post goes a message of this build on T-1 to the role, and behind the ownerless one a comment,
+// each with its attempt queued under a copy of its own. client stores the four copies' expiry
+// notices, each carried post's just before the one of the post behind it.
+func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) laterRoleExpiries {
+	t.Helper()
+	laterExec(t, db, "issue "+laterOwnedIssue, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'TT', 2, 'The carried post''s issue', '{"kind":"user","id":"alice"}', 'V')
+	`, laterOwnedIssue)
+	expiries := laterRoleExpiries{ends: map[string]keptDeliveryExpiryRow{}}
+	for _, carried := range []struct {
+		issue   *string
+		forward bool
+		behind  keptDeliveryKind
+	}{
+		{new(laterOwnedIssue), false, keptDeliveryKinds[1]},
+		{nil, true, keptDeliveryKinds[0]},
+	} {
+		post := laterString(t, db, "the carried role post", `
+			insert into comments (issue_key, author, body) values ($1, $2, 'A message to the role, carried into comments.')
+			returning id::text
+		`, carried.issue, laterJSON(t, laterAuthor))
+		laterExec(t, db, "the carried role post's message", `
+			insert into messages (id, issue_key, author, body, target) select id, issue_key, author, body, $2 from comments where id = $1
+		`, post, "role:"+laterRole)
+		kept := keepDelivery(t, client, laterRole, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post})
+		envelope := envelopeOf(t, kept).EventID
+		for _, side := range keptDeliveryKinds {
+			seedRoleAttempts(t, db, listenerwire.DispatchPost{Kind: side.post, ID: post}, laterRole, roleAttempt{
+				attempt: 1, delivery: "aside", session: side.unpinned, envelope: envelope,
+				state: model.DeliveryStateQueued, failure: sqlNull,
+			})
+		}
+		expiries.ends[envelope] = keptDeliveryExpiryRow{
+			envelope: envelope, role: laterRole, kind: listenerwire.DispatchPostComment, post: post, forward: carried.forward,
+		}
+		behind := laterRoleDelivery{post: seedRolePost(t, db, carried.behind.post, laterRole)}
+		behindCopy := keepDelivery(t, client, laterRole, behind.post)
+		behind.queued = roleAttempt{
+			attempt: 1, delivery: "aside", session: carried.behind.unpinned, envelope: envelopeOf(t, behindCopy).EventID,
+			state: model.DeliveryStateQueued, failure: sqlNull,
+		}
+		seedRoleAttempts(t, db, behind.post, laterRole, behind.queued)
+		expiries.ends[behind.queued.envelope] = keptDeliveryExpiryRow{
+			envelope: behind.queued.envelope, role: laterRole, kind: behind.post.Kind, post: behind.post.ID,
+		}
+		notice := expiryNoticeOf(t, laterRole, kept)
+		notice.ForwardUnconfirmed = carried.forward
+		if err := client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+			t.Fatalf("store the expiry notice of the carried post's copy: %v", err)
+		}
+		expire(t, client, laterRole, behindCopy)
+		expiries.carried = append(expiries.carried, post)
+		expiries.behind = append(expiries.behind, behind)
+	}
+	expiries.last = lastNotice(t, client, bus.KeptExpiredSubject(laterRole))
+	return expiries
 }
 
 // seedLaterBatchPosts writes count posts on T-1 to session, each a comment and the message of one

@@ -528,11 +528,13 @@ var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name",
 // direct message, whose event it builds from the comment with no stored event (id and seq 0). Such
 // a post is the session's own, as a person's message in its conversation is
 // (dispatchDirectMessage), and the edge passes it on the session's own agent subject. Its frame
-// holds the post and nothing else: a comment.created event of directMessageEventKeys that names no
-// issue and no document; a payload of directPostKeys that names no issue, document or ask, names
-// sessionID in direct_session_id, a broadcast's id or none, one mention, of sessionID, and
-// attempts, each to sessionID, which a Define side question records none of; and a delivery line
-// of the attempt, the mode, the comment's own id and sessionID's target alone.
+// holds the post and nothing else: a comment.created event of directMessageEventKeys that states
+// issue_key and artifact_id as null; a payload of directPostKeys that states issue_key, artifact_id
+// and ask_id as null, artifact_name as the empty string and broadcast_id as a broadcast's id or
+// null, and names sessionID in direct_session_id, one mention, of sessionID, and attempts, each to
+// sessionID, which a Define side question records none of; and a delivery line of the attempt, the
+// mode, the comment's own id and sessionID's target alone. The later build writes each key it
+// states, null or not, so a frame that leaves one out is none of its posts.
 func dispatchDirectPost(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
 	target := "session:" + sessionID
 	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "comment.created" ||
@@ -622,21 +624,21 @@ func jsonText(raw json.RawMessage) string {
 	return text
 }
 
-// jsonNull reports whether raw is absent or null.
+// jsonNull reports whether raw is null: an absent raw is not.
 func jsonNull(raw json.RawMessage) bool {
-	return raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
-// jsonNullOrText reports whether raw is absent, null or a string.
+// jsonNullOrText reports whether raw is null or a string: an absent raw is neither.
 func jsonNullOrText(raw json.RawMessage) bool {
 	var text *string
-	return raw == nil || json.Unmarshal(raw, &text) == nil
+	return json.Unmarshal(raw, &text) == nil
 }
 
-// jsonEmptyText reports whether raw is absent or the empty string.
+// jsonEmptyText reports whether raw is the empty string: an absent raw is not.
 func jsonEmptyText(raw json.RawMessage) bool {
 	var text *string
-	return raw == nil || json.Unmarshal(raw, &text) == nil && text != nil && *text == ""
+	return json.Unmarshal(raw, &text) == nil && text != nil && *text == ""
 }
 
 // jsonObjectList is each object of the JSON array raw holds, each read by its exact keys
@@ -644,7 +646,7 @@ func jsonEmptyText(raw json.RawMessage) bool {
 // objects. A key of an object that readers disagree on is errAmbiguousFrameKey or
 // errPrototypeFrameKey.
 func jsonObjectList(raw json.RawMessage) ([]map[string]json.RawMessage, bool, error) {
-	if jsonNull(raw) {
+	if raw == nil || jsonNull(raw) {
 		return nil, true, nil
 	}
 	var items []json.RawMessage

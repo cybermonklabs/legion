@@ -1,7 +1,8 @@
 // The half of the expiry pass (passKeptExpiries, role_expiry.go) that reads the listeners' expiry
 // notices and records each in outbox_role_copy_expiries, or, for a notice of a copy of Dispatch's
-// delivery of a post the listener kept, settles the attempts that copy carried; role_expiry.go
-// keeps the events again.
+// delivery of a post the listener kept, records the copy's end in kept_delivery_expiries and
+// settles the attempts that copy carried, save those of a comment the later release wrote, which
+// that release settles; role_expiry.go keeps the events again.
 
 package outbox
 
@@ -172,8 +173,9 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 //     first holder (bus.KeptCopyDispatchDelivery) names the post
 //     (bus.ParseDispatchPostEventID): the notice is recorded in kept_delivery_expiries and settles
 //     every attempt of that post the copy carried that nobody answered, undelivered
-//     (settleKeptDelivery), which appends a receipt for each. Nothing is kept again for it, and no
-//     outbox_role_copy_expiries row is written.
+//     (settleKeptDelivery), which appends a receipt for each; the end of a comment the later
+//     release wrote is recorded with no owner lock, and its attempts are left to that release.
+//     Nothing is kept again for it, and no outbox_role_copy_expiries row is written.
 //
 // A notice is passed over with one Error line, and only the cursor moves, when it names no copy
 // this outbox answers for: its body does not decode; it is of neither kind above - its dedupe key
@@ -276,12 +278,13 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 }
 
 // keptDeliveryAttempts is what settleKeptDelivery needs of one post whose delivery to a role the
-// listener kept: the owner its receipts are appended on, the type of those receipts, and the
-// update that settles the post's attempts to the role, which differs between a comment's
-// (comment_deliveries) and a message's (message_deliveries).
+// listener kept: whether it is a comment the later release wrote, the owner its receipts are
+// appended on, the type of those receipts, and the update that settles the post's attempts to the
+// role, which differs between a comment's (comment_deliveries) and a message's (message_deliveries).
 type keptDeliveryAttempts struct {
-	owner       model.Event
-	receiptType string
+	laterRelease bool
+	owner        model.Event
+	receiptType  string
 	// fail settles failed, with failure and no envelope, every attempt of the post to the role
 	// that is queued under envelopeID with no session pinned and no reply, and answers each one it
 	// settled.
@@ -296,12 +299,13 @@ type settledAttempt struct {
 }
 
 // keptDeliveryAttemptsOf reads, in tx, the post's attempts to target, "role:" and the role a
-// notice names, and reports false when the store holds no delivery of the post to that target: no
-// such post, a comment none of whose attempts name the target, or a message whose own target is
-// another. That is the check a notice's role is held to, which is what keeps a notice stored for
-// one role from settling, or recording an end for, the attempts of a post to another role - a
-// comment may mention several, and a person on any issue may mention any role. post.Kind is one of
-// the two bus.ParseDispatchPostEventID answers.
+// notice names, and, of a comment, whether the later release wrote it (model.LaterReleasePostSQL),
+// and reports false when the store holds no delivery of the post to that target: no such post, a
+// comment none of whose attempts name the target, or a message whose own target is another. That
+// is the check a notice's role is held to, which is what keeps a notice stored for one role from
+// settling, or recording an end for, the attempts of a post to another role - a comment may
+// mention several, and a person on any issue may mention any role. post.Kind is one of the two
+// bus.ParseDispatchPostEventID answers.
 func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	if post.Kind == listenerwire.DispatchPostComment {
 		return keptCommentAttempts(ctx, tx, post, target)
@@ -313,10 +317,11 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
 	var owner model.Event
 	var askID *string
+	var laterRelease bool
 	err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text, ask_id::text from comments
+		select issue_key, artifact_id::text, ask_id::text, `+model.LaterReleasePostSQL("comments.id")+` from comments
 		where id = $1 and exists (select 1 from comment_deliveries where comment_id = $1 and target = $2)
-	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID)
+	`, post.ID, target).Scan(&owner.IssueKey, &owner.ArtifactID, &askID, &laterRelease)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptDeliveryAttempts{}, false, nil
 	}
@@ -324,8 +329,9 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		return keptDeliveryAttempts{}, false, err
 	}
 	return keptDeliveryAttempts{
-		owner:       owner,
-		receiptType: "comment.delivery",
+		laterRelease: laterRelease,
+		owner:        owner,
+		receiptType:  "comment.delivery",
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
 				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
@@ -358,8 +364,8 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		return keptDeliveryAttempts{}, false, err
 	}
 	// A message on an issue is that issue's, and one on no issue is its target session's, as the
-	// API's receipt of it is (messageEvent in internal/dispatch/api); a message to a role is
-	// always on an issue, since its own creation appends nothing ownerless for a role.
+	// API's receipt of it is (messageEvent in internal/dispatch/api); a message of this build to a
+	// role is always on an issue, since its own creation appends nothing ownerless for a role.
 	owner := model.Event{IssueKey: issueKey}
 	if issueKey == nil {
 		owner.Payload = model.MessageDeliveryEventPayload{Target: target}
@@ -422,17 +428,34 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // attempt failed instead of queued (settleDeliveryAttempt), so the attempt ends settled in either
 // order, and the pass moves its cursor past the notice instead of holding it for an attempt that
 // is not queued yet.
+//
+// A comment the later release wrote (keptDeliveryAttempts.laterRelease) is that release's to
+// settle: the end of its copy is recorded all the same, with no owner lock, since that record is
+// what the later release reads to settle the attempts the copy carried, and none of them is settled
+// here; the prune keeps that record past its retention (store.PruneKeptDeliveryExpiries). Such a
+// comment on no issue and no document has no owner a lock names, and the failed lock would hold the
+// cursor at its notice, and every notice behind it, on every pass. A notice that names a message is
+// never told apart so: the predicate's arm of a carried post is true of every message with no
+// comment.created, which every message of this build is.
 func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) ([]model.Event, bool, error) {
 	attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+notice.Role)
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
-		return nil, false, err
+	if !attempts.laterRelease {
+		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+			return nil, false, err
+		}
 	}
 	end := store.KeptDeliveryExpiry{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
 	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, notice.ForwardUnconfirmed); err != nil {
 		return nil, false, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
+	}
+	if attempts.laterRelease {
+		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; the later release wrote the post, so its end is recorded and its attempts are left to that release",
+			"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
+			"copy_sequence", notice.Sequence, "forward_unconfirmed", notice.ForwardUnconfirmed)
+		return nil, true, nil
 	}
 	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryExpiredError(notice.ForwardUnconfirmed))
 	if err != nil {

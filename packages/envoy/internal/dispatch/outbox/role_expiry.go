@@ -60,11 +60,11 @@ var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped
 // (readKeptExpiries), keeps each event again whose expiry owes it a keep, or forwards it to the
 // session that holds the role by now (keepExpiredCopiesAgain), posts the message about each
 // window of events recorded undelivered that has ended (postUndeliveredNotes), and deletes the
-// records of ended kept deliveries past their retention (pruneKeptDeliveryExpiries). It runs on
-// the publisher hold's holder, after the fallback pass of each scan and every keptExpiryReadEvery
-// besides (Outbox.serve), and reports what the holder does next as that pass does: full, there is
-// more to read, keep or post now; failed, a read, a claim or a prune failed and the holder backs
-// off.
+// records of ended kept deliveries past their retention, save a comment's the later release wrote
+// (pruneKeptDeliveryExpiries). It runs on the publisher hold's holder, after the fallback pass of
+// each scan and every keptExpiryReadEvery besides (Outbox.serve), and reports what the holder does
+// next as that pass does: full, there is more to read, keep or post now; failed, a read, a claim or
+// a prune failed and the holder backs off.
 //
 // A Deps with no kept-lane reader reads no notice and keeps nothing again: the outbox has no
 // stream to read the notices or the copies from, as it makes no keep's handover then
@@ -80,14 +80,15 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 
 // pruneKeptDeliveryExpiries deletes the kept_delivery_expiries rows the outbox recorded more than
 // store.KeptDeliveryExpiryRetention ago: 73 hours, the copy's hour on the role's kept lane plus a
-// margin of 72 hours for a Dispatch outage, which that constant explains. It prunes on the pass's
-// first run and then at most once every keptExpiryReadEvery, so a row goes within half a minute of
-// its bound and the holder prunes once each half minute, however often it scans. It runs where the
-// notices' read runs - a Deps with a kept-lane reader, before the hold's deadline - as one
-// statement under recordTimeout (store.PruneKeptDeliveryExpiries), fenced on the publisher hold in
-// its own SQL as expiryRecordQuery is: it deletes nothing while the hold's row does not name this
-// process live on the database's clock. It reports failed when the prune failed, which the next
-// pass makes again.
+// margin of 72 hours for a Dispatch outage, which that constant explains. It keeps the row of a
+// comment the later release wrote, which that release reads to settle the comment's attempts
+// (store.PruneKeptDeliveryExpiries). It prunes on the pass's first run and then at most once every
+// keptExpiryReadEvery, so a row goes within half a minute of its bound and the holder prunes once
+// each half minute, however often it scans. It runs where the notices' read runs - a Deps with a
+// kept-lane reader, before the hold's deadline - as one statement under recordTimeout
+// (store.PruneKeptDeliveryExpiries), fenced on the publisher hold in its own SQL as
+// expiryRecordQuery is: it deletes nothing while the hold's row does not name this process live on
+// the database's clock. It reports failed when the prune failed, which the next pass makes again.
 func (o *Outbox) pruneKeptDeliveryExpiries(ctx context.Context, hold fence) (failed bool) {
 	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
 		return false

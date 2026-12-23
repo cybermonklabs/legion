@@ -148,9 +148,9 @@ func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
-// withEventKey is frame, an envelope, with the Dispatch event its payload carries given the key
-// name, valued value: a key model.Event does not write.
-func withEventKey(t *testing.T, frame []byte, name string, value any) []byte {
+// withEvent is frame, an envelope, with the Dispatch event its payload carries changed by edit: a
+// change model.Event cannot make.
+func withEvent(t *testing.T, frame []byte, edit func(event map[string]any)) []byte {
 	t.Helper()
 	var item contracts.Envelope
 	if err := json.Unmarshal(frame, &item); err != nil {
@@ -164,7 +164,7 @@ func withEventKey(t *testing.T, frame []byte, name string, value any) []byte {
 	if err := json.Unmarshal(payload["event"], &event); err != nil {
 		t.Fatal(err)
 	}
-	event[name] = value
+	edit(event)
 	payload["event"] = json.RawMessage(payloadJSON(t, event))
 	return withPayload(t, frame, payloadJSON(t, payload))
 }
@@ -424,17 +424,18 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // a reply in it, a broadcast's copy, an Ask Rewrite side question, a Define side question, whose
 // attempts are none, and the attempt of a post carried over from a direct message, whose header
 // the later build builds from the comment with no stored event - when the event names no issue,
-// document or project, its payload names the session in direct_session_id and no issue, document
-// or ask, its broadcast is a string or null, its one mention and each attempt are the session's,
-// its delivery line names the comment and the session, and each key of its event, payload and
-// delivery line is one such a frame carries. Each of the six frames that
-// differs from that in any one of those is withheld as a frame the edge cannot place in a project,
-// and each whose event names a project or an issue the token does not list is withheld as of that
-// project. On any subject but the session's own - another session's, or a topic of the edge's
-// project, whether its envelope names the session's subject in either form or that topic - each of
-// the six is withheld as a frame the edge cannot place in a project; a carried post's attempt to a
-// role, on the role's subject, is withheld as before. Today's direct message and a comment of a
-// listed project's issue still pass.
+// document or project and states issue_key and artifact_id as null, its payload names the session
+// in direct_session_id, states issue_key, artifact_id and ask_id as null, artifact_name as the
+// empty string and broadcast_id as a string or null, its one mention and each attempt are the
+// session's, its delivery line names the comment and the session, and each key of its event,
+// payload and delivery line is one such a frame carries. Each of the six frames that differs from
+// that in any one of those, a key it states left out among them, is withheld as a frame the edge
+// cannot place in a project, and each whose event names a project or an issue the token does not
+// list is withheld as of that project. On any subject but the session's own - another session's,
+// or a topic of the edge's project, whether its envelope names the session's subject in either
+// form or that topic - each of the six is withheld as a frame the edge cannot place in a project;
+// a carried post's attempt to a role, on the role's subject, is withheld as before. Today's direct
+// message and a comment of a listed project's issue still pass.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -471,6 +472,9 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	}
 	payloadSet := func(name string, value any) change {
 		return func(_ *model.Event, payload, _ map[string]any) { payload[name] = value }
+	}
+	payloadDrop := func(name string) change {
+		return func(_ *model.Event, payload, _ map[string]any) { delete(payload, name) }
 	}
 	deliverySet := func(name string, value any) change {
 		return func(_ *model.Event, _, delivery map[string]any) { delivery[name] = value }
@@ -536,6 +540,11 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"whose broadcast is a number", own, "", payloadSet("broadcast_id", 5), unread},
 		{"whose broadcast is an object", own, "", payloadSet("broadcast_id", map[string]any{"id": broadcastID}), unread},
 		{"whose broadcast is a list", own, "", payloadSet("broadcast_id", []string{broadcastID}), unread},
+		{"whose payload leaves issue_key out", own, "", payloadDrop("issue_key"), unread},
+		{"whose payload leaves artifact_id out", own, "", payloadDrop("artifact_id"), unread},
+		{"whose payload leaves ask_id out", own, "", payloadDrop("ask_id"), unread},
+		{"whose payload leaves artifact_name out", own, "", payloadDrop("artifact_name"), unread},
+		{"whose payload leaves broadcast_id out", own, "", payloadDrop("broadcast_id"), unread},
 		{"whose event names a document", own, "", func(event *model.Event, _, _ map[string]any) {
 			artifact := documentID
 			event.ArtifactID = &artifact
@@ -551,15 +560,16 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			event.IssueKey = &unlisted
 		}, notHeld},
 	}
-	// eventKeys are keys outside directMessageEventKeys on the frame's event, each of which the edge
-	// withholds.
-	eventKeys := []struct {
-		name  string
-		key   string
-		value any
+	// eventEdits are changes model.Event cannot make to the frame's event, each of which the edge
+	// withholds: a key outside directMessageEventKeys, and issue_key or artifact_id left out.
+	eventEdits := []struct {
+		name string
+		edit func(event map[string]any)
 	}{
-		{"whose event has a key no such frame carries", "thread_logins", "alice"},
-		{"whose event has a key no such frame carries, valued null", "comment", nil},
+		{"whose event has a key no such frame carries", func(event map[string]any) { event["thread_logins"] = "alice" }},
+		{"whose event has a key no such frame carries, valued null", func(event map[string]any) { event["comment"] = nil }},
+		{"whose event leaves issue_key out", func(event map[string]any) { delete(event, "issue_key") }},
+		{"whose event leaves artifact_id out", func(event map[string]any) { delete(event, "artifact_id") }},
 	}
 
 	type verdictCase struct {
@@ -580,8 +590,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 			}
 			cases = append(cases, verdictCase{frame.name + ", " + row.name, row.subject, data, row.want})
 		}
-		for _, row := range eventKeys {
-			cases = append(cases, verdictCase{frame.name + ", " + row.name, own, withEventKey(t, post(frame.frame), row.key, row.value), unread})
+		for _, row := range eventEdits {
+			cases = append(cases, verdictCase{frame.name + ", " + row.name, own, withEvent(t, post(frame.frame), row.edit), unread})
 		}
 	}
 	cases = append(cases,

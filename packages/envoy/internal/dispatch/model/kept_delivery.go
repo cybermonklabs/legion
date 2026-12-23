@@ -12,9 +12,10 @@ const keptDeliveryExpiredText = "The Envoy listener kept this message for the ro
 // failed with when the copy the listener kept of it for the role ended with no session taking it:
 // forwardUnconfirmed is the listener's word, in its expiry notice (bus.KeptCopyExpiry), that the
 // copy's forward may have reached the role's holder. Both the outbox, which settles the attempts
-// the notice names (internal/dispatch/outbox, settleKeptDelivery), and the API, which settles an
-// attempt whose send reported after the notice was read (internal/dispatch/api,
-// settleDeliveryAttempt), word the failure by it, so one sentence is declared once for each case.
+// the notice names save those of a comment the later release wrote (internal/dispatch/outbox,
+// settleKeptDelivery), and the API, which settles an attempt whose send reported after the notice
+// was read (internal/dispatch/api, settleDeliveryAttempt), word the failure by it, so one sentence
+// is declared once for each case.
 //
 // A copy whose forward the listener began and never confirmed, which the stream may hold, so the
 // role's holder may already have the message, is settled with contracts.KeptForwardUnconfirmedCause.

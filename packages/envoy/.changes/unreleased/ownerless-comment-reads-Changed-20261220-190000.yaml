@@ -2,15 +2,18 @@ kind: Changed
 body: |-
   Dispatch answers no request of a comment that has no issue and no document. Every route whose
   `{id}` names a comment, each method on `/api/v1` and `/api/v2`, refuses such a comment with 403
-  `THREAD_FORBIDDEN` for every caller, also once a project is private, after the request's own
-  credential, scope and session checks (and the project check, for a write under a credential that
-  names a project), and before the sight check, the delegated-write check or the run check runs or
-  its body, its idempotency key or its handler is read. The reference reads skip the comment's
-  node, its blocks and their texts: `GET /api/v1/references` and `GET /api/v2/references` answer a
-  reference to it or to one of its blocks 404 and list no edge at it, `reference-targets` answers it
-  gone, and an id a comment route is given short names no such comment. No write of this build makes
-  such a comment, so no answer changes today: a later build that writes a post to one session as
-  such a comment can serve beside this one without this one giving the post's text to any reader.
+  `THREAD_FORBIDDEN`, also once a project is private, after the request's own credential, scope and
+  session checks, and before the sight check, the project check, the delegated-write check or the
+  run check runs or its body, its idempotency key or its handler is read. A credential that did not
+  resolve is still answered 401, and a write under a credential that names a project is still
+  refused by the project check. A message's id is answered as a missing comment before anything
+  more is read, since a later build copies each message into such a comment under the message's
+  id. The reference reads skip the comment's node, its blocks and their texts: `GET
+  /api/v1/references` and `GET /api/v2/references` answer a reference to it or to one of its blocks
+  404 and list no edge at it, `reference-targets` answers it gone, and an id a comment route is given
+  short names no such comment. No write of this build makes such a comment, so no answer changes
+  today: a later build that writes a post to one session as such a comment can serve beside this one
+  without this one giving the post's text to any reader.
 
   Dispatch's no-route 404 closes its connection, so a client that sends again during a rollout does
   so on a new connection, which can reach a process of the other build.
@@ -18,8 +21,9 @@ body: |-
   The edge listener passes to a session, on its own agent subject, the frame of a post to that
   session that a later Dispatch build writes as a comment with no issue and no document: the post, a
   reply in its conversation, a broadcast's copy, an Ask Rewrite side question, a Define side
-  question and an attempt of a post that build carried over from a direct message. Every other
-  frame that names no project is withheld as before.
+  question and an attempt of a post that build carried over from a direct message. Such a frame
+  must hold each key that build's shape states, null where it writes null. Every other frame that
+  names no project is withheld as before.
 
   A repeat under its key of `POST /api/v1/agents/{session_id}/messages`, `POST
   /api/v1/issues/{key}/messages` or `POST /api/v1/broadcasts`, and of their `/api/v2` rows, whose
@@ -30,11 +34,14 @@ body: |-
 
   Dispatch's delivery senders leave alone each row a later build writes for a post to one session,
   or for a message it carries into comments: the delivery sweep, the outbox's adoption, its intent
-  pass, its claim renewal and the message relay send, settle, fail, claim and renew none of them,
-  and none holds back a delivery of this build on its lane. An intent no relay tried within a day
-  of its commit is now tried until 72 hours after the earlier of its commit and its attempt's
-  creation, rather than failed at 24 hours. An intent first tried within its first day keeps its
-  24-hour bound, and past its bound every intent is failed with no further send.
+  pass, its claim renewal, the message relay and a comment's Retry send, settle, fail, claim and
+  renew none of them, and none holds back a delivery of this build on its lane. The outbox's pass
+  over ended role copies records the end of such a post's copy, which that build reads, and keeps
+  that record past its retention, but takes no lock and settles none of the post's attempts. An
+  intent no relay tried within a day of its commit is now tried until 72 hours after the earlier of
+  its commit and its attempt's creation, rather than failed at 24 hours. An intent first tried
+  within its first day keeps its 24-hour bound, and past its bound every intent is failed with no
+  further send.
 time: 2026-12-20T19:00:00Z
 custom:
   Issue: INFRA-9372

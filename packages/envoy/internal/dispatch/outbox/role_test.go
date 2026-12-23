@@ -98,22 +98,31 @@ func newRoleRig(t *testing.T) *roleRig {
 	return newRoleRigWithAckClock(t, nil)
 }
 
-// newRoleRigWithAckClock provisions the stream before connecting the outbox's non-owning client,
-// so stream changes a row makes stay in place. A row can drive the acknowledgement clock.
+// newRoleRigWithAckClock is newRoleRig on the client streamClient connects, whose acknowledgement
+// clock a row can drive.
 func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *roleRig {
 	t.Helper()
-	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	var clientOptions []bus.ConnectOption
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, bus.WithPublishAcknowledgementClock(acknowledgement))
 	}
-	client, err := bus.Connect([]string{url}, clientOptions...)
+	url, client := streamClient(t, clientOptions...)
+	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
+}
+
+// streamClient starts a NATS server, provisions its stream and then connects the outbox's
+// non-owning client to it with options, so stream changes a row makes stay in place. It answers
+// the server's URL and the client, which is closed when the test ends.
+func streamClient(t *testing.T, options ...bus.ConnectOption) (string, *bus.Client) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
+	return url, client
 }
 
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.

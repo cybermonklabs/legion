@@ -510,7 +510,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, listed, left := s.leftToTheProjectCheck(route, r)
+		r, listed, left := s.leftToTheProjectCheck(r)
 		if left {
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
@@ -527,14 +527,11 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	}
 }
 
-// leftToTheProjectCheck reports whether holdToSight leaves r, a request of route, to the project
-// check rather than holding it to the route's class: a project-scoped credential's write on a
-// route holdsEveryCaller does not hold for every caller. It answers r with its caller resolved, and
-// the project that credential lists.
-func (s *server) leftToTheProjectCheck(route apiRoute, r *http.Request) (*http.Request, string, bool) {
-	if holdsEveryCaller(route) {
-		return r, "", false
-	}
+// leftToTheProjectCheck reports whether holdToSight leaves r to the project check rather than
+// holding it to its route's class: a project-scoped credential's write. Its callers ask it only
+// of a route holdsEveryCaller does not hold for every caller, and test that once, when they mount.
+// It answers r with its caller resolved, and the project that credential lists.
+func (s *server) leftToTheProjectCheck(r *http.Request) (*http.Request, string, bool) {
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 		r = s.withResolvedCaller(r)
 	}

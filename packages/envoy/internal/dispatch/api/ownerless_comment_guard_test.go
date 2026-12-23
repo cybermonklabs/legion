@@ -10,15 +10,15 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf16"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -199,12 +199,12 @@ func requireNoOwnerlessText(t *testing.T, step string, answer *httptest.Response
 	}
 }
 
-// requireOwnerlessRefused fails unless answer is status with code and holds no text of the
-// ownerless thread.
+// requireOwnerlessRefused fails unless answer is status with code, any code where code is empty,
+// and holds no text of the ownerless thread.
 func requireOwnerlessRefused(t *testing.T, step string, answer *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	requireNoOwnerlessText(t, step, answer)
-	if got := decodeBody[refusedAnswer](t, answer); answer.Code != status || got.Code != code {
+	if got := decodeBody[refusedAnswer](t, answer); answer.Code != status || code != "" && got.Code != code {
 		t.Fatalf("%s: status=%d body=%s, want %d %s", step, answer.Code, answer.Body.String(), status, code)
 	}
 }
@@ -227,6 +227,15 @@ func brokerSession(t *testing.T, tour *routeTour, token string, projects []strin
 	answer := liveNamedToken(caller.jkt)
 	answer.Session, answer.Projects = tourRecipient, projects
 	tour.brokerTokens.Says(token, answer)
+	return tourCaller{Token: token, Broker: caller}
+}
+
+// inactiveBrokerSession is a broker-issued token, presented under its own key, that the broker
+// answers inactive, as it answers one that expired or that it revoked.
+func inactiveBrokerSession(t *testing.T, tour *routeTour, token string) tourCaller {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	tour.brokerTokens.Says(token, ciphertoken.Introspection{Active: false})
 	return tourCaller{Token: token, Broker: caller}
 }
 
@@ -445,111 +454,208 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		}
 	}
 
-	awaitBackgroundWrites(t, tour.served)
-	before := databaseFingerprint(t, tour.database)
-	var keys []string
-	type refusedSend struct {
-		under string
-		as    tourCaller
-		query url.Values
-		code  string
-	}
-	for _, step := range walk {
-		read := step.route.Method == http.MethodGet
-		person := tourPerson("alice")
-		if step.route.Auth == authBearer {
-			person = tourBearer(tour.personToken)
-		}
-		scopedCode := "PROJECT_SCOPE"
-		if read {
-			scopedCode = "THREAD_FORBIDDEN"
-		}
-		sends := []refusedSend{
-			{"its own credential", step.request.As, step.request.Query, "THREAD_FORBIDDEN"},
-			{"a person's credential", person, step.request.Query, "THREAD_FORBIDDEN"},
-			{"the mentioned session's token, which names no project", agent, step.request.Query, "THREAD_FORBIDDEN"},
-			{"a session's token that names a project", scoped, step.request.Query, scopedCode},
-		}
-		if step.route.Read.AsOf == asOfAnswers {
-			at := withQueryValue(step.request.Query, "as_of", asOf)
-			sends = append(sends,
-				refusedSend{"a person's credential, as of " + asOf, person, at, "THREAD_FORBIDDEN"},
-				refusedSend{"the mentioned session's token, as of " + asOf, agent, at, "THREAD_FORBIDDEN"},
-			)
-		}
-		for _, id := range []string{post, reply} {
-			for _, send := range sends {
-				request := step.request.withID(id)
-				request.As, request.Query = send.as, send.query
-				key := ""
-				if !read {
-					key = "ownerless-guard-" + uuid.NewString()
-					keys = append(keys, key)
-				}
-				requireOwnerlessRefused(t, step.name+" of "+id+" under "+send.under, tour.send(t, step.route, request, key),
-					http.StatusForbidden, send.code)
-			}
-			if read {
-				continue
-			}
-			// A run no one recorded, which the run check answers 404 GOING_REQUEST_NOT_FOUND: the
-			// guard runs outside that check and answers first.
-			request := step.request.withID(id)
-			request.Header = request.Header.Clone()
-			if request.Header == nil {
-				request.Header = http.Header{}
-			}
-			request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
-			key := "ownerless-guard-" + uuid.NewString()
-			keys = append(keys, key)
-			requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded", tour.send(t, step.route, request, key),
-				http.StatusForbidden, "THREAD_FORBIDDEN")
-		}
-	}
 	keyed := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
 		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v2/comments/{id}"
 	})
 	if keyed < 0 {
 		t.Fatal("the walk holds no PATCH /api/v2/comments/{id}")
 	}
-	const repeated = "ownerless-guard-repeated-key"
-	keys = append(keys, repeated)
-	for attempt := range 2 {
-		answer := tour.send(t, walk[keyed].route, walk[keyed].request.withID(post), repeated)
-		requireOwnerlessRefused(t, "the keyed edit of the ownerless comment", answer, http.StatusForbidden, "THREAD_FORBIDDEN")
-		if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
-			t.Fatalf("the keyed edit of the ownerless comment, sent %d times, is answered %s %q: a replay of a refusal", attempt+1, contracts.IdempotencyReplayedHeader, replayed)
+	inactive := inactiveBrokerSession(t, tour, "ownerless-guard-inactive-session")
+	// refusedSend is one send of the walk: its credential and query, and the answer it gets, either
+	// status with code, or, where asAbsent holds, the answer of an id no row has under the same
+	// credential, which is status where status is not 0. A keyless send carries no Idempotency-Key.
+	type refusedSend struct {
+		under    string
+		as       tourCaller
+		query    url.Values
+		status   int
+		code     string
+		asAbsent bool
+		keyless  bool
+	}
+	// refuseEach sends every step of the walk with the post's and the reply's whole id under each
+	// credential, each read that takes as_of also as of asOf, and each write under a key of its own
+	// and again naming a run no one recorded, then the keyed edit of the post twice under one key,
+	// beside naming the deployment's state in each step. It fails where an answer is not its refusal
+	// or holds a text of the thread, where the refusals changed a table, or where request_keys holds
+	// a row under a key they carried, and answers the keyed edit's key.
+	refuseEach := func(beside string) string {
+		awaitBackgroundWrites(t, tour.served)
+		before := databaseFingerprint(t, tour.database)
+		var keys []string
+		// Each send of a token the broker answers inactive asks the broker again, and the tour's
+		// one address holds a bucket of such checks, so a read and a write carry it once a leg.
+		inactiveOn := map[string]bool{"GET /api/v1/comments/{id}": true, "PUT /api/v2/comments/{id}/state": true}
+		for _, step := range walk {
+			read := step.route.Method == http.MethodGet
+			person := tourPerson("alice")
+			if step.route.Auth == authBearer {
+				person = tourBearer(tour.personToken)
+			}
+			scopedCode := "PROJECT_SCOPE"
+			if read {
+				scopedCode = "THREAD_FORBIDDEN"
+			}
+			sends := []refusedSend{
+				{"its own credential", step.request.As, step.request.Query, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
+				{"a person's credential", person, step.request.Query, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
+				{"the mentioned session's token, which names no project", agent, step.request.Query, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
+				{"a session's token that names a project", scoped, step.request.Query, http.StatusForbidden, scopedCode, false, false},
+				// A credential that does not resolve gets the answer an id no row has, 401, since
+				// a client renews a stale token only on a 401.
+				{"no credential", tourCaller{}, step.request.Query, http.StatusUnauthorized, "", true, false},
+				{"a bearer no credential matches", tourBearer("ownerless-guard-no-such-token"), step.request.Query, http.StatusUnauthorized, "", true, false},
+			}
+			if name := step.route.Method + " " + step.route.Pattern; inactiveOn[name] {
+				inactiveOn[name] = false
+				sends = append(sends, refusedSend{"a broker-issued token the broker answers inactive", inactive, step.request.Query, http.StatusUnauthorized, "", true, false})
+			}
+			if step.route.Auth == authBearer {
+				// A route only a bearer may call refuses a browser's sign-in whatever id it names.
+				sends = append(sends, refusedSend{"a sign-in at a browser", tourPerson("alice"), step.request.Query, 0, "", true, true})
+			}
+			if step.route.Read.AsOf == asOfAnswers {
+				at := withQueryValue(step.request.Query, "as_of", asOf)
+				sends = append(sends,
+					refusedSend{"a person's credential, as of " + asOf, person, at, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
+					refusedSend{"the mentioned session's token, as of " + asOf, agent, at, http.StatusForbidden, "THREAD_FORBIDDEN", false, false},
+				)
+			}
+			for _, id := range []string{post, reply} {
+				for _, send := range sends {
+					request := step.request.withID(id)
+					request.As, request.Query = send.as, send.query
+					key := func() string {
+						if read || send.keyless {
+							return ""
+						}
+						key := "ownerless-guard-" + uuid.NewString()
+						keys = append(keys, key)
+						return key
+					}
+					if send.keyless {
+						request.Key = ""
+					}
+					status, code := send.status, send.code
+					if send.asAbsent {
+						absent := tour.send(t, step.route, request.withID(uuid.NewString()), key())
+						if status != 0 && absent.Code != status {
+							t.Fatalf("%s of an id no row has under %s%s: status=%d body=%s, want %d", step.name, send.under, beside, absent.Code, absent.Body.String(), status)
+						}
+						status, code = absent.Code, decodeBody[refusedAnswer](t, absent).Code
+					}
+					requireOwnerlessRefused(t, step.name+" of "+id+" under "+send.under+beside, tour.send(t, step.route, request, key()),
+						status, code)
+				}
+				if read {
+					continue
+				}
+				// A run no one recorded, which the run check answers 404 GOING_REQUEST_NOT_FOUND: the
+				// guard runs outside that check and answers first.
+				request := step.request.withID(id)
+				request.Header = request.Header.Clone()
+				if request.Header == nil {
+					request.Header = http.Header{}
+				}
+				request.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+				key := "ownerless-guard-" + uuid.NewString()
+				keys = append(keys, key)
+				requireOwnerlessRefused(t, step.name+" of "+id+" naming a run no one recorded"+beside, tour.send(t, step.route, request, key),
+					http.StatusForbidden, "THREAD_FORBIDDEN")
+			}
 		}
-	}
-	awaitBackgroundWrites(t, tour.served)
-	after := databaseFingerprint(t, tour.database)
-	for _, table := range slices.Sorted(maps.Keys(after)) {
-		// A credential's check records, before any route runs, each broker-issued proof it spent,
-		// a personal token's last use (agentTokenUse) and the person a broker-issued token's
-		// session acts for (recordSessionToken).
-		if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
-			t.Errorf("the refused requests changed the table %s", table)
+		repeated := "ownerless-guard-repeated-" + uuid.NewString()
+		keys = append(keys, repeated)
+		for attempt := range 2 {
+			answer := tour.send(t, walk[keyed].route, walk[keyed].request.withID(post), repeated)
+			requireOwnerlessRefused(t, "the keyed edit of the ownerless comment"+beside, answer, http.StatusForbidden, "THREAD_FORBIDDEN")
+			if replayed := answer.Header().Get(contracts.IdempotencyReplayedHeader); replayed != "" {
+				t.Fatalf("the keyed edit of the ownerless comment%s, sent %d times, is answered %s %q: a replay of a refusal", beside, attempt+1, contracts.IdempotencyReplayedHeader, replayed)
+			}
 		}
+		awaitBackgroundWrites(t, tour.served)
+		after := databaseFingerprint(t, tour.database)
+		for _, table := range slices.Sorted(maps.Keys(after)) {
+			// A credential's check records, before any route runs, each broker-issued proof it
+			// spent, a personal token's last use (agentTokenUse) and the person a broker-issued
+			// token's session acts for (recordSessionToken).
+			if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
+				t.Errorf("the refused requests%s changed the table %s", beside, table)
+			}
+		}
+		var stored int
+		if err := tour.database.Pool.QueryRow(context.Background(),
+			`select count(*) from request_keys where idempotency_key = any($1)`, keys).Scan(&stored); err != nil {
+			t.Fatalf("count the request keys the walk sent: %v", err)
+		}
+		if stored != 0 {
+			t.Errorf("request_keys holds %d rows under the %d keys the refused writes%s carried, want none", stored, len(keys), beside)
+		}
+		return repeated
 	}
-	var stored int
-	if err := tour.database.Pool.QueryRow(context.Background(),
-		`select count(*) from request_keys where idempotency_key = any($1)`, keys).Scan(&stored); err != nil {
-		t.Fatalf("count the request keys the walk sent: %v", err)
-	}
-	if stored != 0 {
-		t.Errorf("request_keys holds %d rows under the %d keys the refused writes carried, want none", stored, len(keys))
-	}
+	repeated := refuseEach("")
 	fresh := walk[keyed].setup(t, tour)
 	if answer := tour.send(t, walk[keyed].route, fresh, repeated); answer.Code != http.StatusOK || answer.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
 		t.Errorf("the keyed edit of a comment on an issue under the key the ownerless comment's was refused under: status=%d %s=%q body=%s, want 200, no replay",
 			answer.Code, contracts.IdempotencyReplayedHeader, answer.Header().Get(contracts.IdempotencyReplayedHeader), answer.Body.String())
 	}
 
+	// A message's id is answered as a comment nobody holds, by the guard itself: the later build
+	// copies each message into a comment with no issue and no document under the message's own id,
+	// and that copy must not meet the route's own read.
+	const messageMarker = "Bramblecote"
+	directMessage := func() string {
+		t.Helper()
+		sent := postAgentMessage(t, tour.handler, tourRecipient, map[string]any{"body": messageMarker + " opens a direct message.", "delivery": "btw"}, "alice")
+		if sent.Code != http.StatusCreated {
+			t.Fatalf("send a direct message: status=%d body=%s", sent.Code, sent.Body.String())
+		}
+		return decodeBody[model.Message](t, sent).ID
+	}
+	message := directMessage()
 	missing := uuid.NewString()
 	for _, step := range walk {
 		status, code := notFoundOf(step.route)
-		for _, id := range []string{missing, post[:8], reply[:8]} {
+		for _, id := range []string{missing, post[:8], reply[:8], message} {
 			requireOwnerlessRefused(t, step.name+" of "+id, tour.send(t, step.route, step.request.withID(id), ""), status, code)
+		}
+	}
+	// A state write held at its body until the copy commits would read the copy and answer it
+	// whole, since a body of open on an open thread writes nothing, whoever sends it. Under a
+	// project-naming credential the project check refuses the id before the body, as it refuses any
+	// id no comment holds.
+	const open = `{"state":"open"}`
+	stateWrite := tour.requireMounted(t, http.MethodPut, "/comments/{id}/state")
+	notFound, notFoundCode := notFoundOf(stateWrite)
+	for _, held := range []struct {
+		under  string
+		as     tourCaller
+		status int
+		code   string
+	}{
+		{"a person's credential", tourPerson("alice"), notFound, notFoundCode},
+		{"a session's token that names a project", scoped, http.StatusForbidden, "PROJECT_SCOPE"},
+	} {
+		id := directMessage()
+		sending := tour.request(t, stateWrite, tourRequest{Path: map[string]string{"id": id}, As: held.as}, "")
+		body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: strings.NewReader(open)}
+		sending.Body, sending.ContentLength = io.NopCloser(body), int64(len(open))
+		served := make(chan *httptest.ResponseRecorder, 1)
+		go func() { served <- tour.serve(sending) }()
+		var answer *httptest.ResponseRecorder
+		select {
+		case answer = <-served:
+		case <-body.reached:
+			seedExec(t, tour.database, "the later build's copy of the message", `
+				insert into comments (id, issue_key, artifact_id, author, body)
+				select id, null, null, author, body from messages where id = $1
+			`, id)
+			close(body.release)
+			answer = <-served
+		}
+		if strings.Contains(answer.Body.String(), messageMarker) || answer.Code != held.status || decodeBody[refusedAnswer](t, answer).Code != held.code {
+			t.Fatalf("PUT /api/v2/comments/%s/state under %s, held at its body until the message's copy landed: status=%d body=%s, want %d %s with no text of the message",
+				id, held.under, answer.Code, answer.Body.String(), held.status, held.code)
 		}
 	}
 
@@ -647,56 +753,35 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	}
 
 	// Once a project is private, the sight gate holds every caller but the server to the rows it
-	// sees, and a comment with no issue and no document is none of them: such a comment still
-	// answers 403 THREAD_FORBIDDEN, never the 404 of a comment nobody holds, which a client would
-	// read as a deleted post while release 1 answers it 200.
-	private := tour.project(t)
-	owner := model.Actor{Kind: "user", ID: "alice"}
-	accessWrite(t, tour.database, "make "+private+" private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, tour.served.deps.Events, private, owner.ID, owner); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, tour.served.deps.Events, private, model.ProjectPrivate, owner)
-		return err
+	// sees, and a comment with no issue and no document is none of them: each refusal stands, never
+	// the 404 of a comment nobody holds, which a client would read as a deleted post while release 1
+	// answers it 200.
+	madePrivateUntilHeld(t, tour, tour.project(t))
+	refuseEach(", beside a private project")
+}
+
+// heldBody is a request body whose first read waits: it closes reached, then reads nothing until
+// release closes, so a test can change the database while a route waits on its body.
+type heldBody struct {
+	reached, release chan struct{}
+	once             sync.Once
+	rest             io.Reader
+}
+
+func (body *heldBody) Read(p []byte) (int, error) {
+	body.once.Do(func() {
+		close(body.reached)
+		<-body.release
 	})
-	for _, step := range walk {
-		person := tourPerson("alice")
-		if step.route.Auth == authBearer {
-			person = tourBearer(tour.personToken)
-		}
-		// The sight gate leaves a project-scoped credential's write to the project check, which
-		// answers it first, as without a private project.
-		scopedCode := "THREAD_FORBIDDEN"
-		key := func() string { return "" }
-		if step.route.Method != http.MethodGet {
-			scopedCode = "PROJECT_SCOPE"
-			key = func() string { return "ownerless-guard-private-" + uuid.NewString() }
-		}
-		for _, id := range []string{post, reply} {
-			for _, send := range []struct {
-				under string
-				as    tourCaller
-				code  string
-			}{
-				{"its own credential", step.request.As, "THREAD_FORBIDDEN"},
-				{"a person's credential", person, "THREAD_FORBIDDEN"},
-				{"the mentioned session's token, which names no project", agent, "THREAD_FORBIDDEN"},
-				{"a session's token that names a project", scoped, scopedCode},
-			} {
-				request := step.request.withID(id)
-				request.As = send.as
-				requireOwnerlessRefused(t, step.name+" of "+id+" under "+send.under+", beside a private project",
-					tour.send(t, step.route, request, key()), http.StatusForbidden, send.code)
-			}
-		}
-	}
+	return body.rest.Read(p)
 }
 
 // A delegated write of a comment that has no issue and no document, on each route of a comment the
-// delegated-write gate holds, is refused 403 DELEGATION_ONLY_TOKEN by the project check before the
-// gate reads its body and before the guard: a delegation-only token names exactly one project, and
-// such a comment belongs to none. The body sent is no JSON, which the gate answers 400 INVALID_JSON
-// once it reads it, as it answers the same write of a comment on an issue of the token's project.
+// delegated-write gate holds, is refused 403 DELEGATION_ONLY_TOKEN by the project check, to which
+// the guard leaves a project-scoped credential's write, before the gate reads its body: a
+// delegation-only token names exactly one project, and such a comment belongs to none. The body
+// sent is no JSON, which the gate answers 400 INVALID_JSON once it reads it, as it answers the same
+// write of a comment on an issue of the token's project.
 func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T) {
 	t.Parallel()
 	rig := newDelegationAPIRig(t)

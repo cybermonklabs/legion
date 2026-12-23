@@ -567,9 +567,10 @@ func openCommentDeliveryAttempt(
 // settles which attempt the Retry owns, runs retry, and commits - all before the listener is
 // called at all, since the outbox's relay makes the send (dispatch://INFRA-7343).
 //
-// It resumes the lowest pending attempt nobody holds, and otherwise opens one of its own. A
-// pending attempt a later attempt of the same mention delivered the comment in the place of is
-// settled superseded by its relay (commentRelay.inspectAndClaim, mentionSupersededError),
+// It resumes the lowest pending attempt that is not the later release's
+// (model.LaterReleaseCommentAttemptSQL) where nobody holds it, and otherwise opens one of its
+// own. A pending attempt a later attempt of the same mention delivered the comment in the place
+// of is settled superseded by its relay (commentRelay.inspectAndClaim, mentionSupersededError),
 // leaving the recipient one copy. Either attempt records actor as who asked for it
 // (comment_deliveries.requested_by), whom the relay names on its receipt and graph write.
 //
@@ -608,12 +609,16 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	// The lowest pending attempt, and whether nobody holds it.
+	// The lowest pending attempt that is not the later release's, and whether nobody holds it: an
+	// attempt that release's rows name (model.LaterReleaseCommentAttemptSQL) is that release's to
+	// send, or the message relay's under the message intent that names it, so a claim of it here
+	// would send it a second time under the comment's key.
 	var takeable bool
 	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and state = 'pending'
+		  and not `+model.LaterReleaseCommentAttemptSQL("comment_deliveries")+`
 		order by attempt
 		limit 1
 		for update
@@ -632,8 +637,8 @@ func (s *server) claimCommentDeliveryAttempt(
 			return claimedCommentDelivery{}, err
 		}
 	default:
-		// No attempt is pending, or a live relay holds the one that is, so this retry gets one of
-		// its own rather than two senders driving the same attempt.
+		// No attempt is pending but the later release's, or a live relay holds the one that is,
+		// so this retry gets one of its own rather than two senders driving the same attempt.
 		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
 			return claimedCommentDelivery{}, err
 		}
