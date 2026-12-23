@@ -10,17 +10,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ApplyRunnerEvent applies one message of the stream whose identity (bus.StreamIDMetadataKey) is
-// streamID, under the durable's position lock. The handler's writes, the event's identity and the
-// position commit together; an event at or below the position, or one already applied, changes
-// nothing. A position that names another stream counts as 0 (lockRunnerPosition).
+// streamID, under the durable's position lock, which it holds before its transaction begins
+// (runnerPositionKey). The handler's writes, the event's identity and the position commit
+// together; an event at or below the position, or one already applied, changes nothing. A position
+// that names another stream counts as 0 (lockRunnerPosition).
 func (s *Store) ApplyRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error) {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 || runID == "" || event == "" || apply == nil {
 		return false, fmt.Errorf("apply runner event: invalid stream, sequence, identity or handler")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(runnerPositionKey()))
 	if err != nil {
 		return false, err
 	}
@@ -76,13 +78,14 @@ func (s *Store) CountRunnerEventFailure(ctx context.Context, streamID string, se
 
 // ParkRunnerEvent records a message of the stream streamID whose apply failed, with its subject, its
 // payload, its delivery count and its last error, and moves the durable's position to it, in one
-// transaction: the events behind it are read on, and a redelivery of it is at or below the
-// position. A message at or below the position is parked already or applied, and records nothing.
+// transaction that holds the position's key from before it begins (runnerPositionKey): the events
+// behind it are read on, and a redelivery of it is at or below the position. A message at or below
+// the position is parked already or applied, and records nothing.
 func (s *Store) ParkRunnerEvent(ctx context.Context, streamID string, sequence uint64, subject string, payload []byte, lastError string, deliveries uint64) error {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 || subject == "" || lastError == "" || deliveries == 0 || deliveries > math.MaxInt64 {
 		return fmt.Errorf("park runner event: invalid stream, sequence, subject, error or deliveries")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(runnerPositionKey()))
 	if err != nil {
 		return err
 	}
@@ -121,14 +124,16 @@ func (s *Store) ParkedRunnerEvent(ctx context.Context, streamID string, sequence
 }
 
 // ReplayParkedRunnerEvent applies the message parked at sequence of the stream streamID, whose
-// identity is (runID, event), in one transaction: it removes the parked row, which a concurrent
-// replay then finds gone, writes the identity row, and runs apply. A failed apply leaves the row
-// parked. An identity applied already writes nothing but the row's removal, and answers false.
+// identity is (runID, event), in one transaction that holds the position's key from before it
+// begins (runnerPositionKey), as an apply's does, so its write of the identity row waits for no
+// apply inside it: it removes the parked row, which a concurrent replay then finds gone, writes the
+// identity row, and runs apply. A failed apply leaves the row parked. An identity applied already
+// writes nothing but the row's removal, and answers false.
 func (s *Store) ReplayParkedRunnerEvent(ctx context.Context, streamID string, sequence uint64, runID, event string, apply func(context.Context, pgx.Tx) error) (bool, error) {
 	if streamID == "" || sequence == 0 || sequence > math.MaxInt64 || runID == "" || event == "" || apply == nil {
 		return false, fmt.Errorf("replay parked runner event: invalid stream, sequence, identity or handler")
 	}
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(runnerPositionKey()))
 	if err != nil {
 		return false, err
 	}
@@ -163,6 +168,21 @@ type runnerPosition struct {
 	setBack     bool
 	oldSequence int64
 	oldStream   string
+}
+
+// runnerPositionKey admits the writes of the durable's position row
+// (merge_bot_runner_event_positions) and of the identity rows an apply writes: an apply
+// (ApplyRunnerEvent), a park (ParkRunnerEvent) and a replay of a parked message
+// (ReplayParkedRunnerEvent) each hold it before their transaction begins, so none waits inside its
+// transaction for another's.
+func runnerPositionKey() store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the merge bot runner events' position",
+		Session: `select pg_advisory_lock(hashtext('merge_bot_runner_event_positions:' || $1))`,
+		Xact:    `select pg_advisory_xact_lock(hashtext('merge_bot_runner_event_positions:' || $1))`,
+		Unlock:  `select pg_advisory_unlock(hashtext('merge_bot_runner_event_positions:' || $1))`,
+		Args:    []any{bus.DispatchMergeBotRunnerDurable},
+	}
 }
 
 // lockRunnerPosition locks the durable's position in tx, creating it at 0 in the stream streamID
