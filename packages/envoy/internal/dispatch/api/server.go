@@ -899,6 +899,7 @@ type server struct {
 	serverPrioritiesState
 	serverResultsState
 	serverQuestionsState
+	serverFenceState
 	serverAuthState
 	serverIssueMapsState
 	serverSessionsState
@@ -1320,6 +1321,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.authSeconds = registerAuthSeconds(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.writeAttemptsRetried, s.writeConflicts = registerWriteAttemptCounters(deps.Metrics)
+	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
@@ -1520,6 +1522,13 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		handler = s.gateApproveOnlyAskAnswer(route, handler)
 	}
+	if route.RaisesFence {
+		// Just outside the keyed layer, as the approve-only ask check sits, so a raise of the
+		// Legion fence whose epoch is no whole number from 1 is refused 400 FENCE_INPUT before the
+		// layer looks its key up or claims it; at /api/v1, where no PUT is keyed, it is the first
+		// check the raise's handler meets. The decoder outside has read the body (legion_fence.go).
+		handler = s.refuseFenceInput(handler)
+	}
 	if route.RefusesClosedOwner {
 		handler = s.refuseUploadToAClosedIssue(handler)
 	}
@@ -1554,6 +1563,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
+		//
+		// The Legion fence's first check is just inside the three, so each keeps its code for a
+		// daemon's write too, and outside the body's decoder, the authority gate, the closed-issue
+		// check, an upload's spool and the keyed layer, so a daemon's write of an older epoch is
+		// refused 409 STALE_EPOCH before its body is read, any key claimed or its handler run; a
+		// raise of the fence has its caller checked there instead (fenceDaemonWrites,
+		// legion_fence.go).
+		handler = s.fenceDaemonWrites(route, handler)
 		handler = s.withinProjectScope(route, handler)
 		// The sight gate, just outside the project check: for a caller that does not see every
 		// row, a write to a row it does not see and a write to a row nobody holds get the gate's

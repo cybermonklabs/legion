@@ -126,6 +126,7 @@ go_test_part(
         "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:dispatch_fence_manifest_paths",
         "//tests/models:nested_manifest_paths",
     ],
     deadline = 900,

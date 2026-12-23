@@ -43,6 +43,13 @@ const (
 	onlyV2
 )
 
+type writeScope string
+
+const (
+	scopeProject    writeScope = "project"
+	scopeDeployment writeScope = "deployment"
+)
+
 type routeDecl struct {
 	Method      string
 	Pattern     string
@@ -52,6 +59,7 @@ type routeDecl struct {
 	TestHook    bool
 	OAuthScopes routeScopeSet
 	Shape       routeShape
+	WriteClass  writeScope
 }
 
 type routeRow struct {
@@ -68,6 +76,8 @@ type routeRow struct {
 	Shape       routeShape
 	// NoRequestKey keeps register from keying the row.
 	NoRequestKey bool
+	Scope        writeScope
+	RaisesFence  bool
 	Novel        bool // want `^\Qprobe: unknown declaration: routeRow's field Novel is one the route reader neither reads nor names in routes.Unmodelled\E`
 }
 

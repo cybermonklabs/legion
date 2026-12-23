@@ -62,3 +62,6 @@ func unusedPattern(p string) string { return p }
 
 // pageLimits is what a routeRow's function computes before it returns the row.
 func pageLimits() (least, most int) { return 1, 100 }
+
+// classVar is a write class the reader does not know, a variable.
+var classVar = scopeProject

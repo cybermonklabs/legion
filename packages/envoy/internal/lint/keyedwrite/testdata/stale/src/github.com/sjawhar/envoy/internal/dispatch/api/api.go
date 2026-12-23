@@ -1,5 +1,5 @@
 // Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the plant),
-// persistSuggestions and mentionSender.serve gone, deliverResolvedCommentMention no longer
+// mentionSender.serve and releaseMentionClaims gone, deliverResolvedCommentMention no longer
 // reached, messageDeliveryRoute reading through no pool statement, loadMessage sending nothing
 // through an interface, writeNearCopyCheck handed the pool, lockInboxReadOwners calling no lock it
 // is handed, writeMarksIn handing its lock in place rather than in a variable,

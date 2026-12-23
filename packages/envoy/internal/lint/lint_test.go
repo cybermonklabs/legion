@@ -44,6 +44,8 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/keyed_write_guard_test.go", "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks", "keyedwrite"},
 	{"internal/dispatch/api/keyed_write_guard_test.go", "TestTheKeyedWriteGuardSeesWhatItGuards", "keyedwrite"},
 	{"internal/dispatch/api/keyed_write_guard_test.go", "TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes", "keyedwrite"},
+	{"internal/dispatch/api/legion_fence_guard_test.go", "TestNoDaemonRouteWritesOutsideAFencedTransaction", "fencewrite"},
+	{"internal/dispatch/api/legion_fence_guard_test.go", "TestOnlyTheRaiseWritesTheFence", "fencewriter"},
 	{"internal/dispatch/api/lock_level_test.go", "TestNoForUpdateOnOwnerTables", "ownerlocks"},
 	{"internal/dispatch/api/one_expression_guard_test.go", "TestOneExpressionDecidesWhoWaitsInOneSpelling", "askedofexpr"},
 	{"internal/dispatch/api/own_dismiss_test.go", "TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt", "threadwrites"},
