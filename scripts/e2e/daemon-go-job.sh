@@ -97,7 +97,6 @@ for step in "${steps[@]}"; do
   for name in "${package_list[@]}"; do
     [[ $name != *...* ]] || refuse "invalid package in $step: $name is a pattern; name the packages"
   done
-  # A whole package's test list can exceed the kernel's limit on argument length.
   step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step |
     $list[0] + [if . == "*" then $step + {whole_package:true, tests:[]} else $step + {tests:split(",")} end]')
@@ -147,8 +146,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-# Query the exact tree the Job will test. Reuse a clean checkout's Bazel server for the usual
-# --ref HEAD case; an older commit, a dirty checkout or a patch needs a private workspace.
 query_root=$root
 if [ -n "$patch" ] || [ "$ref" != "$(git -C "$root" rev-parse HEAD)" ] ||
    [ -n "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
@@ -164,7 +161,6 @@ if ! command -v "$bazel" >/dev/null; then
 fi
 query_flags=()
 if [ "$query_root" != "$root" ]; then
-  # All files of a one-use Bazel server stay with this run and leave with its EXIT trap.
   query_flags=(--batch "--output_base=$work/bazel")
 fi
 printf '%s\n' "$step_json" > "$work/requested.json"
