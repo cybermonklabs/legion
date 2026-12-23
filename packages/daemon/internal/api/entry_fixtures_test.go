@@ -935,6 +935,8 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 // the form `-update` writes, and the rows the fixtures compose to the registry's own tables, so an
 // entry whose rows moved after its fixture was written is red here until its fixture is written
 // again.
+//
+//nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
@@ -1205,6 +1207,7 @@ var entryFixtureExamples = filepath.Join("..", "..", "..", "contracts", "testdat
 // naming the entry and the operation, as the shape gate refuses a fixture an order puts before the
 // entry whose key it changes.
 func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
+	t.Parallel()
 	dir := entryFixtureExamples
 	read := func(name string) contractRecords {
 		encoded, err := os.ReadFile(filepath.Join(dir, name))
@@ -1266,6 +1269,7 @@ func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
 // not type with no end: the composition refuses it, naming the key and the answer, so a fixture
 // that ends a key twice, or one no row types, is red rather than quietly composed.
 func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
+	t.Parallel()
 	base := contractRecords{Contract: 100, Answers: []Answer{{ID: AnswerState, Routes: []string{"GET /legion/v1/state"},
 		Since: 46, TypedSettings: []TypedSetting{{Key: "review_round_cap", Since: 86}}}}}
 	ending := func(key string) []numberedFixture {
@@ -1318,6 +1322,8 @@ func pairEntries() []contractEntry {
 // first, composes: the record of the first entry's number holds the key and the second's does not.
 // Stamped in the order that removes it first, the composition is refused, naming the second entry
 // and its removal.
+//
+//nolint:paralleltest // The subtests replace the package's contract registry.
 func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
 	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
 		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))

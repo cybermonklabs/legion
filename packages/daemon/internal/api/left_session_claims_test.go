@@ -205,6 +205,7 @@ var leftControllerRoutes = []struct {
 // controller's claim, on no issue, forgotten through the route that reaches it, queues no row and
 // tells nothing.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleasedOnEveryRoute(t *testing.T) {
+	t.Parallel()
 	for _, route := range leftSessionRoutes {
 		t.Run(route.name, func(t *testing.T) {
 			h := newHarness(t)

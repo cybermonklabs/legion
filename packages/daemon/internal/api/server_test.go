@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -142,6 +141,7 @@ func (*fakeTx) QueryRow(context.Context, string, ...any) pgx.Row { return nil }
 func (*fakeTx) Conn() *pgx.Conn                                  { return nil }
 
 func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
+	t.Parallel()
 	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{}, Steps: config.DesignGateRootIssues.Steps()})
 	if server.Addr != "127.0.0.1:8437" {
 		t.Fatalf("addr = %q, want 127.0.0.1:8437", server.Addr)
@@ -152,6 +152,7 @@ func TestServerBindsTheConfiguredAddressOnly(t *testing.T) {
 }
 
 func TestStateRouteServesTheRecord(t *testing.T) {
+	t.Parallel()
 	src := fakeSource{state: State{
 		Daemon:    DaemonInfo{Project: "legion", SchemaVersion: 1, Boots: 7},
 		Admission: Admission{Cap: 2},
@@ -184,6 +185,7 @@ func TestStateRouteServesTheRecord(t *testing.T) {
 }
 
 func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
+	t.Parallel()
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
 
 	recorder := serveWithTransactions(t, fakeSource{state: State{}}, txs, http.MethodGet, "/legion/v1/state")
@@ -205,6 +207,7 @@ func TestStateRouteUsesARepeatableReadOnlyTransaction(t *testing.T) {
 // read NATS did not answer is the consumer's `unavailable`, and the state is still served. A daemon
 // with no consumers serves an empty list.
 func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
+	t.Parallel()
 	tx := &fakeTx{}
 	handled := time.Date(2026, 10, 28, 9, 14, 2, 0, time.UTC)
 	oldest := time.Date(2026, 10, 28, 9, 2, 26, 0, time.UTC)
@@ -251,18 +254,15 @@ func TestStateRouteServesTheConsumersLagReadAfterTheCommit(t *testing.T) {
 }
 
 func TestStateRouteReportsASourceFailure(t *testing.T) {
-	// The handler logs the failure through the default logger; keep it out of the test output.
-	// slog.SetDefault also points the log package's output at the handler and clears its flags,
-	// and setting the previous default back undoes neither, so both are put back too.
-	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(previous)
-		log.SetOutput(output)
-		log.SetFlags(flags)
-	})
-
-	recorder := serve(t, fakeSource{err: errors.New("dial db.internal: refused")}, http.MethodGet, "/legion/v1/state")
+	t.Parallel()
+	// The handler logs the failure; a logger of the server's own keeps it out of the test output.
+	server := NewServer("127.0.0.1", 8437, Options{State: fakeSource{err: errors.New("dial db.internal: refused")},
+		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}, Steps: config.DesignGateRootIssues.Steps(),
+		OperatorToken: testOperatorToken, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	recorder := httptest.NewRecorder()
+	server.Handler.ServeHTTP(recorder, request)
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body %s", recorder.Code, recorder.Body)
@@ -283,6 +283,7 @@ func TestStateRouteReportsASourceFailure(t *testing.T) {
 // ERROR lines to judge a boot (internal/daemon's every-installation-read-failed boot), so an
 // ERROR logged for a caller's hang-up is a failure reported against the daemon that had none.
 func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	server := NewServer("127.0.0.1", 8437, Options{
 		State: fakeSource{err: context.Canceled}, OperatorToken: testOperatorToken,
@@ -312,6 +313,7 @@ func TestStateRouteLogsNoErrorWhenTheCallerHangsUp(t *testing.T) {
 // that succeeded, which the server answered as not committed. A search for either line still
 // finds it.
 func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		step string
 		txs  *fakeStateTransactions
@@ -337,6 +339,7 @@ func TestStateRouteLogsWhichStepOfItsTransactionFailed(t *testing.T) {
 }
 
 func TestHealthzAnswersWithoutTheStore(t *testing.T) {
+	t.Parallel()
 	src := fakeSource{err: errors.New("dial db.internal: refused")}
 
 	recorder := serve(t, src, http.MethodGet, "/healthz")
@@ -347,6 +350,7 @@ func TestHealthzAnswersWithoutTheStore(t *testing.T) {
 }
 
 func TestUnknownPathIsARefusedRoute(t *testing.T) {
+	t.Parallel()
 	recorder := serve(t, fakeSource{}, http.MethodGet, "/legion/v1/trees")
 
 	if recorder.Code != http.StatusNotFound {
@@ -361,6 +365,7 @@ func TestUnknownPathIsARefusedRoute(t *testing.T) {
 // to the implementer, who resolves them with plain gh as the pull request's author. The route a
 // plugin built before DaemonAPIVersion's LEGION-631 entry would post to is no route at all.
 func TestTheDeletedThreadsResolveRouteAnswersNoRoute(t *testing.T) {
+	t.Parallel()
 	recorder := serve(t, fakeSource{}, http.MethodPost, "/legion/v1/threads/resolve")
 
 	if recorder.Code != http.StatusNotFound {

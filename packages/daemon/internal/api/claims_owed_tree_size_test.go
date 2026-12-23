@@ -159,6 +159,7 @@ func milliseconds(d time.Duration) float64 {
 // count on any machine. Each ask's time is logged, and TestClaimOwedTimingOnAChainOf1024Issues
 // reads the time on its own when it is asked to.
 func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	counted := &statementCount{}
 	config := h.store.Pool().Config()
@@ -189,6 +190,8 @@ func TestClaimOwedSendsAsManyStatementsOnATreeOf1024IssuesAsOn16(t *testing.T) {
 // load of the pod it runs on. One warm-up ask is not counted; of the owedTimedAsks after it, the
 // slowest, the median and the fastest answer are logged on one line. It fails only when the
 // slowest takes over 1 s, a third of the 3 s the worker's reminder waits for the answer.
+//
+//nolint:paralleltest // An opt-in wall-clock measurement needs to run alone.
 func TestClaimOwedTimingOnAChainOf1024Issues(t *testing.T) {
 	if os.Getenv(owedTimingEnabled) != "1" {
 		t.Skip("set LEGION_OWED_TIMING=1 to time the owed route on a chain of 1024 issues: a wall-clock bound in the " +

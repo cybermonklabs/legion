@@ -90,6 +90,7 @@ func childOfStatusRoot(key, status string, seq int64) dispatch.Issue {
 // is built from who minted the grant, never from the grant's id, which is the bearer of its calls
 // and is never logged (credential.Grant.ID).
 func TestStatusWritesLogTheirCaller(t *testing.T) {
+	t.Parallel()
 	for _, row := range statusRoutes {
 		t.Run(row.name, func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
@@ -119,6 +120,7 @@ func TestStatusWritesLogTheirCaller(t *testing.T) {
 // answer of Dispatch's as one that settles nothing (dispatch.VerdictOf) and keeps the write's row,
 // so its words keep the same rule.
 func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
+	t.Parallel()
 	for _, row := range statusRoutes {
 		t.Run(row.name+" whose write meets a refused connection", func(t *testing.T) {
 			h, handlers, statuses := statusHarnessOver(t, refusingStatusWrites(t))

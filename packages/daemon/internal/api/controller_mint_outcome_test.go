@@ -97,6 +97,7 @@ func (r *mintRig) generation(t *testing.T) uint64 {
 }
 
 func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnswers(t *testing.T) {
+	t.Parallel()
 	rig := newMintRig(t)
 	first := rig.h.mintedSecret()
 	registration := rig.h.registeredController(first, "ses_first")
@@ -134,6 +135,7 @@ func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnsw
 
 // If this test fails because it is brittle, delete it.
 func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing.T) {
+	t.Parallel()
 	rig := newMintRig(t)
 	first := rig.h.mintedSecret()
 	registration := rig.h.registeredController(first, "ses_first")
