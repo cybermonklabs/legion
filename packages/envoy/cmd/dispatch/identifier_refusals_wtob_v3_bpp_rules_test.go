@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
 
-// The rule tests of WB-67, WB-68 and WB-71 to WB-78, B'' 298a7f84's entries. No census has recorded
+// The rule tests of WB-67, WB-68 and WB-71 to WB-75, B'' 298a7f84's entries. No census has recorded
 // them yet: each case is built from the values 298a7f84 writes, as the entry states them.
 
 // wtobV3TestWB67 holds B's github_rate_limits columns to Record and the table's revision trigger: a
@@ -315,5 +316,66 @@ func wtobV3TestWB75(t *testing.T) {
 		"another new member":                  {define(posts, http.MethodPost, call(nil), call(map[string]any{"queued_ms": wtobFxNum(0), "elapsed_ms": wtobFxNum(1), "first_piece_ms": wtobFxNum(1)}), identifierWToBFixture{}), "first_piece_ms unexpected member on right"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB75Answer))
+	}
+}
+
+// wtobV3TestWB73 holds B's claimed_at and holder_epoch to B's record of the answer's role: a lapsed
+// holder's 404 of a record the case wrote itself carries its claimed_at alone, and a granted
+// claim's 200 its holder epoch alone. Each near miss fails by name, and the same rule in B-to-H, no
+// rule and an answer the case names no record for fail. The epoch is read as the listener reads it.
+func wtobV3TestWB73(t *testing.T) {
+	const claimedAt, epoch = int64(1766491200123), uint64(1766491200123456)
+	build := func(name string, status int, wBody, bBody string, claims map[string]identifierWToBRoleClaim) identifierWToBCase {
+		return identifierWToBCase{Mode: compareWToB, Answer: name, Fixture: identifierWToBFixture{RoleClaims: claims},
+			W: wtobFxAnswer(http.MethodGet, status, wBody+"\n", wtobV3JSONHeader(), wtobFxDelta(wtobFxLWin, nil, nil, nil), nil),
+			B: wtobFxAnswer(http.MethodGet, status, bBody+"\n", wtobV3JSONHeader(), wtobFxDelta(wtobFxRWin, nil, nil, nil), nil)}
+	}
+	const lapsed = `{"code":"role_holder_lapsed","error":"role r4-slotd-read-role holder lapsed","reason":"lapsed","holder":"ses-h","claim_revision":7`
+	const granted = `{"session_id":"ses-a","role":"r4-roster-role","subjects":["notifications.role.r4-roster-role"]`
+	record := map[string]identifierWToBRoleClaim{"role_get": {ClaimedAt: claimedAt}}
+	set := map[string]identifierWToBRoleClaim{"role:clean": {ClaimedAt: claimedAt, HolderEpoch: epoch}}
+	held := build("role_get", http.StatusNotFound, lapsed+"}", lapsed+`,"claimed_at":1766491200123}`, record)
+	claim := build("role:clean", http.StatusOK, granted+"}", granted+`,"holder_epoch":1766491200123456}`, set)
+	wtobFxExpect(t, "a lapsed holder's 404", true, wtobFxAnswers(compareWToB, held, wtobWB73Answer))
+	wtobFxExpect(t, "a granted claim's 200", true, wtobFxAnswers(compareWToB, claim, wtobWB73Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxAnswers(compareBToH, held, wtobWB73Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, held))
+	wtobFxExpect(t, "an answer with no record named", false, wtobFxAnswers(compareWToB,
+		build("envoy_404", http.StatusNotFound, lapsed+"}", lapsed+`,"claimed_at":1766491200123}`, record), wtobWB73Answer))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"the member on W": {build("role_get", http.StatusNotFound, lapsed+`,"claimed_at":1766491200123}`, lapsed+`,"claimed_at":1766491200123}`, record),
+			"W's answer carries claimed_at"},
+		"another claimed_at": {build("role_get", http.StatusNotFound, lapsed+"}", lapsed+`,"claimed_at":1766491200124}`, record), "B's claimed_at is 1766491200124, not its record's 1766491200123"},
+		"a holder epoch over a record with none": {build("role_get", http.StatusNotFound, lapsed+"}", lapsed+`,"claimed_at":1766491200123,"holder_epoch":3}`, record),
+			"B's answer carries holder_epoch 3, where B's record of the role holds none"},
+		"claimed_at missing": {build("role_get", http.StatusNotFound, lapsed+"}", lapsed+"}", record), "B's answer lacks claimed_at, where B's record of the role holds 1766491200123"},
+		"another epoch":      {build("role:clean", http.StatusOK, granted+"}", granted+`,"holder_epoch":1766491200123457}`, set), "B's holder_epoch is 1766491200123457"},
+		"claimed_at on a 200": {build("role:clean", http.StatusOK, granted+"}", granted+`,"holder_epoch":1766491200123456,"claimed_at":1766491200123}`, set),
+			"claimed_at unexpected member on right"},
+		"a 404 naming no holder": {build("role_get", http.StatusNotFound, `{"error":"no holder for role r"}`, `{"error":"no holder for role r","claimed_at":1766491200123}`, record),
+			"B's 404 names no holder"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB73Answer))
+	}
+	hex := "0123456789abcdef0123456789abcdef"
+	for name, tc := range map[string]struct {
+		record string
+		want   identifierWToBRoleClaim
+	}{
+		"a raw claim":                {`{"holder_session_id":"ses-h","claimed_at":1766491200123}`, identifierWToBRoleClaim{ClaimedAt: claimedAt}},
+		"a grant id with an epoch":   {`{"claimed_at":5,"grant_id":"1766491200123456-` + hex + `"}`, identifierWToBRoleClaim{ClaimedAt: 5, HolderEpoch: epoch}},
+		"a leading zero":             {`{"claimed_at":5,"grant_id":"0123-` + hex + `","holder_epoch":9,"holder_epoch_grant_id":"0123-` + hex + `"}`, identifierWToBRoleClaim{ClaimedAt: 5, HolderEpoch: 9}},
+		"upper-case hex":             {`{"claimed_at":5,"grant_id":"12-` + strings.ToUpper(hex) + `"}`, identifierWToBRoleClaim{ClaimedAt: 5}},
+		"a bound epoch of its grant": {`{"claimed_at":5,"grant_id":"g-1","holder_epoch":9,"holder_epoch_grant_id":"g-1"}`, identifierWToBRoleClaim{ClaimedAt: 5, HolderEpoch: 9}},
+		"a bound epoch of another":   {`{"claimed_at":5,"grant_id":"g-2","holder_epoch":9,"holder_epoch_grant_id":"g-1"}`, identifierWToBRoleClaim{ClaimedAt: 5}},
+		"a short random part":        {`{"claimed_at":5,"grant_id":"12-abc"}`, identifierWToBRoleClaim{ClaimedAt: 5}},
+	} {
+		got, err := identifierRoleClaimOf([]byte(tc.record))
+		if err != nil || got != tc.want {
+			t.Errorf("%s: read %+v (%v), want %+v", name, got, err, tc.want)
+		}
 	}
 }

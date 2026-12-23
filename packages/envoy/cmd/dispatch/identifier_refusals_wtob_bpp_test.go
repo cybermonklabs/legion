@@ -14,7 +14,7 @@ import (
 )
 
 // The entries of the W-to-B list for main's tip 298a7f84cee49e726c8f0e7f85faaa7d3b083517 (B''),
-// WB-67, WB-68 and WB-71 to WB-78. Each cite "at 298a7f84" is a line of that commit.
+// WB-67, WB-68 and WB-71 to WB-75. Each cite "at 298a7f84" is a line of that commit.
 
 // ---- WB-67: B'' records each GitHub rate limit's shared end, its write count and its revision ----
 
@@ -380,6 +380,103 @@ func wtobWB72Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB72Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+
+// ---- WB-73: B'''s listener names a role claim's grant time and holder epoch ----
+
+// identifierWToBRoleClaim is a side's envoy_roles record of one role, as WB-73 reads it: its
+// claimed_at, in milliseconds, and its holder epoch (identifierRoleClaimHolderEpoch).
+type identifierWToBRoleClaim struct {
+	ClaimedAt   int64
+	HolderEpoch uint64
+}
+
+// identifierRoleClaimOf reads a role claim record as B”'s listener reads it (store.RoleClaim,
+// internal/store/roles.go:28-59 at 298a7f84).
+func identifierRoleClaimOf(raw []byte) (identifierWToBRoleClaim, error) {
+	var record struct {
+		ClaimedAt    int64  `json:"claimed_at"`
+		GrantID      string `json:"grant_id"`
+		BoundEpoch   uint64 `json:"holder_epoch"`
+		BoundGrantID string `json:"holder_epoch_grant_id"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return identifierWToBRoleClaim{}, err
+	}
+	return identifierWToBRoleClaim{ClaimedAt: record.ClaimedAt, HolderEpoch: identifierRoleClaimHolderEpoch(record.GrantID, record.BoundEpoch, record.BoundGrantID)}, nil
+}
+
+// identifierRoleClaimHolderEpoch is a claim's holder epoch (RoleClaim.HolderEpoch,
+// internal/store/roles.go:147-159; parseEpochGrantID and positiveDecimal, store/role_epoch.go:52-80
+// at 298a7f84): the decimal prefix, with no leading zero and above 0, of a grant id of the form
+// <epoch>-<32 lower-case hex>; else the bound epoch while the grant id it was bound to is the
+// claim's; else 0.
+func identifierRoleClaimHolderEpoch(grantID string, bound uint64, boundGrantID string) uint64 {
+	prefix, random, found := strings.Cut(grantID, "-")
+	hex := found && len(random) == 32 && strings.Trim(random, "0123456789abcdef") == ""
+	if epoch, err := strconv.ParseUint(prefix, 10, 64); hex && err == nil && epoch > 0 && prefix[0] != '0' && strings.Trim(prefix, "0123456789") == "" {
+		return epoch
+	}
+	if boundGrantID == grantID {
+		return bound
+	}
+	return 0
+}
+
+// wtobWB73Answer takes claimed_at and holder_epoch out of B's answer where the case names the
+// record of the answer's role on B (identifierWToBFixture.RoleClaims): B's listener writes both
+// into a lapsed holder's 404 (roleHolderRefusal, cmd/listener/role_holder.go:147-150;
+// listenerwire.RoleRefusal, listenerwire/listenerwire.go:984,1009 at 298a7f84), which the role read,
+// the publish and the role-marked send answer, and holder_epoch beside a granted claim's interest
+// record (roleSetResponse, cmd/listener/api.go:116-119,3785). W's answers have neither
+// (listenerwire.go:841-871 at 6cece6d2). Each member B carries must be its record's, omitted where
+// the record holds 0, as omitempty omits it; every other member stays compared.
+func wtobWB73Answer(c *identifierWToBCase, out *identifierWToBRules) error {
+	claim, named := c.Fixture.RoleClaims[c.Answer]
+	if !named {
+		return nil
+	}
+	want := map[string]uint64{"holder_epoch": claim.HolderEpoch}
+	switch c.B.Status {
+	case http.StatusNotFound:
+		if claim.ClaimedAt < 0 {
+			return fmt.Errorf("WB-73: B's record of the role holds claimed_at %d, before 1970", claim.ClaimedAt)
+		}
+		want["claimed_at"] = uint64(claim.ClaimedAt)
+	case http.StatusOK:
+	default:
+		return nil
+	}
+	out.Paths = append(out.Paths, wtobFxPath("WB-73", "$", func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return nil, nil, false, errors.New("WB-73 requires both role answers to be objects")
+		}
+		if c.B.Status == http.StatusNotFound && wtobFxText(r["holder"]) == "" {
+			return nil, nil, false, errors.New("B's 404 names no holder, where only a lapsed holder's 404 carries the claim's members")
+		}
+		o := maps.Clone(r)
+		for _, member := range slices.Sorted(maps.Keys(want)) {
+			if _, wHas := l[member]; wHas {
+				return nil, nil, false, fmt.Errorf("W's answer carries %s, which W never answers", member)
+			}
+			v, bHas := r[member]
+			switch {
+			case want[member] == 0 && bHas:
+				return nil, nil, false, fmt.Errorf("B's answer carries %s %s, where B's record of the role holds none", member, wtobFxShownJSON(v))
+			case want[member] != 0 && !bHas:
+				return nil, nil, false, fmt.Errorf("B's answer lacks %s, where B's record of the role holds %d", member, want[member])
+			case bHas && wtobFxText(v) != strconv.FormatUint(want[member], 10):
+				return nil, nil, false, fmt.Errorf("B's %s is %s, not its record's %d", member, wtobFxShownJSON(v), want[member])
+			}
+			delete(o, member)
+		}
+		return left, o, false, nil
+	}))
+	return nil
+}
+
+func wtobWB73Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 // ---- WB-74: B'' reports its CI intake on /metrics ----
 

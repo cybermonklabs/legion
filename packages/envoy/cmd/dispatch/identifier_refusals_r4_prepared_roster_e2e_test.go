@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -310,12 +311,14 @@ func TestPreparedRosterHeldReadReachesItsTargetUnderTheHookHost(t *testing.T) {
 	reached("a read the hook lets through")
 }
 
-// r4PreparedRosterRun is one program's observation of one roster case.
+// r4PreparedRosterRun is one program's observation of one roster case. claims is, by answer name,
+// the program's envoy_roles record of each role a claim of the case was granted.
 type r4PreparedRosterRun struct {
 	t        *testing.T
 	obs      *r4Observation
 	hook     *r4PreparedRosterHook
 	admitted []string
+	claims   map[string]identifierWToBRoleClaim
 }
 
 // r4PreparedRosterAdmission adds ans, the native listener's answer to a registration or role claim
@@ -359,6 +362,12 @@ func (r *r4PreparedRosterRun) claim(s *r4PreparedStack, label, sessionID, role s
 	end := time.Now()
 	r4PreparedRosterAdmission(r.t, r.obs, "role:"+label, http.MethodPost, r4PreparedRosterOwn(r.t, s, before), ans, end, window.end(r.t))
 	r4PreparedEvidence(r.t, []string{"D24"}, fmt.Sprintf("role=%s native role claim %s status=%d code=%s", r.obs.Role, label, ans.status, ans.code()))
+	if ans.status == http.StatusOK {
+		if r.claims == nil {
+			r.claims = map[string]identifierWToBRoleClaim{}
+		}
+		r.claims["role:"+label] = r4NativeRoleClaimRecord(r.t, s.Probes.NATSJetStream, role)
+	}
 }
 
 // TestPreparedRosterComparesEachMemberOfAListenerAnswer holds a roster case's native registration
@@ -661,8 +670,17 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	wToB := r4WithWToB(r4ComparisonConfig{}, func(c *identifierWToBObservationCase) {
 		c.Fixture.Roster, c.Fixture.RetryAfter = rightFixture.Roster, rightFixture.RetryAfter
 		c.Fixture.SessionListStatus = rightFixture.SessionListStatus
+		c.Fixture.RoleClaims = rightFixture.RoleClaims
 	})
 	bToH := r4ComparisonConfig{Permitted: permitted}
+	if bObs != nil {
+		for _, label := range slices.Sorted(maps.Keys(bFixture.RoleClaims)) {
+			if right, granted := hFixture.RoleClaims[label]; granted {
+				r4NativeBindClaimMember(t, &bToH, "$.holder_epoch", "envoy_roles holder_epoch",
+					strconv.FormatUint(bFixture.RoleClaims[label].HolderEpoch, 10), strconv.FormatUint(right.HolderEpoch, 10), label)
+			}
+		}
+	}
 	for _, pair := range []struct {
 		cfg                       *r4ComparisonConfig
 		left, right               *r4Observation
@@ -1174,6 +1192,7 @@ func r4PreparedRosterObserve(t *testing.T, h *identifierRefusalsHarness, role, w
 		session, _ := row.(map[string]any)
 		fixture.Roster = append(fixture.Roster, session)
 	}
+	fixture.RoleClaims = run.claims
 	return obs, fixture
 }
 

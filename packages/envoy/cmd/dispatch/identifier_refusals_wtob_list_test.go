@@ -209,6 +209,7 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-68", wtobWB68Answer, wtobWB68Observation},
 	{"WB-71", wtobWB71Answer, wtobWB71Observation},
 	{"WB-72", wtobWB72Answer, wtobWB72Observation},
+	{"WB-73", wtobWB73Answer, wtobWB73Observation},
 	{"WB-74", wtobWB74Answer, wtobWB74Observation},
 	{"WB-75", wtobWB75Answer, wtobWB75Observation},
 	{"WB-76", wtobWB76Answer, wtobWB76Observation},
@@ -313,6 +314,10 @@ type identifierWToBFixture struct {
 	// that answer's request, with the role's claim when the request was sent, which WB-1's kept-role,
 	// pending-role, unresolved-role and unrecorded-holder patterns are built from.
 	RoleRoutes map[string]identifierWToBRoleRoute
+	// RoleClaims is, by answer name, the right side's envoy_roles record of the role that answer
+	// names, read once the answer came back, which WB-73 holds the answer's claimed_at and
+	// holder_epoch to.
+	RoleClaims map[string]identifierWToBRoleClaim
 	// InterestReadsFailed is, by answer name, each answer sent on a stack whose interest reads through
 	// Envoy fail by the stack's own setup: its Envoy URL refused a connection when the stack started
 	// (r4NativeEnvoyRefuses), or the case's stub answered every interest read of the answer's window
