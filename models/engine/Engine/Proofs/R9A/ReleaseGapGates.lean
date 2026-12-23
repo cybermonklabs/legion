@@ -9,6 +9,8 @@ private theorem trackedDaemonCore {s after : RuleRunner.State} {e : TimedFleet.E
     c.connected = true ∧ TimedFleet.Step s.fleet .daemon e after.fleet ∧
       Original.permitsNativeGap s (.fleet e) after.fleet ∧ Original.permitsDrainGap s (.fleet e) after.fleet := by
   cases move
+  case gapDropChildFailureDuty =>
+    cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
   have same : c = ‹GapControls.Cursor› := Option.some.inj (attached.symm.trans (by assumption))
   subst c
   cases ‹GapControls.Step _ _ _ _ _› with
@@ -82,9 +84,10 @@ theorem trackedArchitectUsesJointWindow {s t : RuleRunner.State} {cursor : GapCo
   obtain ⟨online, launch, native, drain⟩ := trackedDaemonCore tracked move
   have allowed : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
       Original.permitsEpoch s.fleet key ∧
-      (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) := by
+      (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) ∧
+      (world s).workerIdUnclaimed id := by
     simpa only [RuleRunner.Rules.permitsNativeGap, RuleRunner.Rules.permitsNativeFleet, configured] using native
-  obtain owned | fault := allowed.2.2.2
+  obtain owned | fault := allowed.2.2.2.1
   · obtain ⟨row, found, _⟩ := owned
     obtain ⟨missing, wrote⟩ := architectWrites launch
     exact ⟨online, intentNeedsLive (Or.inl rfl) configured found missing wrote rfl drain, row, found⟩
@@ -145,6 +148,26 @@ theorem trackedSendUsesJointWindow {s t : RuleRunner.State} {cursor : GapControl
     · exact live.1 crashed
     · cases fault.1
 
+/-- A recorded disposition of the original start stamp disables that
+ticket's tracked send, even when the cursor and process are online. -/
+theorem trackedSendRejectsDisposedStamp {s t : RuleRunner.State} {cursor : GapControls.Cursor}
+    {ticket : StartClock} {id : SessionId} {limits : Limits}
+    (tracked : s.gap = some cursor) (configured : s.native.limits = some limits)
+    (known : s.fleet.starts id = some ticket)
+    (stamp : (s.native.drain.rows ticket.key.issue).effects (.start, id) = some effect)
+    (disposed : (s.native.drain.rows ticket.key.issue).dispositions (.start, id) = some disposition) :
+    ¬ RuleRunner.Step Original s .daemon (.gap (.fleet (.send id))) t := by
+  intro move
+  obtain ⟨_, send, _, drain⟩ := trackedDaemonCore tracked move
+  obtain ⟨attempt, sent, outbox⟩ := sendWrites known send
+  have capture : NativeDrain.captureCommit s.fleet t.fleet (.send id) ticket.key.issue (.start, id) = true := by
+    simp [NativeDrain.captureCommit, attempt, sent, outbox]
+  have permits : s.native.drain.permitsFleet s.fleet (.send id) t.fleet .original := by
+    simpa only [RuleRunner.Rules.permitsDrainGap, RuleRunner.Rules.permitsDrainFleet, configured] using drain
+  have ⟨_, _, _, _, absent, _⟩ := (permits.2.2 _ _ capture).1 _ stamp
+  cases absent.symm.trans disposed
+
+#print axioms trackedSendRejectsDisposedStamp
 #print axioms trackedWorkerUsesJointWindow
 #print axioms trackedArchitectUsesJointWindow
 #print axioms trackedSendUsesJointWindow
