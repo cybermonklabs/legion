@@ -1203,11 +1203,14 @@ The merge job needs it and its verdict reads its result; it carries no `continue
 
 ## Layout budget
 
-The layout job has a 29-minute timeout.
-The step that runs `//packages/dispatch:e2e_layout` has a 15-minute timeout because it includes Bazel startup and the work before both browser shards run.
-The job budget counts that step at 900 seconds, plus 440 seconds for setup and other steps without their own budget.
-It also counts 2 seconds for the contract build and 360 seconds for the other Bazel work.
-The sum is 1,702 seconds, rounded up to 29 minutes.
+The layout job has a 29-minute timeout, and the step that runs `//packages/dispatch:e2e_layout` has a 15-minute one.
+The step's 15 minutes come from the one reading of the suite before it ran in shards: pull-request run 50108911372 at 06f0e5898d00, job 154504851854, a 681.251 s attempt after 62 s of Bazel start, so (62 + 681.251) x 1.15 = 854.7 s, rounded up to 15 minutes.
+The first reading of the two shards is nightly run 51290549094, job 158449707785: the step took 373 s (09:18:42Z to 09:24:55Z), which this file's rule would round up to 8 minutes; the step's bound has not been derived again from it.
+The job's ceiling counts that step at 900 s.
+440 s for the steps without a budget: the 433 s that [the alone job's budget](#alone-budget) counts for them (its nine legs of nightly runs 42481269619, 42483357068 and 42487610878, the image pull at the 355 s of run 44213916667, and checkout and install at the 26 s and 18 s of run 48960447382), less the 3 s of its one-copy PostgreSQL reading, plus the 10 s of the shard job's four-copy reading of the same script (run 44495468251, job 135462529348, [the shard job's table](#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget)).
+2 s for `Build contracts for dispatch e2e`, the shard job's maximum (the same job of run 44495468251).
+360 s for the three Bazel steps at their maxima, 32 + 32 + 296 s ([the Bazel steps' section](#bazel-budgets), whose cold run is 49238021681).
+900 + 440 + 2 + 360 = 1,702 s, 28 min 22 s, rounded up to a ceiling of 29 minutes.
 
 The collection step queries `tests(//packages/dispatch:e2e_layout)` so a shard still owes a report even when its output directory is missing.
 It merges the available blobs with `packages/dispatch/e2e/playwright.merge.config.cjs` so Playwright uses the checkout's test directory instead of the sandbox roots.

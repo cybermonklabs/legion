@@ -298,8 +298,10 @@ case "$mode" in
     # segment so that a different job with the same prefix does not enter these readings.
     #
     # `shard-share (3)` becomes `shard-3` and `alone-share (webkit-alone)` becomes `alone-webkit-alone`.
+    # The layout job's combined blob and count use the alone artifact names, so its leg is
+    # `alone-chromium-layout`.
     # `multiprocess`, `verified-github`, `multiprocess-witness`, `embedder`, `visual` and `merge` are
-    # this workflow's other six jobs: they pass the name filter and get a null leg, so reading one
+    # the six job types without a leg: they pass the name filter and get a null leg, so reading one
     # passes them over and reading three names them as holding no row. `visual` is in that filter
     # so that a run whose only red job is that one does not read "every leg of this workflow
     # concluded success": the verdict step fails either way, but that summary would tell a person
