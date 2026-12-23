@@ -39,3 +39,4 @@ import Engine.Proofs.R9BSilent.InstalledReaderService
 import Engine.Proofs.R9BSilent.AdmittedTypedCoverage
 import Engine.Proofs.R9BSilent.ParentQuiet
 import Engine.Proofs.R9BSilent.ReaderEndEvent
+import Engine.Proofs.R9BSilent.AdmittedParentReady
