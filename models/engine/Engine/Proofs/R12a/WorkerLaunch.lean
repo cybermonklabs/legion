@@ -258,7 +258,7 @@ private theorem workerIntentStep (merge : OpaqueMerge.State) :
         · simp [same] at authorized
       subst id; subst i
       cases Option.some.inj queued
-      exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   exact .fleet s (.native worker) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
@@ -281,10 +281,12 @@ private theorem workerSendStep (merge : OpaqueMerge.State) :
         by_cases atIssue : i = 0
         · subst i
           cases Option.some.inj queued
-          exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
-        · cases saved : (s.native.drain.rows i).effects (.start, 4) <;>
-            simp [NativeDrain.captureQueue, NativeDrain.world, s, workerPending, sample, put, saved,
-              pendingWorker, key, Ne.symm atIssue] at queued
+          exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+        · change (match (s.native.drain.rows i).effects (.start, 4) with
+            | none => none
+            | some intent => if 0 = i ∧ t.fleet.sent 4 = some () then
+                some { intent with kind := .executionGrant } else none) = some effect at queued
+          cases (s.native.drain.rows i).effects (.start, 4) <;> simp [Ne.symm atIssue] at queued
       · simp [NativeDrain.captureQueue, atId] at queued
     · rintro i ⟨kind, id⟩ taken
       cases kind <;> try cases taken
@@ -300,12 +302,13 @@ private theorem workerSendStep (merge : OpaqueMerge.State) :
       refine ⟨?_, fun _ => rfl⟩
       intro effect found
       cases Option.some.inj found
-      exact ⟨row, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
   have native : Original.permitsNativeFleet s (.send 4) t.fleet := by
     refine ⟨trivial, trivial, fun attempt found => ?_⟩
     cases Option.some.inj found
     exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, RuleRunner.Rules.permitsEpochZero _ _ _ rfl⟩
-  exact .fleet s (.native worker) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) native guard
+  exact .fleet s (.native worker) (by intro _ impossible; cases impossible) rfl
+    (RuleRunner.originalPermitsFleetEvent rfl s (.send 4)) (Or.inl rfl) native guard
 
 theorem configuredFirstWorkerSend (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (processed merge) .daemon (.fleet (.worker key 4)) (workerPending merge) ∧
@@ -357,7 +360,7 @@ theorem configuredFirstWorkerReady (merge : OpaqueMerge.State) :
       refine ⟨?_, fun _ => rfl⟩
       intro effect queued
       cases Option.some.inj queued
-      exact ⟨row, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
   refine ⟨.ingress _ _ rfl, ?_, rfl⟩
   exact .acceptReady s 4 workerClock (workerReadyWorld s) rfl ⟨rfl, rfl, rfl⟩ rfl
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
@@ -417,7 +420,7 @@ private theorem workerReportAuthored (merge : OpaqueMerge.State) :
         exact (of_decide_eq_true guard).symm
       subst i
       cases Option.some.inj queued
-      exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      exact ⟨rfl, rfl, row, rfl, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
   exact .fleet s (.native (.base _ _ _ _ step trivial trivial))
@@ -471,6 +474,102 @@ theorem configuredLateReportCut (merge : OpaqueMerge.State) :
     (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
 #print axioms configuredLateReportCut
+
+private def reportAnswer : Fleet.Action := .work (.answer 8)
+
+private def reportRefused (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workerReportFork merge
+  let f := fleet s
+  capture s reportAnswer (f.applyWork { f.work with replies := put f.work.replies 8 (some .preconditionFailed) })
+
+private def reportAcceptedWithoutApproval (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := workerReportFork merge
+  let f := fleet s
+  let w := world s
+  let received := { w with dispatch := { w.dispatch with
+    recordedReports := put w.dispatch.recordedReports 0 (some workerReport)
+    obligations := put w.dispatch.obligations workerReport.obligation (some ⟨key, 0, 1⟩) } }
+  capture s reportAnswer (f.applyWork { f.work with
+    engine := { f.engine with world := received }
+    replies := put f.work.replies 8 (some .committed) })
+
+private theorem rejectLateReport (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (workerReportFork merge) .dispatch (.fleet (.base reportAnswer))
+      (reportRefused merge) := by
+  let s := workerReportFork merge
+  let t := reportRefused merge
+  have notReady : ¬ (EngineDuty.deliverReport 0).ready (world s) := by
+    rintro ⟨r, x, found, hx, _, _, _, _, _, _, _, allowed⟩
+    have named : workerReport = r := Option.some.inj found
+    subst r
+    rcases allowed with running | approved
+    · cases running
+    · cases approved
+  have notCommitted : ¬ (EngineDuty.deliverReport 0).completed (world s) := by
+    rintro ⟨_, _, absent, _⟩
+    cases absent
+  have step : Fleet.Step s.fleet.fleet .dispatch reportAnswer t.fleet.fleet :=
+    .work _ _ _ _ (.refuse _ 8 (.deliver 0) rfl rfl notReady notCommitted) trivial
+  have drain : Original.permitsDrainFleet s (.base reportAnswer) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base reportAnswer) t.fleet .original
+    refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native (.base _ _ _ _ step trivial trivial))
+    (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private theorem acceptUnauthorizedReport (merge : OpaqueMerge.State) :
+    RuleRunner.Step { fleet := .acceptsUnapprovedLateReport } (workerReportFork merge) .dispatch
+      (.fleet (.base reportAnswer)) (reportAcceptedWithoutApproval merge) := by
+  let s := workerReportFork merge
+  let t := reportAcceptedWithoutApproval merge
+  let approvals := put (world s).dispatch.acceptedLate 0 (some workerReport)
+  let a := Audit.withLateApproval s.fleet approvals
+  let b := Audit.withLateApproval t.fleet approvals
+  have core : Move (NativeDrain.world a) .dispatch (.reportRecorded 0) (NativeDrain.world b) :=
+    .recordReport _ 0 0 1 workerReport row rfl rfl rfl rfl rfl ⟨rfl, rfl, rfl, rfl, Or.inr rfl⟩
+  have actual : TimedFleet.Step a .dispatch (.base reportAnswer) b :=
+    .base _ _ _ _ (.work _ _ _ _ (.execute _ 8 (.deliver 0) _ rfl rfl core) trivial) trivial trivial
+  have faulty : Audit.MoveWith .acceptsUnapprovedLateReport s.fleet .dispatch (.base reportAnswer) t.fleet :=
+    .acceptsUnapprovedLateReport s.fleet b 8 0 workerReport rfl rfl rfl rfl actual
+  have drain : ({ fleet := .acceptsUnapprovedLateReport } : Rules).permitsDrainFleet s (.base reportAnswer) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base reportAnswer) t.fleet .original
+    refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      have atId : id = 0 := by
+        by_cases same : id = 0
+        · exact same
+        · have requestFound : s.fleet.fleet.workRequests 8 = some (.deliver 0) := rfl
+          simp [reportAnswer, NativeDrain.captureCommit, requestFound, Ne.symm same] at taken
+      subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i) = true at taken
+        exact (of_decide_eq_true taken).symm
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect queued
+      cases Option.some.inj queued
+      exact ⟨row, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+  exact .fleet s faulty (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+/-- The same request is queued while its author can still report. The
+author ends before Dispatch selects the answer, and no approval is recorded. -/
+theorem configuredLateReportFork (merge : OpaqueMerge.State) :
+    (world (workerReportFork merge)).dispatch.acceptedLate 0 = none ∧
+    RuleRunner.Step Original (workerReportFork merge) .dispatch (.fleet (.base reportAnswer))
+      (reportRefused merge) ∧
+    (world (reportRefused merge)).dispatch.recordedReports 0 = none ∧
+    RuleRunner.Step { fleet := .acceptsUnapprovedLateReport } (workerReportFork merge) .dispatch
+      (.fleet (.base reportAnswer)) (reportAcceptedWithoutApproval merge) ∧
+    (world (reportAcceptedWithoutApproval merge)).dispatch.recordedReports 0 = some workerReport :=
+  ⟨rfl, rejectLateReport merge, rfl, acceptUnauthorizedReport merge, rfl⟩
+
+#print axioms configuredLateReportFork
 
 #print axioms configuredFirstWorkerReady
 #print axioms workerReportAuthored

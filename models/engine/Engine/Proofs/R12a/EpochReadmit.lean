@@ -173,7 +173,7 @@ private theorem grantStep (merge : OpaqueMerge.State) (bad : Bool) :
         have written : ((fleet s).admission.answer reservation).2 = { world s with
           dispatch := { (world s).dispatch with issues := put (world s).dispatch.issues 0 (some grantedRow) } } := rfl
         rw [written]
-        simpa only [put, if_neg same] using known, rfl, rfl⟩
+        simpa only [put, ite_eq_right same] using known, rfl, rfl⟩
   · rintro _ ⟨kind, _⟩ _ impossible
     cases kind <;> cases impossible
   · rintro i ⟨kind, id⟩ captured
@@ -207,5 +207,115 @@ theorem stoppedIssueReadmission (merge : OpaqueMerge.State) (bad : Bool) :
     grantedRow, exactGrantWorld merge, rfl, Or.inl rfl⟩
 
 #print axioms stoppedIssueReadmission
+
+noncomputable def readmissionRetired (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := readmissionFork merge
+  { s with fleet := NativeTiming.retireOlder s.fleet 3 older }
+
+private def newSlotPending (s : RuleRunner.State) : RuleRunner.State :=
+  let f := fleet s
+  let w := world s
+  capture s (.start nextKey 4) { s.fleet with
+    fleet := { f with engine := { f.engine with world := { w with daemon := { w.daemon with
+      attempts := put w.daemon.attempts 4 (some ⟨nextKey, .architect, .pending⟩) } } } }
+    starts := put s.fleet.starts 4 (some ⟨nextKey, .architect, s.fleet.now + s.fleet.startLimit⟩) }
+
+private noncomputable def atStartCut (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then readmissionFork merge else readmissionRetired merge
+
+noncomputable def readmissionStarted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  newSlotPending (atStartCut merge bad)
+
+private theorem oldAttemptRetires (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (readmissionFork merge) .daemon (.retireOlder 3) (readmissionRetired merge) :=
+  .retireOlder _ 3 older grantedRow rfl (exactGrantWorld merge) (by decide) (by decide)
+
+private theorem startCutAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
+    (world (atStartCut merge bad)).daemon.attempts id =
+      if id = 3 then some (if bad then older else { older with phase := .ended }) else none := by
+  cases bad
+  · change (if id = 3 then some ({ older with phase := .ended } : Attempt) else
+      if id = 3 then some older else if id = 3 then some (⟨oldKey, .architect, .pending⟩ : Attempt) else none) = _
+    by_cases same : id = 3 <;> simp [same]
+  · change (if id = 3 then some older else
+      if id = 3 then some (⟨oldKey, .architect, .pending⟩ : Attempt) else none) = _
+    by_cases same : id = 3 <;> simp [same]
+
+private theorem startCutPhase (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (policy bad) (atStartCut merge bad) .daemon (.fleet (.start nextKey 4))
+      (readmissionStarted merge bad) := by
+  let s := atStartCut merge bad
+  let t := readmissionStarted merge bad
+  have rowAt : (world s).dispatch.issues 0 = some grantedRow := by cases bad <;> exact exactGrantWorld merge
+  have slot : (fleet s).hasAdmittedSlot nextKey := by
+    cases bad <;> exact ⟨reservation, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+  have empty : (world s).daemon.attempts 4 = none := by rw [startCutAttempts]; rfl
+  have noWait : ¬ (world s).openPersonWait nextKey := by
+    rintro ⟨id, ask, _, absent, _⟩
+    cases bad <;> cases absent
+  have noSameEpoch : ¬ LiveOrReplacing (world s) nextKey := by
+    rintro ⟨id, a, known, same, _, _⟩
+    rw [startCutAttempts] at known
+    split at known
+    · cases bad <;> cases Option.some.inj known <;> cases same
+    · cases known
+  have timing : TimedFleet.Step s.fleet .daemon (.start nextKey 4) t.fleet :=
+    .start _ nextKey 4 _ (.engine _ _ _ _
+      (.retryArchitect _ nextKey 4 grantedRow 0 rowAt rfl (Or.inl rfl) (by cases bad <;> exact List.mem_cons_self ..)
+        empty noWait (by cases bad <;> exact Nat.le_refl 0)) trivial ⟨⟨0, by cases bad <;> rfl⟩, slot⟩)
+      (by cases bad <;> exact Nat.le_refl 0) noSameEpoch (by cases bad <;> rfl) (by cases bad <;> rfl)
+  have epoch : (policy bad).permitsEpoch s.fleet nextKey := by
+    cases bad
+    · left
+      intro id a known _ _
+      change (world (atStartCut merge false)).daemon.attempts id = some a at known
+      rw [startCutAttempts] at known
+      split at known
+      · cases Option.some.inj known
+        rfl
+      · cases known
+    · exact Or.inr rfl
+  have captured : (policy bad).permitsDrainFleet s (.start nextKey 4) t.fleet := by
+    have configured : s.native.limits = some {} := by cases bad <;> rfl
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      have author : (decide (4 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun ticket => decide (ticket.key = nextKey))) = true := by
+        change (if (decide (4 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun ticket => decide (ticket.key = nextKey))) then _ else none) = some effect at queued
+        split at queued
+        · assumption
+        · cases queued
+      have numbered : 4 = id := by
+        by_cases same : 4 = id
+        · exact same
+        · simp [same] at author
+      have issue : 0 = i := by
+        by_cases same : 0 = i
+        · exact same
+        · simp [same] at author
+      subst id; subst i
+      cases bad <;> cases Option.some.inj queued <;>
+        exact ⟨rfl, rfl, grantedRow, rowAt, ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  have native : (policy bad).permitsNativeFleet s (.start nextKey 4) t.fleet := by
+    cases bad <;> exact ⟨trivial, trivial, epoch⟩
+  exact .fleet s (.native timing) (by intro _ missing; cases bad <;> cases missing) (by cases bad <;> rfl)
+    trivial (Or.inl (by cases bad <;> rfl)) native captured
+
+theorem configuredEarlyReadmissionFork (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (readmissionFork merge) .daemon (.retireOlder 3) (readmissionRetired merge) ∧
+    (world (readmissionRetired merge)).daemon.attempts 3 = some { older with phase := .ended } ∧
+    RuleRunner.Step Original (readmissionRetired merge) .daemon (.fleet (.start nextKey 4))
+      (readmissionStarted merge false) ∧
+    RuleRunner.Step earlyEpochRules (readmissionFork merge) .daemon (.fleet (.start nextKey 4))
+      (readmissionStarted merge true) ∧
+    (world (readmissionStarted merge true)).daemon.attempts 3 = some older :=
+  ⟨oldAttemptRetires merge, rfl, startCutPhase merge false, startCutPhase merge true, rfl⟩
+
+#print axioms configuredEarlyReadmissionFork
 
 end Engine.V7.Contracts.Proofs.R12a
