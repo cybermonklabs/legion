@@ -411,6 +411,12 @@ theorem sampleFrame {merge clock old} (c : Cut merge clock old) (j : Nat) :
 theorem lastDisconnected {merge clock old} (c : Cut merge clock old) :
     ∃ cursor, (sample c 5).gap = some cursor ∧ cursor.connected = false := ⟨_, rfl, rfl⟩
 
+theorem sampleTracked {merge clock old} (c : Cut merge clock old) (j : Nat) :
+    ∃ cursor, (sample c j).gap = some cursor := by
+  rcases j with _ | _ | _ | _ | _ | _
+  · exact ⟨c.cursor, c.tracked⟩
+  all_goals exact ⟨_, rfl⟩
+
 theorem frameControl {merge clock epoch s phase} (f : Frame merge s clock epoch phase) :
     (s.native.drain.ledger s.fleet 0).toControl = ⟨phase, epoch, .running⟩ := controlAt f
 
@@ -422,6 +428,7 @@ theorem frameControl {merge clock epoch s phase} (f : Frame merge s clock epoch 
 #print axioms closeRound
 #print axioms sampleFrame
 #print axioms lastDisconnected
+#print axioms sampleTracked
 #print axioms frameControl
 
 #print axioms Frame

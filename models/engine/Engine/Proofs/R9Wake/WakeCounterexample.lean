@@ -1,0 +1,74 @@
+import Engine.Proofs.R9Wake.WakeFair
+import Engine.Proofs.R9Wake.WakeInputs
+import Engine.Proofs.R9Wake.WakeReplayObstruction
+
+namespace Engine.V7.Contracts.Proofs.R9
+
+open Engine.V6 TimedFleet
+open WakeRun (run suffixState)
+open WakeFirstDrain (key)
+open WakeTail (tail tailFrame tailDisjoint)
+
+private theorem afterTape (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
+    (run merge).state n = (tail merge).state (n - 24) := by
+  have shift : n = 24 + (n - 24) := by omega
+  conv_lhs => rw [shift]
+  exact suffixState merge (n - 24)
+
+private theorem keepsWakeDebt (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
+    CurrentWait ((run merge).state n) key 2 ∧ (world ((run merge).state n)).dispatch.personAnswers 2 = some () ∧
+    (fleet ((run merge).state n)).hasAdmittedSlot key ∧
+    DutyClock ((run merge).state n) (.work 4) = some (0, 1) ∧
+    ((run merge).state n).native.duties.sources 4 = some (.answer 2, key) := by
+  rw [afterTape merge n late]
+  have f := tailFrame merge (n - 24)
+  obtain ⟨wait, answer, slot, record⟩ := WakeBody.bodyWait f.fleet
+  exact ⟨wait, answer, slot, by simp [DutyClock, record], by rw [f.duties]; rfl⟩
+
+private theorem noReplacement (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
+    ∃ row, (world ((run merge).state n)).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+      row.closed ≠ some key ∧ (∀ stop, row.stopped = some stop → stop.stopped ≠ key) := by
+  rw [afterTape merge n late]
+  have f := (tailFrame merge (n - 24)).fleet
+  change ∃ row, (NativeDrain.world ((tail merge).state (n - 24)).fleet).dispatch.issues 0 = some row ∧ _
+  rw [f]
+  exact ⟨_, WakeBody.bodyRow merge _ _, rfl, by intro impossible; cases impossible,
+    by intro stop impossible; cases impossible⟩
+
+private theorem noLegacy (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
+    (((run merge).state n).native.drain.ledger ((run merge).state n).fleet 0).phase ≠ .active .a1 := by
+  rw [afterTape merge n late]
+  have control := WakeCycle.frameControl (tailFrame merge (n - 24))
+  have phase := congrArg NativeDrain.Control.phase control
+  intro legacy
+  change (((tail merge).state (n - 24)).native.drain.ledger
+    ((tail merge).state (n - 24)).fleet 0).toControl.phase = .active .a1 at legacy
+  rw [legacy] at phase
+  split at phase <;> cases phase
+
+/-- Actual tracked boot and outside inputs, followed by a fair infinite run.
+Dispatch aborts each switch, and the daemon reconnects in every round. The
+same answered ask keeps its debt and held slot, but no native wake, legacy
+handoff, or replacement occurs. This refutes the unconditional statement. -/
+theorem fairWakeNeedsJointAvailability (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ Temporal r ∧ CausalInputs r input ∧
+      (∀ n ≥ 24, CurrentWait (r.state n) key 2 ∧ (world (r.state n)).dispatch.personAnswers 2 = some () ∧
+        (fleet (r.state n)).hasAdmittedSlot key ∧ DutyClock (r.state n) (.work 4) = some (0, 1) ∧
+        (r.state n).native.duties.sources 4 = some (.answer 2, key)) ∧
+      ¬ ∃ m ≥ 24, IssueReplaced r m key ∨ LegacyWakeHandoff r 24 m key 2 ∨
+        Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) := by
+  refine ⟨run merge, WakeInputs.inputs, WakeRun.boots merge,
+    WakeRun.temporal merge (WakeFair.tailTemporal merge), WakeInputs.causalInputs merge, keepsWakeDebt merge, ?_⟩
+  refine disjointWakeCutsRefuteProgress (run merge) 24 key 2 {} ?_ ?_
+    (noReplacement merge) (noLegacy merge) ?_
+  · intro n late
+    rw [afterTape merge n late]
+    exact (tailFrame merge (n - 24)).limits
+  · exact fun n late => (keepsWakeDebt merge n late).1
+  · intro n late
+    rw [afterTape merge n late]
+    exact tailDisjoint merge (n - 24)
+
+#print axioms fairWakeNeedsJointAvailability
+
+end Engine.V7.Contracts.Proofs.R9

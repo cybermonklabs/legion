@@ -39,7 +39,12 @@ noncomputable def tail (merge : OpaqueMerge.State) : Runner Original where
   valid n := ⟨samplesStep merge n, rfl, Or.inr (Or.inl
     (by simp [RuleRunner.Rules.allowsNormal, (sampleFrame (round merge (n / 6)) (n % 6)).quiet]))⟩
 
+theorem tailTracked (merge : OpaqueMerge.State) (n : Nat) :
+    ∃ cursor, ((tail merge).state n).gap = some cursor :=
+  sampleTracked (round merge (n / 6)) (n % 6)
+
 theorem tailFrame (merge : OpaqueMerge.State) (n : Nat) :
+    -- The epoch arithmetic is independent of the tracked cursor.
     Frame merge ((tail merge).state n) (n / 6 + if n % 6 < 3 then 0 else 1)
       (2 * (n / 6) + if n % 6 < 5 then 1 else 2)
       (if n % 6 < 5 then .draining .a2 .a1 else .active .a2) := by

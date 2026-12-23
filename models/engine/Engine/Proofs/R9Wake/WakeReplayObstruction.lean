@@ -10,16 +10,15 @@ wake. This lemma identifies the failed disjunction, not a fairness witness. -/
 theorem disjointWakeCutsRefuteProgress (r : Runner Original) (n : Nat) (key : EscalationKey) (ask : Nat)
     (limits : Limits) (configured : ∀ m ≥ n, (r.state m).native.limits = some limits)
     (wait : ∀ m ≥ n, CurrentWait (r.state m) key ask)
-    (answered : (world (r.state n)).dispatch.personAnswers ask = some ())
     (sameRun : ∀ m ≥ n, ∃ row, (world (r.state m)).dispatch.issues key.issue = some row ∧
       row.key key.issue = key ∧ row.closed ≠ some key ∧
       (∀ stop, row.stopped = some stop → stop.stopped ≠ key))
     (notLegacy : ∀ m ≥ n, ((r.state m).native.drain.ledger (timed (r.state m)) key.issue).phase ≠ .active .a1)
     (disjoint : ∀ m ≥ n, (∃ c, (r.state m).gap = some c ∧ c.connected = false) ∨
-      ∃ epoch, DutyDrainAt (r.state m) key.issue epoch) (b : Boundary) :
-    ¬ WakeProgress r b := by
-  intro claim
-  obtain ⟨m, later, replaced | handoff | ⟨wake, _⟩⟩ := claim n key ask (wait n (Nat.le_refl n)) answered
+      ∃ epoch, DutyDrainAt (r.state m) key.issue epoch) :
+    ¬ ∃ m ≥ n, IssueReplaced r m key ∨ LegacyWakeHandoff r n m key ask ∨
+      Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) := by
+  rintro ⟨m, later, replaced | handoff | label⟩
   · obtain ⟨row, found, same, notClosed, notStopped⟩ := sameRun m later
     obtain ⟨other, atCut, ended⟩ := replaced
     have eq := Option.some.inj (found.symm.trans atCut)
@@ -31,8 +30,7 @@ theorem disjointWakeCutsRefuteProgress (r : Runner Original) (n : Nat) (key : Es
   · obtain ⟨switched, switchedBefore, nativeSwitch, nativeBefore, fence, epoch, old, target, abort,
       reservation, payload, owed, record, conclusion, installed, run, legacy, _⟩ := handoff
     exact notLegacy m later legacy
-  · have label := wake.1
-    obtain ⟨_, _, _, _, registration, _, _⟩ := wait m later
+  · obtain ⟨_, _, _, _, registration, _, _⟩ := wait m later
     obtain ⟨daemon, _, _⟩ := selectedWakeFrame r m key.issue ask label registration
     have notSender : ∀ action, r.event m ≠ .sender action := by
       intro action equal
