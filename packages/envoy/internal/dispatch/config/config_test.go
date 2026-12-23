@@ -17,10 +17,10 @@ func TestTheMoveFixRunsAsWrittenUnderAPathWithAShellCharacter(t *testing.T) {
 			oldPath := filepath.Join(cwd, ".opencode", "envoy.json")
 			mustWrite(t, oldPath, `{"dispatch": {"serverUrl": "https://old.dispatch.example"}}`)
 			fix := moveFix(oldPath, checkoutFile(cwd), statDevice)
-			command, ok := strings.CutPrefix(fix, oldPath+" is not read: ")
-			if !ok {
+			if fix.Notice != oldPath+" is not read" {
 				t.Fatalf("moveFix = %q, want the notice naming %s", fix, oldPath)
 			}
+			command := fix.Command
 			if out, err := exec.Command("sh", "-c", command).CombinedOutput(); err != nil {
 				t.Fatalf("the notice's command %q: %v\n%s", command, err, out)
 			}
@@ -354,8 +354,8 @@ func TestLoadIgnoresTheOldCheckoutFile(t *testing.T) {
 	if cfg.Dispatch != nil || cfg.Envoy.NatsURLs != nil {
 		t.Errorf("got %+v (dispatch %+v), want nothing from .opencode/envoy.json", cfg.Envoy, cfg.Dispatch)
 	}
-	want := Warning{Message: WarnOpenCodeCheckout, Path: oldPath,
-		Fix: oldPath + " is not read: mkdir -p " + ShellQuote(filepath.Join(cwd, ".envoy")) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(checkoutFile(cwd))}
+	command := "mkdir -p " + ShellQuote(filepath.Join(cwd, ".envoy")) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(checkoutFile(cwd))
+	want := Warning{Message: WarnOpenCodeCheckout, Path: oldPath, Fix: oldPath + " is not read: " + command, Command: command}
 	if len(cfg.Warnings) != 1 || cfg.Warnings[0] != want {
 		t.Errorf("warnings: got %+v, want only %+v", cfg.Warnings, want)
 	}

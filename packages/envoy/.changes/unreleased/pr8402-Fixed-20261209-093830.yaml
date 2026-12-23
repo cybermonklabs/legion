@@ -1,9 +1,11 @@
 kind: Fixed
 body: |-
-  The OpenCode-era config file's notice, the old user file's refusal and the checkout file's `fix`
-  field that `envoy-dispatch` logs write each path in their `mkdir -p … && mv …` command as one
-  shell word, so a home or checkout whose path holds a space or a quote gets a command that pastes
-  as it reads.
+  The OpenCode-era config file's notice, the old user file's refusal and the checkout file's
+  warning write each path in their `mkdir -p … && mv …` command as one shell word, so a home or
+  checkout whose path holds a space, a quote, a backslash or a `$` gets a command that runs as
+  written. `envoy-dispatch` writes the command alone on the line after the refusal's or the
+  warning's log line, whose `fix` field says to run the command on the next line; before, the
+  command was inside the log line's quotes, which escape each `"` and `\` again.
 time: 2026-12-09T09:38:30Z
 custom:
   Issue: pr8402
