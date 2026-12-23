@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -126,10 +125,18 @@ type Options struct {
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
 	// Deployment is the roles a step of this deployment names, each with its type, its model and its
-	// harness (config.Config.Deployment): Legion's own and each role the deployment defines, and the
-	// models the deployment lists. register_plan judges a plan against it. A server given none takes
-	// Legion's own (plan.BuiltinRoles).
+	// harness (config.Config.Deployment): Legion's own, and the models the deployment lists.
+	// register_plan judges a plan against it, beside the roles the plan defines. A server given
+	// none takes Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
+	// RepositoryRoles is the roles issue's repository defines for names, each a name a step of a
+	// plan register_plan reads names that neither Legion nor the plan defines: the repository's role
+	// file `.legion/roles/<name>.md`, every file of one read at one commit of the issue's default
+	// branch, read as the role it defines (the daemon's repositoryRoles.definitions). A name the
+	// repository holds no file for defines nothing. A file that defines no role is one refusal,
+	// naming the file and what is wrong, keyed by its name; a read that fails is the error. Nil
+	// reads none.
+	RepositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
 	// included, "" where that repository holds none or the project names no default repository,
@@ -156,23 +163,18 @@ type Options struct {
 	PluginRelaunchable bool
 	// NoPluginInstall is supervise.Deps.NoPluginInstall as the API sees it: whether this claim's
 	// launch installs no plugin at all, which only the daemon knows, since a role's backend and
-	// the runtime it launches into are its own (internal/daemon's noPluginInstall: the plan of the
-	// claim's issue decides the backend of a role it defines, Oh My Pi, and `worker_backends` every
-	// other role's — a Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
-	// daemon relaunches such a claim for its contract and its registration stands, so the routes
-	// serve it on the contract it speaks (staleClaim). Nil is a daemon whose every claim a
-	// relaunch can carry. ctx is the request's own: under Kubernetes the answer reads the plan of
-	// the claim's issue from the daemon's store, and a read that fails is the error, which says
-	// nothing of the claim (staleClaim logs it and refuses nothing on it).
-	NoPluginInstall func(ctx context.Context, c supervise.Claim) (bool, error)
-	// Backend is the harness a role's claim of an issue runs on (the daemon's roleBackends: a role
-	// the issue's plan defines runs on Oh My Pi, every other role on what `worker_backends` names
-	// against runtime.Backends). A role's harness is the daemon's configuration and the issue's
-	// plan, nothing the claim itself records, so the one route that has to know is handed it here:
-	// a compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
+	// the runtime it launches into are its own (internal/daemon's noPluginInstall: a Claude Code
+	// role's plugin in a pod is its image's own claude-envoy). Nothing of this daemon relaunches
+	// such a claim for its contract and its registration stands, so the routes serve it on the
+	// contract it speaks (staleClaim). Nil is a daemon whose every claim a relaunch can carry.
+	NoPluginInstall func(c supervise.Claim) bool
+	// Backend is the harness a role's claim runs on: what `worker_backends` names against
+	// runtime.Backends (config.Config.BackendFor). A role's harness is the daemon's configuration,
+	// nothing the claim itself records, so the one route that has to know is handed it here: a
+	// compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
 	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
 	// configures no `worker_backends` runs.
-	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
+	Backend func(role claim.Role) runtime.Backend
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
 	// with its uid and the issue or the controller whose claims can name it, and false for an
 	// address no pod of the project holds (the Sandbox runtime's PodAt). It chooses the shape of
@@ -482,6 +484,8 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
+	// repositoryRoles is Options.RepositoryRoles.
+	repositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -489,9 +493,9 @@ type server struct {
 	controllerLaunched bool
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
 	pluginRelaunchable bool
-	noPluginInstall    func(ctx context.Context, c supervise.Claim) (bool, error)
-	// backend is Options.Backend: the harness a claim of one role on one issue runs on.
-	backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
+	noPluginInstall    func(c supervise.Claim) bool
+	// backend is Options.Backend: the harness a claim of one role runs on.
+	backend func(role claim.Role) runtime.Backend
 	// controllerMu orders a capability mint against a registration and a controller grant, so a
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
@@ -604,7 +608,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
-	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
@@ -631,6 +634,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		repositoryRoles:          opts.RepositoryRoles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
@@ -711,11 +715,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
-	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
-	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -725,18 +727,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	handler := trackTransactions(noteRequesters(mux))
-	// Served requests derive from base, so the handler finds the catalogue already there and keeps
-	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
-	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
-		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
-		BaseContext: func(net.Listener) context.Context { return base },
-		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
-				r = r.WithContext(ctx)
-			}
-			handler.ServeHTTP(w, r)
-		})},
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           statingContract{handler: handler},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
