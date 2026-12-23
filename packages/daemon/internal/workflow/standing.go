@@ -119,7 +119,7 @@ func workingCopyOffer(issue record.Issue, branch, name, revision, startRef strin
 	if name != issue.Key {
 		offer += " If your `legion` does not support `working-copy --from`, run `" + taskCopyFallback(branch, name, revision, startRef, true) + "`."
 		if resolveInput {
-			offer += " If that command creates the branch, use the `object.sha` in the creation response as its starting commit. Do not look up the first input ref again."
+			offer += " If that command creates the branch, use the `object.sha` in the creation response as the first input commit for the merge. Do not look up that input ref again."
 		}
 	}
 	return offer + workingCopyEnd
