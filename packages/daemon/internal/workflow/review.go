@@ -1143,12 +1143,12 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	decides := fact.Decides() || dismissal
 	// Consuming a review of an earlier round keeps a redelivery from deciding the waiting round.
 	if decides {
-		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait, reviewWaitSince(s)); why != "" {
+		if why, seen := earlierRound(fact, entry, byApp, s.walk.Wait, reviewRoundStart(s)); why != "" {
 			e.logOnCommit(ctx, "workflow: a review of a round that is over decides nothing: "+why, "issue", issue.Key, "pull_request", pr.Number,
 				"author", fact.Author, "state", state, "submitted_at", fact.SubmittedAt, "submitted_entry", submission(fact).Entry,
 				"entry", entry.Entry.Entry, "entry_raised_at", entry.StartedAt)
 			if seen {
-				return intake.Result{}, e.seeReview(ctx, tx, pr, fact)
+				return intake.Result{}, e.consumeEarlierReview(ctx, tx, s, pr, reviewer, pulls, fact, !byApp && !dismissal)
 			}
 			return intake.Result{}, nil
 		}
@@ -1321,6 +1321,20 @@ func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, p
 	return ownDecided, nil
 }
 
+func (e *Engine) consumeEarlierReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview, mayRetire bool) error {
+	if fact.ID == 0 || !reviewFresh(pr, fact) {
+		return nil
+	}
+	author, order := reviewerKey(fact.Author), fact.Order()
+	vote := reviewBy(pr, author)
+	seeReviewerReview(pr, author, order, nil)
+	if d := vote.Decision; mayRetire && s.reviewRoundStands() && s.walk.Wait != record.StepWaitVerifying &&
+		d != nil && d.ReviewID != 0 && order.After(vote.Applied) {
+		return e.retireRoundReview(ctx, tx, s, pr, reviewer, pulls, d.ReviewID, author, true, "a later review replaced its author's vote")
+	}
+	return e.putPullRequest(ctx, tx, *pr)
+}
+
 func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, fact intake.PullRequestReview) error {
 	if fact.ID == 0 || (e.cfg.CommentReviews && e.byReviewApp(fact.Author)) {
 		return nil
@@ -1329,6 +1343,10 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 	if sourceChanged {
 		pr.DismissedReviewIDs = append(pr.DismissedReviewIDs, fact.ID)
 	}
+	return e.retireRoundReview(ctx, tx, s, pr, reviewer, pulls, fact.ID, reviewerKey(fact.Author), sourceChanged, "GitHub's review dismissal")
+}
+
+func (e *Engine) retireRoundReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, reviewer record.PhaseRow, pulls roundPulls, reviewID int64, author string, sourceChanged bool, reason string) error {
 	// While the step waits for its attestation the reviewer can still hand off the request for changes
 	// that sent the inputs back, so a dismissed request for changes stays until the step leaves that
 	// wait (dropDismissedDecisions); a dismissed approval goes at once, so no later move, the merge's
@@ -1344,10 +1362,10 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 	before := e.reviewRound(s.roundAt(), reviewer, pulls)
 	// A vote need not be the currently displayed decision to be dismissed.
 	update := func(row *record.PullRequest, current *record.ReviewDecision) (*record.ReviewDecision, error) {
-		selected := current != nil && current.ReviewID == fact.ID
+		selected := current != nil && current.ReviewID == reviewID
 		if row != pr {
-			vote := reviewBy(row, reviewerKey(fact.Author))
-			if !selected && (vote.Decision == nil || vote.Decision.ReviewID != fact.ID || vote.Dismissed) {
+			vote := reviewBy(row, author)
+			if !selected && (vote.Decision == nil || vote.Decision.ReviewID != reviewID || vote.Dismissed) {
 				return current, nil
 			}
 		}
@@ -1359,7 +1377,7 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 				return current, err
 			}
 		}
-		found, retired := retireReview(target, fact.ID)
+		found, retired := retireReview(target, reviewID)
 		next := current
 		if selected && !(waiting && current.State == "changes_requested") {
 			next = nil
@@ -1395,7 +1413,7 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 			}
 			changed = true
 		}
-	} else if d := reviewer.Decision; d != nil && d.ReviewID == fact.ID && !(waiting && d.State == "changes_requested") {
+	} else if d := reviewer.Decision; d != nil && d.ReviewID == reviewID && !(waiting && d.State == "changes_requested") {
 		reviewer.Decision = nil
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 			return err
@@ -1429,7 +1447,7 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 	if !changed {
 		return nil
 	}
-	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, "GitHub's review dismissal")
+	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, reason)
 	return err
 }
 
@@ -1532,17 +1550,18 @@ func (e *Engine) applyDirectReview(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, nil
 	}
 	applied := false
-	waitSince := reviewWaitSince(s)
+	roundStart := reviewRoundStart(s)
 	apply := func(author string, vote record.ReviewerReview) {
 		if !keptReviewerAt(pr.HeadSHA, vote) {
 			return
 		}
 		kept := vote.Direct
-		if raised := entry.StartedAt; !kept.Order.SubmittedAt.IsZero() && !raised.IsZero() && kept.Order.SubmittedAt.Before(raised.Add(-answerSkew)) {
-			return
-		}
 		decision := kept.Decision
-		if decision != nil && decision.Person && reviewPredatesWait(kept.Order.SubmittedAt, waitSince) {
+		raised := entry.StartedAt
+		if decision != nil && decision.Person && !roundStart.IsZero() {
+			raised = roundStart
+		}
+		if reviewPredatesRound(kept.Order.SubmittedAt, raised) {
 			return
 		}
 		if slices.Contains(pr.DismissedReviewIDs, kept.Order.ID) {
@@ -1647,34 +1666,38 @@ func reviewedCommitStays(review intake.PullRequestReview, entry record.Run) stri
 	return ""
 }
 
-// The worker's previous entry can still be the latest entry during the new round's wait.
-// Use the wait's own clock for a person's submission, including a kept direct review.
-func reviewWaitSince(s TaskScope) time.Time {
-	if s.plan == nil || (s.walk.Wait != record.StepWaitAgent && s.walk.Wait != record.StepWaitJoin) {
+// The worker's entry can start after the round, which already accepts a person's reviews.
+func reviewRoundStart(s TaskScope) time.Time {
+	if s.plan == nil {
 		return time.Time{}
 	}
 	task, _ := s.plan.TaskOf(s.walk.Task)
-	if task.StepWaitSince == nil {
-		return time.Time{}
+	if task.ReviewRoundStartedAt != nil {
+		return *task.ReviewRoundStartedAt
 	}
-	return *task.StepWaitSince
+	// A wait begun by an older daemon may not have a round clock yet.
+	if (s.walk.Wait == record.StepWaitAgent || s.walk.Wait == record.StepWaitJoin) && task.StepWaitSince != nil {
+		return *task.StepWaitSince
+	}
+	return time.Time{}
 }
 
-func reviewPredatesWait(submitted, since time.Time) bool {
-	return !submitted.IsZero() && !since.IsZero() && submitted.Before(since)
+func reviewPredatesRound(submitted, start time.Time) bool {
+	return !submitted.IsZero() && !start.IsZero() && submitted.Before(start.Add(-answerSkew))
 }
 
-// earlierRound fences a review against the wait or the stored entry. The review App cannot
-// decide an agent wait, but a person's review can if it belongs to the waiting round.
-func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait, since time.Time) (why string, seen bool) {
-	if byApp && wait == record.StepWaitAgent {
-		return fmt.Sprintf("a step of its task waits for its agent, so no round has begun since the reviewer's run stood at entry %d, the round the review is of", entry.Entry.Entry), true
+func earlierRound(review intake.PullRequestReview, entry record.Run, byApp bool, wait record.StepWait, roundStart time.Time) (why string, seen bool) {
+	if byApp && (wait == record.StepWaitAgent || wait == record.StepWaitJoin) {
+		return fmt.Sprintf("the round is waiting for its start at reviewer entry %d", entry.Entry.Entry), true
 	}
-	if !byApp && reviewPredatesWait(review.SubmittedAt, since) {
-		return fmt.Sprintf("it was submitted at %s before the round began waiting at %s", review.SubmittedAt, since), true
+	if !byApp && !roundStart.IsZero() {
+		if reviewPredatesRound(review.SubmittedAt, roundStart) {
+			return fmt.Sprintf("it was submitted at %s before the review round began at %s", review.SubmittedAt, roundStart), true
+		}
+		return "", false
 	}
 	raised := entry.StartedAt
-	if review.SubmittedAt.IsZero() || raised.IsZero() || !review.SubmittedAt.Before(raised.Add(-answerSkew)) {
+	if !reviewPredatesRound(review.SubmittedAt, raised) {
 		return "", false
 	}
 	if !byApp {

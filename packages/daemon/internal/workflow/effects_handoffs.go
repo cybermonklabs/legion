@@ -97,7 +97,10 @@ func (e *Engine) clearReviewRoundVotes(ctx context.Context, tx pgx.Tx, issue rec
 	if keepReviewID != 0 {
 		keptPull = pull.row
 	}
-	return e.clearLinkedDecisions(ctx, tx, issue.Key, keptPull)
+	if err := e.clearLinkedDecisions(ctx, tx, issue.Key, keptPull); err != nil {
+		return err
+	}
+	return e.store.SetReviewRoundStart(ctx, tx, issue.Key, issue.Generation, task, e.now())
 }
 
 func holdsRoundDecision(pr *record.PullRequest) bool {

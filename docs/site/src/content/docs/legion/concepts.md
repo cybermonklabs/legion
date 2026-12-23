@@ -736,7 +736,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   For each reviewer, it orders reviews by submission time, then by review ID.
   A request for changes from one reviewer still counts if someone else approves or has their review dismissed.
   A push or reopen on a linked pull request keeps requests for changes, but an approval of other code no longer counts.
-  The next review round starts without the previous round's votes. A person's review during an agent or join wait counts only if they submitted it on or after that wait began.
+  Legion records when each review round begins. That time stays the same if the round waits for a join, waits for an agent, or starts the reviewer's work.
+  A late review from an ended round does not decide the new one. It still replaces an older vote by the same reviewer.
   When a task needs a new join, an approval already held for the reviewer's report keeps its vote.
   A dismissal removes that reviewer's vote and does not bring back an older one, even if the dismissal arrives before the submission.
   A review that also decides another pull request at the same head holds back the same reviewer's older reviews of that head, but not a review of the head the pull request has since moved to.

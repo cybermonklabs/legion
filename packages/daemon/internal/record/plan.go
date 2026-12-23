@@ -324,6 +324,8 @@ type PlanTask struct {
 	HoldOriginUnknown bool
 	StepWait          StepWait
 	StepWaitSince     *time.Time
+	// ReviewRoundStartedAt survives worker starts and changes of wait within the same round.
+	ReviewRoundStartedAt *time.Time
 	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
 	// step's wait for its agent, zero for a legacy wait. A carry to a new generation does not copy
 	// it: the core withdraws the old generation's wait and owns the new one only once it marks it.
@@ -1460,7 +1462,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
-	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
+	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.review_round_started_at, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
@@ -1503,7 +1505,7 @@ func (s *planTaskScan) targets() []any {
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
-		&task.StepWait, &task.StepWaitSince, &task.StartReason,
+		&task.StepWait, &task.StepWaitSince, &task.ReviewRoundStartedAt, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,

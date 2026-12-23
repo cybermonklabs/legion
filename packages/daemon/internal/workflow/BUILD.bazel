@@ -493,6 +493,7 @@ go_test(
         "review_round_test.go",
         "review_round_upgrade_test.go",
         "review_test.go",
+        "reviewer_round_clock_test.go",
         "reviewer_round_votes_test.go",
         "reviewer_task_by_task_test.go",
         "rig_world_test.go",

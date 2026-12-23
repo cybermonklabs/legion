@@ -214,13 +214,13 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		// The root's pull request is written after the deploy: today's store writes columns of
 		// pull_requests that the release before lacks.
 		root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
-		seedKeyed(t, pool, root.Key, root.Generation,
+		seedKeyedRows(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &stepClock)
-		})
+		// Use the old wait write before migrating. The current writer also sets the round clock.
+		execSQL(t, pool, `update plan_tasks set step_wait = 'agent', step_wait_since = $3
+			where issue = $1 and generation = $2 and task = 'y'`, root.Key, int64(root.Generation), stepClock)
 		var mark int64
 		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = $2 and task = 'y' and step_wait = 'agent'`,
 			root.Key, int64(root.Generation)).Scan(&mark); err != nil || mark != 0 {
@@ -229,6 +229,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		if _, err := st.Migrate(t.Context()); err != nil {
 			t.Fatalf("deploy: %v", err)
 		}
+		standAsRows(t, pool, root.Key)
 		seedStepRootPullRequest(t, pool, root)
 		s := committedCoreState(t, pool, engine, root.Key)
 		if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {

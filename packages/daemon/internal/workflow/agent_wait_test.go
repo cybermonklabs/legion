@@ -40,6 +40,12 @@ type keyedTask struct {
 // copy of where those rows put key last (standAsRows).
 func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
 	t.Helper()
+	seedKeyedRows(t, pool, key, generation, tasks...)
+	standAsRows(t, pool, key)
+}
+
+func seedKeyedRows(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...keyedTask) {
+	t.Helper()
 	var steps []record.PlanStep
 	var held []record.KeyName
 	for _, task := range tasks {
@@ -61,8 +67,7 @@ func seedKeyed(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 			}
 		}
 	}
-	seedTasks(t, pool, key, generation, seeded...)
-	standAsRows(t, pool, key)
+	seedTaskRows(t, pool, key, generation, seeded...)
 }
 
 // assertSupportedPlan fails unless the plan of key at generation, as the store holds it, is one
