@@ -985,7 +985,10 @@ GitHub did not answer, or `refused` for a call the server refused before sending
 its own was in force, under the resource it would have spent), every caller kind of the server
 listed with no calls where it made none, and the holds the server set or extended since then with
 their cause. A refused call is counted in the messages alone, not on `/metrics`. A hold's id is
-`<scope>@<start in Unix milliseconds>`: the start is the hold's row's `started_at` in
+`<scope>@<start in Unix milliseconds>` for a hold that stops every call of its scope or one
+caller's calls, and `<scope>/<resource>@<start in Unix milliseconds>` for a hold that stops one
+REST resource, so an installation's REST-only limit is three holds, of `core`, `search` and
+`code_search`: the start is the hold's row's `started_at` in
 `github_rate_limits`, which every write of the same cause keeps while the hold lasts, so two
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
