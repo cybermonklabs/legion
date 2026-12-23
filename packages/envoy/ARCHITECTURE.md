@@ -123,9 +123,9 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
-  Every listener but an edge listener holds each broker token to the private projects it names from a synced listing.
+  A listener that reads a synced listing holds each broker token to the private projects the token names. Edge listeners do not read this listing.
   Before its first synced listing, a listener treats a missing or unsynced bucket as absent and reads no project as private, because there is no complete list to enforce.
-  A host listener shares a user that cannot read the listing. It drops all role, agent, and followed-topic wake reports, while still publishing readiness.
+  Host mode does not use the listing to choose wake reports. It drops all role, agent, and followed-topic wake reports and still publishes readiness.
   A refused read is unknown even before that listing, and a missing, unsynced or refused bucket after it is unknown until another synced listing.
   Other failed reads keep the last list for 30 seconds, after which the listener refuses acts for projects the token does not name.
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.

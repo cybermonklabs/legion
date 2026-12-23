@@ -467,7 +467,7 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 // stored (logStoredWake). A wake the daemon has taken already is taken no second time: its mark's
 // key is the report's event id, which both copies carry.
 func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
-	if client == nil || s.drop(report.Kind) {
+	if client == nil {
 		return
 	}
 	report.At = contracts.NowMillis()
@@ -586,7 +586,7 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
 // is such a report.
 func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
-	if client == nil {
+	if client == nil || s.drop(wakeKindRole) {
 		return
 	}
 	key := sweptRoleWakeID(role, now)
@@ -607,9 +607,6 @@ var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 // envelope (keyedEventID). The two success lines
 // distinguish a new report from one JetStream already holds (logStoredWake).
 func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
-	if s.drop(report.Kind) {
-		return nil
-	}
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
@@ -668,10 +665,11 @@ func (r *wakeReporter) clk() clock.Clock {
 // owes nothing, and every role send that no holder and no daemon took raises one — including the
 // common case where no daemon holds a released claim of that role at all — so publishing it
 // inline would put the report's retries in front of each of those 404s.
-func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
+func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, reportKey func() string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
 	if r == nil || r.client == nil || r.store.drop(report.Kind) {
 		return
 	}
+	key := reportKey()
 	select {
 	case r.slots <- struct{}{}:
 	default:
@@ -700,9 +698,8 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 	if d == nil || role == "" {
 		return
 	}
-	project := roleWakeProject(role)
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
-		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
+	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID,
+		func(context.Context, clock.Clock) wakeProject { return roleWakeProject(role) }, d.wakesWithoutProject)
 }
 
 // reportAgentWake reports, off the send route's answer, that a message was sent to the agent
@@ -718,7 +715,8 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID, dedupeK
 	if d == nil || sessionID == "" {
 		return
 	}
-	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, dedupeKey),
+	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID},
+		func() string { return agentWakeID(sessionID, dedupeKey) },
 		func(ctx context.Context, clk clock.Clock) wakeProject {
 			return agentWakeProject(ctx, clk, d.handoff, sessionID, read)
 		},

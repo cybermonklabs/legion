@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  A listener in host mode stores no role, agent, or followed-topic wake report,
+  whatever user it runs as. It counts the dropped report, acknowledges the
+  original message, and still stores listener_ready on notifications.legion.wake.
+time: 2026-12-23T12:25:21Z
+custom:
+    Issue: INFRA-9380

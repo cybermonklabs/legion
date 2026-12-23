@@ -2305,7 +2305,7 @@ func main() {
 	var wakeStorage wakeStore
 	if cfg.HostListener {
 		wakeStorage.hostDropped = met.NewCounter("envoy_listener_host_wakes_dropped_total",
-			"Wake reports the host listener dropped because its shared user cannot read the private-project listing")
+			"Project wake reports dropped in host mode")
 		for _, kind := range []string{wakeKindRole, wakeKindAgent, wakeKindFollowed} {
 			wakeStorage.hostDropped.Declare([2]string{"kind", kind})
 		}

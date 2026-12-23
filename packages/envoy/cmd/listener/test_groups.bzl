@@ -384,6 +384,7 @@ GROUPS = [
         "TestHealthz_Starting_Returns200WithJSON",
         "TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny",
         "TestHostWakeStartupSuppressesProjectReports",
+        "TestHostWakeSweepAndFollowedReportsSettleWithoutStoring",
         "TestIdempotencyKey_BackwardsCompat",
         "TestIdempotencyKey_Send",
         "TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane",

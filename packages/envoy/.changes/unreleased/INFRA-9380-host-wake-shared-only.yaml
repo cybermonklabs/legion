@@ -1,8 +1,7 @@
 kind: Fixed
 body: >-
-  A host listener stores only the shared wake report. A restriction on publishing
-  project wakes no longer makes it deliver the original message again after storing
-  the shared report.
+  A host listener does not publish to project wake subjects. A restriction on
+  publishing to those subjects no longer makes it redeliver the original message.
 time: 2026-12-23T08:40:03Z
 custom:
     Issue: INFRA-9380

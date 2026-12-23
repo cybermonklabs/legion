@@ -25,10 +25,9 @@ func followedWakeID(sessionID, subject string, now time.Time) string {
 		strconv.FormatInt(now.Truncate(followedWakeInterval).Unix(), 10)
 }
 
-// followedWakeMemo holds the current interval's keys. A nil entry means the stream stored the
-// report. A non-nil entry lets overlapping deliveries share an attempt and its result. It holds
-// the interval's read of each woken session's registry entry too (projects), so a session's
-// followed-topic wakes read its entry at most once an interval however many subjects wake it.
+// followedWakeMemo holds the current interval's keys. A nil entry means the report was stored or
+// dropped by policy. Concurrent deliveries share one attempt and its result. Reports for a session
+// share its project lookup within the interval.
 type followedWakeMemo struct {
 	mu       sync.Mutex
 	interval time.Time
@@ -59,8 +58,7 @@ type followedProjectRead struct {
 	project wakeProject
 }
 
-// stored reports whether the stream stored the report of key in interval, as this listener saw.
-func (m *followedWakeMemo) stored(interval time.Time, key followedWakeKey) bool {
+func (m *followedWakeMemo) settled(interval time.Time, key followedWakeKey) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !interval.Equal(m.interval) {
@@ -141,7 +139,7 @@ func (m *followedWakeMemo) project(interval time.Time, sessionID string, read fu
 func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
 	return cfg.edge == nil &&
 		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
-		!cfg.followedWakes.stored(interval, key)
+		!cfg.followedWakes.settled(interval, key)
 }
 
 // reportFollowedWakes tries each gone local follower and each stopped follower before fan-out
@@ -194,11 +192,15 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 			started = true
 		}
 		reports.Go(func() error {
-			pending, publish := cfg.followedWakes.begin(interval, key)
+			pending, decide := cfg.followedWakes.begin(interval, key)
 			if pending == nil {
 				return nil
 			}
-			if publish {
+			if decide {
+				if cfg.wakeStore.drop(wakeKindFollowed) {
+					cfg.followedWakes.finish(key, pending, nil)
+					return nil
+				}
 				project := cfg.followedWakes.project(interval, sessionID, func() wakeProject {
 					return agentWakeProject(context.Background(), cfg.clk(), cfg.handoff, sessionID, legionEntryRead{})
 				})

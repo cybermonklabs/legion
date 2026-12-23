@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The project of the rows, project A, and its wake subject and another project's, spelled out
@@ -867,14 +869,20 @@ func TestHostWakeStartupSuppressesProjectReports(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var denies []string
-			if row.host {
-				denies = []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"}
+			permissions := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+			if row.private {
+				permissions.PublishDeny = append(
+					[]string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"},
+					natsgrant.PrivateProjectsRead()...)
 			}
-			_, uri := testnats.StartConfig(t, listenerGrant(denies...), []string{"-js"}, false)
-			uri = asListenerUser(t, uri)
-			bustest.ProvisionURL(t, uri, 1)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("host-wake-observer"), bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly("")))
+			_, uri := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
+authorization { users: [
+  { user: provisioner, password: provisioner },
+  { user: listener, password: listener, permissions: %s }
+] }`, grantPermissions(permissions)), []string{"-js"}, false)
+			writerURI, listenerURI := asUser(t, uri, "provisioner"), asListenerUser(t, uri)
+			bustest.ProvisionURL(t, writerURI, 1)
+			client, err := bus.ConnectOwningStream([]string{writerURI}, bus.WithName("host-wake-observer"), bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly("")))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -883,6 +891,17 @@ func TestHostWakeStartupSuppressesProjectReports(t *testing.T) {
 				bucket := createSyncedBucket(t, client.JS())
 				if _, err := bucket.Put("INFRA", []byte("private")); err != nil {
 					t.Fatal(err)
+				}
+				if _, err := bucket.Get("INFRA"); err != nil {
+					t.Fatalf("the provisioner could not read the seeded private project: %v", err)
+				}
+				reader, err := bus.Connect([]string{listenerURI}, bus.WithEnvironment(testnats.SeedOnly("")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(reader.Close)
+				if _, err := bus.OpenKeyValue(t.Context(), reader.Conn, reader.JS(), bus.PrivateProjectsBucket); !errors.Is(err, bus.ErrPublishDenied) {
+					t.Fatalf("the listener's listing read = %v; want a broker permission refusal", err)
 				}
 			}
 			agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
@@ -894,13 +913,13 @@ func TestHostWakeStartupSuppressesProjectReports(t *testing.T) {
 				putLegionAgent(t, agents, legionAgentEntry(target, "INFRA-204", "implementer"))
 			}
 
-			acks := watchAcks(t, uri)
+			acks := watchAcks(t, writerURI)
 			const machine = "host-wake-startup"
 			env := []string{"ENVOY_UNPLACEABLE_RETRY_WINDOW=100ms"}
 			if row.host {
 				env = append(env, "ENVOY_LISTENER_ROLE=host")
 			}
-			listener := startListenerProcessAsIs(t, aloneListenerBinary(t), uri, machine, env...)
+			listener := startListenerProcessAsIs(t, aloneListenerBinary(t), listenerURI, machine, env...)
 			t.Cleanup(func() {
 				if t.Failed() {
 					t.Log(listener.Output.String())
@@ -938,10 +957,86 @@ func TestHostWakeStartupSuppressesProjectReports(t *testing.T) {
 					t.Fatalf("host listener did not count the dropped wake; metrics status %d", status)
 				}
 			}
+			const role = "legion-infra-infra-205-reviewer"
+			status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/publish",
+				`{"topic":"notifications.role.`+role+`","message":"wake the unheld role"}`)
+			if status != http.StatusNotFound {
+				t.Fatalf("publish to unheld role returned %d: %s", status, body)
+			}
+			if row.host {
+				status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+				if status != http.StatusOK || !strings.Contains(body, `envoy_listener_host_wakes_dropped_total{kind="role_message"} 1`) {
+					t.Fatalf("the role route did not count the host drop, metrics status %d", status)
+				}
+				if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 0 {
+					t.Fatalf("the role route stored host wakes: %v", copies)
+				}
+			} else {
+				testwait.Eventually(t, "the non-host role route retains both wake copies", func() bool {
+					copies := storedWakeCopies(t, client, wakeKindRole, role)
+					return len(copies) == 2 && len(copies[bus.LegionWakeTopic]) == 1 &&
+						len(copies[contracts.LegionWakeSubject("infra")]) == 1
+				})
+			}
+			if row.host {
+				const direct = "ses_host_wake_direct"
+				status, body := callListener(t, listener.port, http.MethodPost, "/v1/messages/send",
+					`{"target_session":"`+direct+`","message":"wake the missing agent"}`)
+				if status != http.StatusNotFound {
+					t.Fatalf("send to the missing agent returned %d: %s", status, body)
+				}
+				status, body = callListener(t, listener.port, http.MethodGet, "/metrics", "")
+				if status != http.StatusOK || !strings.Contains(body, `envoy_listener_host_wakes_dropped_total{kind="agent_message"} 2`) {
+					t.Fatalf("the send route did not count the second agent drop, metrics status %d", status)
+				}
+				if copies := storedWakeCopies(t, client, wakeKindAgent, direct); len(copies) != 0 {
+					t.Fatalf("the send route stored host wakes: %v", copies)
+				}
+			}
 			testwait.Eventually(t, "the listener stores readiness on the shared subject", func() bool {
 				copies := storedWakeCopies(t, client, wakeKindReady, "")
 				return len(copies) == 1 && len(copies[bus.LegionWakeTopic]) == 1
 			})
 		})
+	}
+}
+
+func TestHostWakeSweepAndFollowedReportsSettleWithoutStoring(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	cfg := rig.cfg()
+	met := metrics.New()
+	cfg.wakeStore.hostDropped = met.NewCounter("test_host_wakes_dropped", "Host reports not stored")
+	cfg.wakesWithoutProject = newWakesWithoutProjectCounter(met)
+
+	role := rig.role(wakeRowProject)
+	keepWakingCopy(t, cfg, role)
+	raiseKeptRoleWake(testwait.Context(t), cfg, role, []keptLaneWait{{lane: keptLane{role: role}, from: 1}})
+	if copies := storedWakeCopies(t, rig.harness.client, wakeKindRole, role); len(copies) != 0 {
+		t.Fatalf("host sweep stored role wakes: %v", copies)
+	}
+
+	const follower = "ses_host_wake_followed"
+	const topic = "notifications.team.host-wake-followed"
+	putWakeFollower(t, rig.harness, follower, topic, true)
+	cfg.clock = clocktest.New(cfg.now().Truncate(followedWakeInterval).Add(time.Minute))
+	item := listenerTestEnvelope(topic, "host-followed-original")
+	message := deliveryMessage{metadata: &natsgo.MsgMetadata{NumDelivered: 1}}
+	for range 2 {
+		if reportFollowedWakes(cfg, message, item, nil) {
+			t.Fatal("a suppressed followed wake requested redelivery")
+		}
+	}
+	if copies := storedWakeCopies(t, rig.harness.client, wakeKindFollowed, follower); len(copies) != 0 {
+		t.Fatalf("host follower stored wakes: %v", copies)
+	}
+	body := registryBody(t, met)
+	for _, kind := range []string{"role_message", "followed_topic"} {
+		if !strings.Contains(body, `test_host_wakes_dropped{kind="`+kind+`"} 1`) {
+			t.Errorf("expected one counted host drop for %s", kind)
+		}
+	}
+	if !strings.Contains(body, `envoy_listener_wakes_without_project_total{cause="no_entry",kind="followed_topic"} 0`) {
+		t.Error("the host follower looked up a missing project entry for a report it must drop")
 	}
 }
