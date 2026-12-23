@@ -218,18 +218,22 @@ import { wireText } from "./wire-text";
  * copy through the host's durable handling.
  *
  * A context replaces no recovery state before its host has reported that state's gap, or has
- * answered `new` over a missing head. A tail check or a registration over a head that holds no
- * registration answers a challenge, decoded through the contracts' codec, and the context then
- * hands its host nothing more until it is registered again. Over a missing head, an `unknown`
- * binding whose `state` is the SHA-256 of no value or of the creation record as the contracts
- * encode it, the host is asked `contextIsNew` with the challenge's `generation_seen` first, and
- * `new` skips the report. Otherwise the host gets one report through `reportGap`:
- * `context_retired` from the binding's retirement pair, or `context_unknown` with no position,
- * each naming the context by its `ctx` and keyed by `gapChallengeRecordKey` of the decoded
- * binding, its reload list from the follow set the registration will carry. A report or question
- * answered `wait`, that throws or that is not answered within `hostAnswerWaitMs` is asked again
- * after `hostRetryMs`; the library keeps no record of reports and skips none. Only after `new`,
- * `applied` or `already-applied` does it send its registration again, under a new change id with
+ * answered `new` over a missing head for that context in this run. A tail check or a registration
+ * over a head that holds no registration answers a challenge, decoded through the contracts'
+ * codec, and the context then hands its host nothing more until it is registered again. Over a
+ * missing head, an `unknown` binding whose `state` is the SHA-256 of no value or of the creation
+ * record as the contracts encode it, the host is asked `contextIsNew` with the challenge's
+ * `generation_seen` first, and `new` skips the report. Once the host answered `new` in this run
+ * and the context sent the registration that acknowledged it, a challenge over the creation record
+ * is over the one that registration wrote, which a commit catch-up refused under its fence leaves
+ * standing, and gets neither the question nor a report; a later run remembers none of it.
+ * Otherwise the host gets one report through `reportGap`: `context_retired` from the binding's
+ * retirement pair, or `context_unknown` with no position, each naming the context by its `ctx` and
+ * keyed by `gapChallengeRecordKey` of the decoded binding, its reload list from the follow set the
+ * registration will carry. A report or question answered `wait`, that throws or that is not
+ * answered within `hostAnswerWaitMs` is asked again after `hostRetryMs`; the library keeps no
+ * record of reports and skips none. Only after `new`, `applied` or `already-applied`, or over its
+ * own creation record, does it send its registration again, under a new change id with
  * `acknowledges` set to the challenge's binding, whose retry after a lost answer keeps that id; a
  * challenge with another binding takes the same path again. A tail check, a catch-up read or an
  * inherited read refused `retired` or `unknown` registers again the same way, its registration
@@ -602,17 +606,18 @@ function sha256(text: string): string {
 }
 
 /**
- * Whether `binding` is over a missing head, which no challenge marks: an `unknown` binding whose
- * `state` is the SHA-256 of a key with no value, or of the creation record as the contracts encode
- * it. A creation record with a collection's `collect` is more than 72 hours old, so it is no
- * missing head, and nor is any other `unknown` state.
+ * The missing head `binding` is over, which no challenge marks: an `unknown` binding whose `state`
+ * is the SHA-256 of a key with no value (`no_value`), or of the creation record as the contracts
+ * encode it (`creation`). A creation record with a collection's `collect` is more than 72 hours
+ * old, so it is no missing head, and nor is any other `unknown` state.
  */
-function overMissingHead(binding: EnvoyContextBinding): boolean {
-  return (
-    binding.reason === "unknown" &&
-    (binding.state === sha256("") ||
-      binding.state === sha256(encodeCatchup("CatchupContextCreation", { create: true })))
-  );
+function missingHead(binding: EnvoyContextBinding): "no_value" | "creation" | undefined {
+  if (binding.reason !== "unknown") return undefined;
+  if (binding.state === sha256("")) return "no_value";
+  if (binding.state === sha256(encodeCatchup("CatchupContextCreation", { create: true }))) {
+    return "creation";
+  }
+  return undefined;
 }
 
 /** The contexts this library serves now, by session and context: a `context_unknown` marker's
@@ -674,6 +679,11 @@ class Session implements NativeSession {
   private stopped = false;
   /** The context's registration is admitted; nothing is handed to the host until it is. */
   private registered = false;
+  /** The host answered `new` for the context in this run, and the library sent the registration
+   *  that acknowledged that challenge. A later challenge over the creation record is then over the
+   *  one that registration wrote, which a commit catch-up refused under its fence leaves standing
+   *  with nothing delivered under the context, so it has no gap to report. */
+  private ownCreationRecord = false;
   /** The registration again after a challenge, or a refusal `retired` or `unknown`, while it is
    *  under way: a change waits behind it. */
   private recovery: Promise<void> | undefined;
@@ -1130,9 +1140,9 @@ class Session implements NativeSession {
     const topics = this.follows ?? [...(await this.host.follows())];
     let challenge = challenged;
     for (;;) {
-      if (challenge !== undefined && !(await this.settleChallenge(challenge, topics, open))) {
-        return false;
-      }
+      const settled =
+        challenge === undefined ? undefined : await this.settleChallenge(challenge, topics, open);
+      if (settled === "closed") return false;
       const staged = client.stageChange("register", {
         change: client.newChangeId(),
         scope,
@@ -1141,6 +1151,7 @@ class Session implements NativeSession {
         topics,
         ...(challenge === undefined ? {} : { acknowledges: challenge.challenge }),
       });
+      if (settled === "new") this.ownCreationRecord = true;
       const registered = await this.registerChange(staged, topics, open);
       if (typeof registered === "boolean") return registered;
       challenge = registered;
@@ -1191,45 +1202,49 @@ class Session implements NativeSession {
   }
 
   /**
-   * The host's part of `challenge` before the context registers again. Over a missing head the
-   * host is asked `contextIsNew` with the challenge's `generation_seen`, and `new` ends it with no
-   * report. Any other challenge, and one the host answers `known`, is reported (`challengeReport`)
-   * until the host answers `applied` or `already-applied`, and the gap is then written to the
-   * position. A call answered `wait`, that throws or that gets no answer within
-   * `hostAnswerWaitMs` is asked again after `hostRetryMs`. False once `open` turned false.
+   * The host's part of `challenge` before the context registers again. A challenge over the
+   * creation record of the context's own acknowledged registration (`ownCreationRecord`) gets
+   * neither a question nor a report. Over any other missing head the host is asked `contextIsNew`
+   * with the challenge's `generation_seen`, and `new` ends it with no report. Any other challenge,
+   * and one the host answers `known`, is reported (`challengeReport`) until the host answers
+   * `applied` or `already-applied`, and the gap is then written to the position. A call answered
+   * `wait`, that throws or that gets no answer within `hostAnswerWaitMs` is asked again after
+   * `hostRetryMs`. `closed` once `open` turned false.
    */
   private async settleChallenge(
     challenge: EnvoyContextChallenge,
     topics: readonly string[],
     open: () => boolean
-  ): Promise<boolean> {
+  ): Promise<"new" | "settled" | "closed"> {
     const binding = challenge.challenge;
-    if (overMissingHead(binding)) {
+    const head = missingHead(binding);
+    if (head === "creation" && this.ownCreationRecord) return "settled";
+    if (head !== undefined) {
       for (;;) {
         const answer = await this.askHost(() =>
           this.host.contextIsNew(this.session, this.context, challenge.generation_seen)
         );
-        if (!open()) return false;
-        if (answer === "new") return true;
+        if (!open()) return "closed";
+        if (answer === "new") return "new";
         if (answer === "known") break;
         await this.sleep(this.periods.hostRetryMs);
-        if (!open()) return false;
+        if (!open()) return "closed";
       }
     }
     const report = this.challengeReport(binding, topics);
     for (;;) {
       const answer = await this.askHost(() => this.host.reportGap(report));
-      if (!open()) return false;
+      if (!open()) return "closed";
       if (answer === "applied" || answer === "already-applied") break;
       await this.sleep(this.periods.hostRetryMs);
-      if (!open()) return false;
+      if (!open()) return "closed";
     }
     const keeper = this.keeper as PositionKeeper;
     const mailboxStreamId = keeper.current().mailbox_stream_id;
     if (!this.stopped && mailboxStreamId !== undefined) {
       await keeper.commit({ type: "gap", mailboxStreamId });
     }
-    return true;
+    return "settled";
   }
 
   /** The report of a challenge over `binding`: `context_retired` from its retirement pair, or

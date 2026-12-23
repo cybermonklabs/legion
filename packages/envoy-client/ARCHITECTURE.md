@@ -50,8 +50,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A native session hands its host no copy whose envelope's source the contracts' `publisherSourceAllowed` refuses from the copy's `Envoy-Origin-Subject`, and keeps no lane list of its own.
   A session publishes directly and its grant decides only the subject, so a source that only its publishers send is taken only from their subjects, never from a field the publisher writes.
 
-- A native session replaces no recovery state before its host has reported that state's gap, or has answered `new` over a missing head.
+- A native session replaces no recovery state before its host has reported that state's gap, or has answered `new` over a missing head for that context in this run.
   A challenge withholds the registration until then, and only the registration that acknowledges the challenge's binding replaces the state.
+  A challenge over the creation record of the context's own acknowledged registration in that run takes neither the question nor a report, since a commit catch-up refused under its fence leaves that record with nothing delivered under the context.
+  The library keeps none of this across runs, so a later run asks its host again.
 
 - An ordered role read asks one page at a time, bounded to fit the live buffer less a reserve that live frames keep, and releases a page only after its answer.
   A live frame that finds the reserve full is discarded and read by a later page, never a frame of the page, so a backlog larger than the buffer is read in pages and never loops.

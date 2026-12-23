@@ -619,7 +619,11 @@ sequence and stream; a challenge's report that answers `wait`, throws or is not 
 is asked over a challenge over a missing head (a head key with no value, or the creation record),
 with the challenge's `generation_seen` or none: `new` lets the context register with no report,
 and the host records the begun registration before it answers so; `known` has the library report
-`context_unknown`; a call that throws or gets no answer is asked again.
+`context_unknown`; a call that throws or gets no answer is asked again. Once the host answered
+`new` in a run and the context sent the registration that followed, a challenge over the creation
+record in that run is over the one that registration wrote, which a commit catch-up refused leaves
+standing: the library asks nothing, reports nothing and registers again acknowledging it. A later
+run remembers none of it and asks again.
 `refusedCopies(session, ctx, marker)` shows and records a session mailbox's refusal marker, fan-out's
 count of the copies to that mailbox it refused, with the mailbox subject, the marker id the library
 computes, the count, the first and latest refusal times and the limit, and answers as `handle`
