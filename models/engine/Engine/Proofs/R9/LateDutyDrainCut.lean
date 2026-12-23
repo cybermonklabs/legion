@@ -1,5 +1,6 @@
 import Engine.Proofs.R9.DrainOwedCut
 import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R9Wake.WakeReplaySender
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -585,13 +586,19 @@ private theorem lateTailValid (merge : OpaqueMerge.State) (sample : Nat) :
   rcases rem : sample % 3 with _ | _ | _ | tooLate
   · have div : (sample + 1) / 3 = sample / 3 := by omega
     have next : (sample + 1) % 3 = 1 := by omega
-    simpa only [lateTailState, lateTailOwner, lateTailEvent, rem, div, next] using checkedIsActual (stage merge (sample / 3))
+    simp only [lateTailState, lateTailOwner, lateTailEvent, rem, next]
+    rw [div]
+    exact checkedIsActual (stage merge (sample / 3))
   · have div : (sample + 1) / 3 = sample / 3 := by omega
     have next : (sample + 1) % 3 = 2 := by omega
-    simpa only [lateTailState, lateTailOwner, lateTailEvent, rem, div, next] using carriedIsActual (stage merge (sample / 3))
+    simp only [lateTailState, lateTailOwner, lateTailEvent, rem, next]
+    rw [div]
+    exact carriedIsActual (stage merge (sample / 3))
   · have div : (sample + 1) / 3 = sample / 3 + 1 := by omega
     have next : (sample + 1) % 3 = 0 := by omega
-    simpa only [lateTailState, lateTailOwner, lateTailEvent, rem, div, next, stage] using advanceIsActual (stage merge (sample / 3))
+    simp only [lateTailState, lateTailOwner, lateTailEvent, rem, next]
+    rw [div]
+    exact advanceIsActual (stage merge (sample / 3))
   · omega
 
 private theorem lateTailQuiet (merge : OpaqueMerge.State) (sample : Nat) :
@@ -656,7 +663,8 @@ private theorem lateTailControl (merge : OpaqueMerge.State) (sample : Nat) :
       let p := stage merge k
       change ((carried p).native.captureFleet (carried p).fleet .tick (tickLate (carried p)).fleet).drain.control = _
       have configured : (carried p).native.limits = some {} := p.limits
-      simpa [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured] using ih
+      have same : (carried p).native.drain.control = (firstDrainCut merge).native.drain.control := ih
+      simpa [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured] using same
   unfold lateTailState
   split <;> exact stages (sample / 3)
 
@@ -670,7 +678,7 @@ private theorem offRootDrainAbsent (merge : OpaqueMerge.State) (sample issue : N
     simp [put, different]
   unfold NativeDrain.State.ledger
   rw [empty]
-  cases (world (lateTailState merge sample)).dispatch.issues issue <;> intro impossible <;> cases impossible
+  cases saved : (NativeDrain.world (lateTailState merge sample).fleet).dispatch.issues issue <;> simp [saved]
 
 private theorem offeredConclusionPhase {s t : RuleRunner.State} {issue epoch : Nat} {e : NativeDrain.Event}
     (same : (∃ target, e = .finishSwitch issue epoch target) ∨ e = .abortSwitch issue epoch)
@@ -689,7 +697,11 @@ theorem growingLateTailConclusionFair (merge : OpaqueMerge.State) (sender : Rule
   have unattached : (lateTailState merge 0).modeIssue = none := rfl
   rcases selected with ⟨target, rfl⟩ | rfl | ⟨attached, _⟩
   · have edge : RuleRunner.Step growing (lateTailState merge m) .dispatch (.drain (.finishSwitch issue epoch target)) output := by
-      simpa only [Runner.policy, Nat.not_lt_zero, if_false] using actual
+      have policy : (growingLateTail merge sender).policy m = growing := by
+        change (if m < 0 then Original else growing) = growing
+        simp
+      rw [policy] at actual
+      exact actual
     obtain ⟨atEpoch, old, targetMode, draining⟩ := offeredConclusionPhase (Or.inl ⟨target, rfl⟩) edge
     by_cases root : issue = 0
     · subst issue
@@ -698,11 +710,15 @@ theorem growingLateTailConclusionFair (merge : OpaqueMerge.State) (sender : Rule
         rw [lateTailControl]
         rfl
       have generation := atEpoch.symm.trans pinned
-      subst epoch
+      rw [generation] at edge
       exact ((lateTailRejectsConclusion merge m).1 output target edge).elim
     · exact (offRootDrainAbsent merge m issue root old targetMode draining).elim
   · have edge : RuleRunner.Step growing (lateTailState merge m) .dispatch (.drain (.abortSwitch issue epoch)) output := by
-      simpa only [Runner.policy, Nat.not_lt_zero, if_false] using actual
+      have policy : (growingLateTail merge sender).policy m = growing := by
+        change (if m < 0 then Original else growing) = growing
+        simp
+      rw [policy] at actual
+      exact actual
     obtain ⟨atEpoch, old, targetMode, draining⟩ := offeredConclusionPhase (Or.inr rfl) edge
     by_cases root : issue = 0
     · subst issue
@@ -711,7 +727,7 @@ theorem growingLateTailConclusionFair (merge : OpaqueMerge.State) (sender : Rule
         rw [lateTailControl]
         rfl
       have generation := atEpoch.symm.trans pinned
-      subst epoch
+      rw [generation] at edge
       exact ((lateTailRejectsConclusion merge m).2 output edge).elim
     · exact (offRootDrainAbsent merge m issue root old targetMode draining).elim
   · change (lateTailState merge 0).modeIssue = some issue at attached
@@ -782,7 +798,7 @@ private theorem nonWorkNoOffer (merge : OpaqueMerge.State) (sample : Nat) (duty 
   unfold lateTailState
   split
   · exact empty snapshot proposals absent
-  · apply empty snapshot proposals
+  · apply empty (s := checked p) snapshot proposals
     cases duty with
     | work id => exact (nonWork id rfl).elim
     | parent _ | refusal _ => exact absent
@@ -791,7 +807,7 @@ private theorem nonWorkNoOffer (merge : OpaqueMerge.State) (sample : Nat) (duty 
     have stillEmpty : (carried p).native.dutyDrain.proposals (0, 0, duty) = none := by
       change put p.state.native.dutyDrain.proposals (addr (sample / 3)) (some ⟨p.debt, .carry⟩) (0, 0, duty) = _
       simpa only [put, ite_eq_right other] using proposals
-    apply empty snapshot stillEmpty
+    apply empty (s := carried p) snapshot stillEmpty
     cases duty with
     | work id => exact (nonWork id rfl).elim
     | parent _ | refusal _ => exact absent
@@ -807,7 +823,8 @@ theorem growingLateTailDutyFair (merge : OpaqueMerge.State) (sender : RuleRunner
   obtain ⟨m, later, event, output, ⟨record, _, offered⟩, _, _⟩ :=
     recurring (max n bound) (Nat.le_max_left ..)
   change (lateTailState merge m).dutyDrainMayRecord issue epoch duty record at offered
-  obtain ⟨_, _, epochAt, _, target, phase, _⟩ := offered
+  have facts := offered
+  obtain ⟨_, _, epochAt, _, target, phase, _⟩ := facts
   by_cases root : issue = 0
   · subst issue
     have installed : ((lateTailState merge m).native.drain.ledger (lateTailState merge m).fleet 0).epoch = 1 := by
@@ -815,10 +832,10 @@ theorem growingLateTailDutyFair (merge : OpaqueMerge.State) (sender : RuleRunner
       rw [lateTailControl]
       rfl
     have first : epoch = 0 := by omega
-    subst epoch
+    rw [first] at offered
     cases duty with
     | work id =>
-      have afterBound : 3 * (id + 1) ≤ m := (Nat.le_max_right n bound).trans later
+      have afterBound : 3 * (id + 1) ≤ m := Nat.le_trans (Nat.le_max_right n bound) later
       exact (pastWorkNoOffer merge m id (by omega) record offered).elim
     | refusal id => exact (nonWorkNoOffer merge m (.refusal id) (by intro _ impossible; cases impossible) record offered).elim
     | parent id => exact (nonWorkNoOffer merge m (.parent id) (by intro _ impossible; cases impossible) record offered).elim
@@ -828,7 +845,8 @@ private theorem tickKeepsOrdinaryDrain (d : NativeDrain.State) (before after : T
     d.afterFleet before .tick after = d := by
   unfold NativeDrain.State.afterFleet
   have rows : (fun i =>
-      { d.rows i with effects := fun a => (NativeDrain.captureQueue d before after .tick i a).orElse
+      { d.rows i with
+        effects := fun a => (NativeDrain.captureQueue d before after .tick i a).orElse
           (fun _ => (d.rows i).effects a)
         receipts := fun a => if NativeDrain.captureCommit before after .tick i a then
           ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a }) = d.rows := by
@@ -930,6 +948,106 @@ theorem growingLateTailEventCases (merge : OpaqueMerge.State) (sender : RuleRunn
     · exact Or.inr (Or.inr rfl)
 
 #print axioms growingLateTailEventCases
+private theorem tailOnlyRecordedGrant (merge : OpaqueMerge.State) (sample : Nat) :
+    ∀ req, RuleRunner.RequestRecorded (lateTailState merge sample) req → req = .grant 3 := by
+  have stages (n : Nat) : ∀ req, RuleRunner.RequestRecorded (stage merge n).state req → req = .grant 3 := by
+    induction n with
+    | zero =>
+      intro req recorded
+      cases req <;> try exact (recorded rfl).elim
+      case grant id =>
+        by_cases exactId : id = 3
+        · subst id; rfl
+        · change put (fun _ => none) 3 (some _) id ≠ none at recorded
+          simp [put, exactId] at recorded
+    | succ k prior =>
+      intro req recorded
+      cases req <;> exact prior _ recorded
+  intro req
+  unfold lateTailState
+  split <;> cases req <;> exact stages (sample / 3) _
+
+theorem growingLateTailSenderFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    (settled : sender.reply (.grant 3) ≠ none)
+    (wireEmpty : ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none)
+    {owner : Part} {action : RuleRunner.SenderAction} (service : FairContinuation.SenderNeed owner action) :
+    SenderService (growingLateTail merge sender) owner action := by
+  intro n opportunities
+  obtain ⟨m, _, next, edge, _⟩ := opportunities n (Nat.le_refl _)
+  have noOffer := settledGrantDisablesSenderService (lateTailState merge m) sender 3
+    (tailOnlyRecordedGrant merge m) settled wireEmpty service
+  exact (noOffer ⟨next, edge, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, lateTailQuiet merge m]))⟩).elim
+
+private theorem lateTailNoRequest (merge : OpaqueMerge.State) (sample : Nat) :
+    (lateTailState merge sample).request = none := by
+  have stages (n : Nat) : (stage merge n).state.request = none := by
+    induction n with
+    | zero => rfl
+    | succ _ ih => exact ih
+  unfold lateTailState
+  split <;> exact stages (sample / 3)
+
+private theorem lateTailNoReplay (merge : OpaqueMerge.State) (sample : Nat) :
+    (lateTailState merge sample).gap = none := by
+  unfold lateTailState
+  split <;> exact (stage merge (sample / 3)).untracked
+
+private theorem requestRequiresAttachment {rules : Rules} {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step rules s p (.request e) t) : ∃ c, s.request = some c := by
+  cases step
+  exact ⟨_, by assumption⟩
+
+private theorem reconnectRequiresReplay {rules : Rules} {s t : RuleRunner.State} {p mark}
+    (step : RuleRunner.Step rules s p (.gap (.reconnect mark)) t) : ∃ c, s.gap = some c := by
+  cases step
+  exact ⟨_, by assumption⟩
+
+private theorem lateTailPolicy (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) (m : Nat) :
+    (growingLateTail merge sender).policy m = growing := by
+  change (if m < 0 then Original else growing) = growing
+  simp
+
+theorem growingLateTailEnvoyFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    (settled : sender.reply (.grant 3) ≠ none)
+    (wireEmpty : ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none) :
+    EnvoyService (growingLateTail merge sender) := by
+  have senderService := growingLateTailSenderFair merge sender settled wireEmpty
+  refine ⟨?_, ?_, ?_, fun req => ⟨senderService (.offer req), senderService (.arrive req), senderService (.receive req)⟩⟩
+  · intro id n available
+    obtain ⟨m, _, _, _, rfl, actual, _⟩ := available n (Nat.le_refl _)
+    obtain ⟨_, attached⟩ := requestRequiresAttachment actual
+    change (lateTailState merge m).request = _ at attached
+    rw [lateTailNoRequest] at attached
+    cases attached
+  · intro id n available
+    obtain ⟨m, _, _, _, rfl, actual, _⟩ := available n (Nat.le_refl _)
+    obtain ⟨_, attached⟩ := requestRequiresAttachment actual
+    change (lateTailState merge m).request = _ at attached
+    rw [lateTailNoRequest] at attached
+    cases attached
+  · intro n available
+    obtain ⟨m, _, _, _, mark, rfl, actual, _⟩ := available n (Nat.le_refl _)
+    obtain ⟨_, attached⟩ := reconnectRequiresReplay actual
+    change (lateTailState merge m).gap = _ at attached
+    rw [lateTailNoReplay] at attached
+    cases attached
+
+theorem growingLateTailReleaseFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) :
+    ReleaseOperatorService (growingLateTail merge sender) := by
+  have ready (n : Nat) : (fleet (stage merge n).state).release = .ready 0 := by
+    induction n with
+    | zero => rfl
+    | succ _ ih => exact ih
+  intro n episode active _
+  have same : (fleet (lateTailState merge n)).release = .ready 0 := by
+    unfold lateTailState
+    split <;> exact ready _
+  change (fleet (lateTailState merge n)).release = .active episode at active
+  rw [same] at active
+  cases active
+
+#print axioms growingLateTailEnvoyFair
+#print axioms growingLateTailReleaseFair
 #print axioms growingLateTailDispositionFair
 #print axioms growingLateTailDutyFair
 #print axioms growingLateTailConclusionFair

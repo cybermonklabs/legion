@@ -123,6 +123,69 @@ theorem sameDeadlineRetainedOnce (r : Runner Original) (input : InputTrace) {n m
     rw [← deadline, emptyFirst] at stored
     cases stored
 
+private theorem retentionEntryOrigin {s t : RuleRunner.State} {p event}
+    (edge : RuleRunner.Step Original s p event t) (query deadline : Nat) (prior : NativeTiming.RetentionRecord)
+    (known : t.native.workers.retained (query, deadline) = some prior) :
+    s.native.workers.retained (query, deadline) = some prior ∨
+      (event = .workerClock (.retain query prior) ∧ prior.deadline = deadline) := by
+  cases edge <;> try exact Or.inl known
+  all_goals first
+    | (apply Or.inl; simpa only [capturedFleetKeepsRetained] using known)
+    | (apply Or.inl; simpa only [capturedGapKeepsRetained] using known)
+    | skip
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl known
+  case releaseEndInput =>
+    apply Or.inl
+    unfold RuleRunner.NativeState.recordReleaseEnd at known
+    split at known <;> exact known
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> try exact Or.inl known
+    case retain =>
+      expose_names
+      by_cases same : (query, deadline) = (id, owed.deadline)
+      · have sameId := congrArg Prod.fst same
+        have sameClock := congrArg Prod.snd same
+        subst query
+        have exactRecord : record = prior := by
+          have changed : (some record : Option NativeTiming.RetentionRecord) = some prior := by
+            change put s.native.workers.retained (id, owed.deadline) (some record) (id, deadline) = _ at known
+            rw [sameClock] at known
+            simpa [put] using known
+          exact Option.some.inj changed
+        subst prior
+        exact Or.inr ⟨rfl, (by assumption : record.deadline = owed.deadline).trans sameClock.symm⟩
+      · exact Or.inl (by simpa only [put, ite_eq_right same] using known)
+
+/-- The retained row must come from an earlier retain transition. Empty
+boot excludes an unrecorded predecessor, and a newer deadline cannot
+serve as the history of this row. -/
+theorem retainedRowHasWriter (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (n id deadline : Nat) (record : NativeTiming.RetentionRecord)
+    (retained : (r.state n).native.workers.retained (id, deadline) = some record) :
+    ∃ m < n, (project r input).retained m id = some record ∧ record.deadline = deadline := by
+  induction n with
+  | zero =>
+    have empty := boot.2.2.2.2.2
+    rw [empty] at retained
+    cases retained
+  | succ n ih =>
+    cases tag : r.senderEvent n with
+    | none =>
+      have valid := r.valid n
+      rw [tag] at valid
+      have edge : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
+        simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
+      rcases retentionEntryOrigin edge id deadline record retained with prior | ⟨wrote, clock⟩
+      · obtain ⟨m, earlier, atM, same⟩ := ih prior
+        exact ⟨m, by omega, atM, same⟩
+      · exact ⟨n, Nat.lt_succ_self _, by simp [project, wrote], clock⟩
+    | some action =>
+      change (r.state (n + 1)).native.workers.retained (id, deadline) = some record at retained
+      rw [((r.senderMoveAt n action).mp tag).2.1] at retained
+      obtain ⟨m, earlier, atM, same⟩ := ih retained
+      exact ⟨m, by omega, atM, same⟩
+
+#print axioms retainedRowHasWriter
 #print axioms retentionAt
 #print axioms sameDeadlineRetainedOnce
 
