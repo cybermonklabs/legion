@@ -171,6 +171,35 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 			}
 		}
 	})
+	t.Run("legacy_undated_unmarked_failure", func(t *testing.T) {
+		passed := record("o", "r", "success", newer, 20)
+		failed := record("o", "R", "failure", "", 10)
+		run := failed.Checks[name]
+		run.Verification, run.VerificationUpdatedAt = false, 0
+		failed.Checks[name] = run
+		for _, readMarks := range []bool{false, true} {
+			summary := cistore.SummaryOf(failed, readMarks)
+			if update := summary.VerificationUpdates[200]; !update.Unmarked || update.Repo != "o/R" ||
+				update.UpdatedAt != 0 || update.ObservedAt != "" {
+				t.Errorf("legacy ordering data with readMarks=%t: got %+v, want an unstamped copy", readMarks, update)
+			}
+			if !slices.Contains(summary.Failed.Checks, name) {
+				t.Errorf("the unmarked failure must remain ordinary CI: %+v", summary.Failed)
+			}
+			for _, pair := range [][2]cistore.State{{passed, failed}, {failed, passed}} {
+				view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], readMarks))
+				view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], readMarks))
+				want := cistore.CheckRunRef{Name: name, ID: 200, AppID: 5341305, Conclusion: "failure"}
+				if !slices.Contains(windowAppRuns(view), want) {
+					t.Errorf("window after %s then %s, readMarks=%t: got %+v, want the unstamped failure",
+						pair[0].Repo, pair[1].Repo, readMarks, windowAppRuns(view))
+				}
+				if got := cistore.MergeStates(pair[:]...).Checks[name].Conclusion; got != "failure" {
+					t.Errorf("store after %s then %s: got %q, want the unstamped failure", pair[0].Repo, pair[1].Repo, got)
+				}
+			}
+		}
+	})
 	t.Run("lone_undated_pass", func(t *testing.T) {
 		passed := record("o", "r", "success", "", 20)
 		view := reduceWindowChecks(nil, cistore.SummaryOf(passed, true))
