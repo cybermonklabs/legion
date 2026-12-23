@@ -55,7 +55,12 @@ func noJudgeRedirect(*http.Request, []*http.Request) error { return http.ErrUseL
 type localJudgeExchange struct{ handler http.Handler }
 
 // The server trades through the same token endpoint without sending a projected token over the network.
-func (e localJudgeExchange) RoundTrip(r *http.Request) (*http.Response, error) {
+func (e localJudgeExchange) RoundTrip(r *http.Request) (_ *http.Response, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("the broker's local judge exchange stopped unexpectedly")
+		}
+	}()
 	if r.Body != nil {
 		defer r.Body.Close()
 	}
@@ -153,7 +158,7 @@ func runJudgeDispatchCheck(ctx context.Context, args []string, stdout, stderr io
 
 func checkJudgeDispatch(ctx context.Context, dispatch *judge.Dispatch, issue, ask string, out io.Writer) error {
 	return judgeCheckReads(ctx, dispatch, issue, ask, func(resource string, status int) {
-		fmt.Fprintf(out, "judge-dispatch-check: caller=service:%s resource=%s status=%d\n", oauthwire.DispatchJudge, resource, status)
+		fmt.Fprintf(out, "judge-dispatch-check: credential=judge resource=%s status=%d\n", resource, status)
 	})
 }
 
@@ -180,7 +185,7 @@ func (t judgeCheckReporter) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func judgeCheckReads(ctx context.Context, dispatch *judge.Dispatch, issue, ask string, report func(string, int)) error {
-	if dispatch == nil {
+	if dispatch == nil || dispatch.HTTP == nil {
 		return errors.New("the judge's Dispatch read is not configured")
 	}
 	reader := *dispatch
@@ -202,14 +207,19 @@ func judgeCheckReads(ctx context.Context, dispatch *judge.Dispatch, issue, ask s
 		return errors.New("the issue has no spec")
 	case askErr != nil:
 		return errors.New("the ask read failed")
-	case a.ID != ask || a.IssueKey != issue || a.State != "answered" || a.AnsweredBy == "":
+	case a.ID != ask || a.IssueKey != issue || a.State != "answered" || a.AnsweredBy == "" || strings.TrimSpace(a.Question) == "":
 		return errors.New("Dispatch did not return an answered ask on the expected issue")
 	}
 	return nil
 }
 
 // Disabled unless an operator names a public issue and an answered ask. This check never gates startup.
-func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, input, accessTokenFile string) {
+func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, input, accessURL, accessTokenFile string) {
+	defer func() {
+		if recover() != nil {
+			slog.Error("judge-dispatch-check: startup check stopped unexpectedly")
+		}
+	}()
 	issue, ask, ok := strings.Cut(input, ",")
 	if !ok || !validJudgeCheckIDs(issue, ask) {
 		slog.Warn("judge-dispatch-check: expected a public issue key and an answered ask UUID")
@@ -218,16 +228,16 @@ func checkJudgeDispatchAtStart(ctx context.Context, dispatch *judge.Dispatch, in
 	ctx, cancel := context.WithTimeout(ctx, 8*judgeDispatchTimeout)
 	defer cancel()
 	if err := judgeCheckReads(ctx, dispatch, issue, ask, func(resource string, status int) {
-		slog.Info(judgeDispatchCheckCommand, "caller", "service:"+oauthwire.DispatchJudge, "resource", resource, "status", status)
+		slog.Info(judgeDispatchCheckCommand, "credential", "judge", "resource", resource, "status", status)
 	}); err != nil {
 		slog.Warn(judgeDispatchCheckCommand, "error", err)
 	}
-	if dispatch == nil || accessTokenFile == "" {
+	if dispatch == nil || accessURL == "" || accessTokenFile == "" {
 		slog.Warn("judge-dispatch-check: access-account control is not configured")
 		return
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", accessTokenFile)
-	if err := checkJudgeAccessAccount(ctx, dispatch.BaseURL, issue, ask, account); err != nil {
+	if err := checkJudgeAccessAccount(ctx, accessURL, issue, ask, account); err != nil {
 		slog.Warn(judgeDispatchCheckCommand, "error", err)
 	}
 }
@@ -250,7 +260,7 @@ func checkJudgeAccessAccount(ctx context.Context, base, issue, ask string, accou
 		{"membership", "/api/v1/projects/" + project + "/membership", http.StatusOK},
 	} {
 		status, unauthorized := judgeAccessAccountStatus(ctx, client, base+row.path, token)
-		slog.Info(judgeDispatchCheckCommand, "caller", "access-account", "resource", row.name, "status", status)
+		slog.Info(judgeDispatchCheckCommand, "credential", "access-account", "resource", row.name, "status", status)
 		mismatch = mismatch || status != row.want || (row.want == http.StatusUnauthorized && !unauthorized)
 	}
 	if mismatch {

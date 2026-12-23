@@ -33,6 +33,7 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 		{"spec has trailing data", publicIssue, spec + ` null`, answered, false},
 		{"ask missing", publicIssue, spec, "", false},
 		{"ask unanswered", publicIssue, spec, `{"ask":{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"open"}}`, false},
+		{"answered ask with no question", publicIssue, spec, `{"ask":{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","answer":{"user":"ada@example.com"}}}`, false},
 		{"ask belongs to another issue", publicIssue, spec, `{"ask":{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-41","state":"answered","answer":{"user":"ada@example.com"}}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,7 +105,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		case "GET /api/v1/issues/" + issue + "/artifacts/spec/text":
 			_, _ = w.Write([]byte(`{"markdown":"# Public spec"}`))
 		case "GET /api/v1/asks/" + ask:
-			_, _ = w.Write([]byte(`{"ask":{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","answer":{"user":"ada@example.com"}}}`))
+			_, _ = w.Write([]byte(`{"ask":{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"May the judge read this?","answer":{"user":"ada@example.com"}}}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -131,15 +132,15 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		t.Fatalf("model judge started with state %v", got)
 	}
 	for _, c := range []struct {
-		caller, resource string
-		status           int
+		credential, resource string
+		status               int
 	}{
-		{"service:dispatch-judge", "issue", 200}, {"service:dispatch-judge", "spec", 200}, {"service:dispatch-judge", "ask", 200},
+		{"judge", "issue", 200}, {"judge", "spec", 200}, {"judge", "ask", 200},
 		{"access-account", "issue", 401}, {"access-account", "spec", 401}, {"access-account", "ask", 401},
 		{"access-account", "membership", 200},
 	} {
 		broker.AwaitRecord(t, judgeDispatchCheckCommand, map[string]any{
-			"caller": c.caller, "resource": c.resource, "status": float64(c.status),
+			"credential": c.credential, "resource": c.resource, "status": float64(c.status),
 		})
 	}
 	cmd := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
@@ -147,5 +148,20 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	if err != nil || bytes.Count(output, []byte("status=200")) != 3 || bytes.Contains(output, []byte("Public spec")) {
 		t.Fatalf("the standalone diagnostic returned %v, %s; want three statuses and no content", err, output)
+	}
+}
+
+func TestLocalJudgeExchangeTurnsAnEndpointPanicIntoAnError(t *testing.T) {
+	t.Parallel()
+	const payload = "projection-must-not-appear"
+	exchange := localJudgeExchange{handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(payload)
+	})}
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://broker.example/v1/oauth/token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response, err := exchange.RoundTrip(request); response != nil || err == nil || strings.Contains(err.Error(), payload) {
+		t.Fatalf("exchange returned response=%v error=%v; want a failure that does not expose panic data", response, err)
 	}
 }

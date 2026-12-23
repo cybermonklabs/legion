@@ -4374,6 +4374,35 @@ func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
 	}
 }
 
+func TestJudgeStartupCheckRequiresOneDispatchURL(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, access, check string
+		wantError           bool
+	}{
+		{"different URL while enabled", "https://access.example", "EX-42,fixture", true},
+		{"same URL while enabled", "https://judge.example/", "EX-42,fixture", false},
+		{"different URL while disabled", "https://access.example", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_JUDGE_DISPATCH_URL"] = "https://judge.example"
+			e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+			e["BROKER_PROJECT_ACCESS_URL"] = tc.access
+			e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+			e["BROKER_JUDGE_DISPATCH_CHECK"] = tc.check
+			_, err := Load(env(e))
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL") {
+					t.Fatalf("Load returned %v; want the diagnostic to refuse differing URLs before startup", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // judgeSettings are the model settings, in the order missing settings are reported.
 var judgeSettings = []string{
 	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_AUDIENCE",

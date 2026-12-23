@@ -949,7 +949,7 @@ func main() {
 		}
 	}()
 	if cfg.JudgeDispatchCheck != "" {
-		go checkJudgeDispatchAtStart(ctx, dispatch, cfg.JudgeDispatchCheck, cfg.ProjectAccessTokenFile)
+		go checkJudgeDispatchAtStart(ctx, dispatch, cfg.JudgeDispatchCheck, cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
 	}
 	if proxyServer != nil {
 		go func() {

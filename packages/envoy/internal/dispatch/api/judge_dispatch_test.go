@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,14 +14,19 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -28,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -183,12 +191,13 @@ func TestTheJudgeReadsPublicDispatchWithAccessAccountsListed(t *testing.T) {
 	if ask, err := f.dispatch.Ask(t.Context(), privateAsk); ask.ID != "" || !errors.Is(err, judge.ErrNoAsk) {
 		t.Fatalf("private ask = %+v, %v; want no ask", ask, err)
 	}
-	assertPrivateAssigneeFallsBack(t, &f.dispatch, private)
+	broker := newContractRig(t)
+	assertPrivateAssigneeFallsBack(t, broker, &f.dispatch, private)
+	assertJudgeUsesPublicContentOnly(t, broker, f, public, private, privateAsk)
 }
 
-func assertPrivateAssigneeFallsBack(t *testing.T, dispatch *judge.Dispatch, issue string) {
+func assertPrivateAssigneeFallsBack(t *testing.T, broker *contractRig, dispatch *judge.Dispatch, issue string) {
 	t.Helper()
-	broker := newContractRig(t)
 	broker.requestMachine.Assignees = dispatch
 	log := &storetest.LockedLog{}
 	broker.requestMachine.Log = slog.New(slog.NewTextHandler(log, nil))
@@ -225,6 +234,138 @@ func assertPrivateAssigneeFallsBack(t *testing.T, dispatch *judge.Dispatch, issu
 	if count := strings.Count(log.String(), requests.AssigneeUnreadMessage); count != 1 || !strings.Contains(log.String(), "issue="+issue) {
 		t.Errorf("routing logged %d assignee failures; want one naming the missing issue %s", count, issue)
 	}
+}
+
+type judgeReadProbe struct {
+	http.RoundTripper
+	reads chan judgeReadStatus
+}
+
+type judgeReadStatus struct {
+	path   string
+	status int
+}
+
+func (p judgeReadProbe) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := p.RoundTripper.RoundTrip(r)
+	read := judgeReadStatus{path: r.URL.Path}
+	if response != nil {
+		read.status = response.StatusCode
+	}
+	p.reads <- read
+	return response, err
+}
+
+// Only the request lifecycle is synthetic: the broker's policy and project checks, its issuer,
+// the Dispatch client and server, and the model request encoder are the production paths.
+type judgeHandoffProbe struct {
+	*requests.Machine
+	set      *policy.Set
+	handoffs chan map[string]any
+}
+
+func (p judgeHandoffProbe) JudgeRequestState(context.Context, string) (string, error) {
+	return "pending", nil
+}
+
+func (p judgeHandoffProbe) RecordScope(context.Context, string) (*policy.Set, string, error) {
+	return p.set, "fixture-scope", nil
+}
+
+func (p judgeHandoffProbe) LogJudged(_ context.Context, _, _ string, row map[string]any) (requests.JudgedLog, error) {
+	p.handoffs <- row
+	return requests.JudgedLog{Write: requests.JudgedWritten}, nil
+}
+
+func assertJudgeUsesPublicContentOnly(t *testing.T, broker *contractRig, f judgeDispatchFixture, public, private, privateAsk string) {
+	t.Helper()
+	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE",
+		accountTokenFile(t, f.issuer.mint(t, serviceTokenAudience)))
+	broker.requestMachine.Projects = projectaccess.New(f.dispatch.BaseURL, account, nil)
+	enrollment := broker.newSession(t, brokerTestPerson)
+	const key = "SHARED_KEY"
+	current := policytest.Current(t, memory.New(policytest.Judged(
+		policytest.Secret(key, policy.OwnerShared, policy.TierHuman, "fixture-value"), 900, "Read the cited decision.")))
+	probe := judgeHandoffProbe{Machine: broker.requestMachine, set: current.Get(), handoffs: make(chan map[string]any, 1)}
+	read := f.dispatch
+	client := *read.HTTP
+	reads := make(chan judgeReadStatus, 8)
+	client.Transport = judgeReadProbe{RoundTripper: client.Transport, reads: reads}
+	read.HTTP = &client
+	modelCalls := make(chan []byte, 4)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		modelCalls <- body
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer model.Close()
+	runner := judge.New(t.Context(), judge.Options{
+		Policy: current, Dispatch: read, Requests: probe,
+		Model: judge.Model{ID: "test-model", Endpoint: agentloop.Endpoint{
+			Kind: agentloop.OpenAIChat, BaseURL: model.URL,
+			Token: func(context.Context) (string, error) { return "fixture-model-token", nil },
+		}},
+	})
+	pending := requests.PendingRequest{RecordID: "fixture-request", EnrollmentID: enrollment.EnrollmentID,
+		Secrets: []string{key}, Decided: []string{key}, LifetimeSeconds: new(600), Approver: contractApprover}
+	pending.Reason = "Read the decision on " + private
+	runner.Consider(pending)
+	row := testwait.Receive(t, "private request handed to a person", probe.handoffs)
+	if row["asked"] != false || !strings.Contains(asJSON(t, row), "belongs to a private project") || len(reads) != 0 || len(modelCalls) != 0 {
+		t.Fatalf("private request: row=%v, content reads=%d, model calls=%d; want project handoff before any content read", row, len(reads), len(modelCalls))
+	}
+
+	// The reason names only the public issue. The cited UUID, however, is the private issue's ask.
+	pending.Reason = "Read dispatch://" + public + "/ask/" + privateAsk
+	runner.Consider(pending)
+	row = testwait.Receive(t, "public request completed after the model call", probe.handoffs)
+	if row["asked"] != true || len(reads) != 3 || len(modelCalls) == 0 {
+		t.Fatalf("public reason: row=%v, content reads=%d, model calls=%d; want model input after exactly three content reads", row, len(reads), len(modelCalls))
+	}
+	body := <-modelCalls
+	var last judgeReadStatus
+	for range 3 {
+		last = <-reads
+	}
+	if last.path != "/api/v1/asks/"+privateAsk || last.status != http.StatusNotFound {
+		t.Fatalf("cited private ask read = %+v; want the actual private UUID and 404", last)
+	}
+	var call struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &call); err != nil {
+		t.Fatal(err)
+	}
+	for _, message := range call.Messages {
+		if message.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(message.Content, &text) != nil {
+			var parts []struct {
+				Text string `json:"text"`
+			}
+			if err := json.Unmarshal(message.Content, &parts); err != nil || len(parts) != 1 {
+				t.Fatalf("cannot read the model's user message: %v", err)
+			}
+			text = parts[0].Text
+		}
+		var data judge.Data
+		if err := json.Unmarshal([]byte(text), &data); err != nil {
+			t.Fatal(err)
+		}
+		if data.Issue == nil || data.Issue.Key != public || !data.Issue.Found ||
+			data.Ask == nil || data.Ask.ID != privateAsk || data.Ask.State != "not found" ||
+			data.Ask.Question != "" || data.Ask.Text != "" || data.Ask.AnsweredBy != "" ||
+			data.Ask.IssueKey != "" || len(data.Ask.Options) != 0 || len(data.Ask.Selected) != 0 {
+			t.Fatalf("the model did not receive the public issue and only the private ask's ID and missing state: %s", text)
+		}
+		return
+	}
+	t.Fatal("the model received no user message")
 }
 
 func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {

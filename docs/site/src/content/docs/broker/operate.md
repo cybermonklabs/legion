@@ -2311,13 +2311,16 @@ on that issue. The command reports the three HTTP statuses and exits nonzero if 
 does not return the expected data. It does not run the model, open a secret request, or
 notify anyone.
 
-For a deployment check, set `BROKER_JUDGE_DISPATCH_CHECK=KEY,UUID` for one rollout. After
-starting, the broker runs the same check, then sends the separate
-`BROKER_PROJECT_ACCESS_TOKEN_FILE` credential to all three reads and the issue's project
-membership route. Expect three `200` responses for the judge, three `401 UNAUTHORIZED`
-responses for the access account, and `200` for membership. Check the caller on Dispatch's
-access logs as well as the statuses. The check does not print response content or stop the
-broker. Remove the setting after collecting the result.
+For a deployment check, set `BROKER_JUDGE_DISPATCH_CHECK=KEY,UUID` for one rollout.
+The broker refuses this configuration if `BROKER_JUDGE_DISPATCH_URL` and
+`BROKER_PROJECT_ACCESS_URL` do not name the same URL. Once it starts, the broker runs
+the judge's check, then sends `BROKER_PROJECT_ACCESS_TOKEN_FILE` only to the configured
+project-access URL for the same three content paths and the project's membership route.
+Expect three `200` responses for the judge, three `401 UNAUTHORIZED` responses for the
+access account, and `200` for membership. The startup log names the credential used;
+Dispatch's access log confirms the judge's authenticated caller. A failed read does not
+stop the broker. The check does not print response content. Remove the setting after
+collecting the result.
 
 Deploy Dispatch's route restriction before adding the `dispatch-judge` exchange entry.
 If rolling back Dispatch after adding the entry, remove the entry first. Before removing

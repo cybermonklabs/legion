@@ -3535,6 +3535,9 @@ func Load(getenv func(string) string) (Config, error) {
 	case cfg.ProjectAccessURL == "":
 		return Config{}, errors.New("BROKER_PROJECT_ACCESS_TOKEN_FILE is set and BROKER_PROJECT_ACCESS_URL is not: that URL names the Dispatch the broker asks about projects, so set both or neither")
 	}
+	if cfg.JudgeDispatchCheck != "" && (cfg.ProjectAccessURL == "" || cfg.ProjectAccessURL != cfg.JudgeDispatchURL) {
+		return Config{}, errors.New("BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL")
+	}
 	// The repositories settings are both or neither, for the same reasons.
 	cfg.ProjectRepositoriesURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_PROJECT_REPOSITORIES_URL")), "/")
 	cfg.ProjectRepositoriesTokenFile = strings.TrimSpace(getenv("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE"))

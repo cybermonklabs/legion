@@ -1221,6 +1221,15 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		// names what to fix, and repeats nothing of the token but the public identity it claimed.
 		return "", oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).WithWrap(err).WithDebugError(err)
 	}
+	// The judge asks for this fixed session before sending any credential to Dispatch.
+	// Other trades cannot use that session or service to pass as the public-only judge.
+	if claims.Session == oauthwire.DispatchJudge || claims.Service == oauthwire.DispatchJudge {
+		if subjectTokenType != oauthwire.SubjectTokenTypeKubernetes ||
+			claims.Session != oauthwire.DispatchJudge || claims.Service != oauthwire.DispatchJudge ||
+			claims.Scope != exchange.ProjectScopeNone || claims.Person != "" || len(claims.Projects) != 0 {
+			return "", oauth2.ErrInvalidRequest.WithHint("The dispatch-judge session and service are reserved for the broker's Kubernetes read account.")
+		}
+	}
 	if claims.PersonPod {
 		if refused := p.personPodKind(ctx, claims.Person); refused != nil {
 			return "", refused
