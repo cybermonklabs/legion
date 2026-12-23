@@ -260,7 +260,8 @@ daemon_go_fetch_jj() {
 daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
-  local tree=$work/modules cache cache_dir proxy dir want work_file use_dir
+  local tree=$work/modules cache cache_dir proxy dir want work_file use_dir graph_root
+  local -A staged_graphs=()
   mkdir -p "$tree" || return 1
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
   cache=$(go env GOMODCACHE) || return 1
@@ -268,31 +269,65 @@ daemon_go_modules() {
   proxy=$(go env GOPROXY) || return 1
   proxy="file://$cache/cache/download,$proxy"
   : > "$work/module-downloads.json" &&
-    : > "$work/module-graph" &&
-    : > "$work/module-replacements.json" || return 1
+    : > "$work/graph-downloads.list" || return 1
   for dir in "${module_dirs[@]}"; do
     GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
       go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
         jq -r '.Error // empty' "$work/module-downloads.json" >&2
         return 1
       }
-    # Go reads older versions' .mod files when it resolves the module graph.
-    GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
-      go -C "$tree/$dir" mod graph >> "$work/module-graph" || return 1
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
     if [ -n "$work_file" ] && [ "$work_file" != off ]; then
       want=$(go work edit -json "$work_file") || return 1
-      jq -r '.Use[]?.DiskPath' <<<"$want" > "$work/module-uses" || return 1
-      while IFS= read -r use_dir; do
-        [[ $use_dir = /* ]] || use_dir=${work_file%/*}/$use_dir
-        go mod edit -json "$use_dir/go.mod" >> "$work/module-replacements.json" || return 1
-      done < "$work/module-uses"
+      graph_root=$work_file
     else
       want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
+      graph_root="$tree/$dir/go.mod"
     fi
-    printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
+    if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
+      # Resolve older .mod files in this graph before combining files from all steps.
+      GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+        go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
+      : > "$work/module-replacements.json" || return 1
+      if [ "$graph_root" = "$work_file" ]; then
+        jq -r '.Use[]?.DiskPath' <<<"$want" > "$work/module-uses" || return 1
+        while IFS= read -r use_dir; do
+          [[ $use_dir = /* ]] || use_dir=${work_file%/*}/$use_dir
+          go mod edit -json "$use_dir/go.mod" >> "$work/module-replacements.json" || return 1
+        done < "$work/module-uses"
+      fi
+      printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
+      # Go checks go.work first, then takes the last matching workspace module.
+      jq -cs 'reverse | map([.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]])' \
+        "$work/module-replacements.json" | python3 -c '
+import json, sys
+from pathlib import Path
+
+cache, graph = map(Path, sys.argv[1:])
+replacements = [{(a, av): (b, bv) for a, av, b, bv in table} for table in json.load(sys.stdin)]
+
+def effective(node):
+    for table in replacements:
+        target = table.get(node, table.get((node[0], "")))
+        if target is not None:
+            return target
+    return node
+
+def escape(value):
+    return "".join("!" + char.lower() if "A" <= char <= "Z" else char for char in value)
+
+nodes = {tuple(node.rsplit("@", 1)) for node in graph.read_text().split() if "@v" in node}
+for path, version in {effective(node) for node in nodes}:
+    if not version:
+        continue
+    name = f"download/{escape(path)}/@v/{escape(version)}.mod"
+    if (cache / name).is_file():
+        print(name)
+' "$cache_dir" "$work/module-graph" >> "$work/graph-downloads.list" || return 1
+      staged_graphs["$graph_root"]=true
+    fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
     GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
       go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
@@ -308,30 +343,7 @@ daemon_go_modules() {
       | if startswith($prefix + "download/") then ltrimstr($prefix)
         else error("Go returned a path outside its module download cache") end
     ' "$work/module-downloads.json" &&
-    jq -rc '[.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]]' \
-      "$work/module-replacements.json" > "$work/module-replacements.list" &&
-    python3 -c '
-import json, sys
-from pathlib import Path
-
-cache, graph, replacements = map(Path, sys.argv[1:])
-def escape(value):
-    return "".join("!" + char.lower() if "A" <= char <= "Z" else char for char in value)
-
-# Graph edges name the original module even when Go reads a replacement.
-versions = {tuple(node.rsplit("@", 1)) for node in graph.read_text().split() if "@v" in node}
-by_path = {}
-for path, version in versions:
-    by_path.setdefault(path, set()).add(version)
-for line in replacements.read_text().splitlines():
-    for old_path, old_version, new_path, new_version in json.loads(line):
-        if new_version and old_path in by_path and (not old_version or old_version in by_path[old_path]):
-            versions.add((new_path, new_version))
-for path, version in versions:
-    name = f"download/{escape(path)}/@v/{escape(version)}.mod"
-    if (cache / name).is_file():
-        print(name)
-' "$cache_dir" "$work/module-graph" "$work/module-replacements.list"
+    cat "$work/graph-downloads.list"
   } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
   tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
