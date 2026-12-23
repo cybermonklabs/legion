@@ -2,11 +2,8 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -18,59 +15,96 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// sweepTrace counts the beginnings of the outbox's sweep reads. A subsequent read cannot
-// begin until the previous sweep has finished waking every lane it found.
-type boundDaemonSweepTrace struct {
-	reads      atomic.Int64
-	pause      atomic.Bool
-	blocked    chan struct{}
-	release    chan struct{}
-	resumeOnce sync.Once
-}
-
-func (s *boundDaemonSweepTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "select distinct issue, kind from outbox") && s.pause.Load() {
-		select {
-		case s.blocked <- struct{}{}:
-		default:
-		}
-		select {
-		case <-s.release:
-		case <-ctx.Done():
-		}
+func boundOutboxPool(t *testing.T, conns int32) *store.Pool {
+	t.Helper()
+	testdb.RequireUnderBazel(t)
+	config, err := pg.PoolConfig(testpg.Clone(t, "legion_outbox_test"))
+	if err != nil {
+		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
-	if strings.Contains(data.SQL, "select distinct issue, kind from outbox") {
-		s.reads.Add(1)
+	config.MaxConns = conns
+	config.ConnConfig.Tracer = sqlcheck.Process
+	raw, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool on the cloned database: %v", err)
 	}
-	return ctx
+	t.Cleanup(raw.Close)
+	pool := store.NewPool(raw)
+	pool.UseProject(testpg.Project)
+	return pool
 }
 
-func (*boundDaemonSweepTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (s *boundDaemonSweepTrace) resume() { s.resumeOnce.Do(func() { close(s.release) }) }
-
-type boundDaemonGate struct {
-	mu                                    sync.Mutex
-	serial                                map[string]chan struct{}
-	started                               chan string
-	bulk                                  bool
-	bulkRelease                           chan struct{}
-	bulkOnce                              sync.Once
-	active, maximum                       int
-	laneCurrent, laneMaximum, laneSamples atomic.Int64
-	order                                 map[string][]int64
+type boundLanesDispatch struct {
+	*postingDispatch
+	mu      sync.Mutex
+	refuse  string
+	refused bool
+	plans   map[string][]string
 }
 
-func (g *boundDaemonGate) openBulk() { g.bulkOnce.Do(func() { close(g.bulkRelease) }) }
+func (d *boundLanesDispatch) PostMessage(ctx context.Context, issue, body, key string) error {
+	d.mu.Lock()
+	refuse := issue == d.refuse && !d.refused
+	if refuse {
+		d.refused = true
+	}
+	d.mu.Unlock()
+	if refuse {
+		return errors.New("temporary refusal")
+	}
+	return d.postingDispatch.PostMessage(ctx, issue, body, key)
+}
 
-func (g *boundDaemonGate) laneCount(n int) {
+func (d *boundLanesDispatch) PutPlan(_ context.Context, issue, id string, _ dispatch.PlanWrite) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.plans == nil {
+		d.plans = map[string][]string{}
+	}
+	d.plans[issue] = append(d.plans[issue], id)
+	return nil
+}
+
+func (d *boundLanesDispatch) plansOf(issue string) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.plans[issue]...)
+}
+
+func (d *boundLanesDispatch) postsOf(issue string) []string {
+	d.postingDispatch.mu.Lock()
+	defer d.postingDispatch.mu.Unlock()
+	return append([]string(nil), d.posted[issue]...)
+}
+
+type boundLanesGate struct {
+	runner                   *outbox
+	mu                       sync.Mutex
+	serial                   map[string]chan struct{}
+	started                  chan string
+	bulk                     chan struct{}
+	bulkOnce                 sync.Once
+	active, maximum          int
+	ungranted                []int64
+	order                    map[string][]int64
+	laneCurrent, laneMaximum atomic.Int64
+}
+
+func newBoundLanesGate() *boundLanesGate {
+	return &boundLanesGate{serial: map[string]chan struct{}{}, started: make(chan string, 64), bulk: make(chan struct{}), order: map[string][]int64{}}
+}
+
+func (g *boundLanesGate) laneCount(n int) {
 	g.laneCurrent.Store(int64(n))
-	g.laneSamples.Add(1)
 	for {
 		maximum := g.laneMaximum.Load()
 		if int64(n) <= maximum || g.laneMaximum.CompareAndSwap(maximum, int64(n)) {
@@ -79,339 +113,261 @@ func (g *boundDaemonGate) laneCount(n int) {
 	}
 }
 
-func (g *boundDaemonGate) hold(row record.OutboxRow) bool {
+func (g *boundLanesGate) granted(row record.OutboxRow) bool {
+	g.runner.mu.Lock()
+	defer g.runner.mu.Unlock()
+	lane := g.runner.lanes[record.LaneKey{Issue: row.Issue, Lane: record.LaneOf(row.Kind)}]
+	if lane == nil {
+		return false
+	}
+	select {
+	case <-lane.permit:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *boundLanesGate) serialHold(row record.OutboxRow) bool {
 	g.mu.Lock()
-	if release := g.serial[row.Issue]; release != nil {
-		g.mu.Unlock()
-		g.started <- row.Issue
-		<-release
+	release := g.serial[row.Issue]
+	g.mu.Unlock()
+	if release == nil {
 		return false
 	}
-	if !g.bulk || (row.Kind != record.OutboxKindDispatchMessage && row.Kind != record.OutboxKindWorkspaceRemove && row.Kind != record.OutboxKindPlanRecord) {
-		g.mu.Unlock()
-		return false
+	g.started <- row.Issue
+	<-release
+	return false
+}
+
+func (g *boundLanesGate) release(issue string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	select {
+	case <-g.serial[issue]:
+	default:
+		close(g.serial[issue])
 	}
-	key := row.Issue + "/" + string(record.LaneOf(row.Kind))
-	g.order[key] = append(g.order[key], row.ID)
-	g.active++
-	if g.active > g.maximum {
-		g.maximum = g.active
+}
+
+func (g *boundLanesGate) releaseSerial() {
+	g.mu.Lock()
+	issues := make([]string, 0, len(g.serial))
+	for issue := range g.serial {
+		issues = append(issues, issue)
 	}
 	g.mu.Unlock()
-	<-g.bulkRelease
+	for _, issue := range issues {
+		g.release(issue)
+	}
+}
+
+func (g *boundLanesGate) bulkHold(row record.OutboxRow) bool {
+	granted := g.granted(row)
+	g.mu.Lock()
+	key := row.Issue + "/" + string(record.LaneOf(row.Kind))
+	g.order[key] = append(g.order[key], row.ID)
+	if !granted {
+		g.ungranted = append(g.ungranted, row.ID)
+	}
+	g.active++
+	g.maximum = max(g.maximum, g.active)
+	g.mu.Unlock()
+	<-g.bulk
 	g.mu.Lock()
 	g.active--
 	g.mu.Unlock()
 	return false
 }
 
+func (g *boundLanesGate) openBulk() { g.bulkOnce.Do(func() { close(g.bulk) }) }
+
+func enqueueBoundRows(t *testing.T, pool *store.Pool, records projectRecords, rows ...record.OutboxRow) []int64 {
+	t.Helper()
+	ids := make([]int64, len(rows))
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		for i, row := range rows {
+			id, err := records.EnqueueID(ctx, tx, row)
+			if err != nil {
+				return err
+			}
+			ids[i] = id
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("enqueue outbox rows: %v", err)
+	}
+	return ids
+}
+
+func sweepLanes(t *testing.T, runner *outbox, clock *heldClock) {
+	t.Helper()
+	every := runner.sweepInterval()
+	testwait.Eventually(t, "the outbox's sweep armed", func() bool {
+		live, _ := clock.armed(every)
+		return live == 1
+	})
+	clock.advance(every)
+	clock.fire(every)
+	testwait.Eventually(t, "the outbox's sweep run and armed again", func() bool {
+		live, _ := clock.armed(every)
+		return live == 1
+	})
+}
+
 func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	t.Parallel()
-	var postsMu sync.Mutex
-	posts := map[string][]string{}
-	plans := map[string][]string{}
-	const firstPlan = "11111111-1111-4111-8111-111111111111"
-	const secondPlan = "22222222-2222-4222-8222-222222222222"
-	var retryIssue string
-	var refused atomic.Bool
-	trace := &boundDaemonSweepTrace{blocked: make(chan struct{}, 1), release: make(chan struct{})}
-	defer trace.resume()
-	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
-			if servedBootCall(t, w, r, project) {
-				return
-			}
-			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" {
-				_, _ = w.Write([]byte("[]"))
-				return
-			}
-			path := strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
-			issue, suffix, ok := strings.Cut(path, "/")
-			if ok && r.Method == http.MethodGet && suffix == "events" {
-				_, _ = w.Write([]byte("[]"))
-				return
-			}
-			if ok && r.Method == http.MethodPut && strings.HasPrefix(suffix, "plans/") {
-				postsMu.Lock()
-				plans[issue] = append(plans[issue], strings.TrimPrefix(suffix, "plans/"))
-				postsMu.Unlock()
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if ok && r.Method == http.MethodPost && suffix == "messages" {
-				if issue == retryIssue && refused.CompareAndSwap(false, true) {
-					trace.pause.Store(true)
-					http.Error(w, "temporary refusal", http.StatusServiceUnavailable)
-					return
+	t.Run("one permit", func(t *testing.T) {
+		t.Parallel()
+		const retry, other = "LEGION-90001", "LEGION-90002"
+		pool := boundOutboxPool(t, 2)
+		clock := microClock()
+		client := &boundLanesDispatch{postingDispatch: &postingDispatch{}, refuse: retry}
+		g := newBoundLanesGate()
+		runner := &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+		runner.hold, runner.laneCount = g.serialHold, g.laneCount
+		g.runner = runner
+		runLanes(t, runner, clock, g.releaseSerial)
+		records := projectRecords{Store: record.NewStore(), project: "LEGION", log: quietLogger()}
+
+		const queued = 20
+		issues := make([]string, queued)
+		for i := range issues {
+			issues[i] = fmt.Sprintf("LEGION-%d", i+1)
+			g.mu.Lock()
+			g.serial[issues[i]] = make(chan struct{})
+			g.mu.Unlock()
+			enqueueBoundRows(t, pool, records, mustOutboxRow(t, issues[i], record.MessagePost{Body: issues[i]}, clock.Now()))
+			sweepLanes(t, runner, clock)
+		}
+		if got := testwait.Receive(t, "the first lane to reach its row", g.started); got != issues[0] {
+			t.Fatalf("first lane = %s, want %s", got, issues[0])
+		}
+		for i, issue := range issues {
+			g.release(issue)
+			if i+1 < queued {
+				if got := testwait.Receive(t, "the next lane in wake order to reach its row", g.started); got != issues[i+1] {
+					t.Fatalf("next lane = %s, want %s", got, issues[i+1])
 				}
-				var body struct {
-					Body string `json:"body"`
-				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Errorf("decode message: %v", err)
-					http.Error(w, "bad message", http.StatusBadRequest)
-					return
-				}
-				postsMu.Lock()
-				posts[issue] = append(posts[issue], body.Body)
-				postsMu.Unlock()
-				// Dispatch's keyed layer names the key back on an answer it took (dispatch.callKeyed).
-				if key := r.Header.Get(dispatch.IdempotencyKeyHeader); key != "" {
-					w.Header().Set(dispatch.IdempotencyKeyHeader, key)
-				}
-				w.WriteHeader(http.StatusNoContent)
-				return
 			}
-			http.NotFound(w, r)
+		}
+		testwait.Eventually(t, "every queued message posted once", func() bool {
+			for _, issue := range issues {
+				if client.postsTo(issue) != 1 {
+					return false
+				}
+			}
+			return true
 		})
-	})
-	retryIssue = cfg.Project + "-90001"
-	dsn, err := url.Parse(cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("parse daemon database URL: %v", err)
-	}
-	params := dsn.Query()
-	params.Set("pool_max_conns", "2")
-	dsn.RawQuery = params.Encode()
-	cfg.PostgresDSN = dsn.String()
-	ctx := testwait.Context(t)
-	pool, err := pgxpool.New(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open test database: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	if got := pool.Config().MaxConns; got != 2 {
-		t.Fatalf("pool MaxConns = %d, want 2", got)
-	}
-	listener := httptest.NewServer(newNoticeListener())
-	t.Cleanup(listener.Close)
-	cfg.EnvoyURL = listener.URL
-	rt := fake.NewRuntime()
-	rt.InPod = true
-	g := &boundDaemonGate{serial: map[string]chan struct{}{}, started: make(chan string, 100), bulkRelease: make(chan struct{}), order: map[string][]int64{}}
-	o := fakeRuntime(rt, &built{})
-	o.workflowTokens = &workflowTokenRecorder{}
-	o.controllerTicks = make(chan time.Time)
-	o.outboxSweep = 100 * time.Millisecond
-	o.holdOutbox = g.hold
-	o.outboxLaneCount = g.laneCount
-	o.storeTracer = trace
-	d := startDaemon(t, cfg, o)
-	t.Cleanup(func() {
-		g.openBulk()
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		for _, release := range g.serial {
-			select {
-			case <-release:
-			default:
-				close(release)
-			}
-		}
-	})
-	if status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true); status != http.StatusOK {
-		t.Fatalf("daemon state = %d %s", status, body)
-	}
 
-	enqueue := func(tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time, attempts int) int64 {
-		t.Helper()
-		row := mustOutboxRow(t, issue, payload, at)
-		row.Attempts = attempts
-		id, err := record.NewStore().EnqueueID(ctx, tx, row)
-		if err != nil {
-			t.Fatalf("enqueue %s: %v", issue, err)
-		}
-		return id
-	}
-	insert := func(issue string, attempts int) {
-		t.Helper()
-		tx, err := pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		enqueue(tx, issue, record.MessagePost{Body: issue}, time.Now().Add(-time.Minute), attempts)
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waitSweeps := func(before int64) {
-		t.Helper()
-		testwait.Eventually(t, "two outbox sweep reads", func() bool { return trace.reads.Load() >= before+2 })
-	}
-	// One occupied permit makes each subsequent sweep enqueue a known next lane. The
-	// following sweep starts only after that lane's wake was issued.
-	const queued = 20
-	for i := range queued {
-		issue := fmt.Sprintf("%s-%d", cfg.Project, i+1)
-		g.mu.Lock()
-		g.serial[issue] = make(chan struct{})
-		g.mu.Unlock()
-		insert(issue, 0)
-		before := trace.reads.Load()
-		if i == 0 {
-			select {
-			case got := <-g.started:
-				if got != issue {
-					t.Fatalf("first lane = %s, want %s", got, issue)
-				}
-			case <-ctx.Done():
-				t.Fatal("first lane did not start")
-			}
-		}
-		waitSweeps(before)
-	}
-	for i := range queued {
-		issue := fmt.Sprintf("%s-%d", cfg.Project, i+1)
-		g.mu.Lock()
-		close(g.serial[issue])
-		g.mu.Unlock()
-		if i+1 < queued {
-			select {
-			case got := <-g.started:
-				want := fmt.Sprintf("%s-%d", cfg.Project, i+2)
-				if got != want {
-					t.Fatalf("next lane = %s, want %s", got, want)
-				}
-			case <-ctx.Done():
-				t.Fatal("queued lane did not start")
-			}
-		}
-	}
-	testwait.Eventually(t, "serial messages completed", func() bool {
-		postsMu.Lock()
-		defer postsMu.Unlock()
-		for i := range queued {
-			if len(posts[fmt.Sprintf("%s-%d", cfg.Project, i+1)]) != 1 {
-				return false
-			}
-		}
-		return true
-	})
-
-	// Set a high attempt count to make the real failed HTTP post back off long enough
-	// for another issue's row to run with the one available permit.
-	insert(retryIssue, 6)
-	var retryAt time.Time
-	testwait.Eventually(t, "failed message entered its backoff", func() bool {
+		refused := mustOutboxRow(t, retry, record.MessagePost{Body: retry}, clock.Now())
+		refused.Attempts = 6
+		enqueueBoundRows(t, pool, records, refused)
+		sweepLanes(t, runner, clock)
+		backoff := retryDelay(record.OutboxKindDispatchMessage, 6)
+		testwait.Eventually(t, "the refused message armed its retry and gave back its permit", func() bool {
+			live, _ := clock.armed(backoff)
+			return live == 1 && g.laneCurrent.Load() == 0
+		})
 		var attempts int
-		err := pool.QueryRow(ctx, "select attempts, next_at from outbox where issue = $1 and kind = $2", retryIssue, string(record.OutboxKindDispatchMessage)).Scan(&attempts, &retryAt)
-		return err == nil && attempts == 7 && time.Until(retryAt) > 0
-	})
-	select {
-	case <-trace.blocked:
-	case <-ctx.Done():
-		t.Fatal("the next outbox sweep did not reach the gate")
-	}
-	testwait.Eventually(t, "retrying lane released its permit before the next sweep", func() bool {
-		return g.laneCurrent.Load() == 0
-	})
-	trace.resume()
-	other := cfg.Project + "-90002"
-	insert(other, 0)
-	testwait.Eventually(t, "another issue posted before the retry", func() bool {
-		postsMu.Lock()
-		defer postsMu.Unlock()
-		return len(posts[other]) == 1
-	})
-	if !time.Now().Before(retryAt) {
-		t.Fatal("the other lane did not complete before the retry became due")
-	}
-	if _, err := pool.Exec(ctx, "update outbox set next_at = now() where issue = $1 and kind = $2", retryIssue, string(record.OutboxKindDispatchMessage)); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "failed message completed after it became due", func() bool {
-		postsMu.Lock()
-		defer postsMu.Unlock()
-		return len(posts[retryIssue]) == 1
+		var retryAt time.Time
+		if err := pool.QueryRow(context.Background(), "select attempts, next_at from outbox where issue = $1 and kind = $2", retry, string(record.OutboxKindDispatchMessage)).Scan(&attempts, &retryAt); err != nil {
+			t.Fatalf("read the refused row: %v", err)
+		}
+		if attempts != 7 || !retryAt.After(clock.Now()) {
+			t.Fatalf("the refused row has attempts %d and next_at %s at %s, want attempts 7 and next_at in the future", attempts, retryAt, clock.Now())
+		}
+		enqueueBoundRows(t, pool, wakingRecords(runner), mustOutboxRow(t, other, record.MessagePost{Body: other}, clock.Now()))
+		testwait.Eventually(t, "another issue's message posted while the refused one waits", func() bool { return client.postsTo(other) == 1 })
+		if got := client.postsTo(retry); got != 0 {
+			t.Fatalf("the refused message posted %d times before its retry came due, want none", got)
+		}
+		clock.advance(backoff)
+		if fired := clock.fire(backoff); fired != 1 {
+			t.Fatalf("retry timers fired = %d, want the one the refused lane armed", fired)
+		}
+		testwait.Eventually(t, "the refused message posted once its retry came due", func() bool { return client.postsTo(retry) == 1 })
+		if got := g.laneMaximum.Load(); got != 1 {
+			t.Fatalf("lanes holding a permit at once = %d, want the one a pool of two connections gives", got)
+		}
 	})
 
-	// Seed two rows on each of three lanes per issue, deliberately inserting the later
-	// row first. The per-lane expected order is independent of insertion order.
-	const issues = 1000
-	expected := make(map[string][]int64, issues*3)
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	now := time.Now()
-	for i := range issues {
-		issue := fmt.Sprintf("%s-%d", cfg.Project, 100000+i)
-		for _, item := range []struct {
-			lane    record.OutboxLane
-			payload record.OutboxPayload
-		}{
-			{record.LaneBoard, record.MessagePost{Body: "second"}},
-			{record.LaneLifecycle, record.WorkspaceRemove{Linger: 1}},
-			{record.LaneRecord, record.PlanRecord{ID: secondPlan, Generation: 1, Source: "default"}},
-		} {
-			second := enqueue(tx, issue, item.payload, now.Add(-time.Minute), 0)
-			payload := item.payload
-			if item.lane == record.LaneBoard {
-				payload = record.MessagePost{Body: "first"}
+	t.Run("four permits", func(t *testing.T) {
+		t.Parallel()
+		const bound, issues = 4, 20
+		const firstPlan = "11111111-1111-4111-8111-111111111111"
+		const secondPlan = "22222222-2222-4222-8222-222222222222"
+		pool := boundOutboxPool(t, 8)
+		clock := microClock()
+		client := &boundLanesDispatch{postingDispatch: &postingDispatch{}}
+		supervisor, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+		rt.InPod = true
+		g := newBoundLanesGate()
+		runner := &outbox{pool: pool, dispatchProject: "LEGION", project: "legion", records: record.NewStore(), dispatch: client, supervisor: supervisor, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+		runner.hold, runner.laneCount = g.bulkHold, g.laneCount
+		g.runner = runner
+		runLanes(t, runner, clock, g.openBulk)
+
+		now := clock.Now()
+		var rows []record.OutboxRow
+		var keys []string
+		for i := range issues {
+			issue := fmt.Sprintf("LEGION-%d", 100+i)
+			for _, item := range []struct {
+				first, second record.OutboxPayload
+				lane          string
+			}{
+				{record.MessagePost{Body: "first"}, record.MessagePost{Body: "second"}, "board"},
+				{record.WorkspaceRemove{Linger: 1}, record.WorkspaceRemove{Linger: 1}, "lifecycle"},
+				{record.PlanRecord{ID: firstPlan, Generation: 1, Source: "default"}, record.PlanRecord{ID: secondPlan, Generation: 1, Source: "default"}, "record"},
+			} {
+				second := mustOutboxRow(t, issue, item.second, now.Add(-time.Minute))
+				rows = append(rows, second, mustOutboxRow(t, issue, item.first, now.Add(-2*time.Minute)))
+				keys = append(keys, issue+"/"+item.lane)
 			}
-			if item.lane == record.LaneRecord {
-				payload = record.PlanRecord{ID: firstPlan, Generation: 1, Source: "default"}
-			}
-			first := enqueue(tx, issue, payload, now.Add(-2*time.Minute), 0)
-			expected[issue+"/"+string(item.lane)] = []int64{first, second}
 		}
-	}
-	g.mu.Lock()
-	g.bulk = true
-	g.mu.Unlock()
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "a bulk lane reached its gate", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.active >= 1 })
-	select {
-	case <-time.After(2 * time.Second):
-	case <-ctx.Done():
-		t.Fatal("bulk gate observation ended")
-	}
-	g.mu.Lock()
-	unbounded := g.active > int(pool.Config().MaxConns)/2
-	g.mu.Unlock()
-	if unbounded {
-		testwait.Eventually(t, "1,000 unbounded lanes reached their gates", func() bool {
+		ids := enqueueBoundRows(t, pool, projectRecords{Store: record.NewStore(), project: "LEGION", log: quietLogger()}, rows...)
+		sweepLanes(t, runner, clock)
+		expected := make(map[string][]int64, len(keys))
+		for i, key := range keys {
+			expected[key] = []int64{ids[2*i+1], ids[2*i]}
+		}
+
+		testwait.Eventually(t, "the bound's lanes at their first rows and every other lane waiting for a permit", func() bool {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			return g.active >= issues
+			return g.active == bound && liveLanes(runner) == len(keys)
 		})
-	}
-	g.openBulk()
-	testwait.Eventually(t, "all bulk rows completed", func() bool {
-		var count int
-		err := pool.QueryRow(ctx, "select count(*) from outbox where issue >= $1 and issue < $2", cfg.Project+"-100000", cfg.Project+"-101000").Scan(&count)
-		return err == nil && count == 0
+		if got := g.laneMaximum.Load(); got != bound {
+			t.Fatalf("lanes holding a permit at once = %d, want the %d a pool of eight connections gives", got, bound)
+		}
+		g.openBulk()
+		testwait.Eventually(t, "every row ran", func() bool { return outboxRows(t, pool) == 0 })
+		if got := g.laneMaximum.Load(); got != bound {
+			t.Errorf("lanes holding a permit at once over the whole run = %d, want at most and at least the %d bound", got, bound)
+		}
+
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.maximum > bound {
+			t.Errorf("%d rows ran at once, bound %d", g.maximum, bound)
+		}
+		if len(g.ungranted) != 0 {
+			t.Errorf("rows %v ran on a lane that held no permit", g.ungranted)
+		}
+		for key, want := range expected {
+			if got := g.order[key]; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s ran rows %v, want %v", key, got, want)
+			}
+		}
+		for i := range issues {
+			issue := fmt.Sprintf("LEGION-%d", 100+i)
+			if got := client.postsOf(issue); len(got) != 2 || !strings.HasPrefix(got[0], "first") || !strings.HasPrefix(got[1], "second") {
+				t.Errorf("%s messages = %v, want first then second", issue, got)
+			}
+			if got := client.plansOf(issue); !reflect.DeepEqual(got, []string{firstPlan, secondPlan}) {
+				t.Errorf("%s plans = %v, want first then second", issue, got)
+			}
+		}
 	})
-	g.mu.Lock()
-	if g.laneSamples.Load() == 0 || g.laneMaximum.Load() == 0 {
-		t.Errorf("the daemon observed %d permit changes and a maximum of %d running lanes", g.laneSamples.Load(), g.laneMaximum.Load())
-	}
-	if g.laneMaximum.Load() > int64(pool.Config().MaxConns)/2 {
-		t.Errorf("%d lanes held permits concurrently, bound %d", g.laneMaximum.Load(), pool.Config().MaxConns/2)
-	}
-	if g.maximum > int(pool.Config().MaxConns)/2 {
-		t.Errorf("%d row effects reached the gate concurrently, bound %d", g.maximum, pool.Config().MaxConns/2)
-	}
-	for key, want := range expected {
-		if got := g.order[key]; !reflect.DeepEqual(got, want) {
-			t.Errorf("%s ran rows %v, want %v", key, got, want)
-		}
-	}
-	g.mu.Unlock()
-	postsMu.Lock()
-	defer postsMu.Unlock()
-	for i := range issues {
-		issue := fmt.Sprintf("%s-%d", cfg.Project, 100000+i)
-		got := posts[issue]
-		if len(got) != 2 || !strings.HasPrefix(got[0], "first") || !strings.HasPrefix(got[1], "second") {
-			t.Errorf("%s messages = %v, want first then second", issue, got)
-		}
-		if got := plans[issue]; !reflect.DeepEqual(got, []string{firstPlan, secondPlan}) {
-			t.Errorf("%s plans = %v, want first then second", issue, got)
-		}
-	}
 }

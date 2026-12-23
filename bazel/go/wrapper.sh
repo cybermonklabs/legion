@@ -1,45 +1,18 @@
 #!/usr/bin/env bash
-# The src of the public test of a tagged or checked Go wrapper (bazel/go/defs.bzl: go_test with
-# `tagged` or `check`, go_test_part with `check`, go_tagged_test), which runs the wrapper's inner
-# go_test. With a deadline, bazel/sh/deadline.sh runs this script, so the deadline bounds the
-# naming of the tests, the inner and the check together.
-#
-#   --tagged <tagged-tests> <tag> <package directory>
-#       runs tagged-tests over the package's test files first, and gives the inner
-#       -test.run <the tag's tests> before its other arguments; a refusal fails the test, and no
-#       test runs.
-#   --check <check>
-#       saves the inner's output, its stdout and stderr together, to
-#       $TEST_UNDECLARED_OUTPUTS_DIR/inner.log as well, and once the inner has passed runs
-#       <check> <that log> <the inner's arguments>; the test fails when the check fails.
-# The inner and the check run with the test's own environment (XML_OUTPUT_FILE as Bazel set it)
-# and its working directory, the runfiles root of the main repository, from which the target's
-# $(rootpath) arguments are found.
-#
-# Under deadline.sh, the inner runs with TEST_TIMEOUT set to the whole seconds left of the
-# deadline (deadline.sh's LEGION_DEADLINE_END) less one, after what this script and the runner
-# that ran it spent first (the builds dispatch-build-test.sh prepares): rules_go sets the inner's
-# -test.timeout from TEST_TIMEOUT, so its alarm, and t.Deadline(), come no later than
-# deadline.sh's TERM. At least 1 s, as 0 would turn the alarm off.
-#
-# deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
-# test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
-# its alarm, a moment later. So a checked inner's run waits for the inner, and tee ignores TERM,
-# which keeps what the inner writes after the TERM in the test's output and in inner.log. The
-# processes the inner started still get the TERM.
-#
-# Usage (the target's args):
-#   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--check <check>] <inner> [<argument>...]
 set -euo pipefail
 
-usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--check <check>] <inner> [<argument>...]'
-tagged_tests= tag= package= check=
+usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]'
+tagged_tests= tag= package= check= shard= shards=
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tagged)
       [ "$#" -ge 4 ] || { echo "$usage" >&2; exit 2; }
       tagged_tests=$2 tag=$3 package=$4
       shift 4 ;;
+    --shard)
+      [ "$#" -ge 3 ] || { echo "$usage" >&2; exit 2; }
+      shard=$2 shards=$3
+      shift 3 ;;
     --check)
       [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
       check=$2
@@ -63,6 +36,32 @@ if [ -n "$tag" ]; then
   arguments=(-test.run "$pattern" "${arguments[@]}")
 fi
 
+if [ -n "$shards" ]; then
+  if ! [[ $shards =~ ^[1-9][0-9]*$ && $shard =~ ^(0|[1-9][0-9]*)$ ]] || [ "$shards" -lt 2 ] || [ "$shard" -ge "$shards" ]; then
+    echo "wrapper.sh: --shard $shard $shards is no shard: the count is a whole number of 2 or more, and the index one from 0 to the count less one; $usage" >&2
+    exit 2
+  fi
+  if [ "${TEST_TOTAL_SHARDS:-0}" != 0 ]; then
+    echo "wrapper.sh: Bazel shards this target too (TEST_TOTAL_SHARDS=$TEST_TOTAL_SHARDS), so its shards would be shards of shards: give it shards or shard_count, not both" >&2
+    exit 2
+  fi
+  lists=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}}
+  mkdir -p "$lists"
+  export TEST_SHARD_STATUS_FILE=${TEST_TMPDIR:-$lists}/wrapper-shard-status
+  export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
+  list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
+    echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
+    exit 1
+  fi
+  export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
+    echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
+    exit 1
+  fi
+  echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
+fi
+
 if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
@@ -75,7 +74,6 @@ fi
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR for a test}
 mkdir -p "$outputs"
 log=$outputs/inner.log
-# A trap, not an ignored TERM: the inner and the processes it starts get TERM's default action.
 trap : TERM
 set +e
 "$inner" "${arguments[@]}" 2>&1 | (trap '' TERM; exec tee "$log")

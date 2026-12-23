@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -177,10 +178,30 @@ func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 // one owed: here GitHub has renamed the default branch since, and that read serves the new name.
 func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset(t *testing.T) {
 	t.Parallel()
+	// GitHub's client reads the reset header on the wall clock. Use the same time
+	// until the refresher arms its retry, then move the clock without waiting.
+	var advanced atomic.Pointer[time.Time]
+	now := func() time.Time {
+		if at := advanced.Load(); at != nil {
+			return *at
+		}
+		return time.Now()
+	}
 	var reset atomic.Int64
-	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 6*time.Second, &reset))
+	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", time.Minute, &reset))
 	logs := &syncBuffer{}
-	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
+	var armed atomic.Pointer[time.Time]
+	tick := make(chan time.Time, 1)
+	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs), func(w *workflowRuntime) {
+		w.recheckAfter = func(delay time.Duration) <-chan time.Time {
+			at := now().Add(delay)
+			armed.Store(&at)
+			// A wake can make the refresher arm the same deadline again. Keep the
+			// test's tick on the same channel so that rearming cannot lose it.
+			return tick
+		}
+		w.defaultBranches.now = now
+	})
 	resetAt := time.Unix(reset.Load(), 0)
 
 	testwait.Eventually(t, "the first job's line", func() bool { return len(loggedLines(t, logs.String(), preparedLine)) == 1 })
@@ -204,19 +225,40 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 		t.Fatalf("a read of zeta/tools inside the limit = %+v, %v; want the held main", got, err)
 	}
 	heldAdmission(t, w, "zeta/tools")
-	if !time.Now().Before(resetAt) {
+	if !now().Before(resetAt) {
 		t.Fatalf("the reads inside the limit ran past its reset at %s, so they prove nothing of it", resetAt)
 	}
 	if reads := github.readsOf("zeta/tools"); len(reads) != 1 {
 		t.Fatalf("GitHub was read for zeta/tools %d times by the reads inside the limit, want only the one it refused", len(reads))
 	}
 
+	// Wait for the refresher to arm the real retry path before moving the clock.
+	deadline := testwait.Until(t, "the repository refresher to arm its rate-limit reset", func() (time.Time, bool) {
+		if at := armed.Load(); at != nil {
+			return *at, true
+		}
+		return time.Time{}, false
+	})
+	if due := w.heldDue(); deadline.Before(due) || deadline.Before(resetAt) || deadline.After(resetAt.Add(10*time.Second)) {
+		t.Fatalf("refresher armed at %s for a limit due at %s; want the reset at %s", deadline, due, resetAt)
+	}
+	releasedAt := time.Now()
+	advanced.Store(&deadline)
+	tick <- deadline
+
 	testwait.Eventually(t, "zeta/tools read from GitHub again after the limit's reset", func() bool {
 		kept, ok := w.defaultBranches.Kept("zeta/tools")
 		return ok && kept.DefaultBranch == "trunk"
 	})
-	if reads := github.readsOf("zeta/tools"); len(reads) != 2 || reads[1].Before(resetAt) || reads[1].After(resetAt.Add(10*time.Second)) {
-		t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more soon after the reset at %s", reads, resetAt)
+	reads := github.readsOf("zeta/tools")
+	if len(reads) != 2 {
+		t.Fatalf("GitHub was read for zeta/tools %d times; want the refused read and one more", len(reads))
+	}
+	// The simulated clock stops at deadline. Use the server's wall-clock arrival
+	// to include real delays between firing the tick and making the HTTP read.
+	latest := releasedAt.Add(resetAt.Add(10 * time.Second).Sub(deadline))
+	if reads[1].Before(releasedAt) || reads[1].After(latest) {
+		t.Fatalf("GitHub was read again at %s; want one read between %s and %s", reads[1], releasedAt, latest)
 	}
 	if !recordsOn(w, "zeta/tools") {
 		t.Fatal("zeta/tools is not recorded on after its read again")
@@ -599,8 +641,8 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		if n != repositoryReads {
 			return false
 		}
-		state, in := goroutineIn(job, frameOf(eachRepository))
-		return in && state == "chan send"
+		status, frames, found := goroutineDump(job)
+		return found && strings.HasPrefix(status, "chan send") && strings.Contains(frames, frameOf(eachRepository))
 	}
 	end := time.Now().Add(testwait.Remaining(t))
 	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
@@ -660,7 +702,7 @@ func listedAs(key, status, repo string) map[string]any {
 func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,21 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// daemonSession is the session of the EXAMPLE project's Legion daemon, which its own broker token
-// proves (daemonAnswer).
 const daemonSession = "legion-daemon:EXAMPLE"
 
-// TestADaemonsTokenAsksForAKeepTime: the Legion daemon publishes each notice to its recipient's role
-// with a keep time (keep_for), so Envoy keeps the notice for the role's next holder for the time the
-// daemon's notice core waits on it, and the daemon keeps no message of its own. A publish under the
-// daemon's own broker token (daemonCaller) to a role of its own project, naming its own session as
-// the sender and asking for 60 minutes, is kept on the role's 60-minute lane and answered 202 kept.
-// The controls keep nothing: every token that is no daemon's (notDaemonAnswers), whose keep time is
-// refused 403 naming keep_for, as before; the daemon's publish under source dispatch, which a keep
-// time from any caller but Dispatch's principal does not make Dispatch's own, refused 400 naming
-// source; its keep time above Envoy's one-hour keep, refused 400 naming keep_for; its keep time for
-// another project's role, refused 403 naming keep_for; and its keep time with no sender session,
-// whose copy would end telling no one, refused 404 as every such publish to a role nobody holds.
 func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)
@@ -124,13 +111,6 @@ func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	}
 }
 
-// TestADaemonsKeptCopyEndsWithItsOwnDeadLetter: a copy the listener kept for a time a Legion
-// daemon's token asked for, which no session took within that time, is the daemon's own, a copy that
-// names the daemon's session as its sender: it ends with one dead letter on that session's agent
-// subject, which the stream captures, and the expiry subject Dispatch reads holds no notice for it.
-// It is not counted as one whose end told no one (envoy_role_kept_expired_unaccounted_total). The
-// control is TestARoleSendKeepsForTheTimeItAsks, whose copy kept for a time Dispatch's principal
-// chose ends with one expiry notice.
 func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 	t.Parallel()
 	rig := newHourRig(t)
@@ -171,7 +151,7 @@ func TestADaemonsKeptCopyEndsWithItsOwnDeadLetter(t *testing.T) {
 		t.Fatalf("the expiry subject holds %d notices for the daemon's copy, want none: Dispatch answers for no copy of a daemon's", len(notices))
 	}
 	if letters := rig.deadLetters(daemonSession, kept.EventID); len(letters) != 1 {
-		t.Fatalf("%s's agent subject holds %d dead letters of event %s, want one: the copy is the daemon's own", daemonSession, len(letters), kept.EventID)
+		t.Fatalf("%s's report subject holds %d dead letters of event %s, want one: the copy is the daemon's own", daemonSession, len(letters), kept.EventID)
 	}
 	drops := rig.lines(hourDropLine, map[string]any{"role": role})
 	if len(drops) != 1 || drops[0]["level"] != "WARN" || drops[0]["kept_by"] != "listener" || drops[0]["source_session"] != daemonSession {

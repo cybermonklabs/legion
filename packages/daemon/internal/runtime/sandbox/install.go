@@ -214,7 +214,7 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 // before per-issue volumes gave only the tree root's Sandbox a template, named
 // `tree`, which every child of the tree mounted, and its controller's Sandbox a `tree` template of
 // its own; a controller owning no volume comes from that layout too. A root's volume holds every
-// clone and workspace of its tree, which only the drained cutover docs/kubernetes.md describes may
+// clone and workspace of its tree, which only the drained cutover docs/kubernetes/upgrading-a-deployment-with-running-trees.md describes may
 // take apart, so a Sandbox owning a `tree` template is never adopted.
 //
 // What the fence no longer catches is a **child** of that layout: it owned no template either, so
@@ -224,7 +224,7 @@ func rejectLegacyIssueSandboxes(ctx context.Context, sandboxes dynamic.ResourceI
 // root's `tree` template and the old controller alone. There is no narrower test: a child of that
 // layout and a Sandbox this runtime makes now are the same object.
 func treeVolumeLayout(object unstructured.Unstructured, kind podKind, project string, disks IssueDisks) (reason string, replacement sandboxReplacement) {
-	const upgrade = "; it is of the tree-volume layout before per-issue volumes, so drain and remove it as docs/kubernetes.md's \"Upgrading a deployment with running trees\" says"
+	const upgrade = "; it is of the tree-volume layout before per-issue volumes, so drain and remove it as docs/kubernetes/upgrading-a-deployment-with-running-trees.md's \"Upgrading a deployment with running trees\" says"
 	const unreadable = " has an unreadable volume claim template" + upgrade
 	_, issue := kind.(issuePod)
 	templates, found, err := unstructured.NestedSlice(object.Object, "spec", "volumeClaimTemplates")

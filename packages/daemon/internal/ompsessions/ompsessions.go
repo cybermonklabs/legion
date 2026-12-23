@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // Oh My Pi's two session-storage variables (session-storage-config.ts): StorageVariable set to
@@ -73,13 +74,6 @@ var createTables = []string{
 	"CREATE TABLE IF NOT EXISTS public.omp_session_files_parts (path TEXT NOT NULL, start_offset BIGINT NOT NULL, content TEXT NOT NULL, " +
 		"PRIMARY KEY (path, start_offset))",
 }
-
-// tries is how many times inTransaction runs one transaction at most: one try and 3 more, each on
-// a new connection in place of one it could not repair, the bound Oh My Pi's store keeps for its
-// own. So one transaction closes at most 4 server connections, and none closes a login's whole
-// pool; where more hold what another client left, the caller's own retry takes over (the
-// launcher's lookups ask again until resumeLookupTimeout).
-const tries = 4
 
 // closeBound bounds the Terminate inTransaction sends as it closes a connection it cannot repair.
 // Terminate is one short message, so a socket that takes longer has a peer that stopped reading,
@@ -112,8 +106,7 @@ var ErrOpeningMetadata = errors.New("the session database startup metadata has n
 
 // pinned is a transaction inTransaction opened with a whole message from open.go, and the only thing in
 // the package that runs a statement: inTransaction builds the one each try hands its function, and
-// every statement of the package is a call of one of its methods (TestNoStatementRunsOutsideTheHelper
-// holds the package to both).
+// every statement of the package is a call of one of its methods.
 //
 // The session database is shared: each pod's Oh My Pi writes it, and any login that can create in
 // its public schema, or in the database, can plant objects there. Postgres resolves a function or an
@@ -165,16 +158,18 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // and where the login or the database defaults to read-only it rolls back and returns
 // *ReadOnlyDefaultError, keeping its connection; then fn runs its statements on the pinned it is
 // handed, and the try is marked past its commit before the helper sends COMMIT itself
-// (TestEveryTransactionPinsBeforeItsWork holds that order). decide says what each outcome of a try
-// leads to (TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it row by row):
+// (TestEveryTransactionPinsBeforeItsWork holds that order). pg.DecideSessionStep says what each
+// outcome of a try leads to (TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it row
+// by row):
 //
 //   - A server connection the client cannot repair, one that refused the opening, answered the
 //     read-only check or fn with 25006 or 42501, or ended before COMMIT was sent, is closed with no
 //     ROLLBACK, so that a pool in transaction mode closes the server connection, which still holds
 //     what another client left on it, rather than hand it to the next client. The next try opens a
-//     new connection in conn from the closed one's configuration (pgx's Config) and runs the whole
-//     transaction again from its start, and each function's fn keeps nothing from a failed try. The
-//     fourth such failure is closed and returned, naming the tries and the last SQLSTATE (bounded).
+//     new connection in conn from the closed one's configuration (pg.SessionStoreConn.Reopen) and
+//     runs the whole transaction again from its start, and each function's fn keeps nothing from a
+//     failed try. The last of pg.SessionStoreTries such failures is closed and returned, naming the
+//     tries and the last SQLSTATE (bounded).
 //   - A connection whose startup server_version the client cannot read (parseOpeningVersion, once
 //     for each physical connection) makes the call return ErrOpeningMetadata before it sends any
 //     SQL; that connection is not closed and no try follows. A connection the call opens in place
@@ -198,55 +193,59 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // under the login's own search_path. A connection pgx closed keeps the last status the server sent,
 // 'T' when its transaction died with it, so it is not refused here: the try opens a new one in its
 // place, and a refusal of that open, which names the database's address and never the URL's password
-// (pgdsn.ConnectError), ends the call, for the caller's own retry. Every driver call of the repair is
-// in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
+// (pgdsn.ConnectError), ends the call, for the caller's own retry. Every call of the repair on the
+// Conn's connection is in this body.
 func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
-	// drop closes the connection with no ROLLBACK: pgx sends Terminate and closes the socket. Its
-	// context is not the caller's, which may have ended, and under which pgx would skip the Terminate.
+	// Normally use a separate short deadline to let pgx send Terminate. The evidence writer
+	// closes its private socket first so worker shutdown cannot wait on database traffic.
+	if conn.evidenceSocket != nil {
+		conn.evidenceSocket.begin(ctx)
+		defer conn.evidenceSocket.end()
+	}
 	drop := func() {
+		if conn.evidenceSocket != nil {
+			closeEvidenceTransport(conn.evidenceSocket.transport)
+			_ = conn.c.Close(ctx)
+			return
+		}
 		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), closeBound)
 		defer cancel()
 		_ = conn.c.Close(closing)
 	}
-	var opening string
-	for try := 1; ; try++ {
-		start := step{at: atStart, try: try, held: conn.closed, closed: conn.c.IsClosed(), ended: ctx.Err()}
-		start.busy = !start.closed && conn.c.PgConn().TxStatus() != 'I'
-		switch decide(start) {
-		case refuse:
-			if start.held {
+	var last error
+	err := pg.UntilCommitted(ctx, pg.RetrySessionStore, nil, func(ctx context.Context, _ int) error {
+		start := pg.SessionStep{At: pg.SessionStart, Held: conn.closed, Closed: conn.c.IsClosed(), Ended: ctx.Err()}
+		start.Busy = !start.Closed && conn.c.TxStatus() != 'I'
+		switch pg.DecideSessionStep(start) {
+		case pg.SessionRefuse:
+			if start.Held {
 				return errHolderClosed
 			}
 			return fmt.Errorf("open a transaction on a connection already in a transaction (status %q): "+
-				"a call of the package runs on a connection of its own", conn.c.PgConn().TxStatus())
-		case closeAndReturn:
+				"a call of the package runs on a connection of its own", conn.c.TxStatus())
+		case pg.SessionCloseAndReturn:
 			drop()
-			return failed("the call's context ended "+stageNames[atStart], start.ended, start.ended)
-		case reopen:
-			config := conn.c.Config()
-			// pgx put the closed connection's own notification buffer here when it opened it, which would
-			// keep that connection, and each one before it, reachable from the new one.
-			config.OnNotification = nil
-			reopened, err := pgx.ConnectConfig(ctx, config)
-			s := step{at: atReopen, try: try, err: err, ended: ctx.Err()}
-			switch decide(s) {
-			case closeAndReturn:
-				return failed("the call's context ended "+stageNames[atReopen], err, s.ended)
-			case refuse:
+			return failed("the call's context ended "+stageNames[pg.SessionStart], start.Ended, start.Ended)
+		case pg.SessionReopenConnection:
+			err := conn.c.Reopen(ctx)
+			s := pg.SessionStep{At: pg.SessionReopen, Err: err, Ended: ctx.Err()}
+			switch pg.DecideSessionStep(s) {
+			case pg.SessionCloseAndReturn:
+				return failed("the call's context ended "+stageNames[pg.SessionReopen], err, s.Ended)
+			case pg.SessionRefuse:
 				return failed("open a new connection in place of the one that ended",
-					pgdsn.ConnectError(dsnFileSetting, config.ConnString(), err), nil)
+					pgdsn.ConnectError(dsnFileSetting, conn.c.Config().ConnString(), err), nil)
 			}
-			conn.c = reopened
 			conn.openingVersion = openingUnread
 		}
 		if conn.openingVersion == openingUnread {
-			version := parseOpeningVersion(conn.c.PgConn().ParameterStatus("server_version"))
+			version := parseOpeningVersion(conn.c.ServerVersion())
 			if version == openingUnread {
 				return ErrOpeningMetadata
 			}
 			conn.openingVersion = version
 		}
-		opening = OpenWrite16
+		opening := OpenWrite16
 		if conn.openingVersion == openingCapable {
 			opening = OpenWrite17
 			if readOnly {
@@ -255,153 +254,58 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 		} else if readOnly {
 			opening = OpenRead16
 		}
-		s := step{at: atOpening, try: try}
+		s := pg.SessionStep{At: pg.SessionOpening}
 		tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: opening})
 		if err == nil && !readOnly {
-			s.at = atCheck
+			s.At = pg.SessionCheck
 			var reset string
 			err = tx.QueryRow(ctx, readOnlyCheck).Scan(&reset)
-			s.readOnlyDefault = err == nil && reset == "on"
+			s.ReadOnlyDefault = err == nil && reset == "on"
 		}
-		if err == nil && !s.readOnlyDefault {
-			s.at = atWork
+		if err == nil && !s.ReadOnlyDefault {
+			s.At = pg.SessionWork
 			err = fn(pinned{tx})
 		}
-		if err == nil && !s.readOnlyDefault {
+		if err == nil && !s.ReadOnlyDefault {
 			// The mark: from here on a lost connection may have committed, and nothing runs again.
-			s.at = atCommit
+			s.At = pg.SessionCommit
 			err = tx.Commit(ctx)
 		}
-		s.err, s.closed, s.ended = err, conn.c.IsClosed(), ctx.Err()
-		switch decide(s) {
-		case goOn:
+		s.Err, s.Closed, s.Ended = err, conn.c.IsClosed(), ctx.Err()
+		switch pg.DecideSessionStep(s) {
+		case pg.SessionGoOn:
 			return nil
-		case rollBack:
+		case pg.SessionRollBack:
 			_ = tx.Rollback(ctx)
 			switch {
-			case s.readOnlyDefault:
+			case s.ReadOnlyDefault:
 				return &ReadOnlyDefaultError{}
-			case s.at == atCheck:
+			case s.At == pg.SessionCheck:
 				return failed("read whether the login or the database defaults to read-only", err, nil)
 			}
 			return err
-		case closeAndReturn:
+		case pg.SessionCloseAndReturn:
 			drop()
-			if s.ended != nil {
-				return failed("the call's context ended "+stageNames[s.at], err, s.ended)
+			if s.Ended != nil {
+				return failed("the call's context ended "+stageNames[s.At], err, s.Ended)
 			}
-			return commitFailed(err, s.closed)
-		case giveUp:
-			drop()
-			return bounded(err)
+			return commitFailed(err, s.Closed)
 		}
-		// tryAgain: the next try opens a new connection in place of this one.
 		drop()
+		last = err
+		return &pg.TryAgainError{Err: err}
+	})
+	if errors.Is(err, pg.ErrTriesSpent) {
+		return bounded(last)
 	}
+	return err
 }
-
-// stage is a step of one try of a transaction (inTransaction), in the order a try takes them.
-type stage int
-
-const (
-	// atStart is the Conn as the try finds it, before the try sends anything.
-	atStart stage = iota
-	// atReopen is the open of a new connection in place of one pgx closed.
-	atReopen
-	// atOpening is the selected whole message from open.go.
-	atOpening
-	// atCheck is a write's readOnlyCheck.
-	atCheck
-	// atWork is fn's statements.
-	atWork
-	// atCommit is COMMIT, which the helper sends once it marked the try past its commit.
-	atCommit
-)
 
 // stageNames is where a try was at each stage, as an error that the context ended says it.
 var stageNames = [...]string{
-	atStart: "before the transaction opened", atReopen: "while a new connection opened", atOpening: "at the opening",
-	atCheck: "at the read-only check", atWork: "in the transaction's work", atCommit: "at COMMIT",
-}
-
-// step is what one stage of a try met: its error, nil for none, and the state the stage left.
-type step struct {
-	at stage
-	// try is the try's number, 1 for the first, up to tries.
-	try int
-	err error
-	// ended is the error of the call's context where it ended, nil while it runs.
-	ended error
-	// held is whether the Conn's holder closed it, and busy whether its live connection is already
-	// in a transaction, both read at the start.
-	held, busy bool
-	// closed is whether pgx's connection is closed: at the start, by an earlier failure; after a
-	// stage, by that stage, as pgx closes a connection on an error of the network and on a server's
-	// FATAL one.
-	closed bool
-	// readOnlyDefault is whether readOnlyCheck read on.
-	readOnlyDefault bool
-}
-
-// verdict is what inTransaction does after a stage.
-type verdict int
-
-const (
-	// goOn is the next stage, or, after COMMIT, the answer nil.
-	goOn verdict = iota
-	// reopen opens a new connection from the closed one's configuration before the opening.
-	reopen
-	// refuse returns an error, closing nothing and rolling nothing back.
-	refuse
-	// rollBack sends ROLLBACK and returns the error.
-	rollBack
-	// tryAgain closes the connection with no ROLLBACK and runs the transaction again from its start.
-	tryAgain
-	// giveUp closes the connection with no ROLLBACK and returns the bound (bounded).
-	giveUp
-	// closeAndReturn closes the connection and returns the error; nothing runs again.
-	closeAndReturn
-)
-
-// decide is what inTransaction does after the stage s, read from s alone: it runs no statement and
-// reads nothing of the driver but the fields of the server's error, so
-// TestEachFailureOfATransactionIsClosedRetriedOrReturned holds it to the state table row by row. At
-// the start, a Conn its holder closed and a live connection already in a transaction are refused,
-// a context that ended closes the connection, and a connection pgx closed is opened again. After a
-// stage that met no error the try goes on, but for the read-only default, which rolls back. After
-// one that failed: a context that ended closes the connection; a refused reopen is returned; an
-// error once COMMIT was sent closes the connection and is returned; a failure on a connection the
-// client cannot repair is tried again, and on the last try given up; and any other
-// error rolls back.
-func decide(s step) verdict {
-	if s.at == atStart {
-		switch {
-		case s.held, s.busy:
-			return refuse
-		case s.ended != nil:
-			return closeAndReturn
-		case s.closed:
-			return reopen
-		}
-		return goOn
-	}
-	switch {
-	case s.err == nil && s.readOnlyDefault:
-		return rollBack
-	case s.err == nil:
-		return goOn
-	case s.ended != nil:
-		return closeAndReturn
-	case s.at == atReopen:
-		return refuse
-	case s.at == atCommit:
-		return closeAndReturn
-	case s.at != atOpening && !s.closed && !fault.SessionConnectionUnusable(s.err):
-		return rollBack
-	case s.try >= tries:
-		return giveUp
-	}
-	return tryAgain
+	pg.SessionStart: "before the transaction opened", pg.SessionReopen: "while a new connection opened",
+	pg.SessionOpening: "at the opening", pg.SessionCheck: "at the read-only check",
+	pg.SessionWork: "in the transaction's work", pg.SessionCommit: "at COMMIT",
 }
 
 // stepError is an error of one of inTransaction's own steps: the reopen, the opening, the
@@ -432,7 +336,7 @@ func failed(what string, err, ended error) error {
 // not repair, err the last try's: it names the tries, and the last SQLSTATE with the server's
 // message, or says that the server ended the connection and gave none.
 func bounded(err error) error {
-	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", tries)
+	what := fmt.Sprintf("the transaction failed on each of its %d tries, each on a connection the client then closed: ", pg.SessionStoreTries)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
 		return failed(what+"the last failed with SQLSTATE "+fault.SQLState(err), err, nil)
@@ -447,7 +351,7 @@ func bounded(err error) error {
 // kept, which pgx's Commit keeps only where the server says it is out of the transaction (status
 // 'I'). Where the connection ended, which pgx closed, or the server ended it with a FATAL or PANIC
 // error, whether the transaction committed is not known. Either way the client runs it no more
-// (decide).
+// (pg.DecideSessionStep).
 func commitFailed(err error, closed bool) error {
 	switch {
 	case errors.Is(err, pgx.ErrTxCommitRollback):
@@ -540,24 +444,28 @@ func ReadDSN(file string) (string, error) {
 }
 
 // Conn is a connection to the session database, which Connect and ConnectURL open and its caller
-// closes. It holds its pgx connection unexported, and inTransaction alone runs statements on it,
-// so code outside the package can neither run a statement on it nor hand it to code that would:
-// no other package's interface or function takes a Conn (TestNoStatementRunsOutsideTheHelper
-// holds the package to this). inTransaction puts a new connection, opened from the old one's
-// configuration, in place of one that ended or that it could not repair, so a caller keeps the
-// *Conn it holds across the close. closed is its holder's Close, which is final.
-// openingVersion is the opening this physical connection selects, read once from its startup
-// server_version (openingUnread until then) and cleared when inTransaction replaces the connection.
+// closes. It holds its connection (pg.SessionStoreConn) unexported, and inTransaction alone runs
+// statements on it, so code outside the package can neither run a statement on it nor hand it to
+// code that would: no other package's interface or function takes a Conn. inTransaction puts a new
+// connection, opened from the old one's configuration, in place of one that ended or that it could
+// not repair, so a caller keeps the *Conn it holds across the close. closed is its holder's Close,
+// which is final. openingVersion is the opening this physical connection selects, read once from
+// its startup server_version (openingUnread until then) and cleared when inTransaction replaces the
+// connection.
 type Conn struct {
-	c              *pgx.Conn
+	c              *pg.SessionStoreConn
 	closed         bool
 	openingVersion openingVersion
+	evidenceSocket *evidenceSocket // set only on a private evidence connection
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call
 // of the package on the Conn is then refused, and opens no new connection.
 func (c *Conn) Close(ctx context.Context) error {
 	c.closed = true
+	if c.evidenceSocket != nil {
+		closeEvidenceTransport(c.evidenceSocket.transport)
+	}
 	return c.c.Close(ctx)
 }
 
@@ -576,34 +484,34 @@ func Connect(ctx context.Context, dsnFile string) (*Conn, error) {
 	return ConnectURL(ctx, dsn)
 }
 
-// execMode is how each statement of the client after the opening is sent: pgx's
-// QueryExecModeDescribeExec, the extended protocol with the statement's arguments bound, through
-// the unnamed prepared statement, described afresh on each run. The client names no prepared
-// statement, because a PgBouncer pool with max_prepared_statements keeps a client's statement name
-// after the server refused its Parse (1.25.2 does, measured in CI's left-setting test: a Written
-// whose Parse met no table, 42P01, left its name, and the next Written of the same text was
-// refused FATAL, "prepared statement name is already in use", 08P01). With pgx's default, a
-// statement cache that names each statement after its text, that refusal ends the client's
-// connection, and the client closes a server connection it could have used. The unnamed statement
-// is the server's own and no pool tracks it. The opening itself is one simple-protocol message
-// whatever the mode (BeginTx sends TxOptions.BeginQuery through Exec with no arguments).
-const execMode = pgx.QueryExecModeDescribeExec
+type sessionClosePolicy uint8
 
-// ConnectURL opens the session database at dsn, a URL ReadDSN read, and is the one place the
-// package builds a Conn: inTransaction opens another connection only in place of one that ended,
-// from this one's configuration, inside the same Conn, so with the same execMode. A refusal names
-// the database's address, never the URL's password (pgdsn.ConnectError).
+const abortEvidenceSocket sessionClosePolicy = 1
+
+// ConnectURL opens the session database at dsn, a URL ReadDSN read. A refusal names the
+// database's address, never the URL's password (pgdsn.ConnectError).
 func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+	return connectSessionURL(ctx, dsn, 0)
+}
+
+// connectSessionURL is the only constructor for Conn. inTransaction can reopen the physical
+// connection using its configuration; the holder keeps the original close policy.
+func connectSessionURL(ctx context.Context, dsn string, closePolicy sessionClosePolicy) (*Conn, error) {
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
-	config.DefaultQueryExecMode = execMode
-	conn, err := pgx.ConnectConfig(ctx, config)
+	var socket *evidenceSocket
+	if closePolicy == abortEvidenceSocket {
+		socket = configureEvidenceTransport(config)
+		socket.begin(ctx)
+		defer socket.end()
+	}
+	conn, err := pg.DialSessionStore(ctx, config, nil)
 	if err != nil {
 		return nil, pgdsn.ConnectError(dsnFileSetting, dsn, err)
 	}
-	return &Conn{c: conn}, nil
+	return &Conn{c: conn, evidenceSocket: socket}, nil
 }
 
 // dsnFileSetting is how a refusal names where the session database's URL comes from: the file

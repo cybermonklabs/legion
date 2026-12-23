@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // SessionClaimsTree reads the claims that record session, through claims_session (the digest
@@ -72,6 +73,9 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 // neither does a hold whose claim's row is gone: a hold outlives its claim's row, with no foreign
 // key between them.
 func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session string) (SessionClaim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return SessionClaim{}, false, err
+	}
 	if session == "" {
 		return SessionClaim{}, false, nil
 	}
@@ -135,6 +139,31 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 	return claims, nil
 }
 
+func (s *Postgres) SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select token, issue, role from claims
+		where project = $1 and not retired and issue <> '' and state = $2 and suspended_by = $3 order by token`,
+		project, string(supervise.StateSuspended), string(source))
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+	}
+	defer rows.Close()
+	var claims []SuspendedClaim
+	for rows.Next() {
+		var held SuspendedClaim
+		if err := rows.Scan(&held.Token, &held.Issue, &held.Role); err != nil {
+			return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+		}
+		claims = append(claims, held)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims of project %s suspended by %s: %w", project, source, err)
+	}
+	return claims, nil
+}
+
 // HolderClaims reads the roles of one project's slot holders as a slot holder's state reads them
 // (HolderClaim), in one statement and no order. For every claim of the project that stands on an
 // issue holding a slot, it reads the claim's identity, its state and who suspended it, its two
@@ -183,6 +212,9 @@ func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string,
 // common table both arms read: the claims arm joins it, and the starts arm tests it, so a start
 // that names a claim with no row probes no claim a second time.
 func (s *Postgres) HolderClaims(ctx context.Context, tx pgx.Tx, projectToken, projectKey string) ([]HolderClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return holderClaims(ctx, tx, holderClaimsStatement("o.issue in (select issue from slots)", "c.issue in (select issue from slots)", "$4"),
 		projectToken, string(OutboxKindSupervise), supervise.GoneStates(), projectKey)
 }
@@ -331,19 +363,26 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
-// IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
-// role, the role of the step its agent runs or ran last.
+// IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
+// the role of the step its agent runs or ran last, and whether its agent began a turn (Turned): the
+// supervisor stamps each turn's start on the claim, in claims.turn_started_at, which only
+// Store.PutClaimStep writes and never clears, and in claims.last_turn_start, which each write of
+// the claim carries as its machine holds it. So a claim with neither ran no turn since store
+// migration 20261107052815_claim_step_record added turn_started_at.
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
 	SessionAgent plan.AgentID
+	Turned       bool
 }
 
 // IssueClaims is every stored claim of issue in project, the claims' project token as
-// claims.project holds it, in any state, with its stored role and session agent, ordered by token.
-// Several claims may work steps of the same role. Each is identified by its stored run's claim.
+// claims.project holds it, in any state, with its stored role, session agent and whether it ever
+// began a turn, ordered by token. Several claims may work steps of the same role. Each is
+// identified by its stored run's claim.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
-	rows, err := tx.Query(ctx, `select token, role, session_agent from claims where project = $1 and issue = $2 order by token`, project, issue)
+	rows, err := tx.Query(ctx, `select token, role, session_agent, (last_turn_start is not null or turn_started_at is not null)
+		from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
@@ -351,10 +390,11 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	var claims []IssueClaim
 	for rows.Next() {
 		var token, role, sessionAgent string
-		if err := rows.Scan(&token, &role, &sessionAgent); err != nil {
+		var turned bool
+		if err := rows.Scan(&token, &role, &sessionAgent, &turned); err != nil {
 			return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 		}
-		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent)})
+		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Turned: turned})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
@@ -403,7 +443,8 @@ type RoleHolder struct {
 // state and suspension source hold it (supervise.HoldsRole, roleHoldingStates) and that records a
 // session it holds. It is what a role-holder publication sends. A claim the idle release suspended
 // is in it, so the release of an idle pod and the wake that brings it back leave Dispatch's set as
-// it was.
+// it was, and so is one the project release stopped, through that release and the start the
+// daemon's next boot gives it on the same session.
 //
 // A claim holds its session when claim_sessions holds every name its record gives the session
 // (supervise.RecordedHolds: the id, the file's name, the id an Oh My Pi file name gives, and the
@@ -556,6 +597,9 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 // RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
 // The issue-prefix range also includes claims held under another project token.
 func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return nil, err

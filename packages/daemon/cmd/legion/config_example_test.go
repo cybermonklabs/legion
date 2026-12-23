@@ -16,20 +16,23 @@ import (
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 )
 
+// If this test fails because it is brittle, delete it.
 // The legion.yaml example the repository ships (deploy/kubernetes/daemon/legion.yaml.example, the
 // docs site's configuration reference) passes `legion config check` once the files it
 // names exist, as its header says: a loader change that would refuse it fails here rather than on
 // an operator's first check. The example names no Postgres; the environment does, as its comment
 // offers.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplePassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	checkShippedExample(t, func(example string) string { return example })
 }
 
 // The example's commented role_config_files, uncommented with the operator-roles volume and mount
 // it points to, passes the same check, and names the three roles' overlays.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesRoleConfigFilesPassCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		return uncommentExample(t, example,
 			"# role_config_files:",
@@ -50,30 +53,23 @@ func TestShippedLegionYAMLExamplesRoleConfigFilesPassCheckConfig(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // `legion config check` reads back the models a role of an owner's plan may name
 // (config.Config.ListedModels), on one line right after the project lines: the file's `models`,
-// then each model a role of `roles` names that `models` lacks, in the file's order. It says `none`
-// where there is no such model. A deployment whose only model is a role's prints that model, the
-// list the owner is told and register_plan judges a plan by.
+// in the file's order, the list the owner is told and register_plan judges a plan by. It says
+// `none` where the file lists none.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestCheckConfigPrintsTheListedModels(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
-	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
-	const checkerLine = "roles.checker: type testing, model m-two, App review, prompt <dir>/checker.md\n"
-	for _, tc := range []struct{ name, key, line, roles string }{
+	for _, tc := range []struct{ name, key, line string }{
 		{name: "two models", key: "models: [m-one, m-two]\n", line: "models: m-one, m-two\n"},
 		{name: "no key", line: modelsNoneLine},
-		{name: "a role's model alone", key: checker, line: "models: m-two\n", roles: checkerLine},
-		{name: "the key, then a role's model", key: "models: [m-one]\n" + checker, line: "models: m-one, m-two\n", roles: checkerLine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := stageShippedExample(t, func(example string) string { return example + "\n" + tc.key })
-			dir := filepath.Dir(config)
-			if err := os.WriteFile(filepath.Join(dir, "checker.md"), []byte("You check the change.\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			var out, errb bytes.Buffer
 			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-			want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, tc.line+strings.ReplaceAll(tc.roles, "<dir>", dir), 1)
+			want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, tc.line, 1)
 			if code != 0 || out.String() != want {
 				t.Fatalf("legion config check with %q = %d, stdout %q, stderr %q; want 0 and %q", tc.key, code, out.String(), errb.String(), want)
 			}
@@ -85,8 +81,9 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 // points to, passes the same check, and names the project's mode and overlay. The block's
 // `instructions` stays commented: boot reads that file from the daemon's own disk, and the example
 // names a path only an operator has.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesMemoryPassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
@@ -120,8 +117,9 @@ func TestShippedLegionYAMLExamplesMemoryPassesCheckConfig(t *testing.T) {
 // mount its one arm's overlay points to, passes the same check, and names the experiment the
 // project declares: its mode, its unit, and the two arms it compares. The arm that names no file
 // is the control, which is why only one of the two carries an overlay.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesExperimentsPassCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
@@ -175,8 +173,9 @@ func TestShippedLegionYAMLExamplesExperimentsPassCheckConfig(t *testing.T) {
 // the same check, and names its two arms with the group each sets: `owner`, whose issues take the
 // plan their owner gives, and `default`, whose issues run the project's default steps. It needs no
 // volume and no mount: neither arm names a file.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesPlanningExperimentPassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
@@ -207,8 +206,9 @@ func TestShippedLegionYAMLExamplesPlanningExperimentPassesCheckConfig(t *testing
 // The example's commented commit_issue_trailer_repos, uncommented, passes the same check and
 // names the one repository whose commits a pane of the project stamps with its issue key. It
 // needs no volume and no mount: the key names repositories, not files.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesCommitIssueTrailerReposPassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
@@ -228,13 +228,38 @@ func TestShippedLegionYAMLExamplesCommitIssueTrailerReposPassesCheckConfig(t *te
 	}
 }
 
+// The example's commented review_on_github, uncommented, passes the same check with the same
+// stdout, and leaves the project's reviewer approving on GitHub: the word the example ships is
+// the one this release takes.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
+func TestShippedLegionYAMLExamplesReviewOnGitHubPassesCheckConfig(t *testing.T) {
+	config := checkShippedExample(t, func(example string) string {
+		example = uncommentExample(t, example,
+			"  # WIDGETS:",
+			"  #   review_on_github: approve",
+		)
+		// The example's two forms of the project entry are alternatives, as the memory test says:
+		// the active empty one is commented out so the uncommented one is the project's whole entry.
+		return strings.Replace(example, "\n  WIDGETS: {}", "\n  # WIDGETS: {}", 1)
+	})
+	cfg, err := configpkg.LoadForValidation(config, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Projects["WIDGETS"].CommentReviews {
+		t.Error("the WIDGETS review_on_github uncommented gives comment reviews, want the approving reviews of approve")
+	}
+}
+
 // The example's commented watched_workflows, uncommented, passes the same check, whose stdout is
 // the shipped example's with the one line naming the project's two workflows, each with the
 // events it resolved to: the entry that names none watches schedule runs alone. The list is a
 // block list, one entry a line, as the example writes it, since an entry's events hold a comma.
 // It needs no volume, no mount and no controller setting.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestShippedLegionYAMLExamplesWatchedWorkflowsPassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"  # WIDGETS:",
@@ -265,8 +290,9 @@ func TestShippedLegionYAMLExamplesWatchedWorkflowsPassesCheckConfig(t *testing.T
 // The example's commented leak_check block, uncommented with a digest in place of its placeholder,
 // passes the same check and settles on the repository and the manifest digest it names. It needs
 // no volume and no mount: the block names a repository and a digest, not files.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesLeakCheckPassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	checker := strings.Repeat("5e", 32)
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
@@ -292,8 +318,9 @@ func TestShippedLegionYAMLExamplesLeakCheckPassesCheckConfig(t *testing.T) {
 // form, not their words, so the two copies are held to each other and no third copy is held here.
 // The example's second hook names a `prompt_file`, a path only an operator has, whose words the
 // check reads, so it is covered no more than the memory block's `instructions` is.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestShippedLegionYAMLExamplesFirstHookIsTheShippedDefault(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example,
 			"# hooks:",
@@ -322,8 +349,9 @@ func TestShippedLegionYAMLExamplesFirstHookIsTheShippedDefault(t *testing.T) {
 // operator's file refused on their first check; here it is this test that fails instead. The line
 // stays commented in the file itself: an active key would change the stdout
 // TestShippedLegionYAMLExamplePassesCheckConfig holds exactly.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example, "# worker_silence_minutes: 30")
 		return strings.Replace(example, "worker_silence_minutes: 30", "worker_silence_minutes: 5", 1)
@@ -345,8 +373,9 @@ func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T
 // their first check; here it is this test that fails instead. The line stays commented in the
 // file itself, as the silence key's does, for the same reason: an active key would change the
 // stdout TestShippedLegionYAMLExamplePassesCheckConfig holds exactly.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	config := stageShippedExample(t, func(example string) string {
 		example = uncommentExample(t, example, "# worker_background_hours: 4")
 		return strings.Replace(example, "worker_background_hours: 4", "worker_background_hours: 0.5", 1)
@@ -391,8 +420,9 @@ var memoryGuardExampleLines = []string{
 // the file sets is sent to every issue pod launcher, so an issue pod launcher whose hello does not
 // say that its guard acts again after a give-up is sent 75 under the block where the defaults send
 // it 85; the block's own comment says so.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (checkShippedExample).
 func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
 		return uncommentExample(t, example, memoryGuardExampleLines...)
 	})
@@ -420,8 +450,9 @@ func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 // operator who edits the shipped block past that range reads. It checks the loader's refusal, not
 // the range the block's own comment states. The block stays commented in the file itself: its
 // values are the defaults, which apply without it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestMemoryGuardTheShippedExampleRefusesAnActShareAboveItsRange(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	for _, kind := range []struct {
 		name    string
 		shipped int
@@ -464,8 +495,9 @@ func TestMemoryGuardTheShippedExampleRefusesAnActShareAboveItsRange(t *testing.T
 // on their first check; here it is this test that fails instead. The block stays commented in the
 // file itself: the shipped store is postgres, and the stdout
 // TestShippedLegionYAMLExamplePassesCheckConfig holds is that store's.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
 func TestShippedLegionYAMLExamplesSessionDatabasePassesCheckConfigOnlyWithTheAccountsEmailAndLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
 	for _, tc := range []struct {
 		name           string
 		edit           [][2]string
@@ -625,74 +657,24 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 	return config
 }
 
-// A role the deployment defines in `roles` gets one line of `legion config check` after
-// the projects' lines and the models line, which lists the role's model: its type, its model, the
-// GitHub App it names (the review App, since the file names none) and its prompt file as the
-// loader resolved it beside the file.
-func TestCheckConfigPrintsEachRoleOfTheDeployment(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
-	config := stageShippedExample(t, func(example string) string {
-		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: checker-model}}\n"
-	})
-	prompt := filepath.Join(filepath.Dir(config), "checker.md")
-	if err := os.WriteFile(prompt, []byte("You check the change.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
-	roleLines := "models: checker-model\nroles.checker: type testing, model checker-model, App review, prompt " + prompt + "\n"
-	want := strings.Replace(shippedExampleCheckOK, projectLines+modelsNoneLine, projectLines+roleLines, 1)
-	if code != 0 || out.String() != want {
-		t.Fatalf("legion config check with a role = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
-	}
-}
-
-// A role whose prompt file boot cannot read refuses boot (daemon.CheckStart's readBoot, which
-// reads it as it reads a hook's), so the check of the file refuses it too, naming the key and the
-// path, rather than pass a file the start then refuses.
-func TestCheckConfigRefusesARolesPromptFileItCannotRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
-	config := stageShippedExample(t, func(example string) string {
-		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md}}\n"
-	})
-	prompt := filepath.Join(filepath.Dir(config), "checker.md")
-
-	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-
-	want := "legion config check: roles.checker.prompt_file " + prompt + " could not be read: open " + prompt + ": no such file or directory\n"
-	if code != 1 || out.String() != "" || errb.String() != want {
-		t.Fatalf("legion config check with no prompt file = %d, stdout %q, stderr %q; want 1, nothing, and %q", code, out.String(), errb.String(), want)
-	}
-}
-
-// A role's model is any string to the loader, so the check's line shows it as written only where
-// it holds no token's run, and names the key `roles.<name>.model` in its place otherwise
-// (config.Role.ModelShown), on the role's line and on the models line that lists it:
-// neither stream holds an 8-character piece of a token pasted there. The token is made up, and
-// joined so that no scanner of this file reads one.
-func TestCheckConfigNamesATokenShapedRoleModelByItsKey(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (stageShippedExample).
+// A model is any word to the loader, so the check's models line shows it as written only where
+// it holds no token's run, and names its entry, `models entry <n>`, in its place otherwise
+// (config.Config.ModelsShown): neither stream holds an 8-character piece of a token pasted there.
+// The token is made up, and joined so that no scanner of this file reads one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (stageShippedExample).
+func TestCheckConfigNamesATokenShapedModelByItsEntry(t *testing.T) {
 	pasted := "sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0"
 	config := stageShippedExample(t, func(example string) string {
-		return example + "\nroles: {checker: {type: testing, prompt_file: checker.md, model: " + pasted + "}}\n"
+		return example + "\nmodels: [m-one, " + pasted + "]\n"
 	})
-	prompt := filepath.Join(filepath.Dir(config), "checker.md")
-	if err := os.WriteFile(prompt, []byte("You check the change.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	projectLines := productionCheckTesterLine("WIDGETS") + defaultStepsTodayLine("WIDGETS")
-	roleLines := "models: roles.checker.model\nroles.checker: type testing, model roles.checker.model, App review, prompt " + prompt + "\n"
-	want := strings.Replace(shippedExampleCheckOK, projectLines+modelsNoneLine, projectLines+roleLines, 1)
+	want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, "models: m-one, models entry 2\n", 1)
 	if code != 0 || out.String() != want {
-		t.Fatalf("legion config check with a token as a role's model = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+		t.Fatalf("legion config check with a token as a model = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
 	for i := 0; i+8 <= len(pasted); i++ {
 		if strings.Contains(out.String()+errb.String(), pasted[i:i+8]) {

@@ -83,10 +83,6 @@ func TestEnrollingUnderANameAnotherPrincipalHoldsIs403SessionHeld(t *testing.T) 
 func TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries(t *testing.T) {
 	t.Parallel()
 	const session = "implementer-session-1"
-	// replaced is one arm's server and what its replaced pod left dormant for the session: the
-	// daemon's login, which enrols both accounts' pods, the grant testApprover approved for
-	// DEEL_API_KEY, and the request for SHARED_KEY still waiting on a person. WORKER_TOKEN, which
-	// every pod gets at once, is withheld from it.
 	type replaced struct {
 		ts      *testServer
 		daemon  launcherLogin
@@ -122,8 +118,6 @@ func TestAPairedAccountsEnrollmentTakesTheNameAndWhatItCarries(t *testing.T) {
 		}
 		return replaced{ts: ts, daemon: daemon, grant: grant, waiting: waiting}
 	}
-	// enrolNext has the daemon enrol the role's next pod, a pod of otherAccount, under the session
-	// name, and answers the broker's status and body beside the enrollment (postPodEnrolment).
 	enrolNext := func(t *testing.T, r replaced) (int, []byte, enrolled) {
 		t.Helper()
 		return r.ts.postPodEnrolment(t, r.daemon, podEnrolment{account: otherAccount, podUID: uuid.NewString(), session: session})

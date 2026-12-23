@@ -58,11 +58,15 @@ The checked-in [installer](../../.github/actions/install-strace/install.sh) veri
 The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256; [the cache notes](../../.github/ci-notes/ci-caches.md#the-prepush-strace-recorder) list the platform's fields.
 Version `6.8` alone never identifies the corrected binary.
 
+Bazel builds `//bazel/tools:prepush_strace` with pinned Make and Zig on both x86-64 and Arm64.
+The Arm64 compiler target is `aarch64-linux-gnu`, without a glibc version suffix.
+Bazel's [source manifest](../../bazel/tools/prepush-strace/source.json) pins the additional compiler compatibility patches.
+
 ## Hosted CI
 
 The [`install-strace` action](../../.github/actions/install-strace/action.yml) restores only the exact `prepush-strace-<os>-<arch>-<platform-hash>-<inputs-hash>` key.
 There are no broad restore keys.
-A miss builds from source, including on a pull request before main has filled the new key.
+A miss builds from source, including on a pull request, in a merge group or in a train before main has filled the new key.
 A hit must pass the installer's identity check.
 Only main's [`ci-caches.yaml`](../../.github/workflows/ci-caches.yaml) fill saves entries.
 A runner image rollout changes the platform identity, so each new image builds from source until main fills its key.

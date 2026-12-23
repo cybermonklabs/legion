@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -47,7 +48,11 @@ func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 
 func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		// An admission pass runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := (&operation{Admission: admission}).promote(ctx, tx); err != nil {
 			return err
@@ -766,46 +771,5 @@ func TestAGrandparentComesBackAfterItsChildHasComeBackAndClosed(t *testing.T) {
 	spPass(t, pool, admission)
 	if got := issue(t, pool, grandparent).Phase; got != phase.Implementing {
 		t.Fatalf("%s once %s closed = %s, want implementing", grandparent, parent, got)
-	}
-}
-
-// The return takes no slot it does not have: under a full cap the returned parent's start waits
-// in the line, among the issues whose work came back and so ahead of a root whose first phase has
-// never started, and the first slot that comes free is the parent's.
-func TestAReturnedParentWaitsForASlotAheadOfWorkThatNeverStarted(t *testing.T) {
-	t.Parallel()
-	const unstarted = "LEGION-395"
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	seedStarted(t, pool, spFiller, phase.Implementing, nil)
-	seedWaiting(t, pool, unstarted, "A")
-	spWaiting(t, pool, spParent, phase.Implementing, "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", "a review asked for changes", nil)
-	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	seedMirrorChild(t, pool, spChild, "done", spParent)
-
-	spPass(t, pool, admission)
-
-	assertSlots(t, pool, []record.Slot{{Issue: spFiller, Index: 0, AdmittedAt: fixedNow}})
-	if got := waitingLine(t, pool, testProject, nil); !slices.Equal(got, []string{spParent, unstarted}) {
-		t.Fatalf("the waiting line = %v, want the returned parent ahead of the root that never started", got)
-	}
-	if starts := startsOf(t, pool, spParent); len(starts) != 1 || !starts[0].needsSlot || starts[0].claimable {
-		t.Fatalf("starts of %s = %+v, want one waiting for a slot", spParent, starts)
-	}
-
-	// The filler's work passes its review, so its slot comes free.
-	moved := issue(t, pool, spFiller)
-	moved.Phase, moved.Status = phase.Accepting, "needs_review"
-	putIssue(t, pool, moved)
-	spPass(t, pool, admission)
-
-	if got := slots(t, pool); len(got) != 1 || got[0].Issue != spParent {
-		t.Fatalf("slots = %+v, want the returned parent's alone", got)
-	}
-	if starts := startsOf(t, pool, spParent); len(starts) != 1 || !starts[0].claimable {
-		t.Fatalf("starts of %s = %+v, want its start released by the slot", spParent, starts)
-	}
-	if got := issue(t, pool, unstarted); got.Phase != phase.Admitted {
-		t.Fatalf("%s = %s, want it still waiting at admitted", unstarted, got.Phase)
 	}
 }

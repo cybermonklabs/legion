@@ -2812,6 +2812,98 @@ test("the fault tabs draw a holder's claim whole, and no status bar of these pag
   }
 });
 
+// The status strip's legend under a priority's work, on a phone 360 px wide: the names of the
+// eight statuses a priority's work stands in take three of the legend's lines there, one more
+// than at 390 px, and the legend draws every one whole and inside its own box and the strip's,
+// none of them cut off under the legend's last line. Its lines are as many as the names take, and
+// none is a fixed height that hides what does not fit.
+test("on a phone 360 px wide the status strip under a priority's work draws every status's name whole in its legend", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const priority = await createPriority({ owner: "alice", title: "Work in every open status" });
+  const statuses = [
+    "triage",
+    "icebox",
+    "backlog",
+    "todo",
+    "in_progress",
+    "testing",
+    "needs_review",
+    "retro",
+  ] as const;
+  for (const status of statuses) {
+    // Every title shares its words with the others, so each create is forced past the near-copy
+    // check. Each is created in triage, and moved.
+    const issue = await createIssue({
+      advances: [priority.id],
+      force: true,
+      project: "CORE",
+      title: `Work standing in ${status}`,
+    });
+    if (status !== "triage") await patchIssue(issue.key, { status });
+  }
+  // With touch on, as on a phone.
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 800, width: 360 });
+    await page.goto(`/priorities/${priority.id}`);
+    const work = page
+      .getByTestId("main-content")
+      .getByRole("region", { name: "Work advancing this priority" });
+    const bar = work.getByRole("group", { name: "Issues by status" });
+    await expect(bar.getByRole("button")).toHaveCount(statuses.length);
+    // The legend under the bar as a reader sees it: each name it draws (a list item that is not
+    // hidden), how many lines they take, and each name a reader cannot read whole - wider than
+    // its own box, or reaching past the box of the strip or of any box between them that clips
+    // what overflows it.
+    const legend = await settledValue("the status strip's legend at 360 px", () =>
+      bar.evaluate((fieldset) => {
+        const strip = fieldset.closest('[data-testid="issues-table-status"]');
+        const drawn = [...(fieldset.nextElementSibling?.querySelectorAll("li") ?? [])].filter(
+          (item) => getComputedStyle(item).visibility !== "hidden"
+        );
+        const cut = drawn.flatMap((item) => {
+          const name = item.lastElementChild;
+          const box = item.getBoundingClientRect();
+          const clips: Element[] = strip === null ? [] : [strip];
+          for (let up = item.parentElement; up !== null && up !== strip; up = up.parentElement) {
+            if (getComputedStyle(up).overflowY !== "visible") clips.push(up);
+          }
+          const outside = clips.some((clip) => {
+            const edge = clip.getBoundingClientRect();
+            return box.top < edge.top - 0.5 || box.bottom > edge.bottom + 0.5;
+          });
+          const whole = name !== null && name.scrollWidth <= name.clientWidth;
+          return outside || !whole ? [item.textContent ?? ""] : [];
+        });
+        return {
+          cut,
+          lines: new Set(drawn.map((item) => Math.round(item.getBoundingClientRect().top))).size,
+          names: drawn.map((item) => item.textContent ?? ""),
+        };
+      })
+    );
+    expect(legend.names, "the names the legend draws, in the bar's order").toEqual([
+      "Triage",
+      "Icebox",
+      "Backlog",
+      "Todo",
+      "In progress",
+      "Testing",
+      "Needs review",
+      "Retro",
+    ]);
+    // The scope: at 360 px the eight names take three lines, one more than a phone 390 px wide.
+    expect(legend.lines, "the lines the legend's names take at 360 px").toBe(3);
+    expect(legend.cut, "the names the legend cuts off or draws past its box").toEqual([]);
+    await expect.poll(() => documentOverflow(page)).toBeLessThanOrEqual(0);
+  } finally {
+    await context.close();
+  }
+});
+
 // R8: the project List draws 28 px controls with a fine pointer and 36 px controls with a
 // coarse pointer, each with a 44×44 px touch area. At 900 px the search box still shares the
 // toolbar's one line, rather than taking a row of its own.
@@ -2825,7 +2917,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
   // control row (`data-control="control-row"`), the search box itself and each button in it.
   // Group by is a section of the row's display menu, so its control is that menu's trigger,
   // `View`; Needs you and Unread are in the row's filter panel, so their control is that panel's
-  // trigger, `Filters` (dispatch://INFRA-3135, R2).
+  // trigger, `Filter` (dispatch://INFRA-3135, R2).
   const toolbar = (page: Page) =>
     page.getByRole("searchbox", { exact: true, name: "Search issues" }).evaluate((box) =>
       [
@@ -2850,7 +2942,7 @@ test("a project's Issues tab draws 28 px controls at 1280, one line at 900, and 
           };
         })
     );
-  const named = ["Search issues", "View", "Columns", "Filters"];
+  const named = ["Search issues", "View", "Columns", "Filter"];
   const soft = expect.configure({ soft: true });
   const assertNamed = (controls: readonly { name: string }[], where: string) => {
     // Each control the check names is drawn, so no clause below passes on a missing one.
@@ -3157,6 +3249,9 @@ test("a writer's keystroke on a description the editor cannot keep whole writes 
       [held, withHtml, "first host", "a description holding a block of HTML"],
     ] as const) {
       await page.goto(`/priorities/${priority.id}`);
+      // The page draws the description's words before its editor is built, in the editor's
+      // place; the checks below are of the editor, so they wait for it.
+      await expect(editor).toBeVisible({ timeout: 30_000 });
       await readOnly(words, where);
       await typeInto(words);
       // A save starts on the blur at once, and the editor's timed write leaves half a second
@@ -3911,7 +4006,12 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
     if (one !== undefined) one.answeredAt = Date.now();
   });
   await page.goto(`/priorities/${made.id}`);
-  await expect(page.getByText("second host").first()).toBeVisible();
+  // The page draws the description's words before its editor is built, in the editor's place,
+  // and the editor's build hands the thread back on page timers, which a cell's paused clock
+  // holds still; so the cell starts once the editor itself holds the text.
+  await expect(page.getByRole("textbox", { exact: true, name: "Description" })).toContainText(
+    "second host"
+  );
   return cell;
 }
 

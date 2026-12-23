@@ -1,10 +1,12 @@
 # changed: packages/daemon/go.sum
 # The change: one empty line after its last line, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
 # Each expect line is a label of bazel query --output=label 'tests(rdeps(//..., //packages/daemon:go.sum))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
+# Edit no line below by hand, not even for a rename or a deleted test: this is bazel-diff's answer as it printed it at bd098a32920e767fc507e39391c7cbbc46e91301. Change it only by capturing again with bazel/affected.sh.
 # expect: //.github/ci/jobs:envoy-infra-build_steps
 # expect: //.github/ci/jobs:envoy-infra-go_steps
 # expect: //.github/scripts:check_go_work_sum
 # expect: //.github/scripts:check_private_names_port_test
+# expect: //.github/scripts:ci_citations_test
 # expect: //.github/scripts:ci_router_carry_test
 # expect: //.github/scripts:ci_router_outputs_test
 # expect: //.github/scripts:go_test_step_expansion_test
@@ -12,10 +14,7 @@
 # expect: //packages/claude-envoy:bun_test_stall
 # expect: //packages/daemon/internal/api:api_merge_order_test
 # expect: //packages/daemon/internal/api:api_test
-# expect: //packages/daemon/internal/fixtureenv:fixtureenv_test
 # expect: //packages/daemon/internal/record:record_test
-# expect: //packages/daemon/internal/textcheck:textcheck_go_list_test
-# expect: //packages/daemon/internal/textcheck:textcheck_test
 # expect: //packages/daemon:go_vet_darwin
 # expect: //packages/daemon:go_vet_e2e
 # expect: //packages/daemon:worker_image
@@ -61,6 +60,7 @@
 //.github/ci/jobs:envoy-infra-go_steps
 //.github/scripts:check_go_work_sum
 //.github/scripts:check_private_names_port_test
+//.github/scripts:ci_citations_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
 //.github/scripts:go_test_step_expansion_test
@@ -71,10 +71,7 @@
 //packages/daemon/internal/api:api_merge_order_test
 //packages/daemon/internal/api:api_test
 //packages/daemon/internal/api:test_go_srcs
-//packages/daemon/internal/fixtureenv:fixtureenv_test
 //packages/daemon/internal/record:record_test
-//packages/daemon/internal/textcheck:textcheck_go_list_test
-//packages/daemon/internal/textcheck:textcheck_test
 //packages/daemon:all_files
 //packages/daemon:go_vet_darwin
 //packages/daemon:go_vet_e2e

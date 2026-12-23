@@ -77,12 +77,6 @@ export const REAL_STACK_SURFACES: readonly SurfaceName[] = ["Agents page", "Deli
  * where its bar is 640 px wide or wider and as items of **More** below. The priorities page
  * draws the priorities table's bar, with no trigger, and the project List's bar above each issues
  * table; a priority's own page draws the project List's bar above its issues table.
- *
- * The Delivery page's measures table, which R8 keeps and which draws the shared table markup,
- * is not here and is no exception to it: that table is inside a fold the page opens shut
- * (`MeasuresPanel.tsx`, "Definitions & alternatives"), so a reader who opens `/delivery` meets
- * no `table-shell` at all. It is read where it belongs, among the tables that offer no
- * controls.
  */
 export const SURFACE_CONTROLS: Record<SurfaceName, readonly ControlName[]> = {
   Inbox: [
@@ -887,7 +881,7 @@ async function pickInboxFields(
  *  **Needs you**, **Unread** or **Unclaimed** - and leaves the panel shut. */
 export async function pickIssueFlag(page: Page, flag: string): Promise<void> {
   await openFilterPanel(page);
-  await page.getByRole("dialog", { name: "Filters" }).getByRole("button", { name: flag }).click();
+  await page.getByRole("dialog", { name: "Filter" }).getByRole("button", { name: flag }).click();
   await closeControlPanel(page);
 }
 
@@ -1591,7 +1585,7 @@ async function expectChipsStandFor(bar: Locator, count: number, where: string): 
 }
 
 /** Waits until the bar of `name` stands for exactly the `count` narrowings put on, and fails,
- *  naming `where`, if it stands for another number: **Filter** or **Filters** says their number,
+ *  naming `where`, if it stands for another number: **Filter** says their number,
  *  or - on the priorities table's bar, which has no trigger - its chips do, counted with the N of
  *  its `+N more` (`expectChipsStandFor`), so a bar that drew one chip of four never passes for one
  *  that drew all four. The chips line reads its chips' widths after the commit that drew them and
@@ -1609,7 +1603,7 @@ export async function settledBar(
     await expect(
       control(bar, CONTROL.panelTrigger),
       `${where}: its trigger counts another number than the ${count} narrowings on`
-    ).toHaveAccessibleName(new RegExp(`^Filters? · ${count}$`));
+    ).toHaveAccessibleName(new RegExp(`^Filter · ${count}$`));
   }
   await nextFrames(page);
   await nextFrames(page);
@@ -1894,7 +1888,7 @@ async function chipsOfBar(
 /** `k-one-row`'s reading of one bar at `where`: one line, as tall as its tallest control within
  *  1 px; its first control the search box, with room for its whole placeholder; the page not
  *  scrolled sideways; and in the narrow layout no chip in its line - but the priorities table's one
- *  `+N more` - and **Filters**, the display menu and **More** showing no words but a badge's
+ *  `+N more` - and **Filter**, the display menu and **More** showing no words but a badge's
  *  number, each with its name. Hands back the bar as it read it. */
 async function expectOneBar(
   page: Page,
@@ -2118,7 +2112,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
             'bar-action "New message"',
           ];
     case "project Board":
-      return ['search-box "Search issues"', 'panel-trigger "Filters"'];
+      return ['search-box "Search issues"', 'panel-trigger "Filter"'];
     case "Agents page":
       return ['search-box "Search agents"', 'panel-trigger "Filter"'];
     case "Delivery page":
@@ -2140,7 +2134,7 @@ export function barDesign(name: SurfaceName, narrow: boolean, phone = false): st
     default:
       return [
         'search-box "Search issues"',
-        'panel-trigger "Filters"',
+        'panel-trigger "Filter"',
         'columns-menu "Columns"',
         'display-menu "View"',
       ];
@@ -2311,7 +2305,7 @@ async function expectPriorityIssueChips(
     const panel = await openFilterPanel(page, region);
     await expect(
       control(panel, CONTROL.chip).and(panel.getByRole("button", { exact: true, name: chip })),
-      `${where}: Filters lists no ${status} chip`
+      `${where}: the Filter panel lists no ${status} chip`
     ).toBeVisible();
     spot?.ran("the Filters panel lists the status chip");
     await closeControlPanel(region);
@@ -2324,7 +2318,7 @@ async function expectPriorityIssueChips(
 }
 
 /** `k-bar`'s reading of the List's bar - the project List's, or the one above an issues table of
- *  the priorities page - with one flag and one column filter on, at `address`: **Filters** counts
+ *  the priorities page - with one flag and one column filter on, at `address`: **Filter** counts
  *  the two, and its open panel lists `chips`, each with the control that removes it. */
 async function expectFlagAndColumn(
   page: Page,
@@ -2349,7 +2343,7 @@ async function expectFlagAndColumn(
   for (const chip of chips) {
     await expect(
       panel.getByRole("button", { exact: true, name: `Remove ${chip} filter` }),
-      `${where}: the Filters panel does not list ${chip}`
+      `${where}: the Filter panel does not list ${chip}`
     ).toHaveCount(1);
   }
   flagged?.ran("the Filters panel lists each narrowing");
@@ -2475,7 +2469,7 @@ async function restingTriggerFill(page: Page, bar: Locator, where: string): Prom
   return fill;
 }
 
-/** `k-bar`'s **Filters** and **Clear filters** on a fault tab's bar, with the flag and the column
+/** `k-bar`'s **Filter** and **Clear filters** on a fault tab's bar, with the flag and the column
  *  filter of `address` on (`expectFlagAndColumn`), read as the project List's: at every width the
  *  trigger is drawn on a fill; in the wide layout Clear filters is the control right after the
  *  trigger, in the trigger's group, and a press on it takes both off - the trigger counts
@@ -2521,7 +2515,7 @@ async function expectClearTakesBoth(
   await expect(
     control(bar, CONTROL.panelTrigger),
     `${cleared}: its trigger still counts a narrowing`
-  ).toHaveAccessibleName(/^Filters?$/);
+  ).toHaveAccessibleName(/^Filter$/);
   pressed?.ran("the trigger counts no narrowing");
   const { line, more } = barChips(bar);
   await expect(line, `${cleared}: chips left in the line`).toHaveCount(0);
@@ -2729,7 +2723,7 @@ export async function expectBarDesign(
   // wide layout - Clear filters beside it in its group, a button of its own.
   const onceOn = await narrowBar(page, name, scene, surface, 1, where, spot);
   const once = spot?.under(onceOn);
-  // The Board opens Filters from a narrowed URL. Close the overlay before hit-testing the line.
+  // The Board opens its Filter panel from a narrowed URL. Close it before hit-testing the line.
   if (phone) await closeControlPanel(surface.root);
   // `narrowBar` waited until the trigger counted the one narrowing, and two frames more for the
   // chips line (`settledBar`), so the bar read here stands for it. The pointer can still be on the

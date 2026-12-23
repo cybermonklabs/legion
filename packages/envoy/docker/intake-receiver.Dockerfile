@@ -1,17 +1,13 @@
-# Build context: repository root. Copy only the receiver's transitive Go packages.
-# .dockerignore excludes tests and testdata; no processor or web build is included.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 WORKDIR /src
 ENV GOPROXY=https://proxy.golang.org|direct
 RUN apk add --no-cache git
-# go-licenses (built from tools/pinned/go-licenses, whose go.mod and go.sum
-# go-third-party-notices.sh finds at /usr/local/tools/pinned/go-licenses) in a layer of its own,
-# before any source.
 COPY scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 RUN go-third-party-notices.sh --install
 COPY packages/envoy/go.mod packages/envoy/go.sum ./
 COPY packages/envoy/cmd/intake-receiver/*.go ./cmd/intake-receiver/
+COPY packages/envoy/checknames/*.go ./checknames/
 COPY packages/envoy/cievidence/*.go ./cievidence/
 COPY packages/envoy/consumernames/*.go ./consumernames/
 COPY packages/envoy/internal/buildversion/*.go ./internal/buildversion/
@@ -19,12 +15,14 @@ COPY packages/envoy/internal/clock/*.go ./internal/clock/
 COPY packages/envoy/internal/id/*.go ./internal/id/
 COPY packages/envoy/httpoutage/*.go ./httpoutage/
 COPY packages/envoy/listenerwire/*.go ./listenerwire/
+COPY packages/envoy/listenerwire/native/*.go ./listenerwire/native/
 COPY packages/envoy/internal/contracts/*.go ./internal/contracts/
 COPY packages/envoy/internal/nettimeout/*.go ./internal/nettimeout/
 COPY packages/envoy/tlsalert/*.go ./tlsalert/
 COPY packages/envoy/internal/redact/*.go ./internal/redact/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/
+COPY packages/envoy/commitid/*.go ./commitid/
 COPY packages/envoy/internal/cipher/oauthwire/*.go ./internal/cipher/oauthwire/
 COPY packages/envoy/internal/ctxlock/*.go ./internal/ctxlock/
 COPY packages/envoy/internal/dpopproof/*.go ./internal/dpopproof/
@@ -57,9 +55,6 @@ RUN mkdir -p /out \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion intake receiver image. Legion is Apache License 2.0. Debian package terms are in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/envoy-intake-receiver" /tmp/go-notices
-# The receiver's NATS connection names the commit it is built from (internal/buildversion), as
-# docker/Dockerfile's binaries do: legacy-subjects-gate.sh reads a connection that names no build
-# as unknown. Empty is a local build; anything else must be a full commit sha.
 ARG LEGION_COMMIT=
 RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0-9a-f]{40}'; then \
       echo "LEGION_COMMIT must be a full 40-character commit sha or empty, got '$LEGION_COMMIT'" >&2; exit 1; \

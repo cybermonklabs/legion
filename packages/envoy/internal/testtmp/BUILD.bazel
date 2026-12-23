@@ -9,7 +9,6 @@ go_library(
 
 go_test(
     name = "testtmp_test",
-    srcs = ["placement_test.go"],
-    data = ["//packages/envoy:tree"],  # keep
+    srcs = ["place_test.go"],
     embed = [":testtmp"],
 )

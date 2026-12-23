@@ -39,7 +39,8 @@ func passOnA() workflow.Report {
 }
 
 // Another task's reviewer row must not change how a report on task "a" is judged: rule 14b reads
-// T's run and T's row only.
+// T's run and T's row only. a's line gives the reviewer no place, so rule 9a refuses the report
+// before rule 14b is read, with b's row and without it alike. The rule reads T's own run and row.
 func TestReportOnATaskIsNotJudgedByAnotherTasksReviewerRow(t *testing.T) {
 	withRow, withRowEffects := workflow.Step(lateReviewState(true), workflow.NewReport(1, passOnA()))
 	without, withoutEffects := workflow.Step(lateReviewState(false), workflow.NewReport(1, passOnA()))

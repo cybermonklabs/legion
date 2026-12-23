@@ -49,25 +49,27 @@ func queuedAndRead(pr PullRequest) bool {
 // check at the resulting head.
 //
 // With an approval, in either mode, a checks fact must have been read at Head, since a view of an
-// older head says nothing of it, and every name of required but CheckRunName, OrderCheckRunName,
-// BotCheckRunName and, in check mode, the approval check must have passed there
+// older head says nothing of it, and every required check except merge-window, Legion merge order,
+// merge-bot and, in check mode, the approval check must have passed there
 // (requiredChecksRefusal). Review rules or code owners not read do not hide those checks: a check
 // not read or not passed answers before them, so a pull request whose check failed holds nothing
 // as not ready rather than as not judged. A pull request
 // not ready by its approval, a draft and a conflicting one included, answers Unread while its
-// queue place was not read, since it may be queued.
+// queue place was not read, since it may be queued. Ready judges rules that pin no check to an
+// App; ReadyWithChecks takes the rules' pins, by which a pinned check passes only by its App's run.
 func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
-	return ReadyWithChecks(pr, required, required, approval)
+	return ReadyWithChecks(pr, required, required, nil, approval)
 }
 
-// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness.
-func ReadyWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
+// ReadyWithChecks uses the ruleset to select the approval source and checks for head readiness,
+// with apps, the Apps the rules take each required check from alone (BranchRules.CheckApps).
+func ReadyWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	if queuedAndRead(pr) {
 		return Readiness{Ready: true, Basis: "queued"}
 	}
 	var readiness Readiness
 	if !pr.Draft {
-		readiness = ApprovalReadinessWithChecks(pr, rules, checks, approval)
+		readiness = ApprovalReadinessWithChecks(pr, rules, checks, apps, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && QueuePlaceUnread(pr) {
 		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
@@ -81,13 +83,14 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 
 // ApprovalReadiness is Ready's rule without its queued basis, which the merge bot also uses:
 // the head's state and GitHub's conflict answer, the approval of the repository's mode, then
-// the checks at Head. Fact identifies an unread fact and Failed a required check that did not pass.
-func ApprovalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
-	return ApprovalReadinessWithChecks(pr, required, required, approval)
+// the checks at Head, each check that apps (BranchRules.CheckApps) pins to an App from that App's
+// run alone. Fact identifies an unread fact and Failed a required check that did not pass.
+func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
+	return ApprovalReadinessWithChecks(pr, required, required, apps, approval)
 }
 
 // ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
-func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approval ApprovalCheck) Readiness {
+func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
@@ -96,9 +99,9 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 	}
 	checkMode := approval.CheckMode(rules)
-	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+	var approvalCheck ApprovalCheck
 	if checkMode {
-		approvalCheck = approval.Name
+		approvalCheck = approval
 	}
 	var approved Readiness
 	if slices.Contains(pr.Unread, UnreadReviewRules) {
@@ -116,7 +119,7 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, approva
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
-	if name, refusal := requiredChecksRefusal(pr, checks, approvalCheck); refusal != "" {
+	if name, refusal := requiredChecksRefusal(pr, checks, apps, approvalCheck); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short, Failed: name}
 	}
 	return approved
@@ -263,16 +266,31 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 // pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
 // is a name with no run there at all or one whose run concluded without passing. Each required
 // check's own result counts, not the end of all the head's checks: a check that is not required
-// holds nothing, also while it runs. The window's check, by either name, and the bot's check
-// never hold readiness.
-// Neither does approvalCheck, the approval check's name in check mode ("" in review mode):
-// checkApproval reads that check by its App, while the CI record keys runs by name alone.
+// holds nothing, also while it runs. For a pinned check, each named App must have a passing run.
+// The window accepts skipped or neutral runs as GitHub does. A same-name commit status or a run
+// from an App not named by the rules cannot satisfy a pin. The window's own checks and the bot's
+// own check never hold readiness. The approval check's configured App is judged by checkApproval,
+// not by the CI record. Any other pins on the approval check's name still apply.
 // It answers two empty strings when each required check passed.
-func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck string) (string, string) {
+func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) (string, string) {
 	for _, name := range required {
 		var stands string
 		switch {
-		case name == CheckRunName, name == OrderCheckRunName, name == BotCheckRunName, approvalCheck != "" && name == approvalCheck:
+		case IsMergeOutputCheck(name):
+			continue
+		case len(apps[name]) != 0:
+			for _, app := range apps[name] {
+				if name == approvalCheck.Name && app == approvalCheck.AppID {
+					continue
+				}
+				if stands = pinnedCheckRefusal(pr.CheckRuns, name, app); stands != "" {
+					break
+				}
+			}
+			if stands == "" {
+				continue
+			}
+		case approvalCheck.Name != "" && name == approvalCheck.Name:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
 			stands = "failed"
@@ -286,4 +304,55 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 		return name, "the required check " + name + " " + stands
 	}
 	return "", ""
+}
+
+// pinnedCheckRefusal reports the first unsatisfied condition of one exact check producer.
+func pinnedCheckRefusal(runs []CheckRun, name string, app int64) string {
+	run, found := checkRunOfApp(runs, name, app)
+	if !found {
+		return fmt.Sprintf("has no run from App %d", app)
+	}
+	if run.Failed {
+		return "failed"
+	}
+	switch cievidence.Conclusion(run.Conclusion).Class() {
+	case cievidence.ClassNotCompleted:
+		return "is still running"
+	case cievidence.ClassPass, cievidence.ClassNoResult:
+		return ""
+	default:
+		return "has no passing run"
+	}
+}
+
+// settledNotReady is whether pr stays not ready whatever the fact its readiness r names unread
+// turns out to say: r names a fact the checks at Head do not depend on (the state, the reviews,
+// the approval check, the review rules, a rule Ready does not enforce, or the code owners), pr is
+// not queued and its queue place was read, since a queued pull request is ready whatever its
+// checks say, and its checks were read at Head, where a required check has not passed
+// (requiredChecksRefusal) or, under strict, the merge bot's head rule, has no successful run
+// (FirstUnsuccessfulCheck), which reads the approval check by name too, since RequiredHeadChecks
+// keeps it: under strict a holder whose approval check alone has no successful run is settled,
+// which is what the window's own strict readiness answers. The window lets such a pull request
+// hold nothing (window.unread); its own readiness, and so its own verdict, still names the fact r
+// names.
+func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[string][]int64, approvalCheck ApprovalCheck, strict bool) bool {
+	switch r.Fact {
+	case UnreadState, UnreadReviews, UnreadApprovalCheck, UnreadReviewRules, UnreadCodeOwners,
+		RuleApprovals, RuleCodeOwners, RuleLastPushApproval, RuleThreadResolution, RuleRequiredReviewers:
+	default:
+		return false
+	}
+	if r.Unread == "" || pr.Queued || QueuePlaceUnread(pr) ||
+		pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
+		return false
+	}
+	if name, _ := requiredChecksRefusal(pr, checks, apps, approvalCheck); name != "" {
+		return true
+	}
+	if !strict {
+		return false
+	}
+	_, failed := FirstUnsuccessfulCheck(pr, checks, apps)
+	return failed
 }

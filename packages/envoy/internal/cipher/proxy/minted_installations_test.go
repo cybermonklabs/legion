@@ -75,6 +75,7 @@ func mintAhead(t *testing.T, minting *proxyrulestest.Service) (value, adaToken s
 //
 // The named revert: wire github-installations to the github-app minter (or hand the proxy no
 // value of the type), and the proxy's read of the grant fails, so the call is refused.
+// If this test fails because it is brittle, delete it.
 func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T) {
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: profileInstallations, DistinctTokens: true})
 	minting, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -91,7 +92,7 @@ func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T
 	st := storetest.Open(t)
 	local := memory.New(profiledSource(mintedSource, policy.TypeGitHubInstallations, value))
 	m := &requests.Machine{
-		Store: st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
+		Store: st, Policy: policytest.BoundProfiled(t, local, st, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:          (&enroll.Service{Store: st}).Replay,
 		Minters:         map[string]requests.Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint},

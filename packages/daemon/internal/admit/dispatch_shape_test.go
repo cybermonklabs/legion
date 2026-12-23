@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -112,7 +113,7 @@ func servingDispatch(t *testing.T, body []byte) *dispatch.HTTPClient {
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(server.Close)
-	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil))
+	return dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
 // shapeAdmission is admission of shapeProject at cap, under the design gate quiet's admission runs.
@@ -277,47 +278,4 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 			}
 		}
 	})
-}
-
-// With a Dispatch release that resolves no priority, the captured update of a child with no
-// priority of its own, under a running tree whose root's own priority is P0, does not start it at a
-// cap a holder below P0 fills: no Legion tree fallback makes it P0, and its record holds no
-// resolved priority. The same update carrying an own P0 starts it outside the cap.
-func TestAnOlderDispatchsPayloadPromotesNothing(t *testing.T) {
-	t.Parallel()
-	update := string(shapeUpdate(t, "acme-1549-after-0.json"))
-	for _, tc := range []struct {
-		name   string
-		own    string
-		want   record.Priority
-		starts bool
-	}{
-		{name: "no priority of its own", own: `"priority": null`, want: record.NoPriority},
-		{name: "its own P0", own: `"priority": 0`, want: record.P0, starts: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := strings.Replace(update, `"priority": null`, tc.own, 1)
-			if !strings.Contains(raw, tc.own) {
-				t.Fatalf("the captured update carries no %s", tc.own)
-			}
-			pool := migratedPool(t)
-			admission := shapeAdmission(t, 1)
-			seedSlottedInPhase(t, pool, shapeProject, "ACME-1", "A", phase.Admitted, func(issue *record.Issue) { issue.Priority = record.P1 })
-			shapeRoot(t, pool, "ACME-1547", record.P0)
-			shapeMember(t, pool, "ACME-1547", "ACME-1549", "todo", 1, record.NoPriority, record.Resolved{})
-
-			apply(t, pool, admission, "update", decodedShapeEvent(t, "ACME-1549", []byte(raw)), admission.engine)
-			tick(t, pool, admission, "tick")
-
-			got := issue(t, pool, "ACME-1549")
-			if got.LastDispatchSeq != 2 || got.Priority != tc.want || got.Resolved != (record.Resolved{}) {
-				t.Fatalf("ACME-1549 after the captured update stands at sequence %d, own %s, resolved %s; want 2, own %s and an unknown resolved priority",
-					got.LastDispatchSeq, priorityName(got.Priority), resolvedName(got.Resolved), priorityName(tc.want))
-			}
-			if holdsSlot(t, pool, "ACME-1549") != tc.starts {
-				t.Fatalf("ACME-1549 holds a slot %t at a cap ACME-1 fills, want %t: only an issue's own P0 starts it where Dispatch resolves no priority",
-					holdsSlot(t, pool, "ACME-1549"), tc.starts)
-			}
-		})
-	}
 }

@@ -1,0 +1,13 @@
+import type { RefreshTarget } from "./query-refresh";
+import type { DispatchEvent } from "./types";
+
+type PageReadRefresh = (event: DispatchEvent, viewer: string | undefined) => RefreshTarget[];
+
+const PAGE_READ_REFRESHES: readonly PageReadRefresh[] = [];
+
+export function pageReadRefreshTargets(
+  event: DispatchEvent,
+  viewer: string | undefined
+): RefreshTarget[] {
+  return PAGE_READ_REFRESHES.flatMap((refresh) => refresh(event, viewer));
+}

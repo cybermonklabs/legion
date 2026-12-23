@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered holds the clause of R2 of
-// dispatch://INFRA-6225 that bounds each day's own runs separately: answer a day at the bound
-// whole, refuse a day past it alone and by name with no rows, and still answer the next day whole.
 func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -20,7 +17,6 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	days := []time.Time{time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 2, 0, 0, 0, 0, time.UTC)}
 	end := days[1].AddDate(0, 0, 1)
 
-	// The test database does not need a change-log row per seeded run.
 	if _, err := pool.Exec(ctx, `alter table delivery_runs disable trigger delivery_runs_changed`); err != nil {
 		t.Fatalf("stop logging the runs' changes: %v", err)
 	}
@@ -71,8 +67,6 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 	analyze(t)
 
 	t.Run("at the bound", func(t *testing.T) {
-		// Only ReadCIDays and ReadDaysDeploys without applies count exactly maxRunsPerWindow
-		// in each first-day list. The apply part would also count the second day's shipping run.
 		ci, err := ReadCIDays(ctx, pool, settings.DeployRepo, days, names)
 		if err != nil {
 			t.Fatal(err)
@@ -136,10 +130,13 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if len(wantCI.Checks.Runs) != 1 || len(wantCI.Deploys.Runs) != 1 {
+			t.Fatalf("the second day's own read holds %d check runs and %d deploys, want one of each", len(wantCI.Checks.Runs), len(wantCI.Deploys.Runs))
+		}
 		if len(ci) != len(days) {
 			t.Fatalf("ReadCIDays answered %d days, want %d", len(ci), len(days))
 		}
-		checkRefusal(t, ci[0].Refused, RefusedPRChecksRuns) // PR-checks win when both parts overflow.
+		checkRefusal(t, ci[0].Refused, RefusedPRChecksRuns)
 		if !reflect.DeepEqual(ci[0].CIRows, CIRows{}) {
 			t.Error("ReadCIDays returned rows for the refused first day")
 		}
@@ -150,6 +147,9 @@ func TestADayPastTheRunBoundIsRefusedByNameAndTheNextDayAnswered(t *testing.T) {
 		wantDeploys, err := ReadDeploys(ctx, pool, settings, days[1], end)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(wantDeploys.Started.Runs) != 1 || len(wantDeploys.Applies) != 1 {
+			t.Fatalf("the second day's own read holds %d deploy runs and %d applies, want one of each", len(wantDeploys.Started.Runs), len(wantDeploys.Applies))
 		}
 		for _, applies := range []bool{false, true} {
 			t.Run(fmt.Sprintf("applies=%v", applies), func(t *testing.T) {

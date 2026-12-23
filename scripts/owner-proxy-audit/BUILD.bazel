@@ -1,7 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The audit's sources, the graph_items modules it imports from scripts/owner-proxy, and
-# @legion/test-fixtures, which its tests take temporary directories from.
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
@@ -10,11 +9,9 @@ _DATA = glob(
     "//scripts/owner-proxy:all_files",
 ]
 
-# Job test-arm64: the owner-proxy audit's tests (`bun test scripts/owner-proxy-audit` from the
-# root). They run stand-ins for ctx, Dispatch, GitHub, git and the judge, and take temporary
-# directories from @legion/test-fixtures, a workspace package, so the target installs.
 bun_test(
     name = "bun_test",
+    size = "small",
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy-audit"],
     data = _DATA,
@@ -22,10 +19,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the owner-proxy audit's lint (`bunx biome check --error-on-warnings
-# --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy-audit` from the root).
 bun_script_test(
     name = "lint",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -40,10 +36,9 @@ bun_script_test(
     directory = "",
 )
 
-# Job test-arm64: the owner-proxy audit's typecheck (`bunx tsc --noEmit -p
-# scripts/owner-proxy-audit` from the root), its tests included.
 bun_script_test(
     name = "typecheck",
+    size = "small",
     command = [
         "bun",
         "x",
@@ -56,9 +51,4 @@ bun_script_test(
     directory = "",
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()

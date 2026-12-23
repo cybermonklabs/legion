@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,28 +24,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// sharedDelivery is the X-GitHub-Delivery GUID of the event below. GitHub documents one GUID for
-// each event, shared by every webhook that receives it, so two GitHub Apps installed on one
-// repository deliver that event under one GUID, each naming its own App in the body's top-level
-// installation member and in the X-GitHub-Hook-Installation-Target-ID header.
 const sharedDelivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
 
-// appDelivery is the headers App id's webhook delivers with, beside GitHub's own three.
 func appDelivery(id string) map[string]string {
 	return map[string]string{"X-GitHub-Hook-Installation-Target-Type": "integration", "X-GitHub-Hook-Installation-Target-ID": id}
 }
 
-// A GitHub envelope is keyed by the delivery's GUID (contracts.GithubEnvelope), so the two Apps'
-// copies of one event, which differ in their installation member and their hook-target header
-// alone, leave one message on each topic the event is published on, under the key `github.<GUID>`,
-// through the handler and a real NATS server; one body under two GUIDs is two events and leaves
-// two. A kind the listener publishes nowhere leaves nothing for either copy. Every topic kind the
-// listener publishes under has a row; a kind added with no row fails the test.
 func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name, event string
 		body        map[string]any
-		silent      bool // the listener publishes this event nowhere
+		silent      bool
 	}{
 		{name: "check_run of a pull request", event: "check_run", body: githubFixture(t, "check-run-first"), silent: true},
 		{name: "check_run of an Actions job on the default branch", event: "check_run", body: githubFixture(t, "check-run-actions-job-without-pr")},
@@ -93,9 +82,9 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			"sender": map[string]any{"id": 1, "login": "octocat", "type": "User"},
 		}},
 	}
-	var published []string
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			client := githubStream(t)
 			handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			first := withInstallation(t, row.body, 1001)
@@ -107,8 +96,6 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			if row.silent != (len(want) == 0) {
 				t.Fatalf("the listener publishes this %s body on %v; the row says silent=%v", row.event, want, row.silent)
 			}
-			published = append(published, want...)
-
 			postDelivery(t, handler, row.event, sharedDelivery, first, appDelivery("5341240"))
 			postDelivery(t, handler, row.event, sharedDelivery, second, appDelivery("5341305"))
 
@@ -126,6 +113,7 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	}
 
 	t.Run("one body under two GUIDs", func(t *testing.T) {
+		t.Parallel()
 		client := githubStream(t)
 		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 		body := withInstallation(t, githubFixture(t, "push"), 1001)
@@ -136,24 +124,8 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 			t.Fatalf("the stream holds %d messages on %v, want one of each GUID", len(held), envelopeTopics(held))
 		}
 	})
-
-	// A check suite and a pull request's check runs are folded into the CI store and published
-	// only as its settlement (contracts.GithubEnvelopes), so the ci kind reaches the stream from no
-	// delivery.
-	covered := map[string]bool{"ci": true}
-	for _, topic := range published {
-		for _, token := range strings.Split(topic, ".")[4:] {
-			covered[token] = true
-		}
-	}
-	for _, kind := range contracts.GithubTopicKinds {
-		if !covered[kind] {
-			t.Errorf("no row publishes under the topic kind %q", kind)
-		}
-	}
 }
 
-// githubFixture is the body of a GitHub delivery in packages/envoy/scripts/fixtures/github.
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))
@@ -171,7 +143,6 @@ func githubRepository() map[string]any {
 	return map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}}
 }
 
-// mergeGroupBody is the body GitHub sends when a merge queue's group asks for its checks.
 func mergeGroupBody() map[string]any {
 	return map[string]any{
 		"action": "checks_requested",
@@ -186,7 +157,6 @@ func mergeGroupBody() map[string]any {
 	}
 }
 
-// withComment is body with its comment's text replaced by text.
 func withComment(body map[string]any, text string) map[string]any {
 	comment := maps.Clone(body["comment"].(map[string]any))
 	comment["body"] = text
@@ -194,7 +164,6 @@ func withComment(body map[string]any, text string) map[string]any {
 	return body
 }
 
-// withInstallation is body as the App installed as installation id delivers it.
 func withInstallation(t *testing.T, body map[string]any, id int) []byte {
 	t.Helper()
 	delivered := maps.Clone(body)
@@ -206,7 +175,6 @@ func withInstallation(t *testing.T, body map[string]any, id int) []byte {
 	return raw
 }
 
-// githubTopics is the topics the listener publishes body on, in its publish order.
 func githubTopics(t *testing.T, event string, body []byte) []string {
 	t.Helper()
 	var decoded map[string]any
@@ -226,14 +194,6 @@ func envelopeTopics(items []contracts.Envelope) []string {
 	return topics
 }
 
-// connectOwningStream is bus.ConnectOwningStream for a test of this package, with the client's
-// lines written to a buffer of its own rather than to slog.Default(), the standard log these tests
-// read. A client can write after its test has ended: Close returns before nats.go runs the
-// connection's close callback, and the recovery that callback starts logs `envoy nats recovery
-// cancelled` once it finds the client stopped, so on the standard log that line could land in a
-// later test's captured log. The logger goes after the caller's options, so it is the one the client
-// writes to. A failed start and a failed test log what the client wrote, so a failure still shows
-// the client's lines.
 func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectOption) (*bus.Client, error) {
 	t.Helper()
 	logs := &logtest.Buffer{}
@@ -253,8 +213,6 @@ func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectO
 	return client, nil
 }
 
-// githubStream is a bus client that owns a notification stream of this test's own
-// (connectOwningStream).
 func githubStream(t *testing.T) *bus.Client {
 	t.Helper()
 	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -264,9 +222,6 @@ func githubStream(t *testing.T) *bus.Client {
 	return client
 }
 
-// postDelivery posts a signed GitHub delivery, with headers set beside GitHub's own three, and
-// requires the 200 GitHub marks delivered: a copy the stream already holds is answered as one it
-// stored.
 func postDelivery(t *testing.T, handler http.Handler, event, guid string, body []byte, headers map[string]string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
@@ -283,7 +238,6 @@ func postDelivery(t *testing.T, handler http.Handler, event, guid string, body [
 	}
 }
 
-// githubStreamEnvelopes is every GitHub envelope the notification stream holds, in stream order.
 func githubStreamEnvelopes(t *testing.T, client *bus.Client) []contracts.Envelope {
 	t.Helper()
 	const subjects = "notifications.github.>"

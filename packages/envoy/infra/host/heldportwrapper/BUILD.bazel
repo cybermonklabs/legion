@@ -1,5 +1,9 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")  # keep
+load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")  # keep
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
+load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 
 go_library(
     name = "heldportwrapper_lib",
@@ -28,6 +32,7 @@ go_binary(
 
 go_test(
     name = "heldportwrapper_test",
+    size = "small",  # keep
     srcs = [
         "descendants_linux_test.go",
         "descendants_other_test.go",
@@ -38,11 +43,8 @@ go_test(
         ":heldportwrapper",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":heldportwrapper_lib"],
-    # Its tests run the wrapper and the listener Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
-    # host go builds, against NATS servers they start in the process, so they run in the sandbox
-    # and Bazel can reuse their result.
     env = {"ENVOY_TEST_BINARIES": json.encode([
         {
             "binaries": [{
@@ -61,7 +63,7 @@ go_test(
     ])},  # keep
     race = "on",  # keep
     deps = [
-        "//packages/envoy/infra/internal/pulumitest",
+        "//packages/envoy/infra/internal/heldport",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/sockettest",
@@ -70,56 +72,58 @@ go_test(
     ],
 )
 
-# The held-port listener image the envoy-infra live tests run: its image target builds the root
-# context through this Dockerfile's own Dockerfile.dockerignore, on the smoke image (BASE), loaded
-# into the runner's Docker under ENVOY_SMOKE_HELD_PORT_IMAGE, which it inherits.
-# .github/scripts/ci-leg.sh prepare builds it, after the smoke image, in the test-x86_64 leg whose
-# part holds a test that reads it (//packages/envoy/infra/host:host_test and its parts, which hold
-# it in their data, so a change to an input of the image reaches them). ci-shared-image: as with
-# //packages/envoy:smoke_image, no route selects it as a test of its own, so that leg builds it
-# once, where a part that held it would build it again in its ordinary run. Its data are the
-# Dockerfile, its .dockerignore, its one COPY source (packages/envoy, by its tree) and the smoke
-# image it builds on.
 # keep
-step_test(
+static_binaries(
+    name = "heldport_real_program",
+    binaries = {"//packages/envoy/cmd/listener": "envoy-listener"},
+)
+
+# keep
+static_binaries(
+    name = "heldport_wrapper_program",
+    binaries = {":heldportwrapper": "envoy-listener"},
+)
+
+# keep
+pkg_files(
+    name = "heldport_programs",
+    srcs = [
+        ":heldport_real_program",
+        ":heldport_wrapper_program",
+    ],
+    attributes = pkg_attributes(
+        gid = 0,
+        mode = "0755",
+        uid = 0,
+    ),
+    renames = {
+        ":heldport_real_program": "usr/local/libexec",
+        ":heldport_wrapper_program": "usr/local/bin",
+    },
+)
+
+# keep
+pkg_tar(
+    name = "heldport_program_layer",
+    srcs = [":heldport_programs"],
+    create_parents = False,
+)
+
+# keep
+oci_image(
     name = "heldport_image",
-    timeout = "long",
-    command = [
-        "docker",
-        "buildx",
-        "build",
-        "--load",
-        "--provenance=false",
-        "--build-arg",
-        "BASE=$${ENVOY_SMOKE_IMAGE}",
-        "--tag",
-        "$${ENVOY_SMOKE_HELD_PORT_IMAGE}",
-        "--file",
-        "packages/envoy/infra/host/heldportwrapper/Dockerfile",
-        ".",
-    ],
-    data = [
-        "Dockerfile",
-        "Dockerfile.dockerignore",
-        "//packages/envoy:smoke_image",
-        "//packages/envoy:tree",
-    ],
-    deadline = 900,
-    env_inherit = [
-        "ENVOY_SMOKE_HELD_PORT_IMAGE",
-        "ENVOY_SMOKE_IMAGE",
-    ],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    base = "//packages/envoy:smoke_image",
+    target_compatible_with = ["@platforms//os:linux"],
+    tars = [":heldport_program_layer"],
+)
+
+# keep
+built_image_loader(
+    name = "heldport_loader",
+    image = ":heldport_image",
     visibility = ["//packages/envoy/infra/host:__pkg__"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["Dockerfile"],

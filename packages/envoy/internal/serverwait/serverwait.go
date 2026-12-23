@@ -10,10 +10,12 @@
 // poll (internal/cipher/helper, retryAfter, which names its readers there), the NATS writer hold's
 // client (internal/holdrecord, RouteError.RetryAfter), the broker's token exchange client
 // (internal/cipherclient, UnavailableError.RetryAfter), which the legion binary links too,
-// agent-secrets' own calls to the broker (cmd/cipher, apiError.RetryAfter), the broker-token
-// check's introspection (internal/ciphertoken, RetryAfter) and the edge listener's read of its
-// projects' repositories (cmd/listener, edgeRepositories.read). Each keeps its own fallback for an
-// answer that names no wait. It imports the standard library alone, so no binary that links it
+// agent-secrets' own calls to the broker (cmd/cipher, apiError.RetryAfter), Dispatch's broker
+// account session (internal/cipherclient, SessionRefusal), its airlock transport
+// (internal/dispatch/brokertokens, TunnelRefused and the proxy's own 503), the broker-token check's
+// introspection (internal/ciphertoken, RetryAfter), and the edge listener's read of its projects'
+// repositories (cmd/listener, edgeRepositories.read). Each keeps its own fallback for an answer
+// that names no wait. It imports the standard library alone, so no binary that links it
 // links a module more.
 //
 // A reader whose failures are otherwise plain errors carries the wait out in a Waited, which
@@ -35,8 +37,6 @@ import (
 // keeps no such bound: it waits as long as GitHub names (githubrate.LimitWait).
 const MaxWait = time.Hour
 
-// maxWaitSeconds is MaxWait in whole seconds, what a count of seconds is held to before it is
-// multiplied out.
 const maxWaitSeconds = int64(MaxWait / time.Second)
 
 // Read is the wait header names, read against now: Retry-After's, in seconds or as an HTTP date
@@ -59,15 +59,9 @@ func Read(header http.Header, now time.Time) (wait time.Duration, named bool) {
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false
 	}
-	// time.Unix wraps an epoch this close to math.MaxInt64 into the distant past, so a reset
-	// further out than MaxWait is held first to one second past it, which the rule then reads as
-	// MaxWait whatever fraction of a second now carries.
 	return bounded(time.Unix(min(reset, now.Unix()+maxWaitSeconds+1), 0).Sub(now)), true
 }
 
-// bounded is the rule on a wait already read as a Duration: a negative wait is none, and one past
-// MaxWait is MaxWait. time.Time.Sub answers the largest or the smallest Duration for a gap past
-// what one holds, so a date or a reset never wraps before it reaches here.
 func bounded(wait time.Duration) time.Duration {
 	return min(max(wait, 0), MaxWait)
 }

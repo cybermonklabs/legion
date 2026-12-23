@@ -16,6 +16,7 @@ import {
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
+import { hostGate } from "@legion/test-fixtures/host-tools";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, span } from "@legion/test-fixtures/wait";
 import {
@@ -54,39 +55,6 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 }, COLD_PANE_GUARD_MS);
 
-// The control for every `await taken` above: that promise is what a case reads as "the session
-// took the frame", so it has to resolve when a session takes the frame and fail, by its own
-// cause, every way a session takes none. One half per row of `relayFirstAnswers`
-// (packages/pi-shared/test/omp-harness.ts), which is where those meanings are written, read from
-// the table itself so a word the protocol gains gets its half the moment it gains a row, and
-// three more halves beside them -
-//
-//   - `received`, the one row that takes: the send resolves with that word.
-//   - every other row - `progress`, `done` and `nak` today - each refused by name with its own
-//     meaning out of the table.
-//   - a word the table does not hold, refused for being in none of its rows, so a word nobody
-//     has met yet is not read as a take by default.
-//   - an id nothing subscribes, where the server answers 503 no responders.
-//   - a session that takes the frame and never answers, where the send's request is still out
-//     when its deadline comes.
-//
-// The last two are held to their own cause, since the relay names both in the same words and
-// carries the cause it last met: a half pointed at the wrong subject - main's
-// `notifications.agent.<sid>`, where no session listens for a frame - reads as the no-responders
-// half and is caught rather than passing as the silent half. Neither ends before the send's
-// deadline, so each is sent from a process of its own (`sentAlone`) whose deadline is a few
-// seconds off rather than at this row's guard, and the two processes run at once, the silent
-// half's once its session listens: each half reads only its own process's lines, so neither
-// waits out the other's deadlines. Each process sends the frame twice: once on the row's
-// deadline, the path every send of this file takes, and once on a bound of its own (`withinMs`,
-// `sendRelayFrameWithin`), the path the Envoy card rows and the background subagent row send on,
-// which names the cause the last of its one-second requests met: the server's 503
-// for the id nobody holds, nats.js's TIMEOUT for the session that never answers. The case needs
-// the NATS server and not the binary, so it runs wherever one is configured. Its guard holds
-// those two processes, each a Bun start and a connect before its two sends of a few seconds, so
-// it takes one of its own, past Bun's 5000 ms default: `useRowGuard` for the shared wait's
-// deadline and the same value as `test`'s third argument.
-/** How far off the deadline of each send of the process `sentAlone` sends from lies. */
 const ALONE_SEND_MS = 3_000;
 const RELAY_ROW_GUARD_MS = ALONE_SEND_MS * 4 + 60_000;
 test.skipIf(natsUrl === undefined && !onActions)(
@@ -95,8 +63,6 @@ test.skipIf(natsUrl === undefined && !onActions)(
     useRowGuard(RELAY_ROW_GUARD_MS);
     const connection = await connect({ servers: natsUrl ?? "" });
     cleanup.push(() => connection.close());
-    // Every half below turns on who answers a relay subject, so none may be a stream that
-    // another suite left on this server (`deleteRelayCapturingStreams`).
     await deleteRelayCapturingStreams(connection);
     const codec = StringCodec();
     const subject = `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`;
@@ -111,15 +77,6 @@ test.skipIf(natsUrl === undefined && !onActions)(
         storedAt: new Date().toISOString(),
         delivered: 1,
       });
-    /**
-     * The same send to `sid`, made by a process of its own, twice: what the send on the deadline
-     * ended with, then what the send on a bound of its own (`withinMs`) ended with. That process
-     * is no `bun test`, so it waits by LEGION_PROOF_DEADLINE_MS (`@legion/test-fixtures/wait`),
-     * which it sets `ALONE_SEND_MS` off once it has connected and again before the second send,
-     * which takes what is left of that deadline as its bound, as the card rows do: a loaded
-     * machine's slow start of the process then spends none of a send's own time, so the
-     * no-responders half meets its 503 inside it.
-     */
     const sentAlone = async (sid: string): Promise<string[]> => {
       const driver = Bun.spawn(
         [
@@ -160,11 +117,6 @@ await connection.close();`,
       return printed.trim().split("\n");
     };
 
-    // One session on its own deliver subject, answering each frame as the half wants: the word it
-    // writes, on its own connection as a session answers, or nothing at all for the half whose
-    // session takes the frame and never answers. A listener's connection probe on that subject
-    // (`RelayHeader.probe`) is no frame: it is answered `done`, as a session's consumer delivery
-    // answers it before it decodes anything, and reaches no half.
     const listens = async (sid: string, answer: (frame: Msg) => void): Promise<void> => {
       const session = await connect({ servers: natsUrl ?? "" });
       cleanup.push(() => session.close());
@@ -183,16 +135,10 @@ await connection.close();`,
     const answers = (sid: string, word: string): Promise<void> =>
       listens(sid, (frame) => frame.respond(codec.encode(word)));
 
-    // A session takes the frame on its own deliver subject and answers it as a session does, so
-    // this half is what `await taken` means everywhere else in this file, and the word itself is
-    // read rather than the fact that a reply came.
     const heard = `heard-${randomUUID()}`;
     await answers(heard, "received");
     expect(await send(heard)).toBe("received");
 
-    // Every row of `relayFirstAnswers` that is no take, read from the table rather than from a
-    // list of its own, so a word the protocol gains gets a half here the moment it gains a row;
-    // then a word outside the table, which is refused for being in none of its rows.
     for (const [word, { takes, means }] of Object.entries(relayFirstAnswers)) {
       if (takes) continue;
       const sid = `refusing-${randomUUID()}`;
@@ -208,19 +154,13 @@ await connection.close();`,
     );
 
     const unheard = `nobody-${randomUUID()}`;
-    // Include 503 in the ID to check that only the error cause is matched.
     const sid = `silent-503-${randomUUID()}`;
-    // Taken and never answered: the send's one request is still out when its deadline comes.
     await listens(sid, () => undefined);
-    // Neither half ends before its sends' deadlines, so the two processes send at once.
     const [[unheardOutcome, unheardBounded], [silentOutcome, silentBounded]] = await Promise.all([
       sentAlone(unheard),
       sentAlone(sid),
     ]);
 
-    // The send on the deadline names the subject and its cause with no bound of its own between
-    // them (`took no relay frame on <subject>: <cause>`), which only the catch of its wait's
-    // deadline writes; the send on a bound of its own names that bound (`within <n> ms`).
     expect(unheardOutcome).toMatch(new RegExp(`${unheard} took no relay frame on \\S+: .*503`));
     expect(unheardBounded).toMatch(
       new RegExp(`${unheard} took no relay frame .* within \\d+ ms: .*503`)
@@ -229,14 +169,9 @@ await connection.close();`,
     expect(silentOutcome).toMatch(
       new RegExp(`${sid} took no relay frame on \\S+: .*still unanswered`)
     );
-    // A session that never subscribed is the unheard half above, whose send meets a 503: the
-    // cause text names that error beside "still unanswered" when an earlier request met it, so
-    // the silent half refuses it, and holds that the one request out was taken.
     const noRespondersCause =
       /took no relay frame on \S+(?: within \d+ ms)?: .*(?:\b503\b|no responders)/i;
     expect(silentOutcome).not.toMatch(noRespondersCause);
-    // On a bound of its own each request waits a second, so the cause the last one met is
-    // nats.js's own timeout, and never a 503.
     expect(silentBounded).toMatch(
       new RegExp(`${sid} took no relay frame .* within \\d+ ms: .*TIMEOUT`)
     );
@@ -245,37 +180,30 @@ await connection.close();`,
   RELAY_ROW_GUARD_MS
 );
 
-/**
- * Whether the NATS server LEGION_TEST_NATS_URL names runs JetStream, which the two cases below need
- * to make a stream. ci.yaml's test-x86_64 leg, where //packages/pi-legion:bun_test runs this file,
- * gives a NATS service of nats:2.15.4 on its image's default configuration, with no JetStream,
- * where no stream can capture a relay subject and `deleteRelayCapturingStreams` deletes nothing
- * (the relay case above runs that path there); a pod's `nats-server -js` runs them.
- */
-const natsJetStream =
-  natsUrl === undefined
-    ? false
-    : await (async (): Promise<boolean> => {
-        const probe = await connect({ servers: natsUrl });
-        try {
-          await probe.jetstreamManager();
-          return true;
-        } catch (error) {
-          // nats.js answers a server with no JetStream with the code "503".
-          if (error instanceof Error && "code" in error && error.code === "503") return false;
-          throw error;
-        } finally {
-          await probe.close();
-        }
-      })();
+const jetStreamUrl =
+  process.env.LEGION_TEST_NATS_URLS?.split(",")[0] ||
+  (natsUrl !== undefined && (await runsJetStream(natsUrl)) ? natsUrl : undefined);
 
-/**
- * A stream of the case's own on one relay subject of its own, which `deleteRelayCapturingStreams`
- * lists as it lists ENVOY_NOTIFICATIONS (its filter is `deliverSubject("*")`), and which takes no
- * frame of any other case: a stream on all of `notifications.>` would answer the frames of the
- * files pi-legion's `bun test --parallel` runs beside this one, which is the failure the helper is
- * for. Deleted when the case ends, a delete that finds it gone included.
- */
+async function runsJetStream(url: string): Promise<boolean> {
+  const probe = await connect({ servers: url });
+  try {
+    await probe.jetstreamManager();
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "503") return false;
+    throw error;
+  } finally {
+    await probe.close();
+  }
+}
+
+const jetStream = hostGate({
+  reason:
+    jetStreamUrl === undefined
+      ? "No NATS server with JetStream: LEGION_TEST_NATS_URLS names none, and LEGION_TEST_NATS_URL names none or one without JetStream."
+      : "",
+});
+
 function ownRelayStream(
   manager: JetStreamManager,
   label: string
@@ -286,35 +214,22 @@ function ownRelayStream(
   return stream;
 }
 
-/** Deletes `name` if the server holds it, so the case leaves none. */
 async function deleteIfThere(manager: JetStreamManager, name: string): Promise<void> {
   await manager.streams.delete(name).catch((error: unknown) => {
     if (!(error instanceof Error && error.message.includes("stream not found"))) throw error;
   });
 }
 
-/** How often each case below makes its interleaving again before it says the interleaving never
- * happened. Another case's call of the helper on the same server can take the stream first, which
- * is no interleaving of this case's own; nothing else makes one try differ from the next. */
 const OWN_STREAM_TRIES = 5;
 
-// pi-legion's `bun test --parallel` runs files side by side, so two cases can call
-// `deleteRelayCapturingStreams` at once on a server that holds a stream capturing a relay subject.
-// Both list it, the first delete takes it, and the second is answered "stream not found". The case
-// makes that interleaving rather than waiting for it to happen: each call's first list is answered
-// only once both calls have theirs. It holds that both calls go on, and that the stream is gone,
-// once the two deletes of it were answered one taken and one "stream not found", which is the
-// interleaving made.
-test.skipIf(!natsJetStream)(
+jetStream.test(
   "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
   async () => {
-    const connection = await connect({ servers: natsUrl ?? "" });
+    const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
     const stream = ownRelayStream(manager, "TWO_CALLS");
     for (let attempt = 1; ; attempt += 1) {
-      // A stream another suite left on all of `notifications.>` would refuse this one as an
-      // overlap, and so would this case's own from a try before, so each try starts with none.
       await deleteRelayCapturingStreams(connection);
       await manager.streams.add(stream);
       const listed = Promise.withResolvers<void>();
@@ -326,12 +241,10 @@ test.skipIf(!natsJetStream)(
           async request(subject, payload, options) {
             let reply: { readonly data: Uint8Array };
             try {
-              // The helper's requests carry no header set.
               reply = await connection.request(subject, payload, {
                 timeout: options?.timeout ?? 5_000,
               });
             } catch (error) {
-              // A call that fails before its list must not hold the other call's list forever.
               listed.resolve();
               throw error;
             }
@@ -371,19 +284,14 @@ test.skipIf(!natsJetStream)(
   60_000
 );
 
-// The control of the case above: a stream that captures a relay subject and is there after the
-// deletes fails the call, by name, however its delete was answered. The stream is made again as
-// soon as its delete is answered, before the call lists the streams again.
-test.skipIf(!natsJetStream)(
+jetStream.test(
   "a stream on the relay subjects made again after its delete fails the call, naming it",
   async () => {
-    const connection = await connect({ servers: natsUrl ?? "" });
+    const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
     const stream = ownRelayStream(manager, "REMADE");
     for (let attempt = 1; ; attempt += 1) {
-      // A stream another suite left on all of `notifications.>` would refuse this one as an
-      // overlap, and so would this case's own from a try before, so each try starts with none.
       await deleteRelayCapturingStreams(connection);
       await manager.streams.add(stream);
       let remade = false;
@@ -446,7 +354,6 @@ test.skipIf(skip)(
     await session.shows("the busy row while the start turn's request is held", START_MESSAGE, BUSY);
     const typed = `TYPED-${randomUUID().slice(0, 8)}`;
     session.terminal.write(typed);
-    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
     await session.shows("the typed text in the composer", typed);
     session.terminal.write("\r");
     await session.shows("the typed text queued as a steer", "Steering", `1. ${typed}`);
@@ -472,11 +379,7 @@ test.skipIf(skip)(
     const session = await startController();
     await session.nextTurn("the start turn's model request");
     await session.shows("the busy row while the start turn's request is held", START_MESSAGE, BUSY);
-    // A lone ESC byte is the Esc key. Oh My Pi aborts the held request's connection itself; the
-    // stand-in answers it at cleanup.
     session.terminal.write("\x1b");
-    // A Messages request after the start turn's, before the probe below is typed, is a turn the
-    // host started on its own after the abort: each wait until the probe fails on it at once.
     const noRequestAfterStart = (): undefined => {
       const extra = session.turns[1];
       if (extra !== undefined) {
@@ -499,20 +402,14 @@ test.skipIf(skip)(
       noRequestAfterStart();
       return session.terminal.screen().includes(BUSY) ? undefined : true;
     });
-    // The proposition is that the interrupted session starts no further turn, and a host that
-    // does nothing emits no signal to await.
     await span(
       3_000,
       "a turn the host does not start leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
     );
     expect(session.turns.length).toBe(1);
 
-    // A turn the host starts after that window is caught by the operator's own message, typed
-    // once the window has passed, as the RPC abort row's probe does: such a turn would be the
-    // second Messages request, ahead of the probe's, or a third once the probe's turn has settled.
     const probe = `PROBE-${randomUUID().slice(0, 8)}`;
     session.terminal.write(probe);
-    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
     await session.shows("the probe in the composer", probe);
     session.terminal.write("\r");
     const next = await session.nextTurn("the probe's model request");
@@ -542,7 +439,6 @@ test.skipIf(skip)(
       JSON.stringify(message).includes(START_MESSAGE_JSON)
     );
     expect(prompt).toMatchObject({ role: "user" });
-    // The tag marks the start in the session's journal alone: no request carries it.
     expect(conversation(start.request)).not.toContain(CONTROLLER_START_TAG);
     expect(ToolListSchema.parse(start.request.body).tools.map(({ name }) => name)).toContain("ask");
     start.reply("Start procedure done.");
@@ -551,9 +447,6 @@ test.skipIf(skip)(
     for (const turn of session.turns) {
       expect(JSON.stringify(turn.request.body)).not.toContain(START_COMMAND);
     }
-    // An absence read: the start command's word must be nowhere in the transcript. It waits for
-    // the transcript to end on a finished line first, since a line the host had not finished
-    // would be withheld and read as the absence this asserts.
     await session.transcriptWhole();
     const lines = await session.transcriptLines();
     expect(lines.filter((line) => line.includes(START_COMMAND))).toEqual([]);
@@ -566,9 +459,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The claim runs from the start command, after startup, in the terminal the operator reads: a
-// refusal there is shown as one warning naming the daemon's answer and the command that claims
-// again, and no start message is sent, so the operator's next message is the first the model gets.
 test.skipIf(skip)(
   "the operator sees a claim refusal",
   async () => {
@@ -582,21 +472,13 @@ test.skipIf(skip)(
       "invalid controller capability",
       "/legion-claim-controller"
     );
-    // The proposition is that the refused claim sends no start message, and a send that never
-    // happens emits no signal to await.
     await span(
       3_000,
       "a start message the refused claim does not send leaves no state to read, and no later action marks a moment it would have come by: only a quiet window with no Messages request shows the absence"
     );
     expect(session.turns).toHaveLength(0);
-    // A start message sent after that window is caught by the operator's own message, typed once
-    // the window has passed: such a message would stand ahead of it in the session, so the first
-    // model request would carry the start message, as the start turn's own or ahead of the typed
-    // text. A request after the typed text's, before its turn has settled, fails the wait for that
-    // settle at once; once settled, the typed text's is the only request.
     const typed = `TYPED-${randomUUID().slice(0, 8)}`;
     session.terminal.write(typed);
-    // Enter only once the composer holds the text, so the keystrokes reach the TUI as typing.
     await session.shows("the typed text in the composer", typed);
     session.terminal.write("\r");
     const first = await session.nextTurn("the first model request after the refusal");
@@ -617,17 +499,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// A claim the listener answers 503 wrote nothing, and a person's claim makes it again after a
-// growing wait, each wait on screen with its attempt, until a counted number of tries: then the
-// command fails with the listener's answer where the person reads it. The start message goes out
-// before the role claim (`claimWith`), so it is sent either way. The listener answers 503 to each
-// transport attempt of a claim (LISTENER_CALL_ATTEMPTS), so a claim answered 503 costs that many
-// requests. The control is a listener that answers one claim's attempts 503 and then takes the
-// claim: the wait shows, and the role lands. Both panes wait BUSY_FIRST_DELAY_MS first, not 1 s,
-// and the first wait's line on screen names it, so a pane that ignored the setting fails both.
-
-/** The first wait of the busy claim, as its line on screen names it (`claiming it again in <n>
- *  ms`, `claimRoleAgainOnBusy`), once the screen shows that line. */
 async function firstBusyWait(session: ControllerSession): Promise<number> {
   const shown = await session.until(
     "a wait of the busy claim on screen",
@@ -639,6 +510,7 @@ async function firstBusyWait(session: ControllerSession): Promise<number> {
   return Number(shown);
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
@@ -665,6 +537,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "control: a person's controller claim the listener answers 503 once and then takes claims the role",
   async () => {
@@ -686,13 +559,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// A `/new` replaces the controller session, and pi-legion's session_switch handler claims the new
-// session again. When the daemon refuses that re-claim, the operator is told in a warning naming
-// the refusal (`reclaimAfterSessionChange`). Oh My Pi's `/new` awaits the session_switch handlers,
-// then resets the transcript and clears the scrollback
-// (command-controller.ts `#runNewSessionFlow` in the pinned build), so a notice the handler shows
-// while it runs is wiped before the operator can read it. The new session's `legion` tool then
-// refuses every call, and the screen does not say why.
 test.skipIf(skip)(
   "the operator sees a refused re-claim after /new",
   async () => {
@@ -734,14 +600,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// A `/new` typed while the start command's claim is in flight stops that claim at its
-// registration, and the session change's re-claim registers the new session and sends the start
-// message there, saying so in an info notice (`reclaimAfterSessionChange`). That claim ends while
-// the `/new`'s session_switch handler still waits behind it, before Oh My Pi resets the transcript
-// and clears the scrollback (command-controller.ts `#runNewSessionFlow` in the pinned build), so a
-// notice it showed was wiped; the re-claim shows it once the `/new` has redrawn the screen. The
-// first registration is held until the new session exists: Envoy's own session_switch handler,
-// which runs before pi-legion's, names it to the listener.
 test.skipIf(skip)(
   "the operator sees the hand-over notice after a /new during the start claim",
   async () => {
@@ -790,9 +648,6 @@ test.skipIf(skip)(
     start.reply("Start procedure done.");
     await session.shows("the start turn's reply", "Start procedure done.");
 
-    // The start message is the new session's first user message, and the replaced session has none.
-    // Both files belong to the one live process, so an unfinished last line is withheld
-    // (`completeLines`, dispatch://INFRA-2188) rather than parsed half-written.
     const [replacedUsers, newUsers] = await session.until(
       "the new session's transcript to hold the start message",
       async () => {
@@ -817,20 +672,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The same refused re-claim, with a `task` subagent's view focused when the `/new` starts. Oh My
-// Pi's `/new` then returns to the main session before it resets the transcript (command-
-// controller.ts `#runNewSessionFlow` in the pinned build), and that return's replay can yield to
-// the event loop (session-focus-controller.ts `#attach`), so a notice from a timer could land
-// before the reset. The re-claim's outcome goes to the extension widget, which neither the return
-// nor the reset takes down. A focused view refuses a typed `/new` (input-controller.ts: only
-// /btw, /export, /jobs and /usage run there), so the case binds the host's `app.session.new`,
-// which has no default key, to alt+n, whose handler runs the `/new` flow from any view. The
-// subagent's own request is held, so it is still running when its view is focused (alt+a opens
-// the agent hub, Enter focuses the selected agent).
-// Oh My Pi 18.16.0 no longer posts the `Viewing agent …` status its predecessor did, because "the
-// status line and Tern's composer already show which agent is in view", so the case reads the
-// focused view from the status line's own breadcrumb, which carries the name Oh My Pi generated
-// for this subagent, and checks that breadcrumb is absent before the hub is opened.
 test.skipIf(skip)(
   "the operator sees a refused re-claim after /new from a focused subagent view",
   async () => {
@@ -866,8 +707,6 @@ test.skipIf(skip)(
         },
       },
     ]);
-    // The start turn's request after the task tool's result carries the start message; the
-    // subagent's carries only its assignment, and stays unanswered.
     for (;;) {
       const turn = await session.nextTurn("the start turn's request after the task call");
       if (JSON.stringify(turn.request.body.messages ?? []).includes(START_MESSAGE_JSON)) {
@@ -876,12 +715,6 @@ test.skipIf(skip)(
       }
     }
     await session.shows("the start turn's reply", "Start procedure done.");
-    // Oh My Pi focuses only a subagent whose session is attached: Enter in the hub before that
-    // reaches a running entry with no session ("cannot be revived"). The subagent's own first
-    // model request comes from that session, so the case waits for it. It carries the assignment
-    // and not the start message, and stays held. Oh My Pi's task-label request also carries the
-    // assignment, but it is sent at spawn, before the session is attached (task/executor.ts,
-    // task/label.ts), and its system prompt is the label prompt, so it does not count.
     await session.until("the subagent's own first model request", () =>
       session.turns.some((turn) => {
         const messages = JSON.stringify(turn.request.body.messages ?? []);
@@ -896,9 +729,6 @@ test.skipIf(skip)(
         : undefined
     );
 
-    // The breadcrumb carries the name Oh My Pi generated for this subagent, which the Subagents
-    // panel's row for it (`  └─ ⟳ StuckCobra Reply with done.`) holds as the last token before the
-    // assignment; the spinner frame before the name changes, so the row is not matched on it.
     const subagent = await session.until("the subagent's row in the Subagents panel", () => {
       for (const line of session.terminal.screen().split("\n")) {
         const at = line.indexOf("Reply with done.");
@@ -930,12 +760,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The start command's claim sends the start message, then claims the role and subscribes to the
-// controller topic, so a card the listener forwards on the role's lane and a notice on the topic,
-// as a daemon of an earlier release posts it, reach the session while the start turn runs. The
-// stand-in holds the registration that follows the topic's subscription, which the claim awaits,
-// and the start turn's model request, until both have reached the session. The start turn's request
-// carries neither; each reaches the model in a request after it, behind the start message.
 test.skipIf(skip)(
   "a peer card and a legacy daemon notice that arrive while the start turn runs each reach the operator after the start prompt",
   async () => {
@@ -969,8 +793,6 @@ test.skipIf(skip)(
     let reply = "Start procedure done.";
     start.reply(reply);
 
-    // Every later request is answered, in order, until the session settles on the last reply with
-    // both having reached the model.
     const reached = (): boolean =>
       session.turns.some(({ request }) => conversation(request).includes(card.summary)) &&
       session.turns.some(({ request }) => conversation(request).includes(notice));
@@ -999,10 +821,6 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// A peer's message can arrive just after the role claim, while the controller still waits for the
-// daemon to deliver its start prompt. It reaches the session as a follow-up that starts no turn:
-// the start prompt is the first turn, whose request carries the card before the start message,
-// and the card's wake waits for the start turn and runs after it.
 test.skipIf(skip)(
   "the daemon-launched controller's start prompt is its first turn, and a startup card's wake runs after it",
   async () => {
@@ -1051,13 +869,9 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
-// The row's subject is the turn after a stuck tool's deadline, not the cold pane start before it:
-// the start runs under the file's cold-pane guard, as every other daemon-controller row's does,
-// and once the pane is ready the turn has STUCK_TURN_GUARD_MS of its own (restartRowGuard), so a
-// slow start on a loaded machine no longer eats into it, and a turn that does not continue still
-// fails within it.
 const STUCK_TURN_GUARD_MS = 25_000;
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
   async () => {

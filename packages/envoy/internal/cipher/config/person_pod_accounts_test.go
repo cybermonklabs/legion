@@ -20,14 +20,13 @@ const (
 // setting to name the account and is checked three ways: naming another account of the namespace
 // it loads, naming the session account with no BROKER_PERSON_ROSTER_GROUPS it loads, so the refusal
 // is the roster's and the account's, and naming the session account beside the roster it refuses.
+// If this test fails because it is brittle, delete it.
 func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 	natsUser, natsIssuer, natsCurve, _ := natsSeeds(t)
 	const daemon = "system:serviceaccount:legion-system:legion-daemon"
 	handover := func(from, to string) string {
 		return `[{"session":"example-session","from":"` + from + `","to":"` + to + `","registrar":"system:serviceaccount:example-ns:example-daemon"}]`
 	}
-	// exchange sets the token exchange's audience and the issuer whose tokens it takes, the person
-	// pods' cluster's, which an exchange entry needs.
 	exchange := func(e map[string]string) {
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch"
 		e["BROKER_EXCHANGE_K8S_ISSUER"] = secondIssuer.Name
@@ -46,10 +45,10 @@ func TestNoSettingGivesARoleNamespacesSessionAccountARole(t *testing.T) {
 			exchange(e)
 			e["BROKER_EXCHANGE_ACCOUNTS"] = account + "=EXAMPLE=ada@example.com==" + secondIssuer.Name
 		}, []string{"BROKER_EXCHANGE_ACCOUNTS"}},
-		{"a BROKER_EXCHANGE_ACCOUNTS entry BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks", func(e map[string]string, account string) {
+		{"a BROKER_EXCHANGE_ACCOUNTS entry with a pod named by BROKER_EXCHANGE_ISSUE_CREATE_PODS", func(e map[string]string, account string) {
 			exchange(e)
 			e["BROKER_EXCHANGE_ACCOUNTS"] = account + "=EXAMPLE=ada@example.com==" + secondIssuer.Name
-			e["BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"] = account
+			e["BROKER_EXCHANGE_ISSUE_CREATE_PODS"] = account + "=example-project-controller"
 		}, []string{"BROKER_EXCHANGE_ACCOUNTS"}},
 		{"a BROKER_EXCHANGE_READ_ACCOUNTS entry", func(e map[string]string, account string) {
 			exchange(e)

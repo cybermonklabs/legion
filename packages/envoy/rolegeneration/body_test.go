@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/rolegeneration"
 )
 
-// validPairs is a readable body as key, raw JSON value pairs, in the stored order.
 var validPairs = []string{
 	"generation", "3",
 	"recovery_id", `"A"`,
@@ -19,7 +18,6 @@ var validPairs = []string{
 	"stamp", "null",
 }
 
-// bodyOf writes key, raw JSON value pairs as one JSON object, in the order given.
 func bodyOf(pairs ...string) string {
 	var b strings.Builder
 	b.WriteByte('{')
@@ -33,7 +31,6 @@ func bodyOf(pairs ...string) string {
 	return b.String()
 }
 
-// with is the readable body with key's value replaced by value.
 func with(key, value string) string {
 	pairs := append([]string(nil), validPairs...)
 	for i := 0; i < len(pairs); i += 2 {
@@ -44,7 +41,6 @@ func with(key, value string) string {
 	return bodyOf(pairs...)
 }
 
-// without is the readable body with no key.
 func without(key string) string {
 	var pairs []string
 	for i := 0; i < len(validPairs); i += 2 {
@@ -122,10 +118,8 @@ func TestGenerationObjectRejectsUnreadableBody(t *testing.T) {
 // before any request.
 func TestGenerationBounds(t *testing.T) {
 	t.Parallel()
-	maxText := strconv.FormatInt(rolegeneration.MaxGeneration, 10)
-	if maxText != "9007199254740991" {
-		t.Fatalf("MaxGeneration is %s, want 2^53-1, 9007199254740991", maxText)
-	}
+	const maxGeneration int64 = 9007199254740991
+	maxText := strconv.FormatInt(maxGeneration, 10)
 	for _, generation := range []string{"1", maxText} {
 		b, err := rolegeneration.Decode([]byte(with("generation", generation)))
 		if err != nil || strconv.FormatInt(b.Generation, 10) != generation {
@@ -141,18 +135,17 @@ func TestGenerationBounds(t *testing.T) {
 	t.Run("AdvanceToTheMaximum", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		r.put(t, moving(rolegeneration.MaxGeneration-1, "A"))
-		if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != rolegeneration.MaxGeneration {
+		r.put(t, moving(maxGeneration-1, "A"))
+		if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != maxGeneration {
 			t.Fatalf("Advance(B) from 2^53-2 = %d, %v; want 2^53-1", got, err)
 		}
-		if raw, _ := r.stored(t); !bytes.Equal(raw, encode(t, moving(rolegeneration.MaxGeneration, "B"))) {
-			t.Fatalf("Advance(B) from 2^53-2 stored %s, want {2^53-1, B}", raw)
-		}
+		raw, _ := r.stored(t)
+		checkMovingBody(t, raw, maxGeneration, "B")
 	})
 	t.Run("AdvancePastTheMaximum", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
-		r.put(t, moving(rolegeneration.MaxGeneration, "A"))
+		r.put(t, moving(maxGeneration, "A"))
 		if got, err := r.object.Advance(t.Context(), "B"); !errors.Is(err, rolegeneration.ErrMaxGeneration) {
 			t.Fatalf("Advance(B) from 2^53-1 = %d, %v; want ErrMaxGeneration", got, err)
 		}
@@ -160,19 +153,18 @@ func TestGenerationBounds(t *testing.T) {
 			t.Fatalf("Advance(B) from 2^53-1 sent %d uploads, want none", n)
 		}
 	})
-	for _, at := range []int64{1, rolegeneration.MaxGeneration} {
+	for _, at := range []int64{1, maxGeneration} {
 		t.Run("CreateAt"+strconv.FormatInt(at, 10), func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			if got, err := r.object.CreateAt(t.Context(), "A", at); err != nil || got != at {
 				t.Fatalf("CreateAt(A, %d) = %d, %v; want %d", at, got, err, at)
 			}
-			if raw, _ := r.stored(t); !bytes.Equal(raw, encode(t, moving(at, "A"))) {
-				t.Fatalf("CreateAt(A, %d) stored %s", at, raw)
-			}
+			raw, _ := r.stored(t)
+			checkMovingBody(t, raw, at, "A")
 		})
 	}
-	for _, at := range []int64{0, rolegeneration.MaxGeneration + 1} {
+	for _, at := range []int64{0, maxGeneration + 1} {
 		t.Run("CreateAt"+strconv.FormatInt(at, 10)+"Refused", func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
@@ -187,7 +179,9 @@ func TestGenerationBounds(t *testing.T) {
 }
 
 // Encode writes the five keys in their stored order, compact, nil From and Stamp as null, which
-// Decode reads back to the same body; it refuses a body Decode would refuse.
+// Decode reads back to the same body; it refuses a body Decode would refuse as a refused write,
+// never as an unreadable stored body.
+// If this test fails because it is brittle, delete it.
 func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 	t.Parallel()
 	from, stamp := int64(0), "serving:2:t:n"
@@ -214,30 +208,30 @@ func TestEncodeWritesWhatDecodeReads(t *testing.T) {
 		}
 	}
 
-	negative := int64(-1)
+	negative, pastMax, notUTF8 := int64(-1), rolegeneration.MaxGeneration+1, "\xff"
 	for name, b := range map[string]rolegeneration.Body{
 		"generation 0":                         moving(0, "A"),
 		"generation past max":                  moving(rolegeneration.MaxGeneration+1, "A"),
 		"empty recovery id":                    moving(1, ""),
 		"another state":                        {Generation: 1, RecoveryID: "A", State: "paused"},
 		"negative from":                        {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &negative},
+		"from past max":                        {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, From: &pastMax},
 		"recovery id not UTF-8":                moving(1, "\xff"),
+		"stamp not UTF-8":                      {Generation: 1, RecoveryID: "A", State: rolegeneration.Moving, Stamp: &notUTF8},
 		"over the read limit":                  moving(1, strings.Repeat("x", rolegeneration.MaxBodyBytes)),
 		"JSON escaping exceeds the read limit": moving(1, strings.Repeat("<", rolegeneration.MaxBodyBytes/6)),
 	} {
-		if raw, err := b.Encode(); !errors.Is(err, rolegeneration.ErrUnreadable) {
-			t.Errorf("Encode of a body with %s = %s, %v; want ErrUnreadable", name, raw, err)
+		if raw, err := b.Encode(); !errors.Is(err, rolegeneration.ErrWriteRefused) || errors.Is(err, rolegeneration.ErrUnreadable) {
+			t.Errorf("Encode of a body with %s = %s, %v; want ErrWriteRefused and not ErrUnreadable", name, raw, err)
 		}
 	}
 }
 
 // No write stores a body Read refuses: a body exactly MaxBodyBytes long is written and read back,
-// and one a byte longer is refused with ErrUnreadable before any upload, leaving the object as it
-// was, for a creation and for an advance.
+// and one a byte longer is refused as a refused write, not as an unreadable object, before any
+// upload, leaving the object as it was, for a creation and for an advance.
 func TestBodiesOverTheReadLimitAreNeverWritten(t *testing.T) {
 	t.Parallel()
-	// Generations 1 and 2 are one digit each, so one recovery id makes either body exactly
-	// MaxBodyBytes long.
 	fits := strings.Repeat("x", rolegeneration.MaxBodyBytes-len(encode(t, moving(1, "x")))+1)
 	over := fits + "x"
 	for _, c := range []struct {
@@ -288,8 +282,8 @@ func TestBodiesOverTheReadLimitAreNeverWritten(t *testing.T) {
 			c.prepare(t, r)
 			before, beforeGeneration, existed := r.server.Get(testBucket, testName)
 			n := len(r.server.Requests())
-			if got, err := c.write(t, r, over); !errors.Is(err, rolegeneration.ErrUnreadable) {
-				t.Fatalf("%s with a %d-byte recovery id = %d, %v; want ErrUnreadable", c.name, len(over), got, err)
+			if got, err := c.write(t, r, over); !errors.Is(err, rolegeneration.ErrWriteRefused) || errors.Is(err, rolegeneration.ErrUnreadable) {
+				t.Fatalf("%s with a %d-byte recovery id = %d, %v; want ErrWriteRefused and not ErrUnreadable", c.name, len(over), got, err)
 			}
 			if attempts := uploads(r.server.Requests()[n:]); attempts != 0 {
 				t.Errorf("%s sent %d uploads, want none: %v", c.name, attempts, r.requestsSince(n))

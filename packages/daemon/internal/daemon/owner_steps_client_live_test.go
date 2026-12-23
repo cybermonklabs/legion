@@ -9,14 +9,9 @@
 // call is one run of scripts/e2e/owner-steps-client.ts, which prints what the client answered or
 // threw.
 //
-// A second client is the plugin of the release before, which the driver builds itself
-// (olderClient): the newest commit of main's first-parent line whose daemon API contract is below
-// this one's, taken with `git archive` and given its own `bun install`. Its tester registers at this
-// daemon's contract, the store records the claim at that tree's contract before a restart, and the
-// tester reads the answers of this daemon through that tree's client and schemas. Which commit that
-// is follows main's contract and this checkout's, so what its client must have and what the daemon
-// must serve it are read from the contract its own tree declares, never from a contract this file
-// names for it.
+// The second client uses a pinned archive. Its tester registers at this daemon's
+// contract. Before restart we set the claim to the older tree's own contract,
+// then read this daemon's answers with that tree's client and schemas.
 //
 // Each host's own `legion` tool and phase reminder finish a step with one call and declare a wait
 // on CI, over an issue of the host's own (hostChecks): Oh My Pi's (createLegionTool,
@@ -44,6 +39,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -54,6 +51,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -62,13 +60,14 @@ import (
 var clientPlan = []string{"implementer", "tester"}
 
 // ownerStepsClientLive is one run: the rig over its issues, the person's CLI over the same rig
-// (reads), the checkout the client runs from, the tree and contract of the release before, which
-// older-client-tree builds, and the home, the git and jj runner and, by issue, the working copy of
-// the clones each completion reports from.
+// (reads), the checkout the client runs from and the bun that runs it, the tree and contract of
+// the release before, which older-client-tree builds, and the home, the git and jj runner and, by
+// issue, the working copy of the clones each completion reports from.
 type ownerStepsClientLive struct {
 	*ownerStepsRig
 	reads       *stepRecordsLive
 	root        string
+	bun         string
 	oldTree     string
 	oldContract int
 	home        string
@@ -140,8 +139,22 @@ func heldOlder(outcome clientOutcome, contract int) error {
 	return nil
 }
 
+// stoppedReportRefused is nil when outcome is the refusal of a report of a task its owner stopped:
+// the stop holds issue, and the workflow core keeps no stopped state and reads a held task as a
+// phase no role works, so the report is refused 409 HANDOFF_NOT_CURRENT_PHASE naming the phase
+// held of issue (api's OwnerPlanContract entry).
+func stoppedReportRefused(outcome clientOutcome, issue string) error {
+	if err := refused(outcome, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE"); err != nil {
+		return err
+	}
+	if want := fmt.Sprintf("does not run phase %s of %s", phase.Held, issue); !strings.Contains(outcome.Message, want) {
+		return fmt.Errorf("the client %s, want the refusal to say it %s", outcome, want)
+	}
+	return nil
+}
+
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
 	if err != nil {
@@ -311,12 +324,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		// A plugin below the one-call completion names the record its worker wrote, which this
 		// daemon refuses before it reads the task; from that entry on, the report goes in the call.
 		late := l.client(l.oldTree, tester, "complete", map[string]any{"summary": "every criterion holds", "verdict": "pass"}, l.olderReport(tester))
-		lateStatus, lateCode := http.StatusConflict, "TASK_STOPPED"
+		lateErr := stoppedReportRefused(late, older)
 		if l.oldContract < api.DaemonAPIOneCallCompletion() {
-			lateStatus, lateCode = http.StatusBadRequest, "HANDOFF_RECORD_RETIRED"
+			lateErr = refused(late, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED")
 		}
-		if err := refused(late, lateStatus, lateCode); err != nil {
-			t.Fatalf("the older tester's report of its stopped task: %v", err)
+		if lateErr != nil {
+			t.Fatalf("the older tester's report of its stopped task: %v", lateErr)
 		}
 		l.note("contract %d client handoffComplete after the owner's stop: %s", l.oldContract, late)
 		head := l.client(l.root, tester, "state", map[string]any{"issue": older, "project": l.cfg.Project}, nil)
@@ -339,7 +352,8 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	})
 
 	// stop_task with the architect's grant, its control (a task the plan does not hold), and the
-	// stopped task's report refused TASK_STOPPED, whose control is the pass just taken.
+	// stopped task's report refused as a report of the phase held, whose control is the pass just
+	// taken.
 	l.check("client-stop-task", func() {
 		l.on(stopped)
 		l.givePlan(clientPlan...)
@@ -362,12 +376,12 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	l.check("client-stopped-report-refused", func() {
 		tester := l.worker(claim.RoleTester)
 		outcome := l.client(l.root, tester, "handoff_complete", map[string]any{"summary": "every criterion holds", "verdict": "pass", "report": l.report(tester)}, nil)
-		if err := refused(outcome, http.StatusConflict, "TASK_STOPPED"); err != nil {
+		if err := stoppedReportRefused(outcome, stopped); err != nil {
 			t.Fatalf("the stopped task's report: %v", err)
 		}
 		l.note("executePhaseOp handoff_complete of the stopped task's tester: %s", outcome)
-		if err := refused(taken, http.StatusConflict, "TASK_STOPPED"); err == nil {
-			t.Fatalf("control: the check of TASK_STOPPED passed on a report of a task nobody stopped, %s", taken)
+		if err := stoppedReportRefused(taken, returnRefused); err == nil {
+			t.Fatalf("control: the check of the stopped task's report passed on a report of a task nobody stopped, %s", taken)
 		} else {
 			l.note("control: the same check on %s's taken pass fails: %v", returnRefused, err)
 		}
@@ -390,8 +404,12 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int, project 
 	owner, name, _ := strings.Cut(liveRepo, "/")
 	home := t.TempDir()
 	origin := githubtest.GitRepository(t, owner, name, "main")
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
 	l := &ownerStepsClientLive{
-		root: root, home: home, fixture: fixturegit.Isolated(t, home),
+		root: root, bun: bun, home: home, fixture: fixturegit.Isolated(t, home),
 		workspaces: map[string]string{},
 	}
 	rig := seededOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, project, newStepRecordsGitHub(t))
@@ -647,62 +665,23 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 	})
 }
 
-// contractScript prints a commit's daemon API contract: the `const DaemonAPIVersion` of version.go
-// at a commit before the entries, the frozen list's greatest number plus the count of entry
-// fixtures at one after them.
-const contractScript = "scripts/daemon-contract.sh"
-
-// olderClient builds the plugin of the release before: the commit releaseBefore names, taken with
-// `git archive` into a directory of the run's own and given node_modules of its own with
-// `bun install --frozen-lockfile --ignore-scripts`, as busy-relaunch-delivery.sh builds its base
-// tree.
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()
-	commit, contract, ref := l.releaseBefore()
-	archive := filepath.Join(t.TempDir(), "release-before.tar")
-	l.run(l.root, "git", "archive", "-o", archive, commit)
-	tree := t.TempDir()
-	l.run(tree, "tar", "-xf", archive)
-	l.run(tree, "bun", "install", "--frozen-lockfile", "--ignore-scripts")
-	l.oldTree, l.oldContract = tree, contract
-	l.note("the plugin of the release before: %s (%s), at contract %d, the newest commit below contract %d on the first-parent line of %s; its tree in %s with its own bun install",
-		commit, l.run(l.root, "git", "log", "-1", "--format=%cs %s", commit), contract, api.DaemonAPIVersion(), ref, tree)
-}
-
-// releaseBefore answers the newest commit of main's first-parent line whose daemon API contract is
-// below this daemon's, its contract, and the ref the walk read main from. That is the release before
-// this checkout's contract: in a run of a pull request that changes the contract, the main it merges
-// into; in a run of one that keeps main's contract, and on main, the commit before the last change of
-// the contract. main is refs/remotes/origin/main, whose whole history
-// scripts/e2e/owner-steps-client.sh fetched without blobs, with HEAD's, before it took this
-// driver's merge order: a shallow clone, as CI's checkout is, holds neither, and how far back the
-// last change of the contract is depends on how long main has kept it, which no depth bounds.
-func (l *ownerStepsClientLive) releaseBefore() (string, int, string) {
-	t := l.t
-	t.Helper()
-	const ref = "refs/remotes/origin/main"
-	if err := exec.Command("git", "-C", l.root, "rev-parse", "--verify", "--quiet", ref).Run(); err != nil {
-		t.Fatalf("this checkout holds no %s: scripts/e2e/owner-steps-client.sh fetches it before it builds this driver (%v)", ref, err)
+	if !api.ContractOrderStamped() {
+		t.Fatal("the older client requires the daemon's merge-order stamp")
 	}
-	for commit := range strings.FieldsSeq(l.run(l.root, "git", "rev-list", "--first-parent", ref)) {
-		if contract := l.contractAt(commit); contract < api.DaemonAPIVersion() {
-			return commit, contract, ref
-		}
+	tree := os.Getenv("LEGION_E2E_PREVIOUS_CLIENT")
+	if !filepath.IsAbs(tree) {
+		t.Fatal("LEGION_E2E_PREVIOUS_CLIENT must name the extracted plugin checkout")
 	}
-	t.Fatalf("no commit of %s's first-parent line declares a daemon API contract below %d", ref, api.DaemonAPIVersion())
-	return "", 0, ""
-}
-
-// contractAt is the daemon API contract of commit, as contractScript prints it.
-func (l *ownerStepsClientLive) contractAt(commit string) int {
-	l.t.Helper()
-	printed := l.run(l.root, "bash", contractScript, commit)
+	printed := l.run(tree, "bash", "scripts/daemon-contract.sh")
 	contract, err := strconv.Atoi(printed)
-	if err != nil {
-		l.t.Fatalf("%s %s printed %q, not one integer", contractScript, commit, printed)
+	if want := api.DaemonAPIVersion() - 1; err != nil || contract != want {
+		t.Fatalf("pinned client reported contract %q, want the immediately preceding contract %d; refresh owner_client_archive in MODULE.bazel and owner_order.txt", printed, want)
 	}
-	return contract
+	l.oldTree, l.oldContract = tree, contract
+	l.note("pinned plugin at contract %d, daemon at %d", contract, api.DaemonAPIVersion())
 }
 
 // run runs name with args in dir and answers its output with surrounding space trimmed; a failure
@@ -722,9 +701,7 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
 // tree, report the fields `complete` sends beside its summary, and the host's reminder record kept
-// in a directory of c's session alone. It answers what the script printed. The run, and with it
-// the client's requests to the daemon, ends at replyContext's moment, so a daemon that never
-// answers fails the test by name before Go's alarm.
+// in a directory of c's session alone. It answers what the script printed.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
@@ -743,9 +720,9 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := replyContext(t)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bun", filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	ctx := testwait.Context(t)
+	cmd := exec.CommandContext(ctx, l.bun, filepath.Join(l.root, "scripts/e2e/owner-steps-client.ts"))
+	cmd.WaitDelay = time.Second
 	cmd.Dir = l.workspaces[c.issue]
 	cmd.Env = append(slices.Clone(l.fixture.Env),
 		"ENVOY_CONFIG_FILE="+filepath.Join(l.home, "envoy.json"),
@@ -758,7 +735,7 @@ func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string,
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (replyContext: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
+		t.Fatalf("bun owner-steps-client.ts %s (client of %s): %v (testwait.Context: %v); stdout %q; stderr %q", call, tree, err, ctx.Err(), out, stderr.String())
 	}
 	var last string
 	for scanner := bufio.NewScanner(bytes.NewReader(out)); scanner.Scan(); {

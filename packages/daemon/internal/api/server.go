@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -127,10 +125,18 @@ type Options struct {
 	// controller secret route answers `legion controller start`. The empty list gates no step.
 	Steps []record.DesignStep
 	// Deployment is the roles a step of this deployment names, each with its type, its model and its
-	// harness (config.Config.Deployment): Legion's own and each role the deployment defines, and the
-	// models the deployment lists. register_plan judges a plan against it. A server given none takes
-	// Legion's own (plan.BuiltinRoles).
+	// harness (config.Config.Deployment): Legion's own, and the models the deployment lists.
+	// register_plan judges a plan against it, beside the roles the plan defines. A server given
+	// none takes Legion's own (plan.BuiltinRoles).
 	Deployment plan.Deployment
+	// RepositoryRoles is the roles issue's repository defines for names, each a name a step of a
+	// plan register_plan reads names that neither Legion nor the plan defines: the repository's role
+	// file `.legion/roles/<name>.md`, every file of one read at one commit of the issue's default
+	// branch, read as the role it defines (the daemon's repositoryRoles.definitions). A name the
+	// repository holds no file for defines nothing. A file that defines no role is one refusal,
+	// naming the file and what is wrong, keyed by its name; a read that fails is the error. Nil
+	// reads none.
+	RepositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	// ControllerRepository is what the daemon reads for the controller of the project's default
 	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
 	// included, "" where that repository holds none or the project names no default repository,
@@ -157,23 +163,18 @@ type Options struct {
 	PluginRelaunchable bool
 	// NoPluginInstall is supervise.Deps.NoPluginInstall as the API sees it: whether this claim's
 	// launch installs no plugin at all, which only the daemon knows, since a role's backend and
-	// the runtime it launches into are its own (internal/daemon's noPluginInstall: the plan of the
-	// claim's issue decides the backend of a role it defines, Oh My Pi, and `worker_backends` every
-	// other role's — a Claude Code role's plugin in a pod is its image's own claude-envoy). Nothing of this
-	// daemon relaunches such a claim for its contract and its registration stands, so the routes
-	// serve it on the contract it speaks (staleClaim). Nil is a daemon whose every claim a
-	// relaunch can carry. ctx is the request's own: under Kubernetes the answer reads the plan of
-	// the claim's issue from the daemon's store, and a read that fails is the error, which says
-	// nothing of the claim (staleClaim logs it and refuses nothing on it).
-	NoPluginInstall func(ctx context.Context, c supervise.Claim) (bool, error)
-	// Backend is the harness a role's claim of an issue runs on (the daemon's roleBackends: a role
-	// the issue's plan defines runs on Oh My Pi, every other role on what `worker_backends` names
-	// against runtime.Backends). A role's harness is the daemon's configuration and the issue's
-	// plan, nothing the claim itself records, so the one route that has to know is handed it here:
-	// a compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
+	// the runtime it launches into are its own (internal/daemon's noPluginInstall: a Claude Code
+	// role's plugin in a pod is its image's own claude-envoy). Nothing of this daemon relaunches
+	// such a claim for its contract and its registration stands, so the routes serve it on the
+	// contract it speaks (staleClaim). Nil is a daemon whose every claim a relaunch can carry.
+	NoPluginInstall func(c supervise.Claim) bool
+	// Backend is the harness a role's claim runs on: what `worker_backends` names against
+	// runtime.Backends (config.Config.BackendFor). A role's harness is the daemon's configuration,
+	// nothing the claim itself records, so the one route that has to know is handed it here: a
+	// compaction is an Oh My Pi command, and a Claude Code claim has no Oh My Pi session to
 	// compact (compact). Nil answers Oh My Pi for every role, which is what a deployment that
 	// configures no `worker_backends` runs.
-	Backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
+	Backend func(role claim.Role) runtime.Backend
 	// CallerPod is the runtime's pod at a request's address: the project's pod that holds addr,
 	// with its uid and the issue or the controller whose claims can name it, and false for an
 	// address no pod of the project holds (the Sandbox runtime's PodAt). It chooses the shape of
@@ -198,6 +199,19 @@ type Options struct {
 	// first and reaches this for every other failure: while the request is live, and once it has
 	// ended when the call failed with something that is not that ending. Nil is never.
 	Stopping context.Context
+	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
+	// project now (internal/daemon's projectRelease). While it answers true an operator's spawn,
+	// retry, resume and deliver, either door's fresh session and compaction, and the controller's
+	// agent retry, agent resume and pod update, which start or prompt a role, are refused 409
+	// with ProjectReleaseHeldSentence (releaseRefused), and nothing of the claim is asked. A
+	// role's own calls still record their facts: the starts those queue wait in the outbox for
+	// the boot. Nil holds nothing.
+	ProjectReleaseHolds func() bool
+	// ProjectRelease is the daemon's project release (internal/daemon's projectReleaser), which
+	// the operator's `POST` and `GET /legion/v1/operator/project/release` start and read, and to
+	// which a role's ready_for_update naming the running release's ask is handed (readyForUpdate).
+	// Nil answers both routes 500, and hands no answer anywhere but the claim's machine.
+	ProjectRelease ProjectRelease
 	// Drained is done once the daemon's stop has drained the API, or the drain ran out, and ends
 	// every decision a route asked of a machine (decision). A decision in flight at the stop's
 	// start gets the drain to finish, so an operator's suspension whose process is already exiting
@@ -208,14 +222,8 @@ type Options struct {
 	Decisions *RouteDecisions
 	// Log receives what the routes decide; nil is slog.Default().
 	Log *slog.Logger
-	// Tokens mints the GitHub App leases credential routes return after redeeming a grant, and
-	// answers the owners each App is installed on, which the controller's gh bundle holds one
-	// directory per owner of a project repository of (appauth.Source, appauth.ControllerCredential).
+	// Tokens mints GitHub App leases and answers which owners each App is installed on.
 	Tokens appauth.Source
-	// ProjectRepositories is the repositories of the project's live issue records (daemon's
-	// repositories.liveRepositories), the repositories the controller's gh bundle names
-	// (appauth.ControllerCredential). Nil names none, which leaves the controller no GitHub owner.
-	ProjectRepositories func() []ghrepo.Repository
 	// Served is whether both role Apps answered installed on a repository (daemon's
 	// repositories.servesRepository), the one question the rename rule asks of a repository: the
 	// controller's gh bundle holds a directory for each owner a configured rename moved a served
@@ -307,6 +315,8 @@ type Options struct {
 	// before the route answers the agent, so it returns at once, and this package reads no GitHub
 	// for it.
 	HandoffCompleted func(issue, task string)
+	// ConfirmReportedMerge reads GitHub and applies the existing merge fact if the answer matches.
+	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	// WorkingCopyArg is the working copy, quoted for the shell, that the jj commands of a
 	// completion's HANDOFF_NO_PULL_REQUEST remedy name after -R for the implementer of issue's task
 	// on branch (workflow.Engine.WorkingCopyArg): the directory the working copy line of that task's
@@ -474,6 +484,8 @@ type server struct {
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
 	deployment plan.Deployment
+	// repositoryRoles is Options.RepositoryRoles.
+	repositoryRoles func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
 	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerSkills     func() []RepositorySkillFile
@@ -481,15 +493,13 @@ type server struct {
 	controllerLaunched bool
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
 	pluginRelaunchable bool
-	noPluginInstall    func(ctx context.Context, c supervise.Claim) (bool, error)
-	// backend is Options.Backend: the harness a claim of one role on one issue runs on.
-	backend func(ctx context.Context, issue string, role claim.Role) (runtime.Backend, error)
+	noPluginInstall    func(c supervise.Claim) bool
+	// backend is Options.Backend: the harness a claim of one role runs on.
+	backend func(role claim.Role) runtime.Backend
 	// controllerMu orders a capability mint against a registration and a controller grant, so a
 	// grant the replaced registration authorised is never recorded after the mint revoked them.
 	controllerMu sync.Mutex
 	tokens       appauth.Source
-	// projectRepositories is Options.ProjectRepositories.
-	projectRepositories func() []ghrepo.Repository
 	// served is Options.Served, never nil here: NewServer serves no repository where the caller
 	// hands none.
 	served func(ghrepo.Repository) bool
@@ -522,7 +532,8 @@ type server struct {
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
-	handoffCompleted func(issue, task string)
+	handoffCompleted     func(issue, task string)
+	confirmReportedMerge func(context.Context, record.PullRequest, string, string) (bool, error)
 	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
 	workingCopyArg func(issue record.Issue, branch string) string
@@ -561,10 +572,12 @@ type server struct {
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
 	// stopping and drained are Options.Stopping and Options.Drained, decisions Options.Decisions.
-	stopping  context.Context
-	drained   context.Context
-	decisions *RouteDecisions
-	log       *slog.Logger
+	stopping       context.Context
+	drained        context.Context
+	decisions      *RouteDecisions
+	releaseHolds   func() bool
+	projectRelease ProjectRelease
+	log            *slog.Logger
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
@@ -595,7 +608,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if opts.Deployment.Roles == nil {
 		opts.Deployment.Roles = plan.BuiltinRoles()
 	}
-	roles := pods.ClaimRolesOf(opts.Deployment)
 	served := opts.Served
 	if served == nil {
 		served = func(ghrepo.Repository) bool { return false }
@@ -622,6 +634,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		controller:               opts.Controller,
 		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
+		repositoryRoles:          opts.RepositoryRoles,
 		controllerRepository:     opts.ControllerRepository,
 		controllerSkills:         opts.ControllerSkills,
 		controllerLaunched:       opts.ControllerLaunched,
@@ -629,7 +642,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		noPluginInstall:          opts.NoPluginInstall,
 		backend:                  opts.Backend,
 		tokens:                   opts.Tokens,
-		projectRepositories:      opts.ProjectRepositories,
 		served:                   served,
 		renames:                  opts.RepositoryRenames,
 		serving:                  serving,
@@ -650,6 +662,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		dispatch:                 opts.Dispatch,
 		claimReady:               opts.ClaimReady,
 		handoffCompleted:         opts.HandoffCompleted,
+		confirmReportedMerge:     opts.ConfirmReportedMerge,
 		workingCopyArg:           workingCopyArg,
 		promptAgents:             opts.PromptAgents,
 		capabilityReported:       opts.CapabilityReported,
@@ -672,6 +685,8 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		stopping:                 opts.Stopping,
 		drained:                  opts.Drained,
 		decisions:                opts.Decisions,
+		releaseHolds:             opts.ProjectReleaseHolds,
+		projectRelease:           opts.ProjectRelease,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -700,11 +715,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	if s.stopping == nil {
 		s.stopping = context.Background()
 	}
-	s.stopping = pods.WithClaimRoles(s.stopping, roles)
 	if s.drained == nil {
 		s.drained = context.Background()
 	}
-	s.drained = pods.WithClaimRoles(s.drained, roles)
 	if s.decisions == nil {
 		s.decisions = NewRouteDecisions()
 	}
@@ -714,18 +727,9 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		mux.HandleFunc(route.pattern, route.handler)
 	}
 	handler := trackTransactions(noteRequesters(mux))
-	// Served requests derive from base, so the handler finds the catalogue already there and keeps
-	// the request as it is; a caller of Handler.ServeHTTP with a context of its own still gets it.
-	base := pods.WithClaimRoles(context.Background(), roles)
 	return &http.Server{
-		Addr:        net.JoinHostPort(bind, strconv.Itoa(port)),
-		BaseContext: func(net.Listener) context.Context { return base },
-		Handler: statingContract{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if ctx := pods.WithClaimRoles(r.Context(), roles); ctx != r.Context() {
-				r = r.WithContext(ctx)
-			}
-			handler.ServeHTTP(w, r)
-		})},
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           statingContract{handler: handler},
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -733,7 +737,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 // daemonContractHeader is the response header this daemon states its own contract in
 // (DaemonAPIVersion), so a caller reads the number the body it just received was written at
 // rather than inferring it from the body's keys.
-const daemonContractHeader = "Legion-Daemon-Contract"
+const daemonContractHeader = dispatch.DaemonContractHeader
 
 // statingContract is the one handler every request of this daemon passes through: it states the
 // daemon's contract and hands the request on to handler, the handler NewServer wraps. It is a
@@ -832,6 +836,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/intake/discard", s.operator(s.operatorIntakeDiscard)},
 		{"POST /legion/v1/operator/project/pause", s.operator(s.operatorProjectPause)},
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
+		{"POST " + ProjectReleaseRoute, s.operator(s.startProjectRelease)},
+		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST /legion/v1/operator/issues/pod-release-confirmation", s.operator(s.operatorIssuePodReleaseConfirmation)},
@@ -948,11 +954,17 @@ func (d *RouteDecisions) begin(tokens []claim.Token) func() {
 // logFailure logs a route's failure at Error, or at Info once the daemon's stop has begun
 // (Options.Stopping): the stop is what cut it short, and the next boot takes the claim up.
 func (s *server) logFailure(msg string, args ...any) {
+	s.logFailureAt(slog.LevelError, msg, args...)
+}
+
+// logFailureAt logs a failure at level, or at Info once the daemon's stop has begun
+// (Options.Stopping): the stop is what cut it short. logFailure is it at Error; a caller whose
+// failure has a level of its own passes that level (logStartEnded).
+func (s *server) logFailureAt(level slog.Level, msg string, args ...any) {
 	if s.stopping.Err() != nil {
-		s.log.Info(msg, args...)
-		return
+		level = slog.LevelInfo
 	}
-	s.log.Error(msg, args...)
+	s.log.Log(context.Background(), level, msg, args...)
 }
 
 // logRequestFailure logs the failure of a call a route made on the request's own context: at Error
@@ -973,93 +985,6 @@ func (s *server) logRequestFailure(r *http.Request, err error, msg string, args 
 	}
 	s.logFailure(msg, args...)
 }
-
-// stopped answers 503 and reports true once the daemon's stop has begun (Options.Stopping): an
-// operator's request that would change a claim is refused then, rather than decided without the
-// claim's worker stream connection, which the stop closes for every claim no route holds. The
-// caller asks only after it has recorded its claims (decision, RouteDecisions.begin), so a request
-// recorded too late for the stop to keep its connections always finds the stop begun; closeTree's
-// second record, after the root's close, is the one exception, and says why. A request reaches
-// this once the stop has begun only if the server accepted it before the stop began, or while the
-// halt waits on the supervisor's lock before the daemon's serve shuts the server down, which closes
-// its listener.
-func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string) bool {
-	refusal := s.stopRefusal(request)
-	if refusal == "" {
-		return false
-	}
-	s.refuse(w, r, http.StatusServiceUnavailable, refusal)
-	return true
-}
-
-// stopRefusal is that refusal's sentence, and empty while the daemon runs: one caller writes it
-// as its own answer (stopped), and one hands it back for a caller that answers something else
-// around it (restartWorkedPhase, whose fresh session started the claim and reports only that
-// nothing restarted its phase). The log line is written here, so a request refused by the stop
-// is logged once whichever of the two gives it.
-func (s *server) stopRefusal(request string) string {
-	if s.stopping.Err() == nil {
-		return ""
-	}
-	s.log.Info("api: refused an operator request: the daemon is stopping", "request", request)
-	return request + " refused: the daemon is stopping; ask again once it is back"
-}
-
-// refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
-// paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start — a compaction, a fresh session, a resume or a retry the controller asks for, the
-// operator's resume, retry, compaction, spawn or delivery — waits for the resume, and nothing of
-// the claim changes. The pause flag decides (pause.Service.Paused), as it decides every launch the
-// machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
-// suspension, an issue's status and the daemon's own status are not turns, and no caller of this
-// asks of them. A claim of another project's issue, which the operator's spawn makes under the
-// daemon's own project token, is refused as every other claim is, its spawn included: the daemon
-// runs it.
-func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
-	if claim.IsController(c.Role, c.Issue, c.Tree) {
-		return false
-	}
-	return s.refusedForPause(w, r, request, string(c.Token), "a paused project starts no turn of a role but the controller's", "claim", c.Token)
-}
-
-// refusedForPause answers request with 409 PROJECT_PAUSED while the project is paused, why
-// saying what of the request the pause holds, and reports whether it answered. It is the one
-// writer of that refusal: refusedWhilePaused's for a claim, and the controller's request for an
-// issue's pod update round (issuePodUpdate), whose round would ask each role of the pod for a turn
-// and replace the pod under them. The sentence says the project is paused and what lifts the
-// refusal: the project's resume, named as the controller's `resume` operation of its `legion`
-// tool and the operator's `legion project resume` (pauseLifts), so a caller that asked for an
-// agent's resume or retry meaning the project's learns which operation that is. logArgs name what
-// the request was about in the log line.
-func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
-	if s.pause == nil {
-		return false
-	}
-	id, paused := s.pause.Paused()
-	if !paused {
-		return false
-	}
-	body := PauseFailure{Failure: Failure{Code: projectPaused}}
-	named := fmt.Sprintf("pause %d", id)
-	standing, found, err := s.pause.OpenPause(r.Context())
-	switch {
-	case err != nil:
-		s.logRequestFailure(r, err, "api: read the open pause for a refusal", "pause", id)
-	case found:
-		view := pauseViewOf(standing)
-		body.Pause, named = &view, describePause(standing)
-	}
-	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
-		request, of, named, why, of, pauseLifts)
-	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
-	return true
-}
-
-// pauseLifts is the sentence every PROJECT_PAUSED refusal ends with (refusedForPause): what lifts
-// the pause, which is the project's resume and no action on one agent, named as each
-// caller asks for it.
-const pauseLifts = "The pause lifts only at the project's resume: the controller's resume operation of its legion tool, which names no issue, or the operator's legion project resume. Ask again once the project runs"
 
 // recordNotFound is the code of the one refusal this route makes, and no other refusal of this
 // daemon uses it: a caller that reads one issue's record tells "this daemon holds no record for
@@ -1148,7 +1073,7 @@ func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue
 	if err != nil || stored == nil {
 		return err
 	}
-	position, err := s.completionStanding(ctx, tx, stored, c.Token)
+	position, err := s.completionStanding(ctx, tx, stored, c.Token, &c)
 	if err != nil {
 		return err
 	}

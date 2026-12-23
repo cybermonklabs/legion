@@ -1,0 +1,104 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "native",
+    srcs = [
+        "agentinput.go",
+        "budget.go",
+        "catchup.go",
+        "context.go",
+        "context_records.go",
+        "dead_letter.go",
+        "digest.go",
+        "doc.go",
+        "envelope_generated.go",
+        "frame.go",
+        "frames_generated.go",
+        "gap.go",
+        "header.go",
+        "json.go",
+        "position.go",
+        "presence.go",
+        "receipt.go",
+        "records.go",
+        "records_generated.go",
+        "sizes.go",
+        "subjects.go",
+        "subjects_generated.go",
+        "transfer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/listenerwire/native",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "native_test",
+    srcs = [
+        "agent_input_vectors_test.go",
+        "budgets_vectors_test.go",
+        "catchup_vectors_test.go",
+        "context_records_vectors_test.go",
+        "context_vectors_test.go",
+        "dead_letter_vectors_test.go",
+        "digest_vectors_test.go",
+        "envelope_vectors_test.go",
+        "fanout_marker_vectors_test.go",
+        "frames_vectors_test.go",
+        "position_vectors_test.go",
+        "presence_vectors_test.go",
+        "receipts_vectors_test.go",
+        "sizes_test.go",
+        "sourced_head_test.go",
+        "subjects_vectors_test.go",
+        "transfer_roundtrip_test.go",
+        "transfer_vectors_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/context.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/dead-letter.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/position.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-catchup.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
+    ],
+    deps = [
+        ":native",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "native_natslive_test",
+    of = "native_test",
+    deadline = 600,
+    tag = "natslive",
+)
+
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "envelope_generated.go",
+        "frames_generated.go",
+        "records_generated.go",
+        "subjects_generated.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)

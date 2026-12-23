@@ -71,7 +71,7 @@ func TestSlackHandler(t *testing.T) {
 		publishErr    error
 		wantStatus    int
 		wantPublished int
-		wantBody      string // if non-empty, response body must contain this
+		wantBody      string
 	}{
 		{
 			name:       "non-POST returns 200",

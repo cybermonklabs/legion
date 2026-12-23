@@ -31,8 +31,7 @@ function decisionsPart(id: string, heading: string, body: string, shaped: string
   return `## Decisions\n\n:::decision{#${id}${pointers}}\n### ${heading}\n\n${body}\n:::\n`;
 }
 
-// @pr: The Decisions tab's only row: a decision links the spec blocks it shaped, goes out of date with them, and takes Keep and Change.
-test("a decision links the spec blocks it shaped, goes out of date with them, and takes Keep and Change @pr", async ({
+test("a decision links the spec blocks it shaped, goes out of date with them, and takes Keep and Change", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -140,8 +139,7 @@ test("a decision links the spec blocks it shaped, goes out of date with them, an
 // has to be the words that reading flattens to - one space where one list item ends and the
 // next begins (`pmdoc.buildFlattenedText`) - or the server finds nothing to anchor the Change
 // on and refuses it.
-// @pr: The Decisions tab draws a decision written as a list, keeps its link and its key, and anchors its Change on the words the server flattens that list to.
-test("a decision written as a list keeps its link and its key, and anchors its Change on the words that list flattens to @pr", async ({
+test("a decision written as a list keeps its link and its key, and anchors its Change on the words that list flattens to", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -218,14 +216,13 @@ test("a decision written as a list keeps its link and its key, and anchors its C
 
 // The same decision from a server that answers no reading of its text, which is what a pod of
 // the build before this one serves during a rolling deploy: every `*_tree` member is taken out
-// of the answers, as `parse-count.e2e.ts`'s own control takes them out. The tab then splits the
+// of the answers. The tab then splits the
 // markdown itself, as the margin card does, so each block is drawn once, with its own text and
 // nothing else. The reading this row refuses is the one two rounds of an earlier change got
 // wrong: a body handed a text that is not its own draws that whole text in every slot.
-// No `@pr` tag: the pull-request lane's budget is full, and this is a row the lane answers
-// least - a unit row (DecisionsPanel.test.tsx) draws an answer with no reading block by block,
-// with its doubt and its Change's quote. What only this row proves, those blocks drawn from the
-// real server's answer in Chromium, runs on the full lane at the merge queue.
+// A unit row (DecisionsPanel.test.tsx) draws an answer with no reading block by block, with its
+// doubt and its Change's quote. What only this row proves is those blocks drawn from the real
+// server's answer in Chromium.
 test("a decision whose answer carries no reading is drawn block by block", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({

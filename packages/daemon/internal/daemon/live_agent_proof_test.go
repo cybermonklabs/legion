@@ -44,16 +44,18 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -115,7 +117,7 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 			return held
 		}
 	}
-	r.t.Fatalf("the daemon holds no claim %s; it holds %d", token, len(list.Claims))
+	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
 	return api.OperatorClaim{}
 }
 
@@ -205,7 +207,7 @@ func (r *liveAgentProof) legionClaimsTry(args ...string) (string, error) {
 	r.t.Helper()
 	full := append([]string{"claims", args[0], "--port", strconv.Itoa(r.cfg.Port),
 		"--operator-token-file", r.cfg.OperatorTokenFile}, args[1:]...)
-	cmd := exec.Command(r.legion, full...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.legion, full...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.t.TempDir()}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimRight(string(out), "\n"), err
@@ -272,8 +274,8 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion from %s: %v\n%s", build.Dir, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build legion from %s: %v", build.Dir, err)
 	}
 	return binary
 }
@@ -287,10 +289,15 @@ func buildProofLegion(t *testing.T, root, work string) string {
 // downloads a native module.
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
+	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	packProofPlugins(t, root, work, home, profile, omp)
+}
+
+func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		packed := filepath.Join(work, "pack-"+pkg)
@@ -524,96 +531,61 @@ func anthropicRefusal(message string) string {
 	return fmt.Sprintf(`{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, message)
 }
 
-// streamAnthropicText answers one Anthropic Messages request with a single text block, in the
-// events the plugins' own pane harness scripts (packages/pi-shared/test/omp-harness.ts:383-448,
-// `messageStream`).
+// streamAnthropicText answers one Anthropic Messages request with a single text block, as
+// modelfake writes it.
 func streamAnthropicText(w http.ResponseWriter, provider, text string) {
 	streamAnthropicBlocks(w, provider+standinModelID, "end_turn", anthropicText(text))
 }
 
-// anthropicBlock is one content block of a stand-in's answer, as that harness's `messageStream`
-// writes either kind of block. It holds the JSON the block opens as, and the one delta that
-// writes it whole.
-type anthropicBlock struct {
-	open, delta string
-}
+// anthropicBlock is one content block of a stand-in's answer: what it adds to the turn modelfake
+// writes.
+type anthropicBlock func(*modelfake.Turn)
 
 // anthropicText is one text block.
 func anthropicText(text string) anthropicBlock {
-	return anthropicBlock{open: `{"type":"text","text":""}`, delta: fmt.Sprintf(`{"type":"text_delta","text":%q}`, text)}
+	return func(turn *modelfake.Turn) { turn.Text += text }
 }
 
-// anthropicToolUse is one call of the tool name, as the plugins' own pane harness scripts one
-// (packages/pi-shared/test/omp-harness.ts, messageStream's tool_use arm). Its id is id and its
-// input is input. The block opens with an empty input, and one input_json_delta carries the whole
-// input.
+// anthropicToolUse is one call of the tool name. Its id is id and its input is input.
 func anthropicToolUse(id, name string, input map[string]any) anthropicBlock {
 	arguments, _ := json.Marshal(input)
-	open, _ := json.Marshal(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}})
-	delta, _ := json.Marshal(map[string]string{"type": "input_json_delta", "partial_json": string(arguments)})
-	return anthropicBlock{open: string(open), delta: string(delta)}
+	return func(turn *modelfake.Turn) {
+		turn.Calls = append(turn.Calls, modelfake.Call{ID: id, Name: name, Input: string(arguments)})
+	}
 }
 
-// standinResponses is the counter standinResponseID raises, one for the whole process. The live
-// proofs run their stand-ins in parallel, and an id is read back across them.
-var standinResponses atomic.Uint64
-
-// standinResponseID is the id of the next response any stand-in of this package writes, each one
-// its own. A reader of a transcript tells one response from the next by this id and counts a call
-// for each. So two responses under one id would be counted as one call.
-func standinResponseID() string {
-	return "msg_standin_" + strconv.FormatUint(standinResponses.Add(1), 10)
-}
-
-// streamAnthropicBlocks answers one Anthropic Messages request with one response of blocks. First
-// comes a message_start carrying an id of its own and the model served. Then each block is opened
-// and written whole at its own index, and the message stops for stop. A text block ends the turn
-// (streamAnthropicText). A tool_use block stops for tool_use, which has the host run the tool and
-// send its result in the next request (streamAnthropicToolUse). served is the model the answer
-// names. It is the model the request asked for in every proof but one. The exception is the
-// capture that measures what a transcript holds of a model that never answered.
+// streamAnthropicBlocks answers one Anthropic Messages request with one response of blocks, as
+// modelfake writes it: an opening event carrying an id of its own (each response of any stand-in
+// its own) and the model served, then the text, then each tool call, and the stop. A text block
+// ends the turn (streamAnthropicText). A tool_use block stops for tool_use, which has the host run
+// the tool and send its result in the next request (streamAnthropicToolUse). served is the model
+// the answer names. It is the model the request asked for in every proof but one. The exception is
+// the capture that measures what a transcript holds of a model that never answered.
 //
 // It answers the id it wrote, which a stand-in that keeps a list of the responses it served
 // needs. A reader of a transcript counts one call for each id. So that list and the transcript
 // are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
 // among them, calls this as a statement and drops the id.
 func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
-	event, id := anthropicHead(w, served)
-	anthropicTail(event, stop, blocks...)
-	return id
+	stream := anthropicHead(w, served)
+	anthropicTail(stream, stop, blocks...)
+	return stream.ID()
 }
 
-// anthropicHead opens a streamed answer of the model served through its message_start, under an
-// id of its own (standinResponseID), and answers the writer of its later events and that id. A
-// stand-in that holds an answer open between its start and its blocks writes the two halves
-// itself (anthropicTail).
-func anthropicHead(w http.ResponseWriter, served string) (func(name, data string), string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	event := func(name, data string) {
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-	id := standinResponseID()
-	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
-		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
-		id, served))
-	return event, id
+// anthropicHead opens a streamed answer of the model served through its opening event
+// (modelfake.Open). A stand-in that holds an answer open between its start and its blocks writes
+// the two halves itself (anthropicTail).
+func anthropicHead(w http.ResponseWriter, served string) *modelfake.Stream {
+	return modelfake.Open(w, modelfake.Anthropic, served, modelfake.Usage{Input: 1000})
 }
 
-// anthropicTail writes the rest of an answer anthropicHead opened: each block opened and written
-// whole at its own index, then the stop.
-func anthropicTail(event func(name, data string), stop string, blocks ...anthropicBlock) {
-	for index, block := range blocks {
-		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
-		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
-		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
+// anthropicTail writes the rest of an answer anthropicHead opened: its blocks, then the stop.
+func anthropicTail(stream *modelfake.Stream, stop string, blocks ...anthropicBlock) {
+	turn := modelfake.Turn{Stop: stop, Usage: modelfake.Usage{Output: 16}}
+	for _, block := range blocks {
+		block(&turn)
 	}
-	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
-	event("message_stop", `{"type":"message_stop"}`)
+	stream.Finish(turn)
 }
 
 // streamAnthropicToolUse answers one Anthropic Messages request with a single call of the tool

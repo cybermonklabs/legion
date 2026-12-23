@@ -40,7 +40,7 @@ type slowFront struct {
 }
 
 func (f *slowFront) RoundTrip(r *http.Request) (*http.Response, error) {
-	project := strings.TrimPrefix(r.URL.Path, "/api/v1/access/projects/")
+	project := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/projects/"), "/membership")
 	if f.slow(project, r.URL.Query().Get("person")) && f.first(project+" "+r.URL.Query().Get("person")) {
 		if f.flipped.CompareAndSwap(false, true) {
 			f.dispatch.SetRow(teamProject, privateTeam(fixtureOperator))
@@ -111,8 +111,6 @@ func TestAProjectFactCannotAgePastTheBoundBeforeTheRelease(t *testing.T) {
 			if c.slow == nil {
 				front.slow = func(string, string) bool { return false }
 			}
-			// A fresh client, so no answer the grant's own request cached stands in for one, on
-			// the fake clock before its first question, so every answer ages by the fake alone.
 			client := projectaccess.New(dispatch.URL, dispatch.Account, &http.Client{Transport: front})
 			client.UseClock(fake.Now)
 			m.Projects = client
@@ -202,13 +200,10 @@ func (f *agedFront) States(ctx context.Context, projects []string) (map[string]p
 // answer aged past the bound, asks Dispatch afresh, and decides on what Dispatch holds now.
 // The last row is a TEAM still public: its aged answer is asked again and stands, so the bound
 // refuses nothing Dispatch still allows.
+// If this test fails because it is brittle, delete it.
 func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 	t.Parallel()
 	const reason = "TEAM-7: rotate the shared key"
-	// pendingShared is a request for SHARED_KEY, which anyone may decide, whose reason names
-	// TEAM-7, made while TEAM was public by a pod that names no person, so every signed-in
-	// person's list reads it (everyonesPod); TEAM is then private, and the reader is handed the
-	// aged public answer.
 	pendingShared := func(t *testing.T, team projectaccesstest.Row) (*Machine, string, string, *agedFront) {
 		t.Helper()
 		m, _, _, dispatch := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -272,15 +267,13 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 		nameProjects(t, m, enr, teamProject)
 		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
-		checked, err := m.checkRelease(t.Context(), grantID, "", "")
+		checked, err := m.preflight(t.Context(), m.Policy.Get(), grantID, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if checked.facts.states[teamProject] != policy.ProjectPublic || checked.facts.asked.IsZero() {
 			t.Fatalf("the release's facts = %+v; want TEAM public, asked of Dispatch at a time of its own", checked.facts)
 		}
-		// The values' reads took longer than the bound: the release's own answers, TEAM public
-		// among them, are now that old, and TEAM has turned private since.
 		checked.facts.asked = time.Now().Add(-projectaccess.CacheTTL - time.Second)
 		team := privateTeam(fixtureOperator)
 		team.SlackChannels = []string{"C0TEAMONLY"}

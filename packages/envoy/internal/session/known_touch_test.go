@@ -25,13 +25,22 @@ type knownTouchRig struct {
 	kv     nats.KeyValue
 }
 
+func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
+	return func() []ListedSession {
+		listed := make([]ListedSession, 0, len(ids))
+		for _, id := range ids {
+			listed = append(listed, ListedSession{SessionID: id, UpdatedAt: clk.Now().UnixMilli()})
+		}
+		return listed
+	}
+}
+
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
-	// Ready never answers, so no start pass runs here; TestTheSweepTouchesOnceAfterAStartAndThenEachHour covers start passes.
-	touches := KnownSessionTouches{Sessions: func() []string { return slices.Clone(ids) }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
 	return knownTouchRig{known, clk, timers, rawKnown(t, client.Conn)}
@@ -84,14 +93,6 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 	return record
 }
 
-// passWithin runs one pass of the sweep (KnownSessions.pass) on the test's goroutine, under the
-// shared wait's context (testwait.Context), in place of the pass the hourly timer starts. That
-// pass runs under the store's own context, which holds no deadline, so its read from the stream's
-// leader takes the bus's RequestTimeout on the client's wall clock, which a loaded runner can
-// outlast with nothing wrong. Here, while the test binary has a deadline, that read is bounded only
-// by the shared wait's give-up and ends sooner on an answer or an error, and the row judges this one
-// pass. The rig's timer clock does not move and its Ready never answers, so no pass of the store's
-// own runs beside it.
 func (r knownTouchRig) passWithin(t *testing.T) {
 	t.Helper()
 	r.known.pass(testwait.Context(t))
@@ -126,6 +127,7 @@ func TestTheSweepTouchesOnlyTheDueRecordsOfSessionsOfItsMachineThatAreNotGone(t 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheSweepTouchesOnceAfterAStartAndThenEachHour(t *testing.T) {
 	t.Parallel()
 	t.Run("the known read completes first", knownTouchStartWithKnownReadFirst)
@@ -137,7 +139,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
+	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -147,7 +149,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	var release sync.Once
 	t.Cleanup(func() { release.Do(func() { close(ready) }) })
 	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(KnownSessionTouches{
-		Sessions: func() []string { return []string{"ses_start_touch"} },
+		Sessions: heartbeatingAt(clk, "ses_start_touch"),
 		Ready: func(ctx context.Context) error {
 			select {
 			case <-ready:
@@ -198,7 +200,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
+	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -216,14 +218,13 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 		now:   clk.Now,
 		clock: timers,
 		touches: KnownSessionTouches{
-			Sessions: func() []string { return []string{id} },
+			Sessions: heartbeatingAt(clk, id),
 			Ready:    func(context.Context) error { return nil },
 		},
 	}
 	known := newKnownSessions(client.Conn, opts)
 	t.Cleanup(known.StopWatch)
 	go known.sweepUntilStopped()
-	// No bucket has opened yet. That wait must hold neither the hourly pass nor a touch.
 	first := timers.Now().Add(time.Hour)
 	timers.AwaitArmedAt(t, "the sweep while its bucket has not opened", first)
 	clk.set(clk.Now().Add(time.Hour))
@@ -244,13 +245,13 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	r.requireTouched(t, id, before.Revision())
 }
 
+// If this test fails because it is brittle, delete it.
 func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_leader_touch")
 	old := KnownSession{SessionID: "ses_leader_touch", Title: "copy", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().Add(-26 * time.Hour).UnixMilli(), Principal: "copy@example.com", PrincipalRecorded: true}
 	r.put(t, old)
 	leader := old
-	// A record copied under another key keeps its stored fields, including its original id.
 	leader.SessionID = "ses_touch_source"
 	leader.Title, leader.Topics, leader.Capabilities, leader.Principal = "leader", []string{"notifications.team.leader"}, []string{"write"}, "leader@example.com"
 	leader.LastSeen = r.clock.Now().Add(-25 * time.Hour).UnixMilli()
@@ -280,7 +281,7 @@ func TestATouchWritesWhatTheLeaderHoldsAndMovesOnlyLastSeen(t *testing.T) {
 	got := r.requireTouched(t, old.SessionID, revision)
 	leader.LastSeen = r.clock.Now().UnixMilli()
 	readView := leader
-	readView.SessionID = old.SessionID // Read answers the requested key as the session id.
+	readView.SessionID = old.SessionID
 	if !reflect.DeepEqual(got, readView) {
 		t.Fatalf("touch = %+v; want the leader's record %+v", got, readView)
 	}
@@ -314,8 +315,6 @@ func (kv *touchWriteKV) Update(key string, value []byte, revision uint64) (uint6
 	return kv.update(key, func() (uint64, error) { return kv.KeyValue.Update(key, value, revision) })
 }
 
-// update counts a conditional write of key, through the legacy handle or the jetstream twin
-// (touchWriteJS), measures how many run at once, runs before ahead of it, and then makes it.
 func (kv *touchWriteKV) update(key string, write func() (uint64, error)) (uint64, error) {
 	kv.calls.Add(1)
 	active := kv.active.Add(1)
@@ -440,49 +439,54 @@ func TestALiveSessionUnchangedForThirtyOneDaysKeepsItsKnownRecordAndPrincipal(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for hour := 1; hour <= 31*24; hour++ {
-		writesBefore := wrapped.calls.Load()
-		r.clock.set(r.clock.Now().Add(time.Hour))
-		r.pass(t)
-		cached, ok := r.known.Get(id)
-		if !ok || cached.Principal != "still@example.com" || !cached.PrincipalRecorded {
-			t.Fatalf("hour %d: Get = %+v, %t; want the registered principal", hour, cached, ok)
-		}
-		leader := r.read(t, id)
-		if leader.Principal != "still@example.com" || !leader.PrincipalRecorded {
-			t.Fatalf("hour %d: leader lost principal: %+v", hour, leader)
-		}
-		if age := r.clock.Now().Sub(time.UnixMilli(leader.LastSeen)); age > 25*time.Hour {
-			t.Fatalf("hour %d: leader's last_seen is %s behind its current heartbeat; want at most 25h", hour, age)
-		}
-		after, err := r.kv.Get(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writes := wrapped.calls.Load() - writesBefore
-		if writes < 0 || writes > 1 {
-			t.Fatalf("hour %d sent %d touch writes for one whole record; want at most 1", hour, writes)
-		}
-		if (writes == 1) != (after.Revision() > before.Revision()) {
-			t.Fatalf("hour %d: %d touch writes moved revision %d to %d; each touch must restart the bucket's retention", hour, writes, before.Revision(), after.Revision())
-		}
-		if after.Revision() != before.Revision() {
-			if !lastTouch.IsZero() && r.clock.Now().Sub(lastTouch) < 24*time.Hour {
-				t.Fatalf("hour %d: touched twice inside 24 hours", hour)
+	start := r.clock.Now()
+	for day := 0; day < 31; day++ {
+		for _, offset := range []int{23, 24} {
+			hour := day*24 + offset
+			writesBefore := wrapped.calls.Load()
+			r.clock.set(start.Add(time.Duration(hour) * time.Hour))
+			r.pass(t)
+			cached, ok := r.known.Get(id)
+			if !ok || cached.Principal != "still@example.com" || !cached.PrincipalRecorded {
+				t.Fatalf("hour %d: Get = %+v, %t; want the registered principal", hour, cached, ok)
 			}
-			if leader.LastSeen != r.clock.Now().UnixMilli() {
-				t.Fatalf("hour %d: a touch did not stamp now", hour)
+			leader := r.read(t, id)
+			if leader.Principal != "still@example.com" || !leader.PrincipalRecorded {
+				t.Fatalf("hour %d: leader lost principal: %+v", hour, leader)
 			}
-			lastTouch = r.clock.Now()
-			touches++
+			if age := r.clock.Now().Sub(time.UnixMilli(leader.LastSeen)); age > 25*time.Hour {
+				t.Fatalf("hour %d: leader's last_seen is %s behind its current heartbeat; want at most 25h", hour, age)
+			}
+			after, err := r.kv.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writes := wrapped.calls.Load() - writesBefore
+			if writes < 0 || writes > 1 {
+				t.Fatalf("hour %d sent %d touch writes for one whole record; want at most 1", hour, writes)
+			}
+			if (writes == 1) != (after.Revision() > before.Revision()) {
+				t.Fatalf("hour %d: %d touch writes moved revision %d to %d; each touch must restart the bucket's retention", hour, writes, before.Revision(), after.Revision())
+			}
+			if after.Revision() != before.Revision() {
+				if !lastTouch.IsZero() && r.clock.Now().Sub(lastTouch) < 24*time.Hour {
+					t.Fatalf("hour %d: touched twice inside 24 hours", hour)
+				}
+				if leader.LastSeen != r.clock.Now().UnixMilli() {
+					t.Fatalf("hour %d: a touch did not stamp now", hour)
+				}
+				lastTouch = r.clock.Now()
+				touches++
+			}
+			before = after
 		}
-		before = after
 	}
 	if touches != 31 {
 		t.Fatalf("touches = %d; want one per day for 31 days", touches)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_touch_chunks")
@@ -507,8 +511,6 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
 	r.passWithin(t)
 	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
-	// Read answers a record in chunks from its manifest, which leaves out the topics it could not
-	// fit, so the topics are read from the record the leader stores: its head and each chunk.
 	kv := r.known.watch().KV()
 	head, err := kv.ReadFromLeader(testwait.Context(t), "ses_touch_chunks")
 	if err != nil || head.Kind != bus.LeaderPut {

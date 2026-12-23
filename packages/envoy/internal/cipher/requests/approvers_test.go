@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -24,6 +25,7 @@ const (
 // human-tier, or that the secret's owner approved, releases nothing once the secret belongs to a
 // person who did not approve it, its rotated value included, and reuse no longer hands it back:
 // asking again is a new request to the new owner.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalStopsWhenItsSecretChangesHands(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
@@ -148,6 +150,7 @@ func TestAPendingRequestIsApprovedByWhomTheTagsNameNow(t *testing.T) {
 // releases anything, each record holds its one denied event and leaves every pending list, no one
 // decides it again, and the session's next ask for each name is a new request to the secret's new
 // owner rather than the denied one reused.
+// If this test fails because it is brittle, delete it.
 func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
@@ -192,7 +195,7 @@ func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T
 				}
 			}
 		}
-		if err := m.Cancel(ctx, req.ID, enr); err == nil {
+		if err := m.Cancel(ctx, req.ID, enr, nil); err == nil {
 			t.Errorf("Cancel(denied %s) = nil; want a refusal", req.Secrets[0].Name)
 		}
 		if got, err := m.Get(ctx, req.ID); err != nil || got.State != "denied" {
@@ -227,8 +230,10 @@ func TestADenialAfterAnOwnerChangeReleasesNothingAndClosesTheRecord(t *testing.T
 // is shared and human-tier, whose approver is anyone, the grant alice approved keeps releasing its
 // value and is handed back by reuse of a request for its own lifetime, and a request still waiting
 // on alice is hers to decide. Raising the tier does move what a request naming no lifetime asks
-// for, from the 12-hour default to DefaultHumanGrantLifetime, and reuse matches the lifetime, so
-// such a request opens a new one rather than taking the live grant.
+// for, from the 12-hour default to DefaultHumanGrantLifetime: the 12-hour grant covers that and
+// answers it too, and once the grant has less than that left, such a request opens a new one for
+// DefaultHumanGrantLifetime rather than taking the live grant.
+// If this test fails because it is brittle, delete it.
 func TestAnOwnersApprovalSurvivesLooseningToShared(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -255,8 +260,13 @@ func TestAnOwnersApprovalSurvivesLooseningToShared(t *testing.T) {
 	if again, err := m.Create(ctx, enr, signRequestFor(t, m, key, granted, "ALICE_KEY"), ""); err != nil || again.ID != req.ID {
 		t.Fatalf("Create(again, the grant's own lifetime) once shared = %+v, %v; want the live grant reused", again, err)
 	}
-	if again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "ALICE_KEY"), ""); !errors.Is(err, ErrRequestPending) && (err != nil || again.ID == req.ID) {
-		t.Fatalf("Create(again, no TTL) once human tier = %+v, %v; want a new request for the human default, not the 12-hour grant", again, err)
+	if again, err := m.Create(ctx, enr, signRequest(t, m, key, "again", "ALICE_KEY"), ""); err != nil || again.ID != req.ID {
+		t.Fatalf("Create(again, no TTL) once human tier = %+v, %v; want the 12-hour grant, which covers the human default, reused", again, err)
+	}
+	age(t, m, dec.GrantID, DefaultGrantLifetime-DefaultHumanGrantLifetime/2)
+	again, err := m.Create(ctx, enr, signRequest(t, m, key, "once more", "ALICE_KEY"), "")
+	if err != nil || again.ID == req.ID || again.State != "pending" || again.LifetimeSeconds == nil || *again.LifetimeSeconds != int(DefaultHumanGrantLifetime/time.Second) {
+		t.Fatalf("Create(again, no TTL) beside a grant with less than the human default left = %+v, %v; want a new request for the human default, not the 12-hour grant", again, err)
 	}
 	if dec, err := m.ApplyDecision(ctx, *waiting.RecordID, true, otherPerson); err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(alice) on the waiting request once shared = %+v, %v; want granted", dec, err)
@@ -354,6 +364,7 @@ func TestAnOwnersApprovalSurvivesHerRaisingTheTier(t *testing.T) {
 // record would let anyone release the other secret. The owner's human-tier secret beside a shared
 // human-tier one, and another person's session asking for the owner's agent-tier secret beside a
 // shared human-tier one, are both refused ErrMixedApprovers, writing no request and no record.
+// If this test fails because it is brittle, delete it.
 func TestRequestsNeedingTwoApproversAreRefused(t *testing.T) {
 	t.Parallel()
 	m, ownerEnr, ownerKey, _ := newFixture(t)

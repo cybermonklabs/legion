@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -101,14 +102,16 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "AIRLOCK_PROXY_TEST_PROTOCOL is %q, want %q or %q\n", protocol, protocolHTTP1, protocolH2)
 		os.Exit(2)
 	}
+	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(testwait.Run(m))
+	}
 
 	code := 0
 	for _, protocol := range protocols {
 		suiteProtocol = protocol
-		// run_named_test in scripts/airlock-mutants.sh matches this line word for word to check
-		// that the binary ran only the requested protocol. Update the script if this text changes.
 		fmt.Printf("proxy: every rig's client speaks %s to a bound host in the run below\n", protocol)
-		if run := m.Run(); run != 0 {
+		if run := testwait.Run(m); run != 0 {
 			code = run
 		}
 	}
@@ -245,8 +248,7 @@ type fakeGrants struct {
 	enrollmentErr   error
 	grantErrs       map[string]error
 	// rules is the airlock's rules the fake answers (AirlockRules), as the broker's live policy
-	// holds them: testRules unless the row's rig was built with others (newRuledRig), or the row
-	// changes them (setRules) to play a retag the broker read.
+	// holds them: testRules unless the row's rig was built with others (newRuledRig).
 	rules proxyrules.Rules
 }
 
@@ -262,19 +264,11 @@ func newFakeGrants() *fakeGrants {
 	}
 }
 
-// AirlockRules is the rules the fake holds now, read under the lock as every other read is, since
-// a row can change them while a connection's request reads them.
+// AirlockRules is the rules the fake holds, read under the lock as every other read is.
 func (f *fakeGrants) AirlockRules() proxyrules.Rules {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rules
-}
-
-// setRules replaces the rules every later request and CONNECT reads.
-func (f *fakeGrants) setRules(rules proxyrules.Rules) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.rules = rules
 }
 
 func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (requests.AirlockConnection, error) {
@@ -298,8 +292,6 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	if f.valuesErr != nil {
 		return nil, "", f.valuesErr
 	}
-	// A copy, as the broker's own read answers a map of its own: a row that changes what the
-	// next read answers must not change the map a held answer is still being read from.
 	held := map[string]requests.AirlockSecret{}
 	maps.Copy(held, f.values[grantID])
 	return held, f.version, nil
@@ -385,8 +377,6 @@ func (f *fakeGrants) AirlockAccessPlaceholder(_ context.Context, grantID, name, 
 		if conn.GrantID != grantID || !carries {
 			continue
 		}
-		// Copied rather than written to: a connection already open is reading the map it was
-		// handed, and the row this mints reaches it only on its next connection.
 		slots := maps.Clone(held.Slots)
 		slots[slot] = mint
 		names := maps.Clone(conn.Names)
@@ -453,10 +443,34 @@ func (c *logCapture) writtenLines(t *testing.T) []map[string]any {
 	return logtest.JSONLines(t, c.written.String())
 }
 
-// calls is every line one call to a bound host logged that the airlock carried or failed. Records
-// answers a slice of its own, so a row reads the lines written so far while the proxy goes on
-// writing.
-func (c *logCapture) calls() []logLine { return c.lines(callMessage) }
+// calls is every line one call to a bound host logged that the airlock carried or failed, the
+// command's own calls: an owner lookup the proxy made for one of them writes a line of the same
+// message marked owner_lookup, which ownerLookups reads. Records answers a slice of its own, so a
+// row reads the lines written so far while the proxy goes on writing.
+func (c *logCapture) calls() []logLine { return c.callLines(false) }
+
+// ownerLookups is every call line of an owner lookup the proxy sent GitHub (owner_lookup).
+func (c *logCapture) ownerLookups() []logLine { return c.callLines(true) }
+
+// callLines is the call lines of owner lookups, or of every other call.
+func (c *logCapture) callLines(lookups bool) []logLine {
+	var lines []logLine
+	for _, line := range c.lines(callMessage) {
+		if (line.fields["owner_lookup"] == true) == lookups {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// ownerLookupsAtLeast is ownerLookups once there are n of them.
+func (c *logCapture) ownerLookupsAtLeast(t *testing.T, n int) []logLine {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d owner lookup lines", n), func() ([]logLine, bool) {
+		lines := c.ownerLookups()
+		return lines, len(lines) >= n
+	})
+}
 
 // refusals is every refusal record the proxy wrote (refuse), read the same way: a refused call to
 // a bound host writes one in place of its call line, and a refusal of the outer server writes
@@ -525,7 +539,10 @@ func (c *logCapture) lines(message string) []logLine {
 // to be written.
 func (c *logCapture) callsAtLeast(t *testing.T, n int) []logLine {
 	t.Helper()
-	return c.linesAtLeast(t, callMessage, n)
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d %q lines", n, callMessage), func() ([]logLine, bool) {
+		lines := c.calls()
+		return lines, len(lines) >= n
+	})
 }
 
 // rig is one row's whole world: the proxy, what it dials, what it may resolve, the stand-in
@@ -628,9 +645,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	r := &rig{t: t, grants: newFakeGrants(), logs: newLogCapture(), trust: x509.NewCertPool(), protocol: suiteProtocol}
 	r.grants.rules = rules
 
-	// The stand-in service behind the bound host, with a certificate of its own naming that
-	// host and an authority of the rig's own behind it, which is the only thing the proxy
-	// trusts upstream.
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: append([]string{boundHost}, also...)})
 	if err != nil {
 		t.Fatalf("the stand-in service: %v", err)
@@ -638,8 +652,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	r.service = service
 	t.Cleanup(r.service.Close)
 
-	// The two tunnelled services: one that speaks TLS with a certificate of its own, and one
-	// plain echo the idle and drain rows run bytes through.
 	tunnelCA := newTestAuthority(t)
 	tunnelCertificate, err := tunnelCA.leaf(tunnelHost)
 	if err != nil {
@@ -668,9 +680,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 		r.dialTo[net.JoinHostPort(host, "443")] = r.service.Addr()
 	}
 
-	// The fake grants, unless the row gives a grant source of its own: a real broker's
-	// requests.Machine (profile_test.go, and slack_test.go's newSlackBroker), whose reads no map a
-	// row writes stands in for. r.grants is then a fake nothing reads.
 	if o.Grants == nil {
 		o.Grants = r.grants
 	}
@@ -678,8 +687,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	o.Log = slog.New(r.logs)
 	o.Dial = r.dial
 	o.Resolve = r.resolve
-	// What the proxy trusts upstream: the stand-in service's own authority, in place of the
-	// host's roots. Nothing else about the upstream side is replaced.
 	o.UpstreamRoots = r.service.Authority().Pool()
 	r.proxy = New(o)
 
@@ -687,8 +694,6 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	if err != nil {
 		t.Fatalf("bind the proxy port: %v", err)
 	}
-	// The address is the real listener's, which is what a row dials; the wrapper is only what
-	// the proxy serves on.
 	r.addr = listener.Addr().String()
 	served := &wrapListener{Listener: listener, wrap: wrap}
 	go func() {
@@ -786,8 +791,6 @@ func (r *rig) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if ok && len(queued) > 0 {
 		next := queued[0]
 		if len(queued) > 1 {
-			// The last answer stands for every lookup after it, so a row names one answer
-			// for the check and one for everything the name is looked up for afterwards.
 			r.answers[host] = queued[1:]
 		}
 		r.answersMu.Unlock()
@@ -916,9 +919,14 @@ func (r *rig) client(password string) *http.Client {
 // every other wait gives up, and a streamed answer runs for as long as the row reads it.
 func (r *rig) clientAt(addr, password string) *http.Client {
 	r.t.Helper()
-	proxyURL, err := url.Parse("http://agent:" + password + "@" + addr)
+	return r.clientAs(addr, "agent", password)
+}
+
+// clientAs lets a test send an explicit proxy user to exercise caller attribution.
+func (r *rig) clientAs(addr, user, password string) *http.Client {
+	r.t.Helper()
+	proxyURL, err := url.Parse("http://" + user + ":" + password + "@" + addr)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		r.t.Fatal("the proxy URL, which holds the grant's password, does not parse")
 	}
 	transport := &http.Transport{

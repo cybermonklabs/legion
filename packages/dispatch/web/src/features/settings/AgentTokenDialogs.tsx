@@ -1,0 +1,257 @@
+import { type FormEvent, type ReactNode, useRef, useState } from "react";
+
+import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import {
+  hasFocusVisibleRing,
+  primaryButton,
+  selectedCardBg,
+  selectedCardBorder,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
+  inputClasses,
+  secondaryButton,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
+import { ModalForm } from "../shell/ModalForm";
+import {
+  DEFAULT_EXPIRY,
+  daysLeftLabel,
+  EXPIRY_CHOICES,
+  type ExpiryChoice,
+  expiryDateRange,
+  expiryOf,
+  fullDate,
+  readExpiry,
+} from "./agent-token-expiry";
+import {
+  heldScopes,
+  NEW_TOKEN_SCOPES,
+  ReadOnlyScopes,
+  TokenScopeChoices,
+  WRITING_TOKEN_SCOPES,
+  type WritingTokenScope,
+} from "./agent-token-scopes";
+import type { DispatchScopeChoice } from "./dispatch-scope-choices";
+
+const submitButton = `min-h-11 ${primaryButton}`;
+
+const groupLegend = `text-xs font-semibold ${textSecondaryOnSurface}`;
+
+export function tokenPrefix(token: AgentToken): string {
+  return `dsp_${token.prefix}`;
+}
+
+export function EditTokenDialog({
+  live,
+  now,
+  offered,
+  onCancel,
+  onSave,
+  refusal,
+  saving,
+  token,
+}: {
+  live: boolean;
+  now: number;
+  offered: readonly DispatchScopeChoice<WritingTokenScope>[];
+  onCancel: () => void;
+  onSave: (scopes: WritingTokenScope[]) => void;
+  refusal: ReactNode;
+  saving: boolean;
+  token: AgentToken;
+}): ReactNode {
+  const held = heldScopes(token.scopes);
+  const editable = live && !held.includes("read");
+  const writing = WRITING_TOKEN_SCOPES.filter((scope) => held.includes(scope));
+  const [chosen, setChosen] = useState<readonly WritingTokenScope[]>(writing);
+  const expiry = readExpiry(token.expires_at);
+  const standing =
+    token.revoked_at !== null
+      ? "revoked"
+      : expiry === undefined
+        ? undefined
+        : live
+          ? `expires ${fullDate(expiry)}, ${daysLeftLabel(expiry, now)}`
+          : `expired ${fullDate(expiry)}`;
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (saving) return;
+    const same = writing.length === chosen.length && writing.every((each) => chosen.includes(each));
+    if (same) onCancel();
+    else onSave([...chosen]);
+  };
+  return (
+    <ModalForm
+      onCancel={onCancel}
+      onSubmit={submit}
+      title={live ? `Edit ${token.name}` : token.name}
+    >
+      <p className={`text-xs ${textMutedOnSurface}`}>
+        {tokenPrefix(token)}
+        {standing === undefined ? null : ` · ${standing}`}
+      </p>
+      <fieldset className="space-y-2">
+        <legend className={groupLegend}>Scopes</legend>
+        {editable ? (
+          <TokenScopeChoices
+            chosen={chosen}
+            held={saving}
+            offered={offered}
+            onChoose={setChosen}
+            subject={token.name}
+          />
+        ) : (
+          <ReadOnlyScopes held={held} subject={token.name} />
+        )}
+      </fieldset>
+      {refusal}
+      <div className="flex items-center justify-end gap-2">
+        {editable ? (
+          <>
+            <button className={secondaryButton} onClick={onCancel} type="button">
+              Cancel
+            </button>
+            <button aria-disabled={saving || undefined} className={submitButton} type="submit">
+              Save
+            </button>
+          </>
+        ) : (
+          <button className={secondaryButton} onClick={onCancel} type="button">
+            Close
+          </button>
+        )}
+      </div>
+    </ModalForm>
+  );
+}
+
+export interface NewTokenInput {
+  readonly expiresAt: Date;
+  readonly name: string;
+  readonly scopes: readonly DispatchTokenScope[];
+}
+
+export function NewTokenDialog({
+  minting,
+  offered,
+  onCancel,
+  onLabelChange,
+  onMint,
+  refusal,
+}: {
+  minting: boolean;
+  offered: readonly DispatchScopeChoice<DispatchTokenScope>[];
+  onCancel: () => void;
+  onLabelChange: () => void;
+  onMint: (input: NewTokenInput) => void;
+  refusal: ReactNode;
+}): ReactNode {
+  const labelRef = useRef<HTMLInputElement>(null);
+  const dateRef = useRef<HTMLInputElement>(null);
+  const [name, setName] = useState("");
+  const [scopes, setScopes] = useState<readonly DispatchTokenScope[]>(NEW_TOKEN_SCOPES);
+  const [choice, setChoice] = useState<ExpiryChoice>(DEFAULT_EXPIRY);
+  const [date, setDate] = useState("");
+  const now = Date.now();
+  const range = expiryDateRange(now);
+  const expiry = expiryOf(choice, date, now);
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (name.trim() === "" || minting) return;
+    const expiresAt = expiryOf(choice, date, Date.now());
+    if (expiresAt === undefined) {
+      dateRef.current?.reportValidity();
+      return;
+    }
+    const drawn = scopes.filter((scope) => offered.some(({ id }) => id === scope));
+    onMint({ expiresAt, name, scopes: drawn });
+  };
+  return (
+    <ModalForm initialFocusRef={labelRef} onCancel={onCancel} onSubmit={submit} title="New token">
+      <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
+        Label
+        <input
+          className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+          onChange={(event) => {
+            onLabelChange();
+            setName(event.target.value);
+          }}
+          ref={labelRef}
+          required
+          value={name}
+        />
+      </label>
+      <fieldset className="space-y-2">
+        <legend className={groupLegend}>Scopes</legend>
+        <TokenScopeChoices
+          chosen={scopes}
+          disabled={minting}
+          offered={offered}
+          onChoose={setScopes}
+          subject="new token"
+        />
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className={groupLegend}>Expires</legend>
+        <div className="flex flex-wrap gap-2">
+          {EXPIRY_CHOICES.map(({ id, label }) => (
+            <label
+              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 ${hasFocusVisibleRing} ${
+                choice === id
+                  ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
+                  : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
+              }`}
+              key={id}
+            >
+              <input
+                checked={choice === id}
+                className="sr-only"
+                disabled={minting}
+                name="agent-token-expiry"
+                onChange={() => setChoice(id)}
+                type="radio"
+                value={id}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+        {choice === "date" ? (
+          <input
+            aria-invalid={date !== "" && expiry === undefined ? true : undefined}
+            aria-label="Expiry date"
+            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
+            disabled={minting}
+            max={range.max}
+            min={range.min}
+            onChange={(event) => setDate(event.target.value)}
+            ref={dateRef}
+            required
+            type="date"
+            value={date}
+          />
+        ) : null}
+        {expiry === undefined ? null : (
+          <p className={`text-sm ${textSecondaryOnSurface}`}>
+            Expires{" "}
+            <span className={`font-semibold ${textPrimaryOnSurface}`}>{fullDate(expiry)}</span>
+          </p>
+        )}
+      </fieldset>
+      {refusal}
+      <div className="flex items-center justify-end gap-2">
+        <button className={secondaryButton} onClick={onCancel} type="button">
+          Cancel
+        </button>
+        <button aria-disabled={minting || undefined} className={submitButton} type="submit">
+          Create token
+        </button>
+      </div>
+    </ModalForm>
+  );
+}

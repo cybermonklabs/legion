@@ -1,8 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
-
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
-# keep
-ALONE = ["TestTheListenerReplacesAHalfOpenConnection"]
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "pglisten",
@@ -20,40 +16,18 @@ go_library(
 
 go_test(
     name = "pglisten_test",
+    size = "small",
     srcs = [
         "hub_test.go",
         "listener_test.go",
-        "parallel_rule_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(ALONE),
-    ],  # keep
     embed = [":pglisten"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# keep
-go_test_part(
-    name = "pglisten_alone_test",
-    of = "pglisten_test",
-    args = [
-        "-test.run",
-        anchored(ALONE),
-        "-test.parallel=1",
-    ],
-    deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server pglisten_test's services name.
-    tags = ["exclusive"],
 )

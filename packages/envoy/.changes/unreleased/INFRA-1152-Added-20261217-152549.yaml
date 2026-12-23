@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/inbox` answers a person's whole Inbox in one read: each open ask that waits on
+  them, with its thread, as `GET /api/v1/inbox` answers it, each thread they take part in and each
+  conversation of theirs with an agent, as `GET /api/v2/me/threads` answers it, and the counts of
+  the Inbox number (`asks_waiting`, `threads_unread`, `needs_you`, `by_type`), which are the
+  person's whole Inbox whatever the query narrows. One request runs two database statements side
+  by side over one snapshot, one for the asks and one for the threads (package
+  `internal/dispatch/inbox`); `shape=counts` runs two statements that count and build no entry,
+  and answers no `total`. The answer is a report, not a list: it holds every entry the query
+  keeps, with no limit and no offset. `state` (`inbox` or `unread`) narrows the thread entries and
+  keeps every ask entry; `waiting_on` (`me`, an email or `anyone`) decides whose asks; `type`, and
+  `issue` or `artifact`, narrow the entries. An entry carries the priority rank its issue
+  advances, and an entry of no priority leaves `priority_rank` out.
+  `Dispatch-As-Of` gives the time of the answer, a re-read naming its ETag is answered 304, and a
+  read at a past time answers the asks open then and names the threads it leaves out in
+  `Dispatch-As-Of-Absent`. The access line of a `shape=counts` request names
+  `read_shape=shape=counts`; the list, the route's default form, names no `read_shape`.
+time: 2026-12-17T15:25:49Z
+custom:
+    Issue: INFRA-1152

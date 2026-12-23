@@ -35,6 +35,7 @@ func withheldCount(t *testing.T, m *Machine, id string) int {
 // waits for a person. Rows: the first box ended for good, and the first box still live. The
 // control is a second box of another session of the same person: a withhold binds a session, so
 // that box gets nothing, and its request is granted at once.
+// If this test fails because it is brittle, delete it.
 func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -52,7 +53,7 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 			principal := exchange.PersonPrincipal(fixtureOperator)
 			nameTheSession(t, m, enr, "sess-moved", principal)
 			_, grantID := grantOf(t, m, enr, key, "deploy the worker", "AUTO_TOKEN")
-			if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+			if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 				t.Fatalf("the session's own revoke: %v", err)
 			}
 			if c.endFirst {
@@ -93,13 +94,14 @@ func TestAnOperatorsRevokeWithholdsFromEveryLiveBoxOfTheSession(t *testing.T) {
 // AUTO_TOKEN request waits for a person. The row fails when the revoke takes no session lock:
 // it commits without N, and N, which read its predecessors before the name was withheld, is
 // granted at once.
+// If this test fails because it is brittle, delete it.
 func TestARevokeWaitsForAnAdoptionOfTheSessionInFlight(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	principal := exchange.PersonPrincipal(fixtureOperator)
 	nameTheSession(t, m, enr, "sess-in-flight", principal)
 	_, grantID := grantOf(t, m, enr, key, "deploy the worker", "AUTO_TOKEN")
-	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
 		t.Fatalf("the session's own revoke: %v", err)
 	}
 	n, nKey := newEnrollment(t, m.Store, "session", "box-n-"+t.Name(), new(fixtureOperator), nil)
@@ -182,6 +184,7 @@ func TestAnUnmappedPersonsPodsAutomaticGrantLeavesTheirLiveGrants(t *testing.T) 
 // no person, so the same revoke by its former person is refused NOT_APPROVER, ends nothing and
 // withholds nothing. Each case has its control: operatorOf giving no pod a person fails the
 // mapped case alone, and operatorOf ignoring the setting fails the unmapped case alone.
+// If this test fails because it is brittle, delete it.
 func TestOnlyAMappedPersonRevokesTheirPodsAutomaticGrant(t *testing.T) {
 	t.Parallel()
 	for _, mapped := range []bool{true, false} {

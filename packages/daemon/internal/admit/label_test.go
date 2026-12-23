@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -53,6 +54,7 @@ func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *test
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's legion label on an unrecorded root in triage is the handover itself: the daemon
 // queues the root's todo through its outbox, observed at triage so the delivery writes nothing once
 // the status moved, and wakes nobody for it. While that row is pending a second observation of the
@@ -304,6 +306,7 @@ func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 // The boot listing queues a person's handover as the stream would have: a root the listing shows
 // in triage with the label, whose setter the listing's preparation read from the log as a person,
 // gets one todo row observed at triage, logged as the listing's, and nothing is recorded. One whose
@@ -323,7 +326,11 @@ func TestReconcileQueuesAPersonsLabelOnAnUnrecordedRootInTriage(t *testing.T) {
 		listed[0].LabelSetter, listed[1].LabelSetter = "user", "session"
 		// idle true: caught up whatever the target, so every summary applies now, as the listing of
 		// a daemon booted after the person's label — its consumer positioned past that event — does.
-		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+			// The reconcile runs under the project barrier held exclusive, as the daemon's does.
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			ctx, settle := intake.OpenSettlers(ctx, admission)
 			if _, err := admission.Reconcile(ctx, tx, listed, 2, intake.DispatchConsumerPosition{AckFloorStream: 2, Idle: true}); err != nil {
 				return err

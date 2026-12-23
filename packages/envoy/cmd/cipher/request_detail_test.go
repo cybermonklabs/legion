@@ -16,8 +16,9 @@ import (
 // methods decode it, and an answer carrying none (DENY_ME, as a broker from before the field
 // answers every denial) decodes as nil rather than as an empty sentence no line could tell from a
 // real one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 func TestTheClientDecodesARefusalsDetail(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.renewalSession, t.Setenv at renew_test.go:69).
 	broker, _ := fakeBroker(t)
 	defer broker.Close()
 	c, signer, _, _ := renewalSession(t, broker.URL)
@@ -40,6 +41,7 @@ func TestTheClientDecodesARefusalsDetail(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEveryLineAboutARefusalNamesTheSecretAndTheRule pins the three places this CLI prints a
 // request's outcome, each with the broker's detail added to what it printed before: the request
 // form's block gains a detail line, status prints one after what it already says, and the exec

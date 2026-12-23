@@ -26,56 +26,21 @@ const EnvNATSSeed = bus.NkeySeedEnvVar
 // later. A component checks the config once, before it registers anything, and Env adds the URLs
 // when they are known.
 type ListenerConfig struct {
-	MachineID   string // ENVOY_MACHINE_ID
-	Port        int    // PORT, 1-65535: a component resolves its default, DefaultListenerPort
-	ListenHost  string // "" leaves ENVOY_LISTEN_HOST unset, so the listener binds 127.0.0.1
-	SOCKS5Proxy string // "" leaves ENVOY_NATS_SOCKS5_PROXY unset
-	// AllowedHosts are the names a client may reach the listener's /v1 interface by,
-	// ENVOY_ALLOWED_HOSTS. An empty list leaves the variable unset, and a listener that requires
-	// no bearer then answers 421 to every request whose Host is not loopback
-	// (cmd/listener/apiauth.go, servesHost); an entry is rendered as written, since the listener
-	// normalizes what it reads.
-	AllowedHosts []string
-	// NATSReplicas is the copies JetStream keeps of every stream and bucket the listener creates,
-	// ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset, and the listener
-	// then keeps one copy (internal/config/config.go).
-	NATSReplicas int
-	// StreamMaxBytes is the byte limit of the notification stream the listener owns
-	// (bus.ConnectOwningStream), ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset, and the
-	// listener keeps its own default.
-	StreamMaxBytes int
-	// SenderMessagesPerMinute and SenderMessageBurst are the listener's limit on the messages
-	// each agent session sends through it, bus.SenderMessagesPerMinuteEnvVar and
-	// bus.SenderMessageBurstEnvVar: how many a minute, at most bus.MaxSenderMessagesPerMinute, and
-	// how many at once. 0 leaves a variable unset: with no rate the listener limits nothing, and
-	// with a rate and no burst it takes the rate as the burst.
+	MachineID               string
+	Port                    int
+	ListenHost              string
+	SOCKS5Proxy             string
+	AllowedHosts            []string
+	NATSReplicas            int
+	StreamMaxBytes          int
+	NotificationsRetention  string
 	SenderMessagesPerMinute int
 	SenderMessageBurst      int
-	// AgentSecretsURL, AgentSecretsAudience and PublicURL are the listener's broker check,
-	// which the listener reads as one all-or-nothing set (cmd/listener/brokerauth.go,
-	// resolveListenerBrokerConfig): the secrets broker a caller's broker access token is
-	// introspected at, ENVOY_AGENT_SECRETS_URL; the audience this listener's own Google
-	// identity token is minted for, ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, which is the
-	// identity each introspection presents; and this listener's own origin,
-	// ENVOY_PUBLIC_URL, which a DPoP proof's target URI is checked against. Set all three or
-	// none: CheckBroker holds that rule. All three empty leaves every variable unset, and the
-	// listener then takes no broker token at all.
-	//
-	// The audience is a VM's identity. A listener in a pod presents a projected
-	// ServiceAccount token instead, through a variable of its own, and the listener refuses
-	// that file beside the audience, so a component renders one identity and never both.
-	AgentSecretsURL      string
-	AgentSecretsAudience string
-	PublicURL            string
-	// HostListener renders ENVOY_LISTENER_ROLE=host (bus.ListenerRoleEnvVar): the listener of a
-	// host, connecting as the NATS user that host's sessions share (HostPermissions), which runs
-	// fixed consumer names for good and reads no cutover marker its user may not read. host:Listener
-	// sets it only under its hostUser input; every other listener leaves it false and renders no role.
-	HostListener bool
-	// ConsumerNames is how the listener names the JetStream consumers it creates,
-	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then
-	// runs fixed. CheckConsumerNames holds the rule.
-	ConsumerNames string
+	AgentSecretsURL         string
+	AgentSecretsAudience    string
+	PublicURL               string
+	HostListener            bool
+	ConsumerNames           string
 }
 
 // TailnetHostName is the address a client reaches the listener of the tailnet machine hostname by,
@@ -85,20 +50,11 @@ func TailnetHostName(hostname, tailnetDNSName string) string {
 	return hostname + "." + tailnetDNSName
 }
 
-// hostEntry is an allowed host's shape: a name or an IPv4 address, or an IPv6 address with or
-// without its brackets, and never a port, a scheme or a path. dnsName is a host name
-// allowedHostName has normalized: dot-separated labels of letters, digits and inner hyphens.
-// Both mirror packages/envoy/internal/config, whose parseAllowedHosts refuses at boot what Check
-// refuses here, and which core may not import, since the plugin's release is cut from what
-// `go list -deps ./cmd/...` names; core/allowed_hosts_agreement_test.go holds the two to one rule.
 var (
 	hostEntry = regexp.MustCompile(`^(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[0-9A-Fa-f:.]+|[A-Za-z0-9.-]+)$`)
 	dnsName   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 )
 
-// allowedHostName is an entry as the listener compares it, config.HostName's normalization: the
-// port stripped, the brackets taken off an IPv6 address, ASCII letters lower-cased, and one
-// trailing dot dropped. Only ASCII is folded, as DNS folds it.
 func allowedHostName(entry string) string {
 	if name, _, err := net.SplitHostPort(entry); err == nil {
 		entry = name
@@ -147,12 +103,6 @@ func CheckAllowedHosts(input string, hosts []string) error {
 	return nil
 }
 
-// brokerVars are the three variables of the listener's broker check, in the order Env renders
-// them, each with the schema input a refusal names it by. The names are copied from
-// packages/envoy/cmd/listener/brokerauth.go by hand, as the allowed-host rule above copies its
-// own: core may not import that package, since it is a main package and since a non-test import
-// would put it in `go list -deps ./cmd/...`, the path list a plugin release is cut from
-// (packages/envoy/infra/README.md, "Changing the module").
 var brokerVars = [3]struct{ input, variable string }{
 	{"agentSecretsUrl", "ENVOY_AGENT_SECRETS_URL"},
 	{"agentSecretsAudience", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"},
@@ -237,6 +187,26 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 	return rate, size, nil
 }
 
+// CheckNotificationsRetention refuses a retention setting for the notification stream that the
+// listener would refuse at boot, or that sets nothing. input is the caller's own path for the
+// setting, as CheckConsumerNames takes it. "limits" and "interest" are taken exactly as written:
+// case and surrounding whitespace count, since a component renders the value as one KEY=value
+// argument. Every other value, the empty string included, is refused as an InputError naming
+// input, since an operator who wants the listener's default leaves the setting unset. A value
+// holding an nkey seed is refused first, naming input and never the value, since the refusal
+// below quotes it.
+func CheckNotificationsRetention(input, value string) error {
+	if bus.HoldsSeed(value) {
+		return InputErrorf(input, "%w", SeedRefusal(input))
+	}
+	if value == bus.NotificationsRetentionLimits || value == bus.NotificationsRetentionInterest {
+		return nil
+	}
+	return InputErrorf(input, "%s %q must be %q or %q (%s); leave it unset for %s",
+		input, value, bus.NotificationsRetentionLimits, bus.NotificationsRetentionInterest, bus.NotificationsRetentionEnvVar,
+		bus.NotificationsRetentionLimits)
+}
+
 // Check refuses a config the listener cannot run on. Each refusal is an InputError.
 //
 // CheckMachineIDInMode owns the machine-id rule, in the config's own consumer-name mode
@@ -248,7 +218,8 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 // container's inputs and the watchdog's env file; that refusal names the field and never quotes
 // the value, and comes before any other refusal of that field. NATSReplicas and StreamMaxBytes
 // are refused below 0, which is no count, and NATSReplicas above bus.MaxReplicas, which NATS
-// refuses when the listener creates its stream. SenderMessagesPerMinute is refused below 0 and
+// refuses when the listener creates its stream. NotificationsRetention is "" or a value
+// CheckNotificationsRetention takes. SenderMessagesPerMinute is refused below 0 and
 // above bus.MaxSenderMessagesPerMinute, and SenderMessageBurst below 0 and above 0 with a rate of
 // 0, each of which the listener refuses when it boots; CheckSenderLimit holds a component's own
 // rule for the two inputs, which also refuses a 0 an operator gave. CheckBroker owns the broker
@@ -285,6 +256,11 @@ func (c ListenerConfig) Check() error {
 	if c.StreamMaxBytes < 0 {
 		return InputErrorf("streamMaxBytes", "streamMaxBytes %d is below 0", c.StreamMaxBytes)
 	}
+	if c.NotificationsRetention != "" {
+		if err := CheckNotificationsRetention("notificationsRetention", c.NotificationsRetention); err != nil {
+			return err
+		}
+	}
 	if c.SenderMessagesPerMinute < 0 || c.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute {
 		return InputErrorf("senderMessagesPerMinute", "senderMessagesPerMinute %d is outside 0-%d",
 			c.SenderMessagesPerMinute, bus.MaxSenderMessagesPerMinute)
@@ -316,7 +292,8 @@ func (c ListenerConfig) Check() error {
 // does not vouch for, since the listener refuses such a server without it. ENVOY_ALLOWED_HOSTS
 // follows the ENVOY_LISTEN_HOST block, and only when the config lists a host, so a listener
 // without one renders what it always rendered. ENVOY_NATS_REPLICAS then ENVOY_STREAM_MAX_BYTES
-// follow, each only when its field is above 0, for that reason too, and then the sender limit,
+// follow, each only when its field is above 0, for that reason too, then
+// ENVOY_NOTIFICATIONS_RETENTION, only when its field is set, and then the sender limit,
 // bus.SenderMessagesPerMinuteEnvVar then bus.SenderMessageBurstEnvVar, each only when its field
 // is above 0 too. aws/rendering's ListenerEnv sets no NATSReplicas here and writes its own
 // ENVOY_NATS_REPLICAS after all of Env's variables, the sender limit's included. The broker check
@@ -374,6 +351,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	}
 	if c.StreamMaxBytes > 0 {
 		env = append(env, "ENVOY_STREAM_MAX_BYTES="+strconv.Itoa(c.StreamMaxBytes))
+	}
+	if c.NotificationsRetention != "" {
+		env = append(env, bus.NotificationsRetentionEnvVar+"="+c.NotificationsRetention)
 	}
 	if c.SenderMessagesPerMinute > 0 {
 		env = append(env, bus.SenderMessagesPerMinuteEnvVar+"="+strconv.Itoa(c.SenderMessagesPerMinute))

@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -156,8 +157,9 @@ type compactPane struct {
 // compaction the endpoint holds past the RPC timeout, every refusal through both doors, the
 // fresh sessions both doors start, and the fresh session that starts a worker whose process is
 // gone, which runs last because it kills the panes the steps before it drive.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
@@ -189,20 +191,19 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 		onClaude: claim.RoleReviewer,
 		backends: map[claim.Role]runtime.Backend{},
 	}
-	// The backends map is the one the API server reads through the daemon's roleBackends for a
-	// role the plan of the claim's issue does not define, and it is empty
-	// while the daemon boots: boot resolves Claude Code's binary, its bun and its plugin
-	// directory for every backend the configuration names (the daemon's resolveClaude), and this
-	// pod has no Claude Code to resolve. The role is put on that backend once the daemon is up,
-	// because the refusal under test reads that map and nothing else for such a role (api's
-	// compact, over Options.Backend, which the daemon fills from roleBackends: the plan of the
-	// claim's issue first, then config.Config.BackendFor); the alternative
+	// The backends map is the one the API server reads through config.Config.BackendFor for the
+	// claim's role, and it is empty while the daemon boots: boot resolves Claude Code's binary,
+	// its bun and its plugin directory for every backend the configuration names (the daemon's
+	// resolveClaude), and this pod has no Claude Code to resolve. The role is put on that backend
+	// once the daemon is up, because the refusal under test reads that map and nothing else
+	// (api's compact, over Options.Backend, which the daemon fills with config.Config.BackendFor);
+	// the alternative
 	// would put some other binary on a real resolver's path and claim it is Claude Code. The
 	// map is written after the boot that read it because a Config's WorkerBackends is a map and
 	// every copy of the Config shares it, which is how internal/daemon's own pod-update tests
 	// put a role on this backend too (podupdate_test.go:1986).
 	r.cfg.WorkerBackends = r.backends
-	version, err := exec.Command(omp, "--version").Output()
+	version, err := exec.CommandContext(testwait.Context(t), omp, "--version").Output()
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
 	}
@@ -707,7 +708,7 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	r.refusedThroughBothDoors("a second compaction while the first runs", compactDoors, token, r.refusing, claim.RoleTester,
 		http.StatusConflict, "CLAIM_IN_A_TURN", "is being compacted already")
 
-	run := <-answered
+	run := testwait.Receive(t, "the held compaction's answer", answered)
 	waited := time.Since(started)
 	if run.err != nil {
 		t.Fatalf("the held compaction failed after %s: %v\n%s", waited.Round(time.Second), run.err, run.out)
@@ -1569,7 +1570,7 @@ func (r *claimCompactionLive) paneModels(token claim.Token) []paneModel {
 // paneOmp is one Oh My Pi command under a pane's own environment: the run's home and profile, and
 // the claim's own PI_CONFIG_FILES in the order the runtime composes it.
 func (r *claimCompactionLive) paneOmp(token claim.Token, args ...string) *exec.Cmd {
-	cmd := exec.Command(r.omp, args...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.omp, args...)
 	cmd.Dir = r.t.TempDir()
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "OMP_PROFILE=" + r.profile,
@@ -1611,7 +1612,7 @@ func (r *claimCompactionLive) writeOmpProfile() {
 }
 
 // writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES, in the
-// shape a deployment renders them (docs/kubernetes.md, "Operator configuration"): the operator's
+// shape a deployment renders them (docs/kubernetes/operator-configuration.md, "Operator configuration"): the operator's
 // own, which every pane names first (`runtime.tmux.pi_config_files`, or the pod environment's
 // PI_CONFIG_FILES), then the claim's own (`role_config_files`), and nothing of Legion's after
 // them — Legion writes no overlay at all.
@@ -1699,10 +1700,13 @@ type paneStandin struct {
 	summaries  int
 }
 
+// newPaneStandin serves a pane's stand-in for the rest of t. A turn still held when t ends is let
+// go before the server's close, which waits for every handler.
 func newPaneStandin(t *testing.T, name string) *paneStandin {
 	t.Helper()
 	s := &paneStandin{modelStandin: &modelStandin{name: name}}
 	s.serve(t, s)
+	t.Cleanup(s.releaseTurn)
 	return s
 }
 
@@ -1751,7 +1755,11 @@ func (s *paneStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		writeInvalidRequest(w, anthropicRefusal("messages: unexpected role"))
 	case turnHolds:
 		if release != nil {
-			<-release
+			select {
+			case <-release:
+			case <-req.Context().Done():
+				return
+			}
 		}
 		streamAnthropicText(w, s.name, "HELD-TURN-OVER")
 	case turnAnswers:

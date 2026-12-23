@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -20,18 +22,19 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
 	// A hang guard, not the subject: the row counts the review handler's runs and the processed
 	// events, and AckWait bounds the one store read each review's handling makes before either,
 	// whether its pull request is recorded (recordedPullRequest, which cuts the read at AckWait).
 	// Any fixed window loses to a store slow enough: at consumerSpec's 200 ms a read a loaded
 	// runner made slower was cut and its delivery naked, so the row's acknowledgements waited on
 	// the machine, and at one minute a read of 61 s was cut and naked the same way. The window,
-	// and the row's wait for each acknowledgement (waitAcknowledged), are what is left of the test
-	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out
-	// and only one that never answers fails the row, by name, before the binary's own timeout. The
-	// progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3 in
-	// consume.go), and each handling acknowledges long before that.
+	// and the row's wait for each acknowledgement (waitAcknowledged), are testwait.Remaining, so a
+	// read a loaded machine makes slow is waited out and only one that outlasts the window fails
+	// the row, by name, before the binary's own timeout. The progress keeper reports nothing: it
+	// ticks at a third of the window (spec.AckWait/3 in consume.go), and each handling
+	// acknowledges long before that.
 	spec.AckWait = testwait.Remaining(t)
 	spec.ReviewPermission = func(context.Context, PullRequestReview) (bool, error) { return true, nil }
 	stop := startConsume(t, js, spec, pool, writeHandler("review", nil))
@@ -81,6 +84,23 @@ func TestARedeliveredGitHubDeliveryIsAppliedOnceByItsDedupeKey(t *testing.T) {
 	}
 	if seq != int64(last) {
 		t.Fatalf("%s's position = stream sequence %d, want %d: the redelivery it dropped is behind it", consumer, seq, last)
+	}
+	written := logs.String()
+	if n := strings.Count(written, droppedDuplicateLine); n != 5 {
+		t.Errorf("logged %d duplicate deliveries, want five for the six publications of one fact:\n%s", n, written)
+	}
+	var duplicate string
+	for _, line := range strings.Split(written, "\n") {
+		if strings.Contains(line, droppedDuplicateLine) && logValue(line, "stream_seq") == strconv.FormatUint(last, 10) {
+			duplicate = line
+			break
+		}
+	}
+	if !strings.Contains(duplicate, "level=INFO") || logValue(duplicate, "consumer") != consumer ||
+		logValue(duplicate, "delivered") != "1" || logValue(duplicate, "event_id") != "github.task315-review" ||
+		logValue(duplicate, "replay") != "" || logValue(duplicate, "source") == "" ||
+		logValue(duplicate, "subject") == "" || logValue(duplicate, "delivery_seq") == "" {
+		t.Errorf("duplicate log for stream sequence %d does not identify the live GitHub redelivery: %q", last, duplicate)
 	}
 
 	deliver(delivery, map[string]string{"event_id": "another-review", "source_event_id": "another-delivery", "dedupe_key": "github.another-delivery"}, topics[2])

@@ -9,6 +9,7 @@ export const TIMING_MARK = {
   send: "dispatch.send",
   display: "dispatch.display",
   displayMissing: "dispatch.display-missing",
+  firstLoad: "dispatch.first-load",
   modelAid: "dispatch.model-aid",
 } as const;
 
@@ -41,6 +42,8 @@ export const NAMED_PRESS_NAMES = [
   TIMING_MARK.liveSend,
 ] as const;
 export const PRESS_LIMIT_MS = 15_000;
+export const FIRST_LOAD_BYTES_BOUND = 2_000_000;
+export const FIRST_SCREEN_BOUND_MS = 2_500;
 
 export const RENDER_SOURCE = { element: "element", frameBound: "frame_bound" } as const;
 export type RenderSource = (typeof RENDER_SOURCE)[keyof typeof RENDER_SOURCE];
@@ -55,10 +58,7 @@ export type PressEventTiming = {
   readonly processing_ms: number;
 };
 
-/** A step's draw, measured before the step reached `PRESS_LIMIT_MS`. */
 type MeasuredTiming = RenderTiming & { duration_ms: number; over_bound_ms?: never };
-/** A step that reached `PRESS_LIMIT_MS` from its start with no draw measured: the mark carries the
- *  bound and no duration. */
 type OverBoundTiming = {
   over_bound_ms: typeof PRESS_LIMIT_MS;
   duration_ms?: never;
@@ -71,8 +71,6 @@ type PressTiming = Partial<PressEventTiming> & {
   press_to_mark_ms: number;
   press_view?: string;
 };
-/** The press's request, answered with its timing ID, which names the answering attempt's log
- *  line: `request_ms` is that attempt's own time, from its start to its answer. */
 type JoinedRequest = {
   request_id: string;
   request_ms: number;
@@ -80,10 +78,6 @@ type JoinedRequest = {
   request_pending?: never;
   request_replayed?: true;
 };
-/** The press's write, answered with Dispatch's replay of the answer it keeps for the write's key
- *  (`Idempotency-Replayed`) and no timing ID: no log line holds a run of its own to join, and
- *  `request_ms` is the answering attempt's own time. A replay with a timing ID is a
- *  `JoinedRequest` with `request_replayed`. */
 type ReplayedRequest = {
   request_ms: number;
   request_replayed: true;
@@ -91,9 +85,6 @@ type ReplayedRequest = {
   request_id?: never;
   request_pending?: never;
 };
-/** The press's request, answered on a retry with no timing ID and no replay: its route names the
- *  request the result waited for, though no log line can be joined to it. A first attempt
- *  answered so names none. */
 type UnjoinedRequest = {
   request_route: string;
   request_id?: never;
@@ -101,10 +92,7 @@ type UnjoinedRequest = {
   request_pending?: never;
   request_replayed?: never;
 };
-/** The request that answered a named press, as its mark names it. */
 export type AnsweredRequest = JoinedRequest | ReplayedRequest | UnjoinedRequest;
-/** The press's request had not answered at the bound: an attempt of it was still out, or none
- *  was yet sent. */
 type PendingRequest = {
   request_pending: true;
   request_route: string;
@@ -112,11 +100,7 @@ type PendingRequest = {
   request_ms?: never;
   request_replayed?: never;
 };
-/** A measured mark's request, with `request_attempts`: how many attempts of it went out, the
- *  answering one included, given from 2 and on every replay. A mark without it was answered on
- *  its first attempt. */
 export type MeasuredRequest = AnsweredRequest & { request_attempts?: number };
-/** An over-bound mark's request, which counts no attempts. */
 type OverBoundRequest = (AnsweredRequest | PendingRequest) & { request_attempts?: never };
 export const PRESS_REQUEST_FIELDS = {
   request_id: true,
@@ -127,8 +111,6 @@ export const PRESS_REQUEST_FIELDS = {
   request_replayed: true,
 } satisfies Record<Fields<MeasuredRequest | PendingRequest>, true>;
 type NoPressRequest = { [Field in Fields<MeasuredRequest | PendingRequest>]?: never };
-/** `Measured` names the request fields a measured press mark may carry, `OverBound` those an
- *  over-bound one may carry. */
 type NamedPressTiming<Measured, OverBound> = PressTiming &
   ((MeasuredTiming & Measured) | (OverBoundTiming & OverBound));
 type SendTiming = {
@@ -138,12 +120,7 @@ type SendTiming = {
   duration_ms?: number;
 };
 
-/** The model aids a person presses: Rewrite and Define. */
 export type ModelAid = "rewrite" | "define";
-/** One press of a model aid as the page drew it: `shown` with the milliseconds from the press to
- *  the render that first drew its words and to the render that drew the whole answer, `failed`
- *  when its failure was drawn first, `abandoned` when the person left it first. Only a `shown`
- *  press carries times, so no failed or left press reads as a fast one. */
 type ModelAidTiming =
   | { aid: ModelAid; outcome: "shown"; first_word_ms: number; whole_ms: number }
   | { aid: ModelAid; outcome: "failed" | "abandoned"; first_word_ms?: never; whole_ms?: never };
@@ -170,16 +147,31 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
+export type FirstLoadRecord = {
+  view: "issue" | "board";
+  tab?: string;
+  lanes?: boolean;
+  project?: string;
+  issue_key?: string;
+  trigger: "navigation" | "press" | "push";
+  ended: "settled" | "cap" | "left";
+  total_bytes: number;
+  json_bytes: number;
+  socket_bytes: number;
+  refetch_bytes: number;
+  reads: number;
+  project_list_reads: number;
+  first_screen_ms: number | null;
+  first_screen_missing: boolean;
+  first_screen_readable: boolean;
+  lcp_ms: number | null;
+  settled_ms: number;
+};
+
 export type TimingMarkContexts = Record<
   WritePressName,
   NamedPressTiming<MeasuredRequest, OverBoundRequest>
 > & {
-  // A measured open with no timed read of its own, or whose read's first attempt answered with no
-  // timing ID, carries no request field. An open at the bound with no answered request of its own
-  // names its thread's own read (the ask, comment list, message list or session messages), timed
-  // or already out before its press, by route and `request_pending` while that read is out. It
-  // names no other read its result waits on, such as a document read, and carries no request
-  // field when its own read is not out.
   [TIMING_MARK.inboxOpen]: NamedPressTiming<
     MeasuredRequest | NoPressRequest,
     OverBoundRequest | NoPressRequest
@@ -188,23 +180,16 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.send]: SendTiming;
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
+  [TIMING_MARK.firstLoad]: FirstLoadRecord;
   [TIMING_MARK.modelAid]: ModelAidTiming;
 };
 type Fields<T> = T extends unknown ? keyof T : never;
-/** RUM input is unknown until the report checks the fields it uses. */
 export type RawTimingContext = Readonly<
   Partial<Record<Fields<TimingMarkContexts[TimingMarkName]> | "web_build", unknown>>
 >;
 
-/** Measurements belong to one connection, even after the page replaces it. */
 export interface SocketRoundTrip {
   latest(): number | undefined;
-  /** Unless canceled, waitForFirst calls done once:
-   *  - If the socket ended, it calls immediately with undefined, even after an earlier RTT.
-   *  - If the live socket has a measurement, it calls immediately with the latest RTT.
-   *  - Otherwise, it waits, then calls with the first RTT or with undefined if the socket ends first.
-   *  The returned function cancels the wait.
-   *  Callers bound their pending samples and cancel this wait when a sample is released. */
   waitForFirst(done: (roundTripMs: number | undefined) => void): () => void;
 }
 

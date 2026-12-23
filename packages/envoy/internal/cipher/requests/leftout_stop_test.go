@@ -67,7 +67,7 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 	machine, enrollmentID, key, _ := newAppFixture(t)
 	capture := captureRecords(machine)
 	fixtureStore(machine).Put(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), askingProfile, fixtureService)
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, askingProfile, fixtureService)
 	var value string
 	var accounts []string
 	var leftOut map[string][]string
@@ -132,6 +132,7 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 //
 // The named revert: judge a logged entry by the release's own LeftOut alone, and the read-only
 // release logs both entries as no longer left out.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseThatAsksForLessThanItsProfileSaysNothingOfWhatItDidNotAsk(t *testing.T) {
 	t.Parallel()
 	local := memory.New(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))

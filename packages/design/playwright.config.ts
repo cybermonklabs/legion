@@ -1,0 +1,52 @@
+import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { defineConfig, devices } from "@playwright/test";
+
+async function freePort(): Promise<number> {
+  const { promise, resolve, reject } = Promise.withResolvers<number>();
+  const server = createServer();
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", () => {
+    const address = server.address();
+    server.close(() =>
+      typeof address === "object" && address !== null
+        ? resolve(address.port)
+        : reject(new Error("no port"))
+    );
+  });
+  return promise;
+}
+
+process.env["DESIGN_CONSUMER_PORT"] ??= String(await freePort());
+process.env["DESIGN_CONSUMER_OUT"] ??= mkdtempSync(join(tmpdir(), "design-consumer-"));
+const port = process.env["DESIGN_CONSUMER_PORT"];
+const out = process.env["DESIGN_CONSUMER_OUT"];
+const webkit = process.env["DESIGN_CONSUMER_WEBKIT"];
+
+export default defineConfig({
+  testDir: "consumer",
+  testMatch: "*.e2e.ts",
+  fullyParallel: true,
+  forbidOnly: true,
+  outputDir: `${out}-results`,
+  reporter: "list",
+  use: { baseURL: `http://127.0.0.1:${port}` },
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    {
+      name: "webkit",
+      use: {
+        ...devices["Desktop Safari"],
+        ...(webkit === undefined ? {} : { launchOptions: { executablePath: webkit } }),
+      },
+    },
+  ],
+  webServer: {
+    command: `bun x vite build --config consumer/vite.config.ts --emptyOutDir --outDir ${out} && bun x vite preview --config consumer/vite.config.ts --outDir ${out} --host 127.0.0.1 --port ${port}`,
+    url: `http://127.0.0.1:${port}`,
+    reuseExistingServer: false,
+    timeout: 60_000,
+  },
+});

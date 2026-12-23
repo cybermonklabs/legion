@@ -20,8 +20,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -130,9 +132,15 @@ var (
 // its introspection completes. An introspection already in flight when the broker ends a token
 // may take up to introspectTimeout to complete. A revoked broker token, a read-only one included,
 // therefore stops resolving within ten seconds of revocation: this five-second window plus the
-// five-second introspectTimeout. This bounds token resolution, not when an open socket closes.
-// Dispatch's whileCallerResolves checks sockets on StreamHeartbeat. Expiration of this cache
-// window does not itself close a socket.
+// five-second introspectTimeout. This bounds token resolution, not when an open socket closes:
+// the end of this window does not itself close a socket. Dispatch checks each live socket and
+// each document socket every second (api.Deps.CredentialCheck), and the check at a kept answer's
+// end asks the broker again (LiveKeptUntil) and waits at most one check more for its answer. A
+// not-live answer closes the socket as a revoke (a live socket 1008), and no answer by then closes
+// it as an admission that ended (a live socket 4001, reason "credential expired"), on which its
+// client reopens it at once and the reopened upgrade asks the broker afresh. So the socket closes
+// within about six seconds of a revoke when the broker answers at once, and at most about 11
+// seconds after it.
 const AffirmativeCacheTTL = 5 * time.Second
 
 // AffirmativeCacheSize bounds how many answers are remembered at once, so a flood of distinct
@@ -167,16 +175,8 @@ const (
 	ProofLifespan  = time.Second
 )
 
-// proofAlgorithms are the JWS algorithms a proof may be signed with. The broker binds every token
-// it issues to a key its own helper minted, and that key is ES256 (internal/cipher/proof.NewKey),
-// so a wider set would admit no token the broker issues and would widen the signatures a stranger
-// can make Dispatch verify.
 var proofAlgorithms = []jose.SignatureAlgorithm{jose.ES256}
 
-// proofAlgorithmNames is proofAlgorithms as the library's StrategyConfig spells them. It is built
-// once here rather than in the method below because the resource check asks for it on every proof
-// it reads — once per DPoP-authenticated request — and the answer never differs: the set is a
-// package-level constant in all but name, and the library only reads the names it is given.
 var proofAlgorithmNames = func() []string {
 	names := make([]string, 0, len(proofAlgorithms))
 	for _, algorithm := range proofAlgorithms {
@@ -185,171 +185,49 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who a verified token names, whether that token only reads, only writes results
-// (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
-// holds approve (Approve), and whether it holds the scope legion-status (LegionStatus) or
-// issue-create (IssueCreate): what a writer is recorded under, and whether Dispatch holds its
-// person, and nothing else the broker's answer carries. It never carries the token. A Dispatch
-// sign-in's Caller also carries its non-nil Consented scope set.
+// Caller retains the authenticated subject and the token's operation limits, including read-only,
+// results-only, approve-only and delegated authority, so a service can enforce those limits.
+// It also carries the legion-status and issue-create scopes and a Dispatch sign-in's Consented
+// scope set. It never carries the token.
 type Caller struct {
-	// Session is the session the writes are recorded as, which a Caller always names: an answer
-	// naming none is ErrNotASession and never reaches one.
-	Session string
-	// Person is the person that session acts for. A Caller names a person or a service, never
-	// both and never neither: an answer that names no person names the service it is.
-	Person string
-	// Service is the service a caller that names no person is, as the broker's own
-	// configuration names it: the fleet the machine presenting the token belongs to, the
-	// service a read entry names, the account of an account entry naming no person, which the
-	// token acts as (system:serviceaccount:<namespace>:<name>), or, for a job's token, the
-	// identity its job entry lists — a pod's Kubernetes service account, a workflow, or a Google
-	// account. Whoever mounts this check decides what such a caller may do; what this package
-	// promises is that one of the two is set.
-	Service string
-	// Projects is the token's list of projects, the caller's own copy: a ProjectScopeNamed
-	// token's one project (an operator's entry's, or a restricted member's machine login's), or
-	// none for an account entry naming none (the shared public-session account's, and an account
-	// entry naming no person), and exactly one for a job's token; the projects a
-	// ProjectScopePerson token's trade asked for, each one its person could see then, nil for
-	// none, and none for a token that names a service; a ProjectScopePublic token's private
-	// projects, its job entry's whole list of 0 to oauthwire.MaxProjects, beside which it reaches
-	// every public project, which no list names; and a results-only caller's one project whose
-	// results it writes. A read-only caller (ReadOnly) names what its base word names: a token
-	// narrowed to reading names the projects the same trade would have named without read, and a
-	// ProjectScopeNone token names none. Sorted, each once.
-	Projects []string
-	// ProjectScope is the broker's own `project_scope` claim read as its base word
-	// (oauthwire.BaseProjectScope), and not down to a flag: a reader deciding what a token may do
-	// has to tell "the broker scoped this to its person" from every other answer, and a job's
-	// public list, which every public project joins, from a named token's one project; an absent
-	// or misspelt scope must not read as ProjectScopePerson. A narrowed word is carried as the
-	// word it narrows, with ReadOnly beside it, so a reader of the projects reads one rule for
-	// both. It is ProjectScopeNone only when ReadOnly is set, but a read-only caller may carry any
-	// of the three words; it is ProjectScopeResults exactly when ResultsOnly is set, and
-	// ProjectScopePublic only comes beside a Service and no Person.
-	ProjectScope string
-	// Consented is non-nil exactly for a consented token: callerOf copies the token's scopes here,
-	// an empty approval included. SignIn is then the sign-in it was traded from
-	// (oauthwire.Introspection.SignIn), never empty (consentedToken), and empty for every other token;
-	// Principal reads both.
-	Consented []string
-	SignIn    string
-	// ReadOnly is true exactly when the verifier accepted a read-only token (shapeReadOnly,
-	// Options.ServesReadOnly): the read entry's token, or one narrowed to reading. The service
-	// decides which of its routes the caller may call; it writes none of them.
-	ReadOnly bool
-	// ResultsOnly is true exactly when the verifier accepted a results token (shapeResults,
-	// Options.ServesResults). Dispatch admits the caller on its results list and on
-	// caller-introspection routes. Results writes are held to the one project and the run CI names.
-	ResultsOnly bool
-	// CI is the run a results token was minted for, read whole from the broker's answer, and nil
-	// on every Caller that is not ResultsOnly. What the caller may write is held to this run: its
-	// commit, its repository and the check run of its job.
-	CI *oauthwire.Run
-	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
-	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it as long as it keeps any affirmative answer
-	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
-	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
-	Held bool
-	// NotHeldUntil is the broker's introspection answer's `not_held_until`
-	// (Introspection.NotHeldUntil): when its answer that Person is not held stops being good, the
-	// deadline an IAP deployment's Dispatch put on it. The zero time for an answer naming none, a
-	// held one and every answer outside IAP. The Verifier keeps a not-held answer no later than
-	// it, and the Envoy listener refuses a not-held caller as unavailable once it is not after the
-	// Verifier's clock (Verifier.Lapsed); Dispatch does not read it yet.
-	NotHeldUntil time.Time
-	// ApproveOnly is true exactly when the verifier accepted an approve-only token
-	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch holds the caller to the routes
-	// that settle what a person settles (the approve list) and the caller-introspection routes.
-	ApproveOnly bool
-	// Approve is true only for an ordinary person approve token: one scope word person and
-	// one scope word approve under project scope person, with a person and no service, cut or run.
-	Approve bool
-	// Cut is the past time a read-only token reads at, which its trade asked for (the answer's
-	// as_of, oauthwire.FormAsOf), in UTC; it is the zero time for a token that names no cut. Only a
-	// token narrowed to reading carries one: an answer that names a cut in any other shape, the
-	// read entry's none included, or a cut that is not an RFC 3339 time, is ErrNotASession.
-	Cut time.Time
-	// LegionStatus is true when the broker's answer's Scope holds the word ScopeLegionStatus.
-	// The broker grants that scope to a Legion daemon's own token alone. This package reads the
-	// word and decides nothing with it: the reader decides what it allows (Dispatch,
-	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
-	LegionStatus bool
-	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
-	// ordinary (non-consented) token. The broker grants that scope to a marked project
-	// controller's own account entry alone. This package reads the word and decides nothing with
-	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
-	// consented token carries its approved scopes in Consented instead.
-	IssueCreate bool
+	Session       string
+	Person        string
+	PersonPod     bool
+	Service       string
+	Projects      []string
+	ProjectScope  string
+	Consented     []string
+	SignIn        string
+	ReadOnly      bool
+	ResultsOnly   bool
+	CI            *oauthwire.Run
+	Held          bool
+	NotHeldUntil  time.Time
+	ApproveOnly   bool
+	Delegated     bool
+	ActingSession string
+	Approve       bool
+	Cut           time.Time
+	LegionStatus  bool
+	IssueCreate   bool
 }
 
 // Options is what a Verifier needs. BrokerURL, Account, Origins, Replay and Address are required.
 type Options struct {
-	// BrokerURL is the secrets broker's base URL (DISPATCH_AGENT_SECRETS_URL for Dispatch,
-	// ENVOY_AGENT_SECRETS_URL for a listener), the origin IntrospectPath is asked on.
-	BrokerURL string
-	// Account reads the caller's own platform identity, the bearer each introspection presents:
-	// a projected Kubernetes ServiceAccount token (AccountToken) or a machine's Google identity
-	// token (GoogleAccount).
-	Account Account
-	// Origins are every origin the mounting program is reached at, each an absolute http(s) URL
-	// with no path. For a listener they are ENVOY_PUBLIC_URL's first, then each ENVOY_PROOF_ORIGINS
-	// adds (cmd/listener: listenerBrokerConfig.origins). For Dispatch they are
-	// DISPATCH_SERVER_URL's first, then each DISPATCH_PROOF_ORIGINS adds, then each
-	// DISPATCH_SERVED_ORIGINS adds (cmd/dispatch: proofOrigins). A former address
-	// (DISPATCH_FORMER_ORIGINS) is never one of them. The boot refuses a former address on the host
-	// name of any of them (cmd/dispatch: checkServedOrigins). A proof's 'htu' is checked against
-	// the one of them it names plus the request's path, never against a forwarded header or the
-	// Host the request arrived under — see originFor and atOrigin. A proof naming none of them is
-	// checked against the first, and so refused as a target that is not this request's.
-	Origins []string
-	// Replay is where a spent proof is recorded, so a captured one cannot be presented twice
-	// (dpopreplay.DPoPProofs for Dispatch, the spent-proof KV bucket for a listener).
-	Replay rfc9449.DPoPReplayStorage
-	// Address is the source address one introspection bucket is keyed on (DefaultAddressLimit),
-	// read from the request as the deployment's own proxy-trust rule reads it — Dispatch passes
-	// auth.ForwardedAddress. It is required and has no default: a default would either carry
-	// one caller's proxy-trust rule into another's listener, or key every request behind a
-	// proxy on one bucket, and both stop the bucket bounding what reaches the broker per
-	// caller. New refuses a Verifier without one rather than letting a release lose the bound
-	// quietly.
-	Address func(r *http.Request) string
-	// HTTP sends the introspection; nil is a client bounded at introspectTimeout, or, with WaitArm
-	// set, a client with no Timeout of its own.
-	HTTP *http.Client
-	// WaitArm bounds each introspection in introspectTimeout's place. A test of the broker's
-	// answers passes testwait.BoundArm, so a local stub broker answering late on a loaded runner
-	// is not taken for a broker that cannot be reached; a test of the bound itself passes none.
-	// nil keeps introspectTimeout.
-	WaitArm WaitArm
-	// AddressLimit is each source address's introspection bucket; the zero value is
-	// DefaultAddressLimit.
-	AddressLimit ratelimit.Limit
-	// Now is the clock the cache and the address buckets read; nil is time.Now. A proof's own
-	// acceptance window is the library's and stays on the real clock whatever this says, and so
-	// does an answer's 'exp', which the broker dated — so a test's clock starts from the real one
-	// and moves forward from there rather than naming an arbitrary instant.
-	Now func() time.Time
-	// The three switches below each admit one limited token by one rule: a verifier built with the
-	// switch accepts that token and marks its Caller (ReadOnly, ResultsOnly or ApproveOnly), and
-	// the service holds every route it does not choose closed to such a caller. Without the switch
-	// the token is ErrNotASession, for the read-only and the results token as on a build before the
-	// switch existed: a service that leaves it unset, the Envoy listener among them, reads no such
-	// mark, so admitting the token there would open every route that service serves to a token
-	// minted only to read or only to write results, and would read an approve-only token as its
-	// person's ordinary token on every route that service serves.
-	//
-	// ServesReadOnly admits a read-only token (Caller.ReadOnly), with its cut (Caller.Cut). Only
-	// Dispatch sets it, and Dispatch decides which of its routes such a caller may call
-	// (cmd/dispatch, brokerTokenVerifier).
-	ServesReadOnly bool
-	// ServesResults admits a results token (Caller.ResultsOnly), with its run (Caller.CI). Only a
-	// service whose route list names the routes that write a result may set it.
-	ServesResults bool
-	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it:
-	// it admits the token on the approve list's routes and caller-introspection routes.
+	BrokerURL         string
+	Account           Account
+	Origins           []string
+	Replay            rfc9449.DPoPReplayStorage
+	Address           func(r *http.Request) string
+	HTTP              *http.Client
+	WaitArm           WaitArm
+	AddressLimit      ratelimit.Limit
+	Now               func() time.Time
+	Logger            *slog.Logger
+	ServesReadOnly    bool
+	ServesResults     bool
 	ServesApproveOnly bool
+	ServesDelegation  bool
 }
 
 // Verifier decides callers presenting a broker-issued DPoP token. It is safe for concurrent use
@@ -357,8 +235,6 @@ type Options struct {
 type Verifier struct {
 	brokerURL string
 	account   Account
-	// origins are Options.Origins, the first the one a proof naming none of them is checked
-	// against (originFor).
 	origins   []proofOrigin
 	http      *http.Client
 	strategy  *rfc9449.DefaultStrategy
@@ -367,29 +243,19 @@ type Verifier struct {
 	cache     *answerCache
 	flight    singleflight.Group
 	now       func() time.Time
-	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
-	arm WaitArm
+	logger    *slog.Logger
+	arm       WaitArm
 
-	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
-	// servesResults is Options.ServesResults, whether it lets a results answer through; and
-	// servesApproveOnly is Options.ServesApproveOnly, whether it lets an approve-only one through.
 	servesReadOnly    bool
 	servesResults     bool
 	servesApproveOnly bool
+	servesDelegation  bool
 }
 
-// proofOrigin is one origin of Options.Origins as the verifier keeps it.
 type proofOrigin struct {
-	// url is the origin as configured: atOrigin puts its scheme and host on the request it
-	// rewrites.
-	url *url.URL
-	// host is url's host as the library compares an 'htu' (normalizeHTU), the scheme's default
-	// port dropped, which originFor compares a proof's host with, without case.
+	url  *url.URL
 	host string
-	// tls is the TLS state atOrigin puts on the request it rewrites: one empty state for the
-	// whole process when the origin is https, nil when it is not. Nothing reads more of it than
-	// whether it is there, and nothing writes to it, so every request shares this one.
-	tls *tls.ConnectionState
+	tls  *tls.ConnectionState
 }
 
 // New builds a Verifier, refusing options it cannot serve a single request with rather than
@@ -421,8 +287,6 @@ func New(options Options) (*Verifier, error) {
 			return nil, fmt.Errorf("brokertoken: the origin %q must be an absolute http(s) URL with no path", raw)
 		}
 		origins[i] = proofOrigin{url: origin, host: weborigin.WithoutDefaultPort(origin.Scheme, origin.Host)}
-		// One empty state serves every request atOrigin rewrites to this origin, built here
-		// rather than per request: what reads it asks only whether the request carried TLS.
 		if origin.Scheme == "https" {
 			origins[i].tls = &tls.ConnectionState{}
 		}
@@ -442,9 +306,11 @@ func New(options Options) (*Verifier, error) {
 	if now == nil {
 		now = time.Now
 	}
+	logger := options.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Verifier{
-		// The trailing slash goes so BrokerURL + IntrospectPath is one path, as cipher.New
-		// trims it for the same reason.
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
@@ -455,10 +321,12 @@ func New(options Options) (*Verifier, error) {
 		addresses: ratelimit.NewKeyed(limit),
 		cache:     newAnswerCache(),
 		now:       now,
+		logger:    logger,
 
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
 		servesApproveOnly: options.ServesApproveOnly,
+		servesDelegation:  options.ServesDelegation,
 	}, nil
 }
 
@@ -493,28 +361,16 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
-	token, answer, caller, err := v.live(ctx, r, true)
+	token, entry, caller, err := v.live(ctx, r, true)
 	if err != nil {
 		return Caller{}, err
 	}
+	answer := entry.answer
 	signed := v.atOrigin(r, v.originFor(r))
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
 		return Caller{}, v.refused(err, signed, answer.Thumbprint)
 	}
 	return caller, nil
-}
-
-// Live is Verify without the proof check: the broker's answer alone, cached or fresh.
-//
-// It is for a connection that outlives the request that opened it and whose caller has to keep
-// resolving while it is open — a websocket Dispatch re-resolves on every heartbeat
-// (api.whileCallerResolves) — where the opening request's proof already authenticated the
-// caller. A proof is single use by its 'jti' and 'htu', so presenting that one again is a replay
-// and would close a sound connection; what is left to ask of an open connection is whether the
-// token is still live, which is this. Nothing admits a caller through it.
-func (v *Verifier) Live(ctx context.Context, r *http.Request) (Caller, error) {
-	_, _, caller, err := v.live(ctx, r, true)
-	return caller, err
 }
 
 // Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
@@ -527,217 +383,165 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 	return !caller.Held && !caller.NotHeldUntil.IsZero() && !caller.NotHeldUntil.After(v.now())
 }
 
-// LiveUntil is Live and the instant the broker's answer says the token stops being live: its
-// 'exp', or the zero time when the broker named none. A connection that outlives its request reads
-// it to tell a token whose life ended from one the broker ended early, since both answer
-// ErrNotActive once they are over and only the first was due: the listener's relay socket closes
-// the one for a fresh trade at once and the other as a refusal (cmd/listener, relay_socket.go).
+// LiveUntil is Verify without the proof check: the broker's answer alone, cached or fresh, and the
+// instant that answer says the token stops being live, its 'exp', or the zero time when the broker
+// named none.
 //
-// Unlike Live it spends nothing of the source address's bucket: its caller is a connection whose
-// opening request Verify admitted with its proof, which spent the bucket then, and which asks
-// again at an interval its own process sets (the relay socket's 20 s check, of at most
+// It is for a connection that outlives the request that opened it and whose caller has to keep
+// resolving while it is open, where the opening request's proof already authenticated the caller:
+// the listener's relay socket (cmd/listener, relay_socket.go). Dispatch's document and live sockets
+// ask LiveKeptUntil, its twin that answers when the kept answer ends (api.brokerTokenStillLive). A
+// proof is single use by its 'jti' and 'htu', so presenting that one again is a replay and would
+// close a sound connection; what is left to ask of an open connection is whether the token is
+// still live, which is this. Nothing admits a caller through it. A connection reads the instant to
+// tell a token whose life ended from one the broker ended early, since both answer ErrNotActive
+// once they are over and only the first was due: the relay socket closes the one for a fresh trade
+// at once and the other as a refusal.
+//
+// Unlike Verify, it spends nothing of the source address's bucket: its caller is a connection
+// whose opening request Verify admitted with its proof, which spent the bucket then, and which
+// asks again at an interval its own process sets (the relay socket's 20 s check of at most
 // relaySocketMaxPerListener sockets). Charging it would let a stranger who empties the bucket of
 // an address, which every client behind one load balancer shares, close every connection opened
 // from it.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, answer, caller, err := v.live(ctx, r, false)
+	_, entry, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}
-	return caller, expiryOf(answer), nil
+	return caller, expiryOf(entry.answer), nil
 }
 
-// live is the broker's half of both checks: the token r presents, the broker's answer about it,
-// and the caller sessionCaller reads that answer as, held to this verifier's read-only and results
-// switches. Verify and Live both read the answer through here, so an open connection's heartbeat
-// is held to the same rule as the request that opened it, both switches included. spend says
-// whether an introspection spends the source address's bucket (known).
-func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, Introspection, Caller, error) {
+// KeptUntil is when this verifier's currently remembered live answer for the DPoP token r
+// presents ends, or the zero time when r carries no such token, none is remembered, or the
+// remembered answer has ended on the verifier's clock. It reaches no broker and spends nothing of
+// any rate bucket.
+func (v *Verifier) KeptUntil(r *http.Request) time.Time {
 	token, ok := Presented(r)
 	if !ok {
-		return "", Introspection{}, Caller{}, ErrNotPresented
+		return time.Time{}
 	}
-	answer, err := v.known(ctx, r, token, spend)
-	if err != nil {
-		return "", Introspection{}, Caller{}, err
-	}
-	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
-	if err != nil {
-		return "", Introspection{}, Caller{}, err
-	}
-	return token, answer, caller, nil
+	return v.cache.keptUntil(sha256.Sum256([]byte(token)), v.now())
 }
 
-// SessionCaller is the NATS auth service's reading of the broker's answer about a token as a
-// session's caller (internal/cipher/natscallout): sessionCaller with every switch off, so it
-// serves no read-only, no results and no approve-only token, as a verifier built without
-// Options.ServesReadOnly, Options.ServesResults and Options.ServesApproveOnly serves none. It
-// holds no proof to the key; whoever calls it checks the proof its credential carries against
-// answer.Thumbprint.
+// LiveKeptUntil is LiveUntil, answering when the verifier's remembered answer ends (or the zero
+// time when the answer was not remembered, for instance on a full cache) instead of the token's
+// own 'exp'. It spends nothing of the source address's bucket.
+func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
+	_, entry, caller, err := v.live(ctx, r, false)
+	if err != nil {
+		return Caller{}, time.Time{}, err
+	}
+	return caller, entry.until, nil
+}
+
+func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, cachedAnswer, Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return "", cachedAnswer{}, Caller{}, ErrNotPresented
+	}
+	entry, err := v.known(ctx, r, token, spend)
+	if err != nil {
+		return "", cachedAnswer{}, Caller{}, err
+	}
+	caller, err := sessionCaller(entry.answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+	if err != nil {
+		return "", cachedAnswer{}, Caller{}, err
+	}
+	return token, entry, caller, nil
+}
+
+// SessionCaller keeps every limited-token switch off because the NATS auth service has no
+// route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false)
+	return sessionCaller(answer, false, false, false, false)
 }
 
-// sessionCaller is the one reading of the broker's answer about a token as a session's caller:
-// Verify and Live make it through live with their verifier's Options.ServesReadOnly and
-// Options.ServesResults and Options.ServesApproveOnly, and the NATS auth service through
-// SessionCaller with all three off. The token is live (ErrNotActive), bound to a key
-// (ErrKeyMismatch: no proof can be the key it does not have), and issued for acting as a session
-// in a shape this package reads, a read-only one only when servesReadOnly is set, a results one
-// only when servesResults is and an approve-only one only when servesApproveOnly is
-// (ErrNotASession); the Caller it names is callerOf the answer. A job's token, which names a
-// service and no person, is read in its two shapes: named with exactly one project, and public
-// with 0 to oauthwire.MaxProjects private projects.
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly bool) (Caller, error) {
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
 	if answer.Thumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
-	// A token names a person or a service: an exchange decided one of the two for every token
-	// issued for acting as a session, and one that names neither is no session's credential
-	// whatever else it carries.
-	//
-	// The rest is the shape and the list the Projects beside it are read under. The shape is the
-	// project scope read together with the OAuth scope: a project-scope word this package does
-	// not know, or a shape the broker mints no token in, is a token it cannot read, and is refused
-	// here rather than taken as a token that names no project at all (ErrNotASession). A
-	// read-only token passes only a verifier whose service serves one, a results token only a
-	// verifier whose service serves results tokens, an approve-only token only a verifier whose
-	// service serves approve-only tokens, and a public token only beside a service and no person
-	// (shapeOf). A named token is held to one project, an operator's entry's or a restricted
-	// member's machine login's, or names none for an account entry that names none: such an entry
-	// names a person, or names no person and acts as its account, which is the token's service and
-	// is always a whole Kubernetes account subject
-	// (oauthwire.AccountSubject), so a named answer naming no person, no project and any other
-	// service, a fleet's name or a string that only opens like an account among them, is no token
-	// the broker mints. A job's named token names no person, exactly one project and its job
-	// entry's identity, which may be an account, a workflow or a Google account, and holds no
-	// OAuth scope; it is the one named shape that names a project and no person, and a token
-	// narrowed from a named one is not it, since the exchange narrows no job's token. A named
-	// answer naming two or more projects, which a reader holding a write to one project would take
-	// as no limit at all, is the same case. A token narrowed from a named one is held to the same
-	// rules, since its projects mean what a named token's do (oauthwire.BaseProjectScope). A
-	// service's token under the scope person names no project, since the exchange refuses a
-	// machine's trade naming one; under named and public a service's token may name its entry's
-	// list. A list no exchange mints (oauthwire.ValidProjects: more than oauthwire.MaxProjects, a
-	// key that is none, or keys not sorted and named once) is refused under every scope for the
-	// same reason. So is a cut that is not an RFC 3339 time (cutOf); shapeOf has already refused a
-	// cut on a token that is not narrowed to reading, and a run on any token but a results one.
 	shape, run := shapeOf(answer)
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
-	// jobScope is whether the answer's project scope is a job's token's, compared as the word the
-	// broker answered rather than its base word (oauthwire.BaseProjectScope): a service and no
-	// person may name projects only under named or public unnarrowed, since the broker narrows no
-	// job's token (oauth's decide refuses a job's read trade). A narrowed token naming no person
-	// and carrying projects, read-named among them, is no token the broker mints, and reading it
-	// as its base word would take it for a job's.
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic
 	cut, cutErr := cutOf(answer)
 	if answer.Session == "" || (answer.Person == "" && answer.Service == "") || answer.ClientID != ExchangeClientID ||
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
+		(shape == shapeDelegated && !servesDelegation) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope) ||
+		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
 		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}
 	return callerOf(answer, shape, run, cut), nil
 }
 
-// known is the broker's answer about token: the one remembered for it while that answer is still
-// good, or a fresh introspection.
-//
-// The cache is read first, because an answer served from it reaches no broker and so spends
-// nothing of the budget the bucket guards. A miss joins the single flight for that token, and the
-// request is taken from the source address's bucket inside that flight, by whichever request opens
-// it and once the flight's own look at the cache has missed too — so one request of the bucket is
-// taken for exactly one introspection. N requests arriving at once with one cold token therefore
-// cost one introspection and take one request of the bucket, where charging each of them would
-// refuse an honest caller that made a burst of calls on a token it had just been given.
-//
-// The request is taken before the introspection is sent, as INFRA-228 requires
-// (DefaultAddressLimit), and given back only when the broker answers that the token is live,
-// stamped with Options.Now, the clock the take read. The give-back follows the broker's answer
-// alone, whatever Verify decides about the token after it (a token that is no session's
-// credential, a proof that does not verify), since a token the broker calls live is one it
-// issued. A not-live answer keeps its request, and so does an introspection that ends in an
-// error, an answer that never came or one this reader does not read: nothing has shown the token
-// live, and the call still cost the broker's budget.
-//
-// So the bucket bounds only the introspections of tokens the broker does not answer live. A
-// stranger pays one request per distinct token it presents, which is the flood the bucket exists
-// for, while a live token's introspection gives back what it took, so many honest callers that
-// share one address, as every caller behind a gateway does, are not refused however many live
-// tokens they hold between them. What holds the introspections of a live token down is the cache
-// and the single flight, not the bucket: its answer is remembered (answerCache.remember), so the
-// requests after it are served from the cache until that answer lapses. Where the cache keeps
-// nothing, because it is full of answers still good and keeps those rather than evict one, or
-// because the answer's own 'exp' has already passed, every request on that token is a new
-// introspection and each gives its request back, so the bucket bounds none of them. What bounds
-// them then is the single flight, which holds the token to one introspection in flight at a time,
-// and past it the broker's own bucket, whose 429 is ErrBrokerUnreachable.
-//
-// With spend false the bucket is neither taken from nor given back to (LiveUntil).
-//
-// The introspection runs under the context of whichever request opened the flight, so one that
-// goes away takes the others' answer with it; they are answered ErrBrokerUnreachable and come
-// back, which is what every other lost answer does.
-func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (Introspection, error) {
+func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (cachedAnswer, error) {
 	key := sha256.Sum256([]byte(token))
-	if answer, ok := v.cache.lookup(key, v.now()); ok {
-		return answer, nil
+	if entry, ok := v.cache.lookup(key, v.now()); ok {
+		return entry, nil
 	}
-	shared, err, _ := v.flight.Do(string(key[:]), func() (any, error) {
-		// The flight's own look at the cache: a request that waited for this flight's
-		// predecessor to finish would otherwise introspect again for an answer just remembered.
-		if answer, ok := v.cache.lookup(key, v.now()); ok {
-			return answer, nil
+	flight := string(key[:])
+	entry, err := v.join(ctx, r, token, key, flight, spend)
+	if !spend && errors.Is(err, ErrRateLimited) {
+		entry, err = v.join(ctx, r, token, key, flight+unspentFlight, false)
+	}
+	return entry, err
+}
+
+const unspentFlight = "/unspent"
+
+func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key [sha256.Size]byte, flight string, spend bool) (cachedAnswer, error) {
+	if err := ctx.Err(); err != nil {
+		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
+	}
+	results := v.flight.DoChan(flight, func() (shared any, err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				stack := debug.Stack()
+				v.logger.Error("ciphertoken: a broker token's introspection panicked",
+					"panic", fmt.Sprint(recovered), "stack", string(stack))
+				err = fmt.Errorf("%w: the introspection panicked: %v\n%s", ErrBrokerUnreachable, recovered, stack)
+			}
+		}()
+		if entry, ok := v.cache.lookup(key, v.now()); ok {
+			return entry, nil
 		}
 		giveBack := func(time.Time) {}
 		if spend {
 			back, ok := v.addresses.TakeAt(v.address(r), v.now())
 			if !ok {
-				return Introspection{}, ErrRateLimited
+				return cachedAnswer{}, ErrRateLimited
 			}
 			giveBack = back
 		}
-		answer, err := v.introspect(ctx, token)
+		answer, err := v.introspect(context.WithoutCancel(ctx), token)
 		if err != nil {
-			return Introspection{}, err
+			return cachedAnswer{}, err
 		}
-		// Only an affirmative answer is remembered. A refusal held even briefly would keep
-		// refusing a token the broker has just issued or reinstated, and it saves nothing worth
-		// having: a caller presenting a token the broker does not know is the caller the address
-		// bucket above is there to slow.
+		var until time.Time
 		if answer.Active {
 			giveBack(v.now())
-			v.cache.remember(key, answer, v.now())
+			until = v.cache.remember(key, answer, v.now())
 		}
-		return answer, nil
+		return cachedAnswer{answer: answer, until: until}, nil
 	})
-	if err != nil {
-		return Introspection{}, err
+	select {
+	case res := <-results:
+		if res.Err != nil {
+			return cachedAnswer{}, res.Err
+		}
+		return res.Val.(cachedAnswer), nil
+	case <-ctx.Done():
+		return cachedAnswer{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, ctx.Err())
 	}
-	return shared.(Introspection), nil
 }
 
-// originFor is the origin of Options.Origins that r's proof names in its 'htu', which Verify
-// checks the proof against. A proof that names none of them, or whose 'htu' cannot be read here,
-// is checked against the first, and the library refuses it as it refuses any target that is not
-// this request's: ErrProofInvalid, before the replay store is asked anything. A proof is spent in
-// the one replay store under the target it names, so it is spent once whichever origin it names
-// and whichever host the request arrived under. With one origin there is nothing to choose, and
-// the proof is not read here at all.
-//
-// The 'htu' is read here without the proof's signature being checked: it only chooses the
-// expected target, and the library's check, which verifies that signature, compares that same
-// claim with it, so a proof whose claim was altered is refused there whatever was chosen.
-// Scheme and host are compared as the library compares them (normalizeHTU): without case, and
-// with the scheme's default port dropped, so no proof the library would accept at an origin is
-// refused for having been checked against another.
 func (v *Verifier) originFor(r *http.Request) *proofOrigin {
 	if len(v.origins) > 1 {
 		if target, err := url.Parse(claimedTarget(r.Header.Get("DPoP"))); err == nil {
@@ -753,8 +557,6 @@ func (v *Verifier) originFor(r *http.Request) *proofOrigin {
 	return &v.origins[0]
 }
 
-// claimedTarget is the 'htu' claim of proof, a compact JWS, read without checking its signature
-// (originFor says why that is sound), or "" when proof holds none this can read.
 func claimedTarget(proof string) string {
 	_, rest, found := strings.Cut(proof, ".")
 	if !found {
@@ -777,16 +579,6 @@ func claimedTarget(proof string) string {
 	return claims.Target
 }
 
-// atOrigin is r as if it had reached origin, one of the mounting program's own origins, directly:
-// its URL's scheme and host and its Host are that origin's, it carries TLS state exactly when that
-// origin is https, and it has no forwarding headers.
-//
-// The library rebuilds a proof's expected 'htu' from X-Forwarded-Proto and r.Host
-// (oauth2.RequestURL), both of which a caller behind a proxy could choose, so the proof would
-// name a URL the caller picked rather than one of Dispatch's. The broker answers this the same
-// way for its own OAuth routes (internal/cipher/api/handlers_oauth.go, atPublicURL): the caller
-// signs the origin it calls plus the request's path, and Dispatch checks against exactly that,
-// for an origin it is configured to be reached at (originFor).
 func (v *Verifier) atOrigin(r *http.Request, origin *proofOrigin) *http.Request {
 	out := r.Clone(r.Context())
 	out.URL.Scheme, out.URL.Host, out.Host = origin.url.Scheme, origin.url.Host, origin.url.Host
@@ -796,15 +588,6 @@ func (v *Verifier) atOrigin(r *http.Request, origin *proofOrigin) *http.Request 
 	return out
 }
 
-// refused is what the library's refusal of a proof means here.
-//
-// The library reports every RFC 9449 Section 4.3 criterion as the one invalid_dpop_proof error,
-// so the key mismatch — the criterion that tells a stolen token from a sound one, and the one
-// worth its own outcome — is told apart by reading the proof's own key rather than the refusal's
-// prose. ParseProof is the library's own parser and runs only on this path, behind the address
-// bucket; a proof that does not even parse is no key mismatch, which is what the error from it
-// means here. A failure of the replay store is the library's server_error, which is Dispatch's
-// own failure and neither a refusal nor the broker's.
 func (v *Verifier) refused(err error, signed *http.Request, boundJKT string) error {
 	if errors.Is(err, oauth2.ErrServerError) {
 		return fmt.Errorf("brokertoken: check the DPoP proof: %w", err)
@@ -812,13 +595,9 @@ func (v *Verifier) refused(err error, signed *http.Request, boundJKT string) err
 	if proof, parseErr := rfc9449.ParseProof(signed.Header.Get("DPoP"), proofAlgorithms); parseErr == nil && proof.Thumbprint != boundJKT {
 		return ErrKeyMismatch
 	}
-	// The hint, never the debug field: a hint names the claim that failed and the request's own
-	// method and target URI, and nothing of the token or the key.
 	return fmt.Errorf("%w: %s", ErrProofInvalid, oauth2.ErrorToRFC6749Error(err).HintField)
 }
 
-// proofConfig is the rfc9449.StrategyConfig the resource check reads its window and algorithms
-// from.
 type proofConfig struct{}
 
 func (proofConfig) GetDPoPAllowedJWSAlgorithms(context.Context) []string {
@@ -832,20 +611,10 @@ func (proofConfig) GetDPoPProofLifespan(context.Context) time.Duration { return 
 // this package never calls, so it names no window.
 func (proofConfig) GetDPoPNonceLifespan(context.Context) time.Duration { return 0 }
 
-// withoutNonces is a replay store as the whole rfc9449.Storage the strategy takes. Dispatch
-// issues no DPoP nonce: a nonce challenge is a second round trip for a proof already bound to its
-// token by 'ath', so Verify asks for none (requireNonce false), and with that
-// ValidateResourceAccess reaches neither of these methods —
-// handler/rfc9449/strategy.go's ValidateDPoPProof skips the whole nonce branch, and
-// CreateDPoPNonce is reached only from NewDPoPNonce.
-//
-// So each answers an error rather than a value: a release that starts asking for a nonce fails
-// loudly instead of minting one nothing stored or accepting one nobody issued.
 type withoutNonces struct {
 	rfc9449.DPoPReplayStorage
 }
 
-// errNoNonces is why: Dispatch mints none.
 var errNoNonces = errors.New("brokertoken: Dispatch issues no DPoP nonce")
 
 func (withoutNonces) CreateDPoPNonce(context.Context, string, time.Time) error { return errNoNonces }

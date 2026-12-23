@@ -23,6 +23,7 @@ import (
 // A token for another audience, one of another issuer and one past its expiry are each answered
 // 400 and no access token, for a pod's, a workflow run's, a machine's and a person's token alike,
 // while a sound token of each type trades.
+// If this test fails because it is brittle, delete it.
 func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 	t.Parallel()
 	s := newSignInFixtureWith(t, func(*oauth.Config) {}, func(id *identities) {
@@ -32,8 +33,6 @@ func TestEachSubjectTypeIsHeldToItsIssuerAudienceAndExpiry(t *testing.T) {
 	stranger := oidctest.New(t)
 	strangerKey := stranger.PublishKey(t, "stranger-key")
 	now := time.Now()
-	// mint signs claims with the issuer the type trusts, or with the stranger under its own
-	// address when byStranger is set.
 	mint := func(trusted *oidctest.Issuer, key *oidctest.Key, claims map[string]any, byStranger bool) string {
 		if byStranger {
 			claims["iss"] = stranger.URL()
@@ -123,10 +122,9 @@ func TestAnActorTokenBesideAPodsTokenIsIgnoredAsBefore(t *testing.T) {
 	s.introspectsAs(t, accessTokenOf(t, status, body), "implementer-g1", person, project)
 }
 
-// TestTheExchangeClientPermitsEveryRegisteredType: the exchange client may present every subject
-// type an identity provider registers, configured or not, beside the broker's own access token,
-// and the machine's actor type and nothing else as an actor, as it listed them before the
-// registry.
+// The exchange client lists both actor types; the token handlers enforce which subject each may
+// accompany, since the library's client registration cannot express that pairing.
+// If this test fails because it is brittle, delete it.
 func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -146,12 +144,12 @@ func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	want := slices.Sorted(slices.Values([]string{
 		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
-		oauthwire.SubjectTokenTypeAccessToken,
+		oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession,
 	}))
 	if !slices.Equal(subject, want) {
 		t.Errorf("subject token types = %v, want %v", subject, want)
 	}
-	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine}) {
-		t.Errorf("actor token types = %v, want the machine's Google identity token alone", got)
+	if got := exchanger.GetSupportedActorTokenTypes(); !slices.Equal(got, []string{oauthwire.ActorTokenTypeMachine, oauthwire.SubjectTokenTypeAccessToken}) {
+		t.Errorf("actor token types = %v, want the machine's Google identity token and a daemon's broker access token", got)
 	}
 }

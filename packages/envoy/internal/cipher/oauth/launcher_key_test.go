@@ -211,15 +211,19 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
 	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}
-	rules := policytest.Current(t, memory.New())
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	rules := policytest.BoundCurrent(t, memory.New(), st)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
-	logins := &machine.Service{
+	logins, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: rules, Audience: srv.URL, Skew: time.Minute,
 		PendingTTL: 15 * time.Minute, CredentialLifetime: time.Hour, OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
-	// Every row logs one person and one service in from one address many times, which the
-	// launcher limits' buckets would refuse 429 long before the rows are done.
 	unbounded := ratelimit.Limit{Every: time.Nanosecond, Burst: 1000}
 	api.Register(mux, api.Deps{
 		PublicURL:      srv.URL,
@@ -372,6 +376,7 @@ var launcherPaths = []launcherPath{
 //
 // Two transactions run at once, one storing a read token bound to a key and one minting a
 // credential on it, end with exactly one of them committed, fifty times over.
+// If this test fails because it is brittle, delete it.
 func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -433,8 +438,6 @@ func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
 			if bound := f.readTokensOn(t, tr.key); bound != 0 {
 				t.Errorf("%d read tokens are bound to the key a launcher credential holds", bound)
 			}
-			// With a holder key, or for the read entry's trade asking for no scope, which may
-			// send no holder proof, with a key that holds no credential, the same trade mints.
 			again := c.trade(t)
 			if c.scope == "" {
 				again.key = newKey(t)

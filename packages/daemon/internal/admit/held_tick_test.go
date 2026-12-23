@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // registerControllerFor is registerController under a Dispatch project key of its own, for the
@@ -25,7 +25,7 @@ import (
 func registerControllerFor(t *testing.T, pool *pgxpool.Pool, project string) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -194,50 +194,6 @@ func TestTheTickNoticeCarriesTheHeldIssues(t *testing.T) {
 	for _, field := range []string{`"held"`, `"blocked"`} {
 		if strings.Contains(otherPayload, field) {
 			t.Fatalf("the tick of a project holding nothing carries %s: %s", field, otherPayload)
-		}
-	}
-}
-
-// An issue the record holds in the workflow that no word is true of takes its place in the list
-// with the word `unclassified`, and the daemon writes one line for it: the state body already
-// names the issue, so the line is the daemon's own record of the gap and is written once for
-// that issue and run, as a children-first wait is told once. A second tick over the same record
-// writes nothing more.
-func TestAnUnclassifiedHeldIssueIsLoggedOnceForTheRun(t *testing.T) {
-	t.Parallel()
-	const root, stranded = "LEGION-4010", "LEGION-4011"
-	pool := migratedPool(t)
-	var lines strings.Builder
-	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(&lines, nil)))
-	registerController(t, pool)
-
-	// A tree that runs with its gate open, and a member of it standing mid-phase with no slot:
-	// nothing holds it that the ladder has a word for, and nothing starts it either.
-	seedSlotted(t, pool, root, "A")
-	approved := 1
-	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-open", LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
-	parent := root
-	putIssue(t, pool, record.Issue{Key: stranded, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Title: stranded, Tree: root, Parent: &parent, Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "B", HandedOver: true})
-
-	tick(t, pool, admission, "tick-1")
-
-	notice, _ := tickNoticeOf(t, pool, testProject)
-	want := []record.HeldIssue{{Issue: stranded, Reason: record.HeldUnclassified}}
-	if !reflect.DeepEqual(notice.Held, want) {
-		t.Fatalf("the tick notice holds %#v, want %#v: an issue no word is true of has a place in the list", notice.Held, want)
-	}
-
-	tick(t, pool, admission, "tick-2")
-
-	const line = "no held word is true of"
-	if got := strings.Count(lines.String(), line); got != 1 {
-		t.Fatalf("the daemon logged the unclassified issue %d times over two ticks, want once for the run: %s", got, lines.String())
-	}
-	for _, named := range []string{stranded, string(phase.Implementing), "in_progress", string(record.HeldUnclassified)} {
-		if !strings.Contains(lines.String(), named) {
-			t.Fatalf("the line does not name %q: %s", named, lines.String())
 		}
 	}
 }

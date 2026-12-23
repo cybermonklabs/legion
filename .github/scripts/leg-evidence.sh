@@ -18,6 +18,13 @@
 #                       holds whatever configuration the run chose. A path with no testlogs
 #                       directory in it, or one that is gone (a remote hit Bazel did not download),
 #                       is named on stderr and not copied;
+#   action-stderr/<name>
+#                       the stderr file of each action the BEP's ActionExecuted events name (Bazel
+#                       posts one for each failed action), by its own base name, copied before the
+#                       next Bazel command of the output base empties bazel-out/_tmp/actions, where
+#                       Bazel writes it: the verdict reads each failed build's log line from here
+#                       (bazel-cache verdict --action-logs). A URI that is no file path, or a file
+#                       that is gone, is named on stderr and not copied;
 #   go-test-events/     the test2json events of each Go test result this run executed (not one
 #                       a cache served), as the bazel-test action's step "Keep each Go test
 #                       target's test2json events" wrote them: one file per result,
@@ -54,10 +61,13 @@
 # it runs no go command. The rest of the Go ledger is kept on
 # every exit after the usage is checked, and a failure to keep it exits 1. A usage it does not know
 # exits 2.
+# leg-evidence.sh snapshot <job> <leg> <retry labels file>: copy the first invocation's
+# non-retried test files and action stderr before Bazel can replace or remove them.
 set -euo pipefail
 
 usage='usage: leg-evidence.sh <job> <leg> <ordinary|fresh>'
 ledger_usage='usage: leg-evidence.sh ledger <job> <leg> <ordinary|fresh> <labels file>'
+snapshot_usage='usage: leg-evidence.sh snapshot <job> <leg> <retry labels file>'
 temp="${RUNNER_TEMP:?RUNNER_TEMP must name the runner temporary directory}"
 if [ "${1:-}" = ledger ]; then
   if [ "$#" -ne 5 ] || { [ "$4" != ordinary ] && [ "$4" != fresh ]; }; then
@@ -70,6 +80,15 @@ if [ "${1:-}" = ledger ]; then
   cp -- "$5" "$events/$2-$3/targets.txt"
   : > "$events/$2-$3/executed.jsonl"
   exit 0
+fi
+skip=/dev/null
+if [ "${1:-}" = snapshot ]; then
+  if [ "$#" -ne 4 ] || [ ! -f "$4" ]; then
+    echo "::error::$snapshot_usage" >&2
+    exit 2
+  fi
+  skip=$4
+  set -- "$2" "$3" ordinary
 fi
 if [ "$#" -ne 3 ]; then
   echo "::error::$usage" >&2
@@ -126,7 +145,7 @@ finish() {
   keep_ledger || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }
-trap finish EXIT
+if [ "$skip" = /dev/null ]; then trap finish EXIT; fi
 
 # A BEP with no build metrics gets a line too, so an unreadable run never reads as one from nothing.
 cache_hits() {
@@ -158,13 +177,19 @@ if [ ! -f "$bep" ]; then
   exit 0
 fi
 
-jq -R -c 'fromjson? | select(.id.testResult) |
-  {id: .id.testResult, status: .testResult.status,
-   execution: (if .testResult.cachedLocally then "reused-local"
-               elif .testResult.executionInfo.cachedRemotely then "reused-remote"
-               else "executed" end)}' "$bep" > "$out/test-results.jsonl"
+if [ "$skip" = /dev/null ]; then
+  jq -R -c 'fromjson? | select(.id.testResult) |
+    {id: .id.testResult, status: .testResult.status,
+     execution: (if .testResult.cachedLocally then "reused-local"
+                 elif .testResult.executionInfo.cachedRemotely then "reused-remote"
+                 else "executed" end)}' "$bep" > "$out/test-results.jsonl"
+fi
 
-logs=$(jq -R -r 'fromjson? | select(.id.testResult) | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$bep")
+logs=$(jq -R -r --rawfile skip "$skip" '
+  ($skip | split("\n")) as $retry | fromjson? | select(.id.testResult)
+  | select((.id.testResult.label | sub("^@@?(?=//)"; "")) as $label | ($retry | index($label)) == null)
+  | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri
+' "$bep")
 copied=0
 while IFS= read -r uri; do
   [ -n "$uri" ] || continue
@@ -188,8 +213,29 @@ while IFS= read -r uri; do
   relative=${dir#*/testlogs/}
   mkdir -p "$out/testlogs/$relative"
   cp -RL -- "$dir/." "$out/testlogs/$relative/"
+  chmod -R u+w -- "$out/testlogs/$relative"
   copied=$((copied + 1))
 done <<< "$logs"
+
+stderrs=$(jq -R -r 'fromjson? | select(.id.actionCompleted) | .action.stderr.uri? // empty' "$bep")
+kept_stderr=0
+while IFS= read -r uri; do
+  [ -n "$uri" ] || continue
+  file=${uri#file://}
+  if [ "$file" = "$uri" ]; then
+    echo "leg-evidence.sh: $job leg $leg: $run action stderr $uri is no file:// path; not copied" >&2
+    continue
+  fi
+  if [ ! -f "$file" ]; then
+    echo "leg-evidence.sh: $job leg $leg: $run action stderr $file is not on this runner; not copied" >&2
+    continue
+  fi
+  mkdir -p "$out/action-stderr"
+  cp -L -- "$file" "$out/action-stderr/$(basename -- "$file")"
+  kept_stderr=$((kept_stderr + 1))
+done <<< "$stderrs"
+echo "leg-evidence.sh: $job leg $leg: kept $kept_stderr $run action stderr file(s) in $out/action-stderr"
+[ "$skip" = /dev/null ] || exit 0
 
 events=0
 if [ ! -f "$gotests" ]; then

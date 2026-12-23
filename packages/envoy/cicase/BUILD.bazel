@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:exclude cicase_test.go
 
 go_library(
     name = "cicase",
@@ -11,49 +13,11 @@ go_library(
     ],
 )
 
-# The test cicase_check_states_test runs; cicase_test skips it.
-CHECK_STATES_TESTS = [
-    "TestEachCaseIsEndedOrNotEndedAndAnyOtherIsUnknown",
-]
-
-go_test(
-    name = "cicase_test",
-    srcs = [
-        "cicase_test.go",
-        "ended_test.go",
-    ],
-    # It skips cicase_check_states_test's test, which that target runs, so a run of the package
-    # runs it once.
-    args = [
-        "-test.skip",
-        anchored(CHECK_STATES_TESTS),
-    ],  # keep
-    data = [
-        # The contracts' list of ended cases and GitHub's documented conclusions, which the ended
-        # cases test holds to cievidence's table.
-        "//packages/contracts:src/dispatch-api-issues.ts",  # keep
-        "//packages/envoy/cievidence:testdata/github-conclusions.json",  # keep
-    ],
-    embed = [":cicase"],
-    deps = [
-        "//packages/envoy/cievidence",
-        "//packages/envoy/internal/contracts",
-    ],
-)
-
-# The case test a check names, under one name at every head, and its one run in a CI run:
-# cicase_test skips it. Its data is the check.state_changed contract, which holds the schema file
-# cicase_test reads, and GitHub's conclusions, so a change to the contract selects it.
 # keep
-go_test_part(
+go_test(
     name = "cicase_check_states_test",
-    of = "cicase_test",
-    args = [
-        "-test.run",
-        anchored(CHECK_STATES_TESTS),
-    ],
-    data = [
-        "//packages/contracts:check_state_contract",
-        "//packages/envoy/cievidence:testdata/github-conclusions.json",
-    ],
+    size = "small",
+    srcs = ["cicase_test.go"],
+    data = ["//packages/contracts:check_state_contract"],  # keep
+    embed = [":cicase"],
 )

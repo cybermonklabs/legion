@@ -2,19 +2,20 @@ package topology_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// createOnlyRow is a one-copy stream row with one declared pull durable, as a server of its own
-// holds them.
 func createOnlyRow() topology.Store {
 	return topology.Store{
 		Stream: &nats.StreamConfig{
@@ -28,8 +29,6 @@ func createOnlyRow() topology.Store {
 	}
 }
 
-// A store the hub lacks is made with exactly its row's configuration, its stream and its declared
-// consumer, so Check then finds no difference.
 func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -45,8 +44,6 @@ func TestCreateOnlyMakesAMissingStoreExactlyAsDeclared(t *testing.T) {
 	}
 }
 
-// A stream and a consumer the hub holds at other settings than their rows are left as they are:
-// CreateOnly returns each difference and sends no update.
 func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -100,9 +97,6 @@ func TestCreateOnlyReportsAHeldStoresDifferencesAndChangesNothing(t *testing.T) 
 	}
 }
 
-// A consumer's limit of deliveries not yet acknowledged is compared with its row: one declared at
-// 10,000 that CreateOnly made reads as no difference, and one the hub holds at nats-server's
-// default of 1,000 against a declared 10,000 is a max_ack_pending difference.
 func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testing.T) {
 	t.Parallel()
 	row := createOnlyRow()
@@ -145,9 +139,6 @@ func TestAConsumersLimitOfUnacknowledgedDeliveriesIsComparedWithItsRow(t *testin
 	})
 }
 
-// laggingMember answers the first info request of each subject in missing with the "not found"
-// error of its kind, as a member that has not applied the store's create does, and passes every
-// other request to the hub.
 type laggingMember struct {
 	reconcile.Requester
 	missing map[string]string
@@ -161,10 +152,6 @@ func (l *laggingMember) RequestWithContext(ctx context.Context, subject string, 
 	return l.Requester.RequestWithContext(ctx, subject, data)
 }
 
-// A "not found" answer to the first read of a stream and of a consumer that the hub holds at other
-// settings, as a lagging member gives, does not end CreateOnly: the create the hub refuses because
-// the store exists is followed by a second read, and CreateOnly returns each difference of the
-// store the hub holds and makes nothing.
 func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -202,5 +189,70 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	}
 	if !fields["/max_bytes"] || !fields["create-only-reader/ack_wait"] || len(differences) != 2 {
 		t.Fatalf("CreateOnly found %v, want the held stream's max_bytes and the held consumer's ack_wait", differences)
+	}
+}
+
+type answeredCreate struct {
+	reconcile.Requester
+	answer func(subject string) (*nats.Msg, error)
+}
+
+func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if subject == "$JS.API.CONSUMER.CREATE.CREATE_ONLY.create-only-reader.create-only.>" {
+		return a.answer(subject)
+	}
+	return a.Requester.RequestWithContext(ctx, subject, data)
+}
+
+func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the request was lost with its connection")
+	errorAnswer := func(code int, errCode uint16, description string) func(string) (*nats.Msg, error) {
+		return func(subject string) (*nats.Msg, error) {
+			return &nats.Msg{Subject: subject, Data: fmt.Appendf(nil, `{"error":{"code":%d,"err_code":%d,"description":%q}}`, code, errCode, description)}, nil
+		}
+	}
+	for _, row := range []struct {
+		name       string
+		answer     func(string) (*nats.Msg, error)
+		unanswered bool
+		holds      error
+		errCode    uint16
+	}{
+		{name: "no answer", answer: func(string) (*nats.Msg, error) { return nil, lost }, unanswered: true, holds: lost},
+		{name: "an answer that is no JSON", answer: func(subject string) (*nats.Msg, error) {
+			return &nats.Msg{Subject: subject, Data: []byte("not JSON")}, nil
+		}, unanswered: true},
+		{name: "temporarily unavailable", answer: errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"),
+			unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
+		{name: "an error answer", answer: errorAnswer(503, 10023, "insufficient resources"), errCode: 10023},
+		{name: "no responders", answer: func(string) (*nats.Msg, error) { return nil, nats.ErrNoResponders }, holds: nats.ErrNoResponders},
+		{name: "a denied publish", answer: func(subject string) (*nats.Msg, error) {
+			return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrPublishDenied)
+		}, holds: bus.ErrPublishDenied},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			changes, _, err := reconcile.CreateOnly(testwait.Context(t), &answeredCreate{Requester: conn, answer: row.answer}, createOnlyRow())
+			var unanswered *reconcile.UnansweredCreate
+			got := errors.As(err, &unanswered)
+			if err == nil || got != row.unanswered || len(changes) != 1 {
+				t.Fatalf("CreateOnly after a consumer create of %s made %v and ended with %v (an UnansweredCreate: %t), want the stream made and an UnansweredCreate %t", row.name, changes, err, got, row.unanswered)
+			}
+			want := reconcile.Change{Stream: "CREATE_ONLY", Consumer: "create-only-reader"}
+			if row.unanswered && unanswered.Change != want {
+				t.Fatalf("the UnansweredCreate names %+v, want %+v", unanswered.Change, want)
+			}
+			if row.holds != nil && !errors.Is(err, row.holds) {
+				t.Fatalf("CreateOnly ended with %v, want it to hold %v", err, row.holds)
+			}
+			var answer *reconcile.APIError
+			if row.errCode != 0 && (!errors.As(err, &answer) || answer.ErrCode != row.errCode) {
+				t.Fatalf("CreateOnly ended with %v, want the error answer %d inside it", err, row.errCode)
+			}
+		})
 	}
 }

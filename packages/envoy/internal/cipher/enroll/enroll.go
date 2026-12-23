@@ -314,6 +314,35 @@ type SessionBinder interface {
 	PairedWith(principal string) []string
 }
 
+// PendingEnder ends the requests still pending under an enrollment whose end revokes what it held
+// (endEnrollment): an approval must never land on a session that has ended. The requests package
+// is the one writer of the credential-request tables and implements it (requests.PendingEnder),
+// which cmd/cipherd wires; this package declares it because requests imports this package, which
+// therefore cannot import requests.
+type PendingEnder interface {
+	// EndPendingRequests cancels, in tx, the caller's transaction, every request still pending
+	// under enrollment enrollmentID, as actor, for reason, the reason the enrollment ended, writing
+	// each one's audit row and, for one with a credential-request record, the record's cancelled
+	// event, and answers how many it cancelled. It commits nothing, so the requests end with the
+	// enrollment or not at all.
+	EndPendingRequests(ctx context.Context, tx pgx.Tx, enrollmentID, actor, reason string) (int, error)
+}
+
+// errNoPendingEnder is New's refusal of a nil PendingEnder.
+var errNoPendingEnder = errors.New("enroll: a Service ends an enrollment's pending requests through a PendingEnder, and none was given")
+
+// New answers s ending each ended enrollment's pending requests through pending, the requests
+// package's PendingEnder where cmd/cipherd builds it. It refuses a nil pending
+// (errNoPendingEnder): every end of an enrollment that revokes what it holds cancels its pending
+// requests through it, so a Service without one is never built.
+func New(s *Service, pending PendingEnder) (*Service, error) {
+	if pending == nil {
+		return nil, errNoPendingEnder
+	}
+	s.pending = pending
+	return s, nil
+}
+
 // ServiceLogin is one BROKER_SERVICE_LOGINS entry, which Service.ServiceLogins keys by its
 // ServiceAccount subject: the service the account logs in as, and the names, in
 // BROKER_K8S_OIDC_ISSUER, of the issuers its token is taken from.
@@ -440,6 +469,10 @@ type Service struct {
 	// race where the conflicting row is revoked between the failed insert and that lookup; no
 	// production caller sets it.
 	testConflictHook func()
+
+	// pending cancels the pending requests of each enrollment an end revokes (PendingEnder), set
+	// by New and by nothing else.
+	pending PendingEnder
 }
 
 // execer is satisfied by both *pgxpool.Pool (via Store.Pool) and pgx.Tx, so Replay can run either
@@ -591,20 +624,6 @@ func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenL
 	conflict := `(subject) where subject is not null and pod_uid is null and revoked_at is null`
 	if login.PodUID != "" {
 		conflict = `(subject, pod_uid) where subject is not null and pod_uid is not null and revoked_at is null`
-		// Migration 0028 added pod_uid empty, so a credential a pod's token made before it is a
-		// live row of that subject carrying no pod, which the conflict target just named cannot
-		// match. Left alone, the insert below would collide with that row on
-		// launcher_credentials_live_key -- the key is the one the running daemon is renewing
-		// with -- and be refused 409 KEY_HOLDS_LIVE_CREDENTIAL for as long as the row exists,
-		// which expiry does not end, since that index covers expired rows too. So the pod the
-		// token just proved claims the row first, found by its subject and by the very key this
-		// login signed with: only the holder of that key can, and the holder is the pod that made
-		// it. The row keeps its id, so the upsert then finds it through (subject, pod_uid) and
-		// moves it as any later login of that pod, and every session enrolled under it stays
-		// there. Nothing is claimed when the pod already holds a live row of its own -- a pod
-		// presenting a second key -- which would be a (subject, pod_uid) collision of its own;
-		// the upsert decides that login as it decides any other whose key a live credential
-		// holds.
 		if _, err := tx.Exec(ctx, `update launcher_credentials set pod_uid=$1
 			where subject=$2 and key_thumbprint=$3 and pod_uid is null and revoked_at is null
 			  and not exists (select 1 from launcher_credentials held
@@ -678,8 +697,6 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	if !expiresAt.After(time.Now()) || dispatchScopes != nil {
 		return "", false, nil
 	}
-	// A wrong proof key must not cause roster reads or reveal their result. Verify compares the
-	// returned thumbprint and rejects it; direct callers carry no proof key and continue normally.
 	if !proof.MatchesPresentedKey(ctx, thumbprint) {
 		return thumbprint, true, nil
 	}
@@ -934,8 +951,6 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	}
 	in.Subject = nil
 	if in.Kind == "session" && s.machineCredential(cred) {
-		// A machine's session is its fleet's, and the credential's subject is what says which
-		// fleet: the enrollment records it as a pod's records the account its token proved.
 		in.Subject = cred.Subject
 	}
 	if in.Kind == "pod" {
@@ -965,15 +980,10 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 			in.SessionID, in.bound = &name, true
 		}
 	}
-	// The list is held sorted, the one order a credential's list takes (oauthwire.ValidProjects),
-	// so a caller's order is no refusal and two spellings of one list are one list.
 	in.Projects = slices.Sorted(slices.Values(in.Projects))
 	if len(in.Projects) == 0 {
 		in.Projects = nil
 	}
-	// The list's own shape is refused before Dispatch is asked anything (checkProjectList); then
-	// the person's member kind (checkMember), and then the list against that person
-	// (checkProjects).
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
@@ -983,23 +993,14 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if err := s.checkProjects(ctx, in); err != nil {
 		return Enrollment{}, err
 	}
-	// The other half of the pair a grant follows, read from what the caller has just proved and
-	// written beside the session's name in the insert below (carryPrincipal), the principal the
-	// name itself is held under (namePrincipal), and whose the enrollment's requests are
-	// (ownerKey).
 	in.carry, in.name = s.carryPrincipal(cred, in), s.namePrincipal(cred, in)
 	if in.Kind == "pod" {
 		in.launcher = cred.Subject
 	}
 	in.owner = s.ownerKey(cred, in)
 	in.ID = uuid.New()
-	// To the microsecond, as Postgres stores it (pgx truncates a time it encodes), so the lease end
-	// this answers is the row's own and not a moment after it.
 	in.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 
-	// The row that conflicts with our insert can stop blocking it before the recovery lookup
-	// runs — a concurrent Revoke racing this Create — or turn out to be dead already, its lease
-	// lapsed with no revoke; either way the next attempt's insert can succeed, so Create retries.
 	const maxAttempts = 3
 	for range maxAttempts {
 		result, retry, err := s.createAttempt(ctx, cred, in)
@@ -1137,17 +1138,10 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 	if err != nil {
 		return Enrollment{}, false, err
 	}
-	// pod_token_renewed_at starts null on every row, a pod's included: the first renewal carrying
-	// the pod's token sets it, and from then on Renew refuses a token-less renewal from every live
-	// enrollment naming that pod UID (podTokenRatcheted). A pod's row records the issuer whose
-	// token proved its subject; every other kind's records none.
 	_, err = tx.Exec(ctx, `insert into enrollments (id, kind, runtime_id, slot, operator, thumbprint, session_id, carry_principal, subject, launcher_credential_id, lease_expires_at, claim, owner, projects, issuer)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::text[], '{}'),$15)`,
 		in.ID, in.Kind, in.RuntimeID, in.Slot, in.Operator, in.Thumbprint, in.SessionID, in.carry, in.Subject, cred.ID, in.LeaseExpires, nullable(in.Claim), in.owner, in.Projects, in.issuer)
 	if store.IsUniqueViolation(err) {
-		// The failed insert aborted tx, which still holds its pooled connection. Release it before
-		// recovery asks the pool for one: holding one connection while waiting for a second is how
-		// enough concurrent retries of one enrollment deadlock the whole pool.
 		if err := tx.Rollback(ctx); err != nil {
 			return Enrollment{}, false, err
 		}
@@ -1164,9 +1158,6 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		in.ID, record.LauncherActor(cred.ID.String()), in.Kind, in.RuntimeID, in.Thumbprint, in.Slot, in.Claim); err != nil {
 		return Enrollment{}, false, err
 	}
-	// The accounts paired with the one the enrollment's name is held under: either account of a
-	// pair takes a name the other holds (bindSessionName), and adopt's session rule takes what
-	// their enrollments of the name hold. None for an enrollment that holds no name.
 	var paired []string
 	if s.Sessions != nil && in.name != nil {
 		paired = s.Sessions.PairedWith(*in.name)
@@ -1178,9 +1169,6 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		return Enrollment{}, false, err
 	}
 	if taken != "" {
-		// An enrollment's claim is never fixed (bindSessionName), so a name it took from a live
-		// holder is a pair's take: the one way a principal loses a name it used within the
-		// retention to an enrollment. Logged once it has committed, as the exchange logs its own.
 		slog.Warn("broker: an enrollment took a session name from the account paired with its own",
 			"session", *in.SessionID, "from", taken, "to", *in.name, "enrollment", in.ID)
 	}
@@ -1286,10 +1274,12 @@ func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 
 // namePrincipal is the principal an enrollment's session name is held under (bindSessionName):
 // the principal its grants follow (carryPrincipal) for every kind but a pod, whose name is held
-// under its account alone, the principal its own token exchange claims the name under, so that a
-// pod's enrollment and its trade under one name never refuse each other. A pod enrolled under a
-// login that proved no account still holds its name under its account, as it did before its
-// grants followed a pair.
+// under its account alone. A listed pod's own token exchange claims its name under that same
+// account, so its enrollment and its trade under one name never refuse each other; a person's
+// pod's trade claims its name under its person instead, and the two never meet because its
+// enrollment's name is a pod/ name, which exchange.ResolveSession refuses a trade. A pod enrolled
+// under a login that proved no account still holds its name under its account, as it did before
+// its grants followed a pair.
 func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil
@@ -1548,15 +1538,6 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 			return err
 		}
 	}
-	// The spellings the session rule matches. carries is the pair a grant follows: the
-	// enrollment's own and, for a pod, each paired account's launched by the same login
-	// (exchange.LaunchedBy). legacy is a pod's account alone, its own and each paired account's, as
-	// an older broker wrote a row a login of the same account enrolled, and launcher is that
-	// login's account. A null array matches no row: an enrollment that carries nothing sends no
-	// carries, and legacy and launcher are nil off a pod, where the legacy arm of ofThisSession
-	// matches nothing. A person's pod of a role namespace (bound) takes from its own pod's rows
-	// alone, the rows of its account bound to its UID: no older broker wrote a row of that
-	// spelling, and a paired account's row is another pod's.
 	var carries, legacy []string
 	var launcher *string
 	if in.carry != nil {
@@ -1568,22 +1549,9 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 			}
 		}
 	}
-	// ofThisSession is the session rule's match: a row of this enrollment's own pair or a paired
-	// account's, or a pod's legacy row of the same session, written under its own account or a
-	// paired account alone by a login that proved this enrollment's login's account. Its three
-	// readers below read it alike, so a legacy row is the session rule's wherever a row of the
-	// pair is.
 	const ofThisSession = `e.session_id=$2 and (e.carry_principal = any($1::text[])
 				or (e.carry_principal = any($5::text[]) and e.kind='pod' and exists (select 1 from launcher_credentials c
 					where c.id=e.launcher_credential_id and c.subject=$6::text)))`
-	// Every predecessor of both rules in one statement. An enrollment that carries nothing sends
-	// null arrays, and one whose owner is no claim a null owner: a comparison with a null is never
-	// true, so that rule's arm finds no row. The third column says which rule a row is the session
-	// rule's, and the fourth whether the carry left something on it: a session-rule row the carry
-	// left something on gives up its grants and requests as well as its withheld names, one that
-	// matched the withheld clause alone gives up the names, and a claim-rule row gives up its
-	// grants and requests. The claim arm spells the partial index's own predicate, which is what
-	// lets it read enrollments_claim_owner_dormant (migration 0035).
 	rows, err := tx.Query(ctx, `select e.id, e.dormant_since is not null,
 			coalesce(`+ofThisSession+`, false),
 			coalesce(`+ofThisSession+`, false) and `+carriesForItsSession+`
@@ -1629,9 +1597,6 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 			}
 		}
 		if from.Session {
-			// The delete and the insert are one statement over one snapshot, so a name the
-			// successor already holds leaves the predecessor's row deleted and the successor's as
-			// it was: the withhold is kept once, from when it was first made.
 			moved, err := tx.Exec(ctx, `with moved as (
 					delete from withheld_secrets where enrollment_id=$1 returning name, created_at
 				)
@@ -1721,7 +1686,7 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 		return Enrollment{}, false, err
 	}
 	if !live {
-		if _, err := endLapsed(ctx, tx, existing.ID.String()); err != nil {
+		if _, err := s.endLapsed(ctx, tx, existing.ID.String()); err != nil {
 			return Enrollment{}, false, err
 		}
 		return Enrollment{}, true, tx.Commit(ctx)
@@ -1729,13 +1694,6 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	if existing.Thumbprint != in.Thumbprint {
 		return Enrollment{}, false, ErrAlreadyEnrolled
 	}
-	// The same key back is a retry of the same enrollment, which names the same projects: a list
-	// is fixed for an enrollment's life, so a retry naming another one is a second enrollment of
-	// a live runtime, and refused as one rather than answered with a list it did not ask for. The
-	// list is read here, from the row the statement above already locks, and not in that
-	// statement: Dispatch's lock rule (the code-rule analyzer ownerlocks) refuses a
-	// `for update` statement that spells an owner table's name, and the column shares its name
-	// with Dispatch's projects table.
 	if err := tx.QueryRow(ctx, `select projects from enrollments where id=$1`, existing.ID).Scan(&existing.Projects); err != nil {
 		return Enrollment{}, false, err
 	}
@@ -1785,7 +1743,7 @@ type endedEnrollment struct {
 // endEnrollment ends enrollment id inside tx: it is marked revoked, every live grant under it is
 // revoked, and every request still pending under it is cancelled — an approval must never land
 // on a session that has ended — with its audit row and its record's cancelled event
-// (store.EndPendingRequests, so no approver's pending list keeps showing it), and one kind row
+// (PendingEnder, so no approver's pending list keeps showing it), and one kind row
 // for the enrollment. It reports how many grants it revoked and requests it cancelled. The caller
 // holds the enrollment row's lock.
 //
@@ -1838,7 +1796,7 @@ type endedEnrollment struct {
 // and requests.Machine's own grant read all answer on exactly that. What it holds is reachable
 // only through the next enrollment of its session name, and is revoked by EndCarried once
 // BROKER_SESSION_CARRY_SECONDS has passed with no such enrollment.
-func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason string, mode endMode) (endedEnrollment, error) {
+func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason string, mode endMode) (endedEnrollment, error) {
 	var dormant bool
 	var owner *string
 	if mode == endMayCarry {
@@ -1848,13 +1806,6 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 			return endedEnrollment{}, err
 		}
 	}
-	// An end that leaves the row's grants live, by leaving the row dormant or handing it over,
-	// first takes each one's row: a release in its last check holds the grant's row for share and
-	// reads the enrollment live under it (requests.Machine's auditGrantUsed), so the end waits for
-	// that release to commit rather than end the row under it. The dormant end writes no grant row
-	// it would otherwise wait on. The terminal end below revokes the same rows, which waits the
-	// same way. A release takes no enrollment lock, so this cannot wait on a transaction that waits
-	// on the row lock the caller holds.
 	if dormant {
 		if _, err := tx.Exec(ctx, `select 1 from grants where enrollment_id=$1 and revoked_at is null for no key update`, id); err != nil {
 			return endedEnrollment{}, err
@@ -1870,19 +1821,12 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 		if _, err := tx.Exec(ctx, `update enrollments set revoked_at=now(), dormant_since=now() where id=$1`, id); err != nil {
 			return endedEnrollment{}, err
 		}
-		// The end's own audit row, with the one fact that makes it different: nothing under it was
-		// revoked. An operator reading the trail of a session that moved sees which end left the
-		// session's grants standing and when the window on them started.
 		if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ($1,$2,$3,
 			jsonb_build_object('reason',$4::text,'dormant',true))`, kind, id, actor, reason); err != nil {
 			return endedEnrollment{}, err
 		}
 		return endedEnrollment{Dormant: true}, nil
 	}
-	// coalesce keeps the time the enrollment ended where a dormant end already wrote it: EndCarried
-	// and a person's revoke each reach a row that ended hours ago, and what they finish is that
-	// end, not a second one now. dormant_since returns to null because the row now holds nothing
-	// any session could take.
 	if _, err := tx.Exec(ctx, `update enrollments set revoked_at=coalesce(revoked_at, now()), dormant_since=null where id=$1`, id); err != nil {
 		return endedEnrollment{}, err
 	}
@@ -1890,17 +1834,14 @@ func endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind, reason strin
 	if err != nil {
 		return endedEnrollment{}, err
 	}
-	detail := "the requesting enrollment ended: " + reason
-	cancelled, err := store.EndPendingRequests(ctx, tx, store.RequestsOfEnrollment, id, store.RequestEnd{
-		State: "cancelled", Actor: actor, DecidedBy: &actor, Detail: detail, AuditDetail: map[string]any{"reason": detail},
-	})
+	cancelled, err := s.pending.EndPendingRequests(ctx, tx, id, actor, reason)
 	if err != nil {
 		return endedEnrollment{}, err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, enrollment_id, actor, detail) values ($1,$2,$3, jsonb_build_object('reason',$4::text))`, kind, id, actor, reason); err != nil {
 		return endedEnrollment{}, err
 	}
-	return endedEnrollment{GrantsRevoked: tag.RowsAffected(), RequestsCancelled: len(cancelled)}, nil
+	return endedEnrollment{GrantsRevoked: tag.RowsAffected(), RequestsCancelled: cancelled}, nil
 }
 
 // handOver is endEnrollment's end of enrollment id, a row of claim owner that would otherwise go
@@ -1954,8 +1895,8 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 // endLapsed ends an enrollment whose lease lapsed: endEnrollment with actor broker and an
 // enrollment.expired audit row, for recoverConflict and the sweep alike. A lapse is an end of the
 // box (endMayCarry), since a renewer that stopped is what a replaced box looks like from here.
-func endLapsed(ctx context.Context, tx pgx.Tx, id string) (endedEnrollment, error) {
-	return endEnrollment(ctx, tx, id, "broker", "enrollment.expired", "its lease lapsed", endMayCarry)
+func (s *Service) endLapsed(ctx context.Context, tx pgx.Tx, id string) (endedEnrollment, error) {
+	return s.endEnrollment(ctx, tx, id, "broker", "enrollment.expired", "its lease lapsed", endMayCarry)
 }
 
 // LapsedEnrollment is one enrollment EndLapsed ended.
@@ -2029,7 +1970,7 @@ func (s *Service) endLapsedBatch(ctx context.Context) ([]LapsedEnrollment, error
 		return nil, err
 	}
 	for i := range batch {
-		ended, err := endLapsed(ctx, tx, batch[i].ID)
+		ended, err := s.endLapsed(ctx, tx, batch[i].ID)
 		if err != nil {
 			return nil, err
 		}
@@ -2104,7 +2045,7 @@ func (s *Service) endCarriedBatch(ctx context.Context, carry time.Duration) ([]D
 		return nil, err
 	}
 	for i := range batch {
-		ended, err := endEnrollment(ctx, tx, batch[i].ID, "broker", "enrollment.carry_expired",
+		ended, err := s.endEnrollment(ctx, tx, batch[i].ID, "broker", "enrollment.carry_expired",
 			"no enrollment of its session took what it held before the carry window passed", endTerminal)
 		if err != nil {
 			return nil, err
@@ -2230,8 +2171,6 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
 	withToken := podToken != ""
 	var claims identity.PodClaims
-	// podOwner is whom the cluster says the pod the token proves acts for now, asked when the
-	// token's account is a person's pod's; podChecked says it was asked, and podErr is its refusal.
 	var podOwner string
 	var podChecked bool
 	var podErr error
@@ -2299,7 +2238,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
 		}
 	}
-	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond) // as stored, as in Create
+	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
 		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
 		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
@@ -2387,8 +2326,6 @@ func (s *Service) livePersonPodLogin(cred Credential, snapshot *podperson.Roster
 	if loginOperator(cred.Service) != podperson.LoginService || !s.Persons.Rostered(s.issuerName(cred.Issuer), *cred.Subject) {
 		return false
 	}
-	// One roster reading decides this credential: the caller's snapshot where it has one, and
-	// otherwise a single reading taken here.
 	if snapshot == nil {
 		captured := s.personPodSnapshot(cred)
 		snapshot = &captured
@@ -2769,9 +2706,6 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 	if !s.authorized(cred, kind, operator, nil) {
 		return ErrOperatorMismatch
 	}
-	// The two branches the doc above describes. They hold a credential with no operator and a
-	// person's pod login. Any other credential with an operator, a person's own machine login or
-	// sign-in, is held to neither: the operator test above is its whole ownership rule.
 	if cred.Operator == nil || s.PersonPodLogin(cred) {
 		if kind == "pod" && enrolledSubject != nil && ownPod(cred, *enrolledSubject) {
 			if cred.PodUID != enrolledRuntimeID || enrolledBy != cred.ID {
@@ -2785,7 +2719,7 @@ func (s *Service) Revoke(ctx context.Context, cred Credential, id, by string) er
 	if revokedAt != nil {
 		return ErrNotLive
 	}
-	if _, err := endEnrollment(ctx, tx, id, by, "enrollment.revoked", "revoked by its launcher", endMayCarry); err != nil {
+	if _, err := s.endEnrollment(ctx, tx, id, by, "enrollment.revoked", "revoked by its launcher", endMayCarry); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -2900,12 +2834,6 @@ func (s *Service) liveCredentials(ctx context.Context, person string, services b
 	if err != nil {
 		return nil, err
 	}
-	// A sign-in's credential names its fleet's service, so the query above would take it for a
-	// service's login. Which list a credential belongs on is its subject's to say, and the
-	// subject is read here rather than matched in SQL so that the sign-in subject's shape is
-	// written down once, by the identity provider that mints it. The person is read from the
-	// settings as they are now (loginPerson), and from the row's operator only for a person's pod,
-	// whose owner its label named at its login.
 	kept := live[:0]
 	for _, c := range live {
 		if s.signInCredential(c.Subject) {
@@ -3028,10 +2956,6 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	var approver, host string
 	var service, subject, issuer, operator *string
 	var revokedAt *time.Time
-	// A token login's credential has no record, so no approver. Anyone signed in may revoke a
-	// service's token login, as for every service's login (record.MayDecide). Its service logs in
-	// again with its token at its next call, under a new credential, unless BROKER_SERVICE_LOGINS
-	// no longer names its account. A token login of a mapped account is the exception below.
 	err = tx.QueryRow(ctx, `select coalesce(r.approver, ''), c.service, c.subject, c.issuer, c.operator, c.host, c.revoked_at from launcher_credentials c
 		left join credential_requests r on r.id = c.record_id and r.kind = 'launcher_credential'
 		where c.id = $1 and (r.id is not null or c.subject is not null) for no key update of c`, id).Scan(&approver, &service, &subject, &issuer, &operator, &host, &revokedAt)
@@ -3041,11 +2965,6 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	if err != nil {
 		return err
 	}
-	// A sign-in's credential names its fleet's service and no record, so the rule below would
-	// read it as a service's login and let anyone signed in end it. It is one person's, it is
-	// listed as that person's sign-in and not here (liveCredentials), and the revoke that means
-	// anything is RevokePersonSignIn's, which ends the sign-in row with it; so this route does
-	// not find it, exactly as it does not find a login of another kind than it lists.
 	if s.signInCredential(subject) {
 		return ErrNoCredential
 	}
@@ -3062,14 +2981,13 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 		}
 		svc = *service
 	}
-	// A machine login's approver is never a group, so no group reader is asked.
 	if !record.MayDecide(record.KindLauncherCredential, approver, svc, person, nil) {
 		return ErrNotApprover
 	}
 	if revokedAt != nil {
 		return nil
 	}
-	if _, err := endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -3132,8 +3050,8 @@ const ReuseActor = "broker:refresh-token-reuse"
 // until the credential itself ends. Every row it writes names ReuseActor. It takes the
 // credential's row first, as RevokeCredential does. A credential already revoked, or unknown,
 // changes nothing. It is the broker's oauthstore.Store.Reused.
-func RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id string) error {
-	_, err := endLiveCredential(ctx, tx, id, ReuseActor, "its machine login's refresh token was reused")
+func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := s.endLiveCredential(ctx, tx, id, ReuseActor, "its machine login's refresh token was reused")
 	return err
 }
 
@@ -3161,7 +3079,7 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	_, ended, err := endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
+	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
 	if err != nil {
 		return 0, err
 	}
@@ -3173,12 +3091,12 @@ func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor stri
 // ended it (false for a sign-in already revoked, which changes nothing) and how many live access
 // tokens ended with it: those its trades minted, and any other naming the credential it held.
 // An id no sign-in of that person has is store.ErrNoSignIn.
-func endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
+func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
 	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
 	if err != nil || thumbprint == "" {
 		return false, 0, err
 	}
-	more, err := endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
+	more, err := s.endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
 	if err != nil {
 		return false, 0, err
 	}
@@ -3201,12 +3119,12 @@ const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 // sign-in on this machine with this key, which the identity provider of the trade's subject token
 // spells (oauth.PersonSignIn.CredentialSubject): the credential the sign-in's own trades minted
 // and no other credential that came to hold the key. Every refusal is store's, unchanged.
-func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err
 	}
-	_, err = endKeyCredential(ctx, tx, in.Thumbprint, &credentialSubject, NoAccountSignInActor,
+	_, err = s.endKeyCredential(ctx, tx, in.Thumbprint, &credentialSubject, NoAccountSignInActor,
 		"a trade ended the sign-in that held it, which recorded no account")
 	if err != nil {
 		return store.SignInState{}, err
@@ -3220,7 +3138,7 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, cr
 // not nil, ends only the credential that subject names, and leaves one of any other subject that
 // holds the key. The row is read `for no key update`, which is the hold endCredential asks of its
 // caller.
-func endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject *string, actor, reason string) (int, error) {
+func (s *Service) endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject *string, actor, reason string) (int, error) {
 	var credential, host string
 	var service *string
 	err := tx.QueryRow(ctx, `select id, host, service from launcher_credentials
@@ -3232,7 +3150,7 @@ func endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject
 	case err != nil:
 		return 0, err
 	}
-	return endCredential(ctx, tx, credential, host, service, actor, reason)
+	return s.endCredential(ctx, tx, credential, host, service, actor, reason)
 }
 
 // endLiveCredential is endKeyCredential's twin keyed by the credential's id: it ends, in tx, the
@@ -3241,7 +3159,7 @@ func endKeyCredential(ctx context.Context, tx pgx.Tx, thumbprint string, subject
 // credential has. The row is read `for no key update`, which is the hold endCredential asks of its
 // caller, so of two such ends of one credential the second waits on the first and then ends
 // nothing. RevokeReusedCredential and revokeDispatchSignIn call it.
-func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string) (bool, error) {
+func (s *Service) endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string) (bool, error) {
 	var host string
 	var service *string
 	err := tx.QueryRow(ctx, `select host, service from launcher_credentials where id = $1 and revoked_at is null for no key update`, id).
@@ -3252,7 +3170,7 @@ func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string)
 	if err != nil {
 		return false, err
 	}
-	if _, err := endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -3270,11 +3188,10 @@ func endLiveCredential(ctx context.Context, tx pgx.Tx, id, actor, reason string)
 // and still holds its session's grants, and leaving them would let the next enrollment of that
 // session name, on a box the person has not revoked, adopt a grant the person has just taken
 // back.
-func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *string, actor, reason string) (int, error) {
+func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *string, actor, reason string) (int, error) {
 	if _, err := tx.Exec(ctx, `update launcher_credentials set revoked_at=now() where id=$1`, id); err != nil {
 		return 0, err
 	}
-	// A device login's tokens name the credential, so its next refresh is refused too.
 	tokens, err := oauthstore.EndCredential(ctx, tx, id)
 	if err != nil {
 		return 0, err
@@ -3288,7 +3205,7 @@ func endCredential(ctx context.Context, tx pgx.Tx, id, host string, service *str
 		return 0, err
 	}
 	for _, enrollment := range ended {
-		if _, err := endEnrollment(ctx, tx, enrollment, actor, "enrollment.revoked", reason, endTerminal); err != nil {
+		if _, err := s.endEnrollment(ctx, tx, enrollment, actor, "enrollment.revoked", reason, endTerminal); err != nil {
 			return 0, err
 		}
 	}
@@ -3330,8 +3247,6 @@ func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	// Verify has checked the signature; compare its key before asking the roster. Return the
-	// pinned key so Verify gives a mismatched key ErrInvalid without reading membership.
 	if live && !proof.MatchesPresentedKey(ctx, thumbprint) {
 		return thumbprint, true, nil
 	}
@@ -3339,14 +3254,10 @@ func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 		issuerName := s.issuerName(issuer)
 		person := record.CanonicalLogin(*operator)
 		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject)}
-		// Answered beside the enrolled thumbprint, so proof.Verifier compares the proof's key
-		// first and a caller holding only the enrollment id draws ErrInvalid instead.
 		if s.PersonOf(issuerName, podperson.LoginService, *subject, *operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
 			return thumbprint, false, refusal
 		}
-		// A person BROKER_POD_OPERATORS maps is not held to a roster. Every other person's pod
-		// takes one reading of its namespace's roster group, which decides this call whole.
 		if record.CanonicalLogin(s.PodOperators[*subject]) == "" {
 			if err := s.Persons.Snapshot(issuerName, *subject, person).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)

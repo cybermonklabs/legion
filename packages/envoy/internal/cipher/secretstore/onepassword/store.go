@@ -144,17 +144,11 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 	started := s.now()
 	retryAt := s.retryListAt
 	if call == SpendList && s.listBackoff == 5*time.Minute {
-		// A reload's entry time varies with scheduling and policy work. At
-		// the cap, let it retry within 30 seconds of due; value reads keep
-		// the full delay so they cannot add attempts between reload ticks.
 		retryAt = retryAt.Add(-30 * time.Second)
 	}
 	if started.Before(retryAt) {
 		return false, s.listErr
 	}
-	// Only a failed service call starts the backoff, never a Postgres count failure
-	// or a hold. Count from the refresh's start, before spending, so neither the
-	// budget transaction nor the service call can push it past the next tick.
 	var serviceErr error
 	defer func() {
 		if serviceErr != nil && !errors.Is(serviceErr, context.Canceled) {
@@ -323,17 +317,24 @@ func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOp
 // opts.IncludeDeleted. A metadata hold below the whole ceiling answers the last
 // result as kept; a List or Get that would pass the ceiling returns ErrBudgetSpent.
 func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listings, _, err := s.ListHeld(ctx, prefix, opts)
+	return listings, err
+}
+
+// ListHeld is List, answering beside the listings whether a metadata hold answered them from the
+// last result as kept (secretstore.HeldLister).
+func (s *Store) ListHeld(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, bool, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	_, err := s.list(ctx, SpendList, func(o Overview, kept Item, held bool) bool {
+	held, err := s.list(ctx, SpendList, func(o Overview, kept Item, held bool) bool {
 		return strings.HasPrefix(o.Title, prefix) && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.listings(func(title string) bool { return strings.HasPrefix(title, prefix) }, opts), nil
+	return s.listings(func(title string) bool { return strings.HasPrefix(title, prefix) }, opts), held, nil
 }
 
 // Describe reads in full, in one Get, every active item the store knows to hold the title id, and
@@ -344,11 +345,12 @@ func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOp
 // opts.IncludeDeleted, only archived ones; a title two active items hold it answers with
 // Duplicates set, as List does, so the policy refuses it by that mark rather than as absent. An
 // item of the title that another writer makes after the store's last List is seen at the next
-// List. Where the budget holds it, it answers from the store's last result, as kept.
+// List. Where the budget holds it, it answers from the store's last result, as kept, marked Held,
+// an ErrNotFound beside a Listing with Held set.
 //
 // With opts.FromLastList, the miss path's reread never calls 1Password: it answers the
-// last List and the items the store keeps, whatever their age. New items are seen at the
-// next good reload; a failed reload is reported by policy.LoadFailedMessage. This keeps
+// last List and the items the store keeps, whatever their age, marked Held. New items are seen
+// at the next good reload; a failed reload is reported by policy.LoadFailedMessage. This keeps
 // any number of miss-path requests from spending the daily budget during a List outage.
 func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
 	s.refreshing.Lock()
@@ -356,7 +358,7 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 	if opts.FromLastList {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		return s.described(id, opts)
+		return heldAnswer(s.described(id, opts))
 	}
 	wanted := func(o Overview) bool { return o.Title == id && o.State == StateActive }
 	var ids []string
@@ -385,8 +387,6 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 			s.mu.Lock()
 			for _, item := range items {
 				s.keep(item)
-				// A Get answers an archived item only where its client names the state (op), and the
-				// SDK refuses one (Client.Get), so an item it answers with no State is active.
 				state := item.State
 				if state == "" {
 					state = StateActive
@@ -397,13 +397,24 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 		}
 	}
 	if len(ids) == 0 {
-		if _, err := s.list(ctx, SpendDescribe, func(o Overview, _ Item, _ bool) bool { return wanted(o) }); err != nil {
+		var err error
+		if held, err = s.list(ctx, SpendDescribe, func(o Overview, _ Item, _ bool) bool { return wanted(o) }); err != nil {
 			return secretstore.Listing{}, err
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if held {
+		return heldAnswer(s.described(id, opts))
+	}
 	return s.described(id, opts)
+}
+
+// heldAnswer is a Describe's answer from the store's last result: its listing marked Held, and an
+// ErrNotFound beside a Listing that carries only that mark.
+func heldAnswer(ls secretstore.Listing, err error) (secretstore.Listing, error) {
+	ls.Held = true
+	return ls, err
 }
 
 // described is the listing of the title id among what the store knows (listings), or ErrNotFound.
@@ -439,7 +450,6 @@ func (s *Store) Read(ctx context.Context, source string, opts secretstore.ReadOp
 	}
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	// Another read may have listed the vault while this one waited.
 	if value, held, err := s.held(id, true); held {
 		return value, err
 	}

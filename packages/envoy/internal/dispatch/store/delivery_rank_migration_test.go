@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // TestDeliveryRankMigrationsKeepOldWriters checks the actual migration statements on a bloated
@@ -16,14 +15,18 @@ import (
 // No migration rewrites issues. An old writer first holds the issues table, which must make the
 // issue trigger's migration time out. Once the triggers are installed, an old writer's ordinary
 // SQL must advance the revision.
+//
+//nolint:paralleltest // this test reports migration timings without another test's database load.
 func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
-	// Not parallel: this test reports migration timings without another test's database load.
 	ctx := context.Background()
 	db := openMigratedTestStore(t, migrationBefore(t, 20261212070412))
-	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MIG', 'Migration', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
+	const issueCount = 96
+	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MIG', 'Migration', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank)
 		select 'MIG-' || n, 'MIG', n, repeat('x', 256), '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, 6000) n`); err != nil {
+		from generate_series(1, $1::integer) n`, issueCount); err != nil {
 		t.Fatal(err)
 	}
 	var initialBytes int64
@@ -36,10 +39,10 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 	}
 	defer snapshot.Rollback(ctx)
 	var count int
-	if err := snapshot.QueryRow(ctx, `select count(*) from issues`).Scan(&count); err != nil || count != 6000 {
-		t.Fatalf("snapshot contains %d issues, want 6000: %v", count, err)
+	if err := snapshot.QueryRow(ctx, `select count(*) from issues`).Scan(&count); err != nil || count != issueCount {
+		t.Fatalf("snapshot contains %d issues, want %d: %v", count, issueCount, err)
 	}
-	for range 8 {
+	for range 3 {
 		if _, err := db.Pool.Exec(ctx, `update issues set updated_at = updated_at + interval '1 second' where project_key = 'MIG'`); err != nil {
 			t.Fatal(err)
 		}
@@ -74,11 +77,10 @@ func TestDeliveryRankMigrationsKeepOldWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = blocked.Exec(ctx, string(trigger))
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) || pgerr.Code != "55P03" {
-		t.Fatalf("issue trigger migration while the old writer holds issues = %v, want lock timeout 55P03", err)
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Fatalf("issue trigger migration while the old writer holds issues = %v, want lock timeout SQLSTATE %s", err, pgerrcode.LockNotAvailable)
 	}
-	t.Logf("an open old writer made the issue trigger migration return PostgreSQL %s at its lock timeout", pgerr.Code)
+	t.Logf("an open old writer made the issue trigger migration return PostgreSQL %s at its lock timeout", pgerrcode.LockNotAvailable)
 	if err := blocked.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

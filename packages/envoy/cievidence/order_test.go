@@ -7,23 +7,20 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// observation is check run 9700 in status, with the conclusion and times GitHub gives a run in it.
 func observation(status cievidence.RunStatus, conclusion cievidence.Conclusion) cievidence.CheckRun {
 	run := everyFieldRun(9700)
-	run.Status, run.Conclusion, run.Unresolved, run.Read, run.Seq = status, conclusion, false, nil, 0
+	run.Status, run.Conclusion, run.Unresolved, run.Read, run.Seq, run.Epoch = status, conclusion, false, nil, 0, 0
 	if status != cievidence.RunCompleted {
 		run.CompletedAt = time.Time{}
 	}
 	return run
 }
 
-// taken is run as the record holds it, taken at the record sequence seq.
 func taken(run cievidence.CheckRun, seq uint64) cievidence.CheckRun {
 	run.Seq = seq
 	return run
 }
 
-// readAt is run as a read answer of boundary, read at at, gives it.
 func readAt(run cievidence.CheckRun, boundary uint64, at time.Time) cievidence.CheckRun {
 	run.Read = &cievidence.ReadPoint{Boundary: boundary, ReadAt: at}
 	return run
@@ -34,13 +31,10 @@ func unresolved(run cievidence.CheckRun) cievidence.CheckRun {
 	return run
 }
 
-// held is run as the build before the contract wrote it: its id, name, status, conclusion and
-// URL, and none of its other fields.
 func held(run cievidence.CheckRun) cievidence.CheckRun {
 	return cievidence.CheckRun{ID: run.ID, Name: run.Name, Status: run.Status, Conclusion: run.Conclusion, URL: run.URL, Held: true}
 }
 
-// opposite is the order of b against a, where order is a's against b.
 func opposite(order cievidence.Order) cievidence.Order {
 	switch order {
 	case cievidence.Newer:
@@ -96,7 +90,7 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 		name              string
 		held, incoming    cievidence.CheckRun
 		want              cievidence.Order
-		swappedIsOpposite bool // the swapped pair is the opposite order
+		swappedIsOpposite bool
 	}{
 		{"an equal observation", taken(passed, 40), passed, cievidence.Equal, true},
 		{"an equal observation of a run in progress", taken(running, 40), running, cievidence.Equal, true},
@@ -126,6 +120,8 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 		{"a read answer of an unresolved run taken at its boundary", unresolved(taken(passed, 40)), readAt(passed, 40, readTime), cievidence.Newer, false},
 		{"a read answer of an unresolved run taken after its boundary", unresolved(taken(passed, 41)), readAt(failed, 40, readTime), cievidence.Unresolved, false},
 		{"a stale completion after a read answer", taken(readAt(passed, 40, readTime), 42), failed, cievidence.Unresolved, false},
+		{"a differing completion at a position the held read answer's boundary covers", taken(readAt(passed, 40, readTime), 42), taken(failed, 40), cievidence.Older, false},
+		{"a differing completion at a position after the held read answer's boundary", taken(readAt(passed, 40, readTime), 42), taken(failed, 41), cievidence.Unresolved, false},
 		{"an equal completion after a read answer", taken(readAt(passed, 40, readTime), 42), passed, cievidence.Equal, false},
 		{"a later read answer that differs", taken(readAt(passed, 40, readTime), 42), readAt(failed, 41, readTime.Add(time.Minute)), cievidence.Newer, true},
 		{"an older read answer that differs, arriving last", taken(readAt(passed, 40, readTime), 42), readAt(failed, 39, readTime.Add(-time.Minute)), cievidence.Older, true},
@@ -170,6 +166,57 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 			t.Error("NewestRunOfName finds a run of test among runs that hold none")
 		}
 	})
+}
+
+// TestAReadAnswerSettlesByTheEpochThenTheSequence holds a read answer's boundary and the state the
+// record holds to stream positions, each an (epoch, sequence) pair compared epoch first: a stream
+// created again numbers its messages from 1 under a newer epoch (its created time in microseconds),
+// so a read whose boundary is in a newer epoch settles a completion taken at any sequence of an
+// older one, and a read whose boundary is in an older epoch settles no completion of a newer one,
+// whatever their sequences; and a completion published at a position a held read answer's boundary
+// covers is one that read saw, older than it, while one after it differs and is unresolved. Within
+// one epoch the sequence decides, as before.
+func TestAReadAnswerSettlesByTheEpochThenTheSequence(t *testing.T) {
+	const older, newer = int64(1765100000000000), int64(1765200000000000)
+	passed := observation(cievidence.RunCompleted, cievidence.ConclusionSuccess)
+	failed := observation(cievidence.RunCompleted, cievidence.ConclusionFailure)
+	readTime := observedAt.Add(3 * time.Hour)
+	takenAt := func(run cievidence.CheckRun, epoch int64, seq uint64) cievidence.CheckRun {
+		run.Epoch, run.Seq = epoch, seq
+		return run
+	}
+	readIn := func(run cievidence.CheckRun, epoch int64, boundary uint64) cievidence.CheckRun {
+		run.Read = &cievidence.ReadPoint{Boundary: boundary, BoundaryEpoch: epoch, ReadAt: readTime}
+		return run
+	}
+	for _, tc := range []struct {
+		name           string
+		held, incoming cievidence.CheckRun
+		want           cievidence.Order
+	}{
+		{"a read of a newer epoch against a completion of an older epoch at a higher sequence",
+			takenAt(passed, older, 5000), readIn(failed, newer, 10), cievidence.Newer},
+		{"a read of an older epoch against a completion of a newer epoch at a lower sequence",
+			takenAt(passed, newer, 10), readIn(failed, older, 5000), cievidence.Unresolved},
+		{"a read of one epoch against a completion taken at its boundary",
+			takenAt(passed, newer, 10), readIn(failed, newer, 10), cievidence.Newer},
+		{"a read of one epoch against a completion taken after its boundary",
+			takenAt(passed, newer, 11), readIn(failed, newer, 10), cievidence.Unresolved},
+		{"a read of a newer epoch against an unresolved run of an older epoch",
+			unresolved(takenAt(passed, older, 5000)), readIn(passed, newer, 1), cievidence.Newer},
+		{"a read of an older epoch against an unresolved run of a newer epoch",
+			unresolved(takenAt(passed, newer, 1)), readIn(failed, older, 5000), cievidence.Unresolved},
+		{"a completion of an older epoch at a higher sequence against a held read of a newer epoch",
+			takenAt(readIn(passed, newer, 10), newer, 12), takenAt(failed, older, 5000), cievidence.Older},
+		{"a completion of a newer epoch at a lower sequence against a held read of an older epoch",
+			takenAt(readIn(passed, older, 5000), older, 5002), takenAt(failed, newer, 1), cievidence.Unresolved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cievidence.CompareRun(tc.held, tc.incoming); got != tc.want {
+				t.Fatalf("CompareRun = %s, want %s", got, tc.want)
+			}
+		})
+	}
 }
 
 // TestCompareStatusOrdersByCreatedAt holds CompareStatus to GitHub's created_at of two statuses of

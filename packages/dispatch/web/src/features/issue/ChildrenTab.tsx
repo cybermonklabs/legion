@@ -12,18 +12,10 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { GitHubLink } from "./GitHubLink";
 
-/** The map has its own chunk, fetched only while the Children tab is visible and has children.
- *  The tab's list stays mounted across tab switches, but the map's read does not. */
 const IssueMap = lazy(() =>
   import("../issue-map/IssueMap").then((it) => ({ default: it.IssueMap }))
 );
 
-/**
- * The issue's children, one row each, under the map of its tree. A row's groups, in this order:
- * the child (its key and title, which wrap inside the link), its state (the status pill and how
- * much of its subtree is done, one group that does not split), when it was last active, and its
- * links (at most 10, then "+N"). When a line is too narrow, a group moves to the next line whole.
- */
 export function ChildrenTab({
   issue,
   visible,
@@ -32,7 +24,13 @@ export function ChildrenTab({
   visible: boolean;
 }): ReactNode {
   if ((issue.children ?? []).length === 0) {
-    return <EmptyState label="Children empty state" message="No child issues" />;
+    return (
+      <EmptyState
+        elementTiming="issue-panel-empty"
+        label="Children empty state"
+        message="No child issues"
+      />
+    );
   }
 
   return (
@@ -43,13 +41,14 @@ export function ChildrenTab({
         </Suspense>
       ) : null}
       <ul className="space-y-2">
-        {(issue.children ?? []).map((child) => (
+        {(issue.children ?? []).map((child, index) => (
           <li className={`rounded-lg p-3 ${card}`} key={child.key}>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <Link
                 className={`min-w-0 font-medium [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
                 to={buildIssuePath({ key: child.key, kind: "issue" })}
                 {...referenceTriggerProps({ key: child.key, kind: "issue" })}
+                {...{ elementtiming: index === 0 ? "issue-panel-content" : undefined }}
               >
                 {child.key} · {child.title}
               </Link>

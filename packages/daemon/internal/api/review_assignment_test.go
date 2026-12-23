@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -68,7 +67,7 @@ func reviewAssignGitHub(t *testing.T, during func()) string {
 			headRepo = fmt.Sprintf(`{"full_name":%q}`, base)
 		}
 		number := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q,"repo":%s},"base":{"ref":"main","repo":{"full_name":%q}}}`, number, head, headRepo, base)
+		_, _ = fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q,"repo":%s},"base":{"ref":"main","repo":{"full_name":%q}}}`, number, head, headRepo, base)
 	}))
 	t.Cleanup(github.Close)
 	return github.URL
@@ -146,6 +145,7 @@ func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAs
 // GitHub does not know, another repository, and a request that names no pull request: each refusal
 // records nothing, so the assignment standing is the last one taken.
 func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
+	t.Parallel()
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	assign := func(grant string, body map[string]any) *httptest.ResponseRecorder {
@@ -219,6 +219,7 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 // reviewer reviews its own pull request, which every launch reads first. Once that pull request
 // merged, the issue's reviewer takes an assignment, which its launch reads before the merged row.
 func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
+	t.Parallel()
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	assign := func() *httptest.ResponseRecorder {
@@ -265,6 +266,7 @@ func recordWrite(t *testing.T, pool *store.Pool, fn func(ctx context.Context, tx
 // read: the route refuses it, REVIEW_ASSIGNMENT_STALE. The control, with nothing landing during
 // the read, records the assignment.
 func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
+	t.Parallel()
 	nextChange := func(pool *store.Pool) {
 		recordWrite(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			issue, err := records.Issue(ctx, tx, "LEGION-209")
@@ -308,6 +310,7 @@ func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
 // LEGION-209 opening its own pull request (OWN_PULL_REQUEST_OPEN). The control is
 // TestAnAssignmentRacingANextChangeIsRefused's, which records with nothing landing.
 func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		write func(ctx context.Context, tx pgx.Tx, records record.Store) error
@@ -342,6 +345,7 @@ func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
 // moved: the route refuses it, REVIEW_ASSIGNMENT_STALE, and the new run reads none. The control
 // is TestAnAssignmentRacingANextChangeIsRefused's, which records with nothing landing.
 func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
+	t.Parallel()
 	readmit := func(pool *store.Pool) {
 		recordWrite(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			root, err := records.Issue(ctx, tx, "LEGION-208")
@@ -372,19 +376,16 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 // readReviewBase gives it: a supervise.AssignedHeadMoved, which fails the claim under
 // supervise.CauseAssignedHeadMoved (the daemon's
 // TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound holds its own failure to that
-// cause). otherRefusal is a launch the runtime refused for any other cause, and quotedRefusal one
-// whose text quotes the moved head's clause but whose cause is another: the refusal of a role file
-// whose front matter's mode is that clause, as the daemon's resolveRepositoryRole wraps
-// prompts.ParseRepositoryRole's error.
+// cause). errOtherRefusal is a launch the runtime refused for any other cause, and quotedRefusal
+// one whose text quotes the moved head's clause but whose cause is another: a role file whose
+// front matter's mode is that clause, which prompts.ParseRepositoryRole refuses and quotes.
 var (
 	movedHeadRefusal = &supervise.AssignedHeadMoved{Refusal: fmt.Sprintf("GitHub answers acme/widgets#42 at head %q, not at %s, the head its "+
 		"architect assigned this reviewer, and no new assignment came within 3h5m0s of the launch, so the reviewer does not launch: %s",
 		movedOnHead, sideHead, reviewround.MovedHeadFix)}
-	otherRefusal = errors.New("the runtime refused the launch")
+	errOtherRefusal = errors.New("the runtime refused the launch")
 )
 
-// quotedRefusal is the role file's refusal the doc above names: ParseRepositoryRole refuses a mode
-// that is the moved head's clause, and quotes it.
 func quotedRefusal(t *testing.T) error {
 	t.Helper()
 	_, err := prompts.ParseRepositoryRole("---\nmode: " + reviewround.MovedHeadFix + "\n---\nbody\n")
@@ -415,7 +416,7 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 	}
 	refusedLaunch := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "role prompt")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
@@ -471,6 +472,7 @@ func launchesOf(h *harness) int {
 // refusal: the claim's window of failed launches is emptied and the workflow's retry launches it at
 // once, with no controller's step. An assignment the route refuses retries nothing.
 func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, head string
 		retries    bool
@@ -515,6 +517,7 @@ func TestAnAssignmentRetriesTheIssuesFailedReviewer(t *testing.T) {
 // that retried a reviewer failed for any cause relaunches all three, and the route that read the
 // failure's text for the clause relaunches the third.
 func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		failed func(t *testing.T, h *harness) *supervise.Machine
@@ -524,7 +527,7 @@ func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 			return m
 		}},
 		{name: "a reviewer whose launches the runtime refused", failed: func(t *testing.T, h *harness) *supervise.Machine {
-			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", otherRefusal)
+			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", errOtherRefusal)
 			return m
 		}},
 		{name: "a reviewer whose launch error quotes the moved head's clause", failed: func(t *testing.T, h *harness) *supervise.Machine {
@@ -574,6 +577,7 @@ func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 // is launched. The control is the route whose guard took a retired claim too
 // (supervise.FailedOrRetired), as the machine's retry row does: it relaunches the stopped reviewer.
 func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
+	t.Parallel()
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
@@ -596,25 +600,26 @@ func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 
 // The route's retry is a start a route asks for, so it answers once the start is under way, as
 // every such route does (startUnderWay, dispatch://INFRA-5649 R4): a start that hangs on its pod
-// holds no architect. The route answers 200 within the bound while the reviewer's start still
-// hangs, the reviewer was written launching, and once the start is let go the reviewer is
-// launched, once. The control is the route that waited for the whole start (Machine.Handle): it
-// answers nothing until the start is let go.
+// holds no architect. The route answers 200 while the reviewer's start still hangs, the reviewer
+// was written launching, and once the start is let go the reviewer is launched, once. The control
+// is the route that waited for the whole start (Machine.Handle): it answers nothing until the start
+// is let go.
 func TestAnAssignmentAnswersWhileTheReviewersStartRuns(t *testing.T) {
+	t.Parallel()
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	m, token := failedReviewer(t, h, "LEGION-208", "LEGION-209")
 	spawns := len(h.runtime.CallsOf("Spawn"))
 	hung := hangStarts(t, h, nil)
 
-	recorder := answerWithinTime(t, "the assignment that retries the failed reviewer", 5*time.Second, func() *httptest.ResponseRecorder {
+	recorder := answerWithin(t, "the assignment that retries the failed reviewer", func() *httptest.ResponseRecorder {
 		return h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 			"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 	})
 	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
 		t.Fatalf("the assignment = %d %s, want 200 and recorded", recorder.Code, recorder.Body)
 	}
-	if state := m.View().Claim.State; state != supervise.StateLaunching {
+	if state := m.View().State; state != supervise.StateLaunching {
 		t.Fatalf("while its start hangs the reviewer reads %s, want launching", state)
 	}
 
@@ -633,6 +638,7 @@ func TestAnAssignmentAnswersWhileTheReviewersStartRuns(t *testing.T) {
 // controls: the route that posted the retry past that check launches the reviewer while the daemon
 // stops; the route that answered 200 for the refused retry fails the answer.
 func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
+	t.Parallel()
 	stopping, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
 	h := newReviewAssignHarnessStopping(t, stopping)
@@ -669,6 +675,7 @@ func TestAStoppingDaemonRefusesTheAssignmentsRetry(t *testing.T) {
 // first, so the count of starts is not read.) The control is failLaunch keeping the death's pending
 // cause first: the reviewer fails `died`, and the route leaves it failed.
 func TestAnAssignmentRetriesAReviewerWhoseRelaunchAfterADeathMetAMovedHead(t *testing.T) {
+	t.Parallel()
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	m, _ := crashedReviewerOn(t, h, "LEGION-208", "LEGION-209", movedHeadRefusal)

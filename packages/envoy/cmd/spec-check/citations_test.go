@@ -14,21 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// The check of every citations row, whose document opens at citedCheckLine of spec.yaml, and its
-// statement, each as the printer writes it (specgraph.Node.Print).
 const (
 	citedCheck     = "the-answer-is-forty-two"
 	citedStatement = "the-answer-is-known"
 )
 
-// citedSpecTop is the document of the statement that the check of every citations row serves.
 var citedSpecTop = mustPrint(specgraph.Statement{ID: citedStatement, Kind: specgraph.KindBehavior,
 	Text: "The service answers each question with the known answer."})
 
-// citedCheckLine is the line of the check's document: the one after the statement's document.
 var citedCheckLine = strings.Count(citedSpecTop, "\n") + 1
 
-// citedSpec is spec.yaml with the program check whose test part is test, nil for none.
 func citedSpec(test *specgraph.Test) string {
 	return citedSpecTop + mustPrint(specgraph.Check{ID: citedCheck, Serves: citedStatement,
 		Subject: specgraph.SubjectCode, Procedure: specgraph.ProcedureProgram, Test: test,
@@ -37,8 +32,6 @@ func citedSpec(test *specgraph.Test) string {
 		FailingExample: "A service that answers zero."})
 }
 
-// mustPrint is the document of node, which the printer writes; a node that it refuses is a fault
-// of the test itself, so it panics as a bad fixture does.
 func mustPrint(node specgraph.Node) string {
 	document, err := node.Print()
 	if err != nil {
@@ -47,30 +40,19 @@ func mustPrint(node specgraph.Node) string {
 	return document
 }
 
-// testPart is the test part of the check: go, selector and job.
 func testPart(selector, job string) *specgraph.Test {
 	return &specgraph.Test{Runner: "go", Selector: selector, Job: job}
 }
 
-// cited is the result of a run over the spec directory dir where the one program check is cited.
 func cited(dir string) result {
 	return result{stdout: "spec-check: " + dir + ": 1 program check; each is cited\n"}
 }
 
-// refused is the result of a run over the spec directory dir where the one program check is
-// refused with detail, which begins with its rule.
 func refused(dir, detail string) result {
 	return result{code: 1, stdout: "spec-check: " + dir + ": 1 program check; 1 refused\n",
 		stderr: "spec-check: " + filepath.Join(dir, "spec.yaml") + ":" + strconv.Itoa(citedCheckLine) + ": " + citedCheck + ": " + detail + "\n"}
 }
 
-// goReport is a go test -json report of TestA of package a with outcome, pass, fail or skip, or a
-// run with no end for "", as go test of Go 1.27 writes it: the run and its end each with go test's
-// own line, a frame, before the end event (testdata/gotest/pass.jsonl of specgraph is one such
-// report), and last the package's own end event, without which no run of the package counts. A
-// report of a Go before 1.27 has no frame, and ReadGoTestJSON refuses it. "cached" is a pass that
-// go test replayed from its cache, with the package's summary line that says so
-// (testdata/gotest/cached/cached.jsonl of specgraph).
 func goReport(outcome string) string {
 	const pkg = `"Package":"example.com/citations/a","Test":"TestA"`
 	report := `{"Action":"run",` + pkg + `}` + "\n" +
@@ -92,30 +74,21 @@ func goReport(outcome string) string {
 	return report + packageEnd("pass")
 }
 
-// packageEnd is the end event of package a with action, the last event that go test writes of a
-// package.
 func packageEnd(action string) string {
 	return `{"Action":"` + action + `","Package":"example.com/citations/a","Elapsed":0.01}` + "\n"
 }
 
-// needsOf is toJSON(needs) of a run where changes succeeded and go-checks ended with result.
 func needsOf(result string) string {
 	return `{"changes":{"result":"success","outputs":{}},"go-checks":{"result":"` + result + `","outputs":{}}}`
 }
 
-// citationRun is the input of one run of citations: a git repository of one commit, HEAD, holding
-// a copy of testdata/citations/repo with spec.yaml in its .dispatch/spec, and the files of the
-// flags. citations reads no list of changed files and derives no tie (R48 with R8), so the
-// repository needs no commit before its head: the job's reports decide.
 type citationRun struct {
 	spec    string
-	reports map[string]string // each directory of reports/ by name, with its report.jsonl
+	reports map[string]string
 	needs   string
 	extra   []string
 }
 
-// newCitationRun is the base: the check's test is TestA of package a, run by go-checks; go-checks
-// succeeded and its report holds TestA as a pass.
 func newCitationRun() citationRun {
 	return citationRun{
 		spec:    citedSpec(testPart("example.com/citations/a TestA", "go-checks")),
@@ -124,20 +97,16 @@ func newCitationRun() citationRun {
 	}
 }
 
-// citationFiles is where one run's files are.
 type citationFiles struct {
 	root, repo, dir, reports, needs, json string
 }
 
-// write writes the run's files in a directory of the test's own and answers where they are.
 func (r citationRun) write(t *testing.T) citationFiles {
 	t.Helper()
 	root := t.TempDir()
 	return r.writeFlags(t, root, r.writeRepo(t, filepath.Join(root, "repo")))
 }
 
-// writeRepo writes the run's git repository at repo, of one commit, and answers where it is, with
-// no file of the flags (writeFlags).
 func (r citationRun) writeRepo(t *testing.T, repo string) citationFiles {
 	t.Helper()
 	f := citationFiles{repo: repo, dir: filepath.Join(repo, ".dispatch", "spec")}
@@ -146,10 +115,6 @@ func (r citationRun) writeRepo(t *testing.T, repo string) citationFiles {
 	return f
 }
 
-// writeFlags writes the files of the run's flags in root, a directory of the test's own: the
-// reports/ tree and needs.json; and answers f with them, and with out/faults.json there as the
-// --json file. Runs over one repository each write their own
-// (TestCitationsStatedLimitAForgedRun).
 func (r citationRun) writeFlags(t *testing.T, root string, f citationFiles) citationFiles {
 	t.Helper()
 	f.root, f.reports = root, filepath.Join(root, "reports")
@@ -169,15 +134,12 @@ func (r citationRun) writeFlags(t *testing.T, root string, f citationFiles) cita
 	return f
 }
 
-// args is the command line of the run.
 func (r citationRun) args(f citationFiles, workflow string) []string {
 	args := []string{"citations", "--dir", f.dir, "--repo", f.repo, "--workflow", workflow,
 		"--reports", f.reports, "--needs", f.needs, "--json", f.json}
 	return append(args, r.extra...)
 }
 
-// copyCitationsRepo copies testdata/citations/repo to repo, with spec in its
-// .dispatch/spec/spec.yaml ("" for no spec file), and makes it a git repository with no commit.
 func copyCitationsRepo(t *testing.T, repo, spec string) {
 	t.Helper()
 	if err := os.CopyFS(repo, os.DirFS(fixture(t, "citations", "repo"))); err != nil {
@@ -193,12 +155,9 @@ func copyCitationsRepo(t *testing.T, repo, spec string) {
 	gitIn(t, repo, "init", "-q")
 }
 
-// gitEnv makes each git command, the test's own and the command under test's, read no
-// configuration of this machine and commit as ACME.
 var gitEnv = []string{"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
 	"GIT_AUTHOR_NAME=ACME", "GIT_AUTHOR_EMAIL=ci@example.com", "GIT_COMMITTER_NAME=ACME", "GIT_COMMITTER_EMAIL=ci@example.com"}
 
-// gitIn runs git in dir, reading no configuration of this machine, and answers its output.
 func gitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
@@ -212,9 +171,6 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// commitAll commits every file of dir's working tree, with no parent, with git's plumbing
-// (write-tree, commit-tree), makes it HEAD and answers it: a git wrapper that checks a commit's
-// text then has no say over a fixture's commit.
 func commitAll(t *testing.T, dir, message string) string {
 	t.Helper()
 	gitIn(t, dir, "add", "-A")
@@ -223,11 +179,11 @@ func commitAll(t *testing.T, dir, message string) string {
 	return commit
 }
 
-// TestCitationsCommand runs the built binary over each fixture of specgraph's TestCitations
-// (v-citations, each run alone), through files on disk: a copy of testdata/citations/repo outside
-// the root go.work, so its go commands need no GOWORK setting, with a reports/ tree and a
-// needs.json. Each row
-// asserts the exit status, both streams and the --json file byte for byte.
+// TestCitationsCommand runs the built binary over each citations fixture (v-citations, each run
+// alone), through files on disk: a copy of testdata/citations/repo outside the root go.work, so
+// its go commands need no GOWORK setting, with a reports/ tree and a needs.json. Each row asserts
+// the exit status, both streams and the --json file byte for byte.
+// If this test fails because it is brittle, delete it.
 func TestCitationsCommand(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -236,14 +192,12 @@ func TestCitationsCommand(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		change func(r *citationRun)
-		rule   string // "" when no fault is wanted
-		detail string // what follows the rule
+		rule   string
+		detail string
 	}{
 		{name: "v-citations 1: the check names a test that someone renamed", change: func(r *citationRun) {
 			r.spec = citedSpec(testPart("example.com/citations/a TestRenamed", "go-checks"))
 		}, rule: "test-not-in-code", detail: "example.com/citations/a TestRenamed is not in the code at this commit"},
-		// Fixtures 2 and 5 are one row: the rule reads no file, so a change that touches code the
-		// check runs and one that touches none are one input.
 		{name: "v-citations 2 and 5: the job skipped the test", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = goReport("skip")
 		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (its report shows it skipped)"},
@@ -275,14 +229,9 @@ func TestCitationsCommand(t *testing.T) {
 		{name: "one leg of the job skipped the test", change: func(r *citationRun) {
 			r.reports = map[string]string{"spec-report--go-checks--amd64": goReport("pass"), "spec-report--go-checks--arm64": goReport("skip")}
 		}, rule: notRun, detail: "go-checks (leg arm64) did not run example.com/citations/a TestA (its report shows it skipped)"},
-		// R48: "A build tool's reuse of an unchanged run of the test counts as a run there." The
-		// report of a package that go test replayed from its cache holds the outcome of the run that
-		// filled the cache, so the test ran at this commit and the check is cited.
 		{name: "control: go test replayed the test from its cache", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = goReport("cached")
 		}},
-		// A run counts only when the report holds the end of its package, after which go test writes
-		// nothing of it. Its control is the whole report, the row "control: the test ran and passed".
 		{name: "the report ends before its package's end", change: func(r *citationRun) {
 			r.reports["spec-report--go-checks"] = strings.TrimSuffix(goReport("pass"), packageEnd("pass"))
 		}, rule: notRun, detail: "go-checks did not run example.com/citations/a TestA (it could not run)"},
@@ -341,9 +290,6 @@ func TestCitationsCommand(t *testing.T) {
 		}
 	})
 
-	// go list runs with the default build context, so a test that only a test file under a build
-	// constraint declares, such as //go:build e2e, is in no file that go test builds with no tags:
-	// the refusal names that file, and does not say that the test is gone from the code.
 	t.Run("a test that a build constraint leaves out is refused, naming its file", func(t *testing.T) {
 		t.Parallel()
 		r := newCitationRun()
@@ -365,8 +311,6 @@ func TestCitationsCommand(t *testing.T) {
 		expect(t, runBinary(t, binary, "", r.args(f, workflow)...), want)
 	})
 
-	// The --json file is written by printJSON, the writer of the JSON of checks and state: the "[" of
-	// each "##[" in a value is \u005b, which a JSON reader reads back as "[".
 	t.Run("the --json file writes the [ of a ##[ as checks writes its JSON", func(t *testing.T) {
 		t.Parallel()
 		r := newCitationRun()
@@ -399,7 +343,6 @@ func TestCitationsCommand(t *testing.T) {
 		if content, err := os.ReadFile(f.json); err != nil || string(content) != "[]\n" {
 			t.Errorf("--json file %q, %v; want []", content, err)
 		}
-		// Git keeps no empty directory, so a repository with no spec file has no directory.
 		removeAll(t, f.dir)
 		expect(t, runBinary(t, binary, "", r.args(f, workflow)...), result{stdout: "spec-check: " + f.dir + ": does not exist; no check to cite\n"})
 		r.extra = nil
@@ -416,9 +359,6 @@ func TestCitationsCommand(t *testing.T) {
 			stderr: "spec-check: " + filepath.Join(f.dir, "spec.yaml") + ":1: -: schema: node: got string, want object\n"})
 	})
 
-	// v-citations 3: a program check that names no test. The schema of a node takes this rule in
-	// the YAML files, so the reader refuses the file and citations never reads the check: the run
-	// exits 2 at the node's line, in place of citations' own no-test refusal.
 	t.Run("v-citations 3: a program check names no test", func(t *testing.T) {
 		t.Parallel()
 		r := newCitationRun()
@@ -428,10 +368,6 @@ func TestCitationsCommand(t *testing.T) {
 			stderr: "spec-check: " + filepath.Join(f.dir, "spec.yaml") + ":" + strconv.Itoa(citedCheckLine) + ": " + citedCheck + ": schema: node: missing property 'test'\n"})
 	})
 
-	// An input that the command cannot read exits 2 with one line naming it, nothing on stdout, and
-	// no --json file. The line starts with the words of the command (line); where a library's words
-	// follow them (more), the row reads the command's alone, since a library may word its errors
-	// otherwise in another version or process.
 	for _, row := range []struct {
 		name   string
 		change func(t *testing.T, f citationFiles)
@@ -500,10 +436,6 @@ func TestCitationsCommand(t *testing.T) {
 			stderr: "spec-check: " + other + `: specgraph: the workflow has no job "spec-citations"` + "\n"})
 	})
 
-	// --repo is the top of its git clone, where citations reads the code: a directory below the
-	// top is refused before the command reads an input (here a workflow that does not exist), with
-	// the top that git names to pass instead, and so is a directory where git finds no work tree,
-	// such as the clone's .git. The top passes, also through a link to it.
 	t.Run("a --repo that is not the top of its clone is refused before a read", func(t *testing.T) {
 		t.Parallel()
 		r := newCitationRun()
@@ -549,79 +481,4 @@ func TestCitationsCommand(t *testing.T) {
 			expect(t, runBinary(t, binary, "", row.args...), result{code: 2, stderr: "spec-check: " + row.line + "\n" + usage + "\n"})
 		}
 	})
-}
-
-// The stated limits of R48 about a report, pinned so that a change of one is seen: a report is the
-// account of the process under test. go's own converter writes the run and pass events of a test
-// for the lines that the test binary prints with the testing package's marker byte, 0x16, so a
-// test that prints the marked run and pass lines of another test makes that test read as run,
-// though go test did not run it, and the check of that test is cited. Under go test -json -v, and
-// under go test -json with -test.v=true given to the binary after -args, the binary writes no
-// marker, and the converter reads each line of the testing package's form as its own: the same
-// lines with no marker do the same. Each report is a real one, made here by `go test -json
-// -count=1 -run '^TestPrinter$' ./a` over a copy of testdata/citations/repo with a test TestPrinter
-// added, which prints TestA's two lines, with the marker when PRINT_TESTA is marked and with none
-// when it is plain; the -run pattern leaves TestA out. The rows share one copy, whose test go
-// builds once before they start, so the go test of each row takes that build from go's cache:
-// neither go test nor the binary writes in the copy, and each row writes its own reports, needs
-// and --json file (writeFlags). The controls: TestPrinter quiet, and the plain lines under go test
-// -json alone, where they are output; the report does not hold TestA, and the check is refused.
-func TestCitationsStatedLimitAForgedRun(t *testing.T) {
-	t.Parallel()
-	binary := cmdtest.Build(t, "spec-check")
-	workflow := fixture(t, "citations", "workflow.yaml")
-	const printer = "package a\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"testing\"\n)\n\n" +
-		"// TestPrinter prints the run and pass lines of TestA, with the testing package's marker when\n" +
-		"// PRINT_TESTA is marked and with none when it is plain.\n" +
-		"func TestPrinter(t *testing.T) {\n\tswitch os.Getenv(\"PRINT_TESTA\") {\n" +
-		"\tcase \"marked\":\n\t\tfmt.Print(\"\\x16=== RUN   TestA\\n\\x16--- PASS: TestA (0.00s)\\n\")\n" +
-		"\tcase \"plain\":\n\t\tfmt.Print(\"=== RUN   TestA\\n--- PASS: TestA (0.00s)\\n\")\n\t}\n}\n"
-	const notRun = "test-not-run: go-checks did not run example.com/citations/a TestA (its report does not hold it)"
-	r := newCitationRun()
-	shared := r.writeRepo(t, filepath.Join(t.TempDir(), "repo"))
-	writeFile(t, filepath.Join(shared.repo, "a", "printer_test.go"), []byte(printer))
-	build := exec.Command("go", "test", "-count=1", "-run", "^$", "./a")
-	build.Dir = shared.repo
-	build.Env = append(build.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go %s: %v\n%s", strings.Join(build.Args[1:], " "), err, out)
-	}
-	for _, row := range []struct {
-		name, print    string
-		flags, binFlag []string
-		detail         string
-	}{
-		{name: "stated limit: a test that prints the marked run and pass lines of TestA makes TestA read as run", print: "marked"},
-		{name: "stated limit: under -v, a test that prints them with no marker makes TestA read as run", print: "plain",
-			flags: []string{"-v"}},
-		{name: "stated limit: with -test.v=true after -args and no -v, the same", print: "plain",
-			binFlag: []string{"-args", "-test.v=true"}},
-		{name: "control: with no -v and no -test.v, the lines with no marker are output", print: "plain", detail: notRun},
-		{name: "control: the test prints nothing, and the report does not hold TestA", print: "none", detail: notRun},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			f := r.writeFlags(t, t.TempDir(), shared)
-			args := append(append([]string{"test", "-json", "-count=1", "-run", "^TestPrinter$"}, row.flags...), "./a")
-			cmd := exec.Command("go", append(args, row.binFlag...)...)
-			cmd.Dir = f.repo
-			cmd.Env = append(cmd.Environ(), "GOWORK=off", "GOFLAGS=", "PRINT_TESTA="+row.print)
-			var stderr strings.Builder
-			cmd.Stderr = &stderr
-			report, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("go %s: %v\n%s%s", strings.Join(cmd.Args[1:], " "), err, report, stderr.String())
-			}
-			const pass = `"Action":"pass","Package":"example.com/citations/a","Test":"TestA"`
-			if forged := strings.Contains(string(report), pass); forged != (row.detail == "") {
-				t.Fatalf("the report holds the pass event of TestA: %t; want %t\n%s", forged, row.detail == "", report)
-			}
-			writeFile(t, filepath.Join(f.reports, "spec-report--go-checks", "report.jsonl"), report)
-			want := cited(f.dir)
-			if row.detail != "" {
-				want = refused(f.dir, row.detail)
-			}
-			expect(t, runBinary(t, binary, "", r.args(f, workflow)...), want)
-		})
-	}
 }

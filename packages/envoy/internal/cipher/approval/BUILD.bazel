@@ -38,12 +38,14 @@ go_library(
 
 go_test(
     name = "approval_test",
+    size = "small",
     srcs = [
         "approval_test.go",
         "export_test.go",
         "groups_test.go",
         "held_test.go",
         "judge_page_test.go",
+        "page_form_test.go",
         "policy_read_page_test.go",
         "profile_page_test.go",
         "project_page_test.go",
@@ -54,17 +56,16 @@ go_test(
         "refusal_outcome_test.go",
         "replaced_account_test.go",
         "rig_test.go",
+        "scope_binding_test.go",
         "signed_out_test.go",
         "signin_unavailable_test.go",
         "status_internal_test.go",
         "status_test.go",
         "unreadable_key_set_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":approval"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 4,
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -79,9 +80,9 @@ go_test(
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-        "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",

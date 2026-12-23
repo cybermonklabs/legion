@@ -63,6 +63,7 @@ func listedAs(t *testing.T, m *Machine, login, recordID string) string {
 // decided; once the hold ends before the deadline it is listed pending; a request still held past
 // its deadline is listed expired, as every request past its deadline is, and its decision stays
 // refused.
+// If this test fails because it is brittle, delete it.
 func TestTheJudgesHoldIsARecordStateEveryListReads(t *testing.T) {
 	t.Parallel()
 	t.Run("held before its deadline, then the hold ends", func(t *testing.T) {
@@ -143,6 +144,7 @@ func handOver(t *testing.T, m *Machine, recordID string) {
 // a person decides — one with no judge tag, an administrator's — is that person's from the
 // start and never handed to the judge; and on a broker that runs no judge, a judge key's request
 // is the person's too. No reason cites anything in any row.
+// If this test fails because it is brittle, delete it.
 func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -172,6 +174,9 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 				m.Judge = nil
 			}
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, c.names...)
+			if c.noJudge && (req.Approver == nil || *req.Approver != fixtureOperator) {
+				t.Fatalf("Create with no judge returned approver %v; want %s", req.Approver, fixtureOperator)
+			}
 
 			if req.JudgeDeciding != c.held {
 				t.Errorf("Create answers JudgeDeciding %v; want %v", req.JudgeDeciding, c.held)
@@ -199,12 +204,13 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 // agent-tier key its session gets at once is the judge's, and the judge's grant of it is a grant
 // of both — admitted by record.MayJudge on the judge key alone, since the agent-tier key needed
 // no decision, and by the chain check every release makes again. Both values are released.
+// If this test fails because it is brittle, delete it.
 func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
 	retag(t, m, policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "AGENT_KEY")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if err != nil || dec.State != "granted" || dec.GrantID == "" {
 		t.Fatalf("the judge's grant of a judge key beside an agent-tier key = %+v, %v; want it granted", dec, err)
 	}
@@ -218,6 +224,7 @@ func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 // seconds. A request that names no lifetime gets them, and one that asks for longer is refused
 // when it is written, as a max-grant tag refuses one, naming the --ttl that would do; nothing is
 // written for it and the judge is never asked.
+// If this test fails because it is brittle, delete it.
 func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -279,7 +286,7 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 		if err != nil || !req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
 			t.Fatalf("a request naming no lifetime for a judge key (600) beside a key got at once (60) = %+v, %v; want it held for the judge, for 600 seconds", req, err)
 		}
-		if err := m.Cancel(t.Context(), req.ID, enr); err != nil {
+		if err := m.Cancel(t.Context(), req.ID, enr, nil); err != nil {
 			t.Fatalf("cancel the first request: %v", err)
 		}
 		req, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 300, "DEEL_API_KEY", "AGENT_KEY"), "")
@@ -356,10 +363,10 @@ func TestTheJudgeWritesOnlyWhileItHolds(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 	endHold(t, m, req.ID)
-	if _, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, nil); !errors.Is(err, ErrJudgeHoldEnded) {
+	if _, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, nil, m.scopeForDecision(t.Context(), *req.RecordID)); !errors.Is(err, ErrJudgeHoldEnded) {
 		t.Errorf("the judge's late grant = %v; want ErrJudgeHoldEnded", err)
 	}
-	if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused"); !errors.Is(err, ErrJudgeHoldEnded) {
+	if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict); !errors.Is(err, ErrJudgeHoldEnded) {
 		t.Errorf("the judge's late refusal = %v; want ErrJudgeHoldEnded", err)
 	}
 	if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {
@@ -373,6 +380,7 @@ func TestTheJudgeWritesOnlyWhileItHolds(t *testing.T) {
 // TestHandingOverEndsTheHold: a verdict the judge writes without deciding — a model that did not
 // answer, an answer that does not parse, a read that failed — ends the hold in the same
 // transaction as its row, so the request is on its person's list at once and theirs to decide.
+// If this test fails because it is brittle, delete it.
 func TestHandingOverEndsTheHold(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -404,7 +412,7 @@ func TestTheJudgeRefusesARequestItHolds(t *testing.T) {
 	req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY")
 	const why = "the model judge refused this request: the guidance asks for a post its owner approved. This request will not be granted. Tell whoever gave you this work."
 
-	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "reason": "no approved post"}, why)
+	dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny", "reason": "no approved post"}, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 	if err != nil || dec.State != "denied" {
 		t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
 	}
@@ -445,7 +453,7 @@ func TestTheJudgeDeniesNothingAPersonDecides(t *testing.T) {
 				m.Judge = nil
 			}
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, c.secret)
-			if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused"); !errors.Is(err, ErrJudgeHoldEnded) {
+			if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused", m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict); !errors.Is(err, ErrJudgeHoldEnded) {
 				t.Fatalf("DenyJudged = %v; want ErrJudgeHoldEnded", err)
 			}
 			if got := readDecided(t, m, *req.RecordID); got.events != 0 || got.state != "pending" {

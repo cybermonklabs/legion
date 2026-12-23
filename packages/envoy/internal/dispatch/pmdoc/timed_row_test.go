@@ -1,7 +1,11 @@
-// These rows use CPU time to detect a search in the standard library over the remaining text from
-// each opener: a strings.IndexByte search for ';' from each '&', and a strings.Index search for
-// `-->` from each `<!--`. No counter sees the bytes read inside those calls. The counted a_b&/Render
-// leaf detects the first repeated scan when it runs in pmdoc code.
+// This row uses CPU time to detect a search in the standard library over the remaining text from
+// each opener: a strings.IndexByte search for ';' from each '&'. No such call is in the renderer
+// today, so no counter can wrap it, and statement coverage would not see the bytes it reads. The
+// counted a_b&/Render leaf detects the first repeated scan when it runs in pmdoc code. The row
+// checks a growth ratio measured in one process, with the small and the large input timed in turn
+// (cputest.Growth): a busy machine slows both, and linear growth (16 times) stays well under the
+// bound of 48 that quadratic growth (256 times) passes. The unclosed-comment rows, whose search
+// is a real call, count its bytes instead (commentCloser, unclosedCommentCutShapes).
 
 package pmdoc
 
@@ -26,10 +30,6 @@ const (
 	timedRenderShape  = "a_b&"
 )
 
-// timedCommentTarget is the full size of the unclosed-comment rows (unclosedCommentCutRows): a
-// mebibyte.
-const timedCommentTarget = 1 << 20
-
 // timedRow is one shape and operation held by its CPU time: name labels its runs, full is its
 // largest size, walk is the call no counter sees that a fault would repeat over the rest of the
 // text, and input builds the call at a size.
@@ -53,7 +53,6 @@ var timedRows = map[string][]timedRow{
 			return func() (string, error) { return rendered(Render(tree)) }
 		},
 	}},
-	"TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments": unclosedCommentCutRows(),
 }
 
 func rendered(markdown string, err error) (string, error) {

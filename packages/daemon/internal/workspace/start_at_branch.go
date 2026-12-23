@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/envoy/commitid"
+
+	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 )
 
 // startedAtTemplate prints the working copy's commit and its parents' commits, "<commit>|<parent>,…".
@@ -13,6 +15,18 @@ const startedAtTemplate = `commit_id ++ "|" ++ parents.map(|c| c.commit_id()).jo
 // refusedCommitsShown is how many commits a refusal of the work a move would leave behind names;
 // it counts the rest (fewCommits).
 const refusedCommitsShown = 3
+
+// StartedAt is what StartAtBranch did with the working copy: whether it started a new working copy
+// on the branch (Moved), the working copy's commit before (From), the branch's commit the working
+// copy stands on now (At), and whether origin's base holds a commit the branch does not
+// (BehindBase). From and At are commit ids. `legion working-copy` tells the role what it says
+// (cmd/legion's startWorkingCopy).
+type StartedAt struct {
+	Moved      bool
+	From       string
+	At         string
+	BehindBase bool
+}
 
 // startFetchKeeps is the setting the start's fetch names on its command line: keep the commits the
 // fetch leaves unreachable, as provisioning sets on the clone (ensureFetchConfiguration). The fetch
@@ -29,8 +43,9 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 // without it the start cannot tell that pull request's commits from work only this workspace holds,
 // so an empty mergedHead is refused before the fetch (leftBehindRevset). Its jj commands run
 // through run, which runs one command and answers its trimmed standard output (RunCommand under the
-// caller's budget and environment). The shim runs it for the daemon's start-at-branch request
-// (shimwire.StartAtBranch), which runtime.Runtime.StartAtBranch sends. Its steps:
+// caller's budget and environment). A role runs it in its own turn, in the workspace its
+// LEGION_WORKSPACE names, by `legion working-copy --base` (cmd/legion's startWorkingCopy), with
+// its own jj and git credential. Its steps:
 //
 //  1. It reads the working copy's commit and its parents, which snapshots the working copy, and then
 //     without a snapshot the work a move would leave behind (leftBehindRevset). leftBehindRevset
@@ -38,8 +53,7 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //     branch no longer reaches and no bookmark holds once a fetch has moved the branch off it — is
 //     not named as work left behind whatever a fetch did to the branch before this read. The
 //     left-behind read runs with --ignore-working-copy, so it takes no snapshot of its own and
-//     reads the working copy as step 1's first read snapshotted it, before the fetch. An edit a
-//     role writes after that snapshot and before the move of step 6 is not in it.
+//     reads the working copy as step 1's first read snapshotted it, before the fetch.
 //  2. It fetches bookmark and base from origin, without a snapshot, with the environment jj runs in,
 //     which is the role's own, so the fetch uses the role's git credential as the role's own fetch
 //     does. A tracked local bookmark that did not move since its last push moves to origin's commit.
@@ -47,10 +61,8 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //     and was never pushed, while origin's moved too: it is refused with its sides and its ways out.
 //     A present origin row the clone does not track, beside a local row, is refused whatever that
 //     row, since the next push to it fails ("Non-tracking remote bookmark … exists"), with the way
-//     out to track it. A present untracked origin row with no local row is the recreated branch of
-//     the next change (GitHub deleted the branch on merge, a fetch dropped the local bookmark, the
-//     daemon recreated the branch at the base): the start tracks it as provisioning does and reads
-//     the rows again, rather than refusing it. A bookmark the role deleted locally while origin's
+//     out to track it. If the issue branch returns on origin with no local bookmark, the start
+//     tracks it as provisioning does and reads the rows again. A bookmark the role deleted locally while origin's
 //     row stays tracked at its commit is refused with the way out to restore the local bookmark
 //     there, and a bookmark nowhere after its fetch is refused with the way out to create the branch
 //     on origin first; and so is a commit origin does not hold: a bookmark origin has no row of,
@@ -59,15 +71,26 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 //  4. Where the working copy's one parent is already the bookmark's commit, it changes nothing. That
 //     is a fresh workspace, which provisioning starts at the bookmark, and a second call.
 //  5. Where step 1 read any work, it is refused with those commits and its ways out. After a move
-//     the old working copy is no working copy, and the idle release and the pod update round count
-//     only work a working copy or a bookmark reaches (WorkRevset): they would no longer count that
-//     work, and would take the pod with it.
-//  6. Else it runs `jj new` on that commit. An old working copy that holds work a local bookmark
+//     the old working copy is a side head that no working copy and no bookmark reaches, where a
+//     role no longer sees its work. The idle release and the pod update round count it only through
+//     the operation that made it (ReadWork, ownSideHeads).
+//  6. It reads the work a move would leave behind again, right before the move, with a snapshot of
+//     its own, less the ancestry of the parents step 1 read, and refuses as step 5 does where it
+//     names any. Another process can write in the working copy while a start runs: a job of the
+//     role's own, or another role that works in the same workspace. Its edit after step 1's
+//     snapshot is in no read before this one, and `jj new`'s own snapshot would take it into the
+//     working copy the move leaves: a change no working copy and no bookmark reaches once `jj new`
+//     has moved the working copy to the branch, whose tree does not hold the edit. Step 1 read that
+//     ancestry, before the fetch: what the fetch then left no bookmark holding there is the merged
+//     branch, whose head the clone may lack, so this read leaves it out. An edit written after this
+//     read is not in it.
+//  7. Else it runs `jj new` on that commit. An old working copy that holds work a local bookmark
 //     holds stays as it was. jj itself abandons one that holds no change and no description, which
 //     holds nothing to lose.
 //
-// Only step 1's first read and step 6's `jj new` snapshot the working copy: the read so that the
-// work it names holds the working copy's edits, and `jj new` because it writes the working copy.
+// Only step 1's first read, step 6's read and step 7's `jj new` snapshot the working copy: the
+// reads so that the work they name holds the working copy's edits, and `jj new` because it writes
+// the working copy. A start that moves nothing takes step 1's snapshot alone.
 // Every other command runs with --ignore-working-copy. A snapshot reads every file of the working
 // copy, which on the checkout of a large repository under a slow filesystem takes about a minute,
 // so a fetch or a track that snapshotted would spend the budget before the move began, and could
@@ -79,101 +102,123 @@ const startFetchKeeps = "--config=git.abandon-unreachable-commits=false"
 // a refusal after the track step leaves a new local bookmark tracked at origin's commit.
 // BehindBase is read from origin's base after the fetch, before anything moves. A base GitHub no
 // longer has answers false: there is nothing of it to merge.
-func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, mergedHead string) (runtime.StartedAt, error) {
+func StartAtBranch(run func(args ...string) (string, error), jj, workspace, bookmark, base, mergedHead string) (StartedAt, error) {
 	if mergedHead == "" {
-		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
+		return StartedAt{}, fmt.Errorf("The start of %s in %s was given no merged head: without the merged pull request's final head the start cannot tell that pull request's commits from work only %s holds. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, workspace)
 	}
-	if !commitID.MatchString(mergedHead) {
-		return runtime.StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
+	if !commitid.Valid(mergedHead) {
+		return StartedAt{}, fmt.Errorf("The start of %s in %s was given %q as the merged head, not a commit id: a merged head subtracts its ancestry from the work a move would leave behind. The working copy did not move. Start again with the final head of the pull request whose merge the next change starts from.", bookmark, workspace, mergedHead)
 	}
 	before, err := run(jj, "log", "-r", "@", "--no-graph", "-T", startedAtTemplate, "--color=never", "-R", workspace)
 	if err != nil {
-		return runtime.StartedAt{}, err
+		return StartedAt{}, err
 	}
 	from, parents, ok := strings.Cut(before, "|")
-	if !ok || !commitID.MatchString(from) {
-		return runtime.StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
+	if !ok || !commitid.Valid(from) {
+		return StartedAt{}, fmt.Errorf("jj answered %q for the working copy of %s, not its commit and its parents. The working copy did not move.", before, workspace)
 	}
 	left, err := run(jj, "log", "-r", leftBehindRevset(mergedHead), "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
-		return runtime.StartedAt{}, err
+		return StartedAt{}, err
 	}
 	if _, err := run(jj, "git", "fetch", "--remote", "origin", "--branch", exactName(bookmark), "--branch", exactName(base), "--ignore-working-copy", startFetchKeeps, "-R", workspace); err != nil {
-		return runtime.StartedAt{}, err
+		return StartedAt{}, err
 	}
 	printed, err := run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
-		return runtime.StartedAt{}, err
+		return StartedAt{}, err
 	}
 	rows, bad, ok := parseBookmarkRows(printed)
 	if !ok {
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
+		return StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
 	}
-	// A present untracked origin row with no local row is the recreated branch of the next change
-	// (GitHub deleted the branch on merge, a role's fetch dropped the tracked local bookmark, the
-	// daemon recreated the branch at the base, and this start's fetch brought it back untracked).
-	// There is nothing to refuse: track it as provisioning does (createWorkspace), which creates the
-	// local bookmark at origin's commit, and read the rows again.
+	// With no local bookmark, tracking the recreated branch cannot displace any local work.
 	if rows.origin.present && !rows.origin.tracked && !rows.origin.conflict && !rows.local.present {
 		if _, err := run(jj, "bookmark", "track", originRow(bookmark), "--ignore-working-copy", "--color=never", "-R", workspace); err != nil {
-			return runtime.StartedAt{}, err
+			return StartedAt{}, err
 		}
 		printed, err = run(jj, "bookmark", "list", "--all-remotes", exactName(bookmark), "-T", bookmarkRowTemplate, "--ignore-working-copy", "--color=never", "-R", workspace)
 		if err != nil {
-			return runtime.StartedAt{}, err
+			return StartedAt{}, err
 		}
 		if rows, bad, ok = parseBookmarkRows(printed); !ok {
-			return runtime.StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
+			return StartedAt{}, fmt.Errorf("Bookmark %s's row %q is not the shape jj bookmark list prints. The working copy of %s did not move.", bookmark, bad, workspace)
 		}
 	}
 	switch local, origin := rows.local, rows.origin; {
 	case origin.conflict:
-		return runtime.StartedAt{}, originConflictAtBranch(workspace, bookmark, origin)
+		return StartedAt{}, originConflictAtBranch(workspace, bookmark, origin)
 	case local.conflict:
-		return runtime.StartedAt{}, conflictAtBranch(workspace, bookmark, local)
+		return StartedAt{}, conflictAtBranch(workspace, bookmark, local)
 	case origin.present && !origin.tracked:
 		// An untracked origin row beside a local row, whose next push fails: a row with no local
 		// bookmark was tracked above and is not reached here.
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
+		return StartedAt{}, fmt.Errorf("Bookmark %s is not tracked in %s. The working copy did not move. Track origin's branch with %s.",
 			bookmark, workspace, wayOut(workspace, "bookmark", "track", originRow(bookmark)))
 	case origin.present && !local.present:
 		// The role deleted the local bookmark with jj bookmark delete, and origin's row stays
 		// tracked at its commit. Restore the local bookmark there.
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
-			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark)))
+		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
+			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark)))
 	case !local.present:
 		// The daemon creates an issue's branch on origin (record.IssueBranch).
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
+		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Create the branch on origin first, as the daemon's issue branch row does, then start again.", bookmark, workspace)
 	case !origin.present:
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+
+		return StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+
 			"The working copy of %s did not move. Push the bookmark, then start again.", bookmark, local.added[0], workspace)
 	case len(origin.added) != 1 || origin.added[0] != local.added[0]:
-		return runtime.StartedAt{}, fmt.Errorf("Bookmark %s is at %s, and origin's at %s. Its move there was never pushed, so origin does not hold the commit. "+
+		return StartedAt{}, fmt.Errorf("Bookmark %s is at %s, and origin's at %s. Its move there was never pushed, so origin does not hold the commit. "+
 			"The working copy of %s did not move. Push the bookmark, or set it back to origin's with %s, then start again.",
 			bookmark, local.added[0], listed(origin.added), workspace,
-			wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark), "--allow-backwards"))
+			wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark), "--allow-backwards"))
 	}
 	at := rows.local.added[0]
 
 	ahead, err := run(jj, "log", "-r", "remote_bookmarks("+exactName(base)+", "+exactName("origin")+") ~ ::"+byCommitID(at),
 		"--limit", "1", "--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", workspace)
 	if err != nil {
-		return runtime.StartedAt{}, err
+		return StartedAt{}, err
 	}
-	started := runtime.StartedAt{From: from, At: at, BehindBase: strings.TrimSpace(ahead) != ""}
+	started := StartedAt{From: from, At: at, BehindBase: strings.TrimSpace(ahead) != ""}
 	if parents == at {
 		return started, nil
 	}
 	if work := OutputLines(left); len(work) > 0 {
-		return runtime.StartedAt{}, fmt.Errorf("The working copy of %s reaches work that no bookmark and no tag holds: %s. The working copy did not move. "+
-			"Push that work, or put a bookmark on it with %s, then start again.",
-			workspace, fewCommits(work), wayOut(workspace, "bookmark", "create", "<name>", "-r", "@"))
+		return StartedAt{}, leftBehind(workspace, work)
+	}
+	again, err := run(jj, "log", "-r", sinceFirstRead(mergedHead, parents), "--no-graph", "-T", `commit_id ++ "\n"`, "--color=never", "-R", workspace)
+	if err != nil {
+		return StartedAt{}, err
+	}
+	if work := OutputLines(again); len(work) > 0 {
+		return StartedAt{}, leftBehind(workspace, work)
 	}
 	if _, err := run(jj, "new", byCommitID(at), "--color=never", "-R", workspace); err != nil {
-		return runtime.StartedAt{}, err
+		return StartedAt{}, err
 	}
 	started.Moved = true
 	return started, nil
+}
+
+// sinceFirstRead is the work a move would leave behind (leftBehindRevset) less the ancestry of
+// parents, the working copy's parents as StartAtBranch's first read named them, commit ids joined
+// by commas. That read refused any work in that ancestry, and a fetch since can only have moved a
+// bookmark off it that held pushed work: what is left is work written after it. Each parent is
+// named as present(commit_id(…)), as mergedAncestry names a head, so a parent a job has since
+// rewritten subtracts nothing.
+func sinceFirstRead(mergedHead, parents string) string {
+	if parents == "" {
+		return leftBehindRevset(mergedHead)
+	}
+	return "(" + leftBehindRevset(mergedHead) + ") ~ " + mergedAncestry(strings.Split(parents, ","))
+}
+
+// leftBehind refuses a start whose move would leave work, the commits work, that no bookmark, no
+// tag and no other working copy holds, with those commits and its ways out.
+func leftBehind(workspace string, work []string) error {
+	return fmt.Errorf("The working copy of %s reaches work that no bookmark and no tag holds: %s. The working copy did not move. "+
+		"Push that work, or put a bookmark on it with %s, then start again.",
+		workspace, fewCommits(work), wayOut(workspace, "bookmark", "create", "<name>", "-r", "@"))
 }
 
 // conflictAtBranch refuses a bookmark in conflict after the fetch: it moved locally and was never
@@ -183,7 +228,7 @@ func conflictAtBranch(workspace, bookmark string, local bookmarkRow) error {
 	return fmt.Errorf("Bookmark %s is conflicted. It adds %s and removes %s. The working copy of %s did not move. "+
 		"To start at origin's branch, run %s. To keep a local commit instead, run %s with that commit.",
 		bookmark, listed(local.added), listed(local.removed), workspace,
-		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", originRow(bookmark), "--allow-backwards"),
+		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark), "--allow-backwards"),
 		wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", "<commit>"))
 }
 

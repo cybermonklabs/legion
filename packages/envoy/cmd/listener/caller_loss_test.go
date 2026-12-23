@@ -38,7 +38,7 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			duplicate, err := rig.cfg.forwardAndWait(subject, handed.forwarded(), msgID, roleForwardBound(), bus.Keep{})
+			duplicate, err := rig.cfg.forwardAndWait(ctx, subject, handed.forwarded(), msgID, roleForwardBound(), bus.Keep{})
 			if err != nil || !duplicate.Duplicate || duplicate.Sequence != ack.Sequence {
 				t.Fatalf("the kept copy's forward = %+v, %v; want a duplicate of frame %d", duplicate, err, ack.Sequence)
 			}
@@ -58,8 +58,6 @@ func TestALostLateForwardCheckLetsTheKeptRoleGuardGo(t *testing.T) {
 			case "withdrawal mark":
 				setTakeoverFaults(t, rig.cfg, takeoverFaultSet{lateMarkRead: cutHere})
 			}
-			// A walk's release can lose its connection too. Exercise the late check's own
-			// result before that independent loss can make the guard wait retryable.
 			guard := heldKeptRoleGuard(t, rig.cfg.roleKeepDrains, rig.role)
 			defer guard.letGo()
 			handover := keptLaneHandover{cfg: &rig.cfg, guard: guard, lane: keptLane{role: rig.role}}
@@ -114,7 +112,6 @@ func TestATakeoverWhoseGrantProbeLosesItsConnectionRunsAfterReconnect(t *testing
 	}
 	hold.Cut()
 	t.Cleanup(hold.Restore)
-	// ProbeConsumerCalls is loss-at-once on this client; the main client stays live.
 	testwait.Until(t, "the cut session-consumer connection to answer the probe unsent", func() (error, bool) {
 		err := delivery.consumers.ProbeConsumerCalls(rig.ctx)
 		return err, errors.Is(err, bus.ErrRequestLostWithConnection) && bus.RequestUnsent(err)

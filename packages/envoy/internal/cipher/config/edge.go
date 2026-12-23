@@ -50,17 +50,12 @@ func loadEdge(cfg *Config) error {
 	if err != nil {
 		return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR must name its port as a number from 0 to 65535, such as 0.0.0.0:13383, got %q", cfg.EdgeListenAddr)
 	}
-	// Port 0 is the kernel's choice of a port no listener holds, so two listeners given it never
-	// share one: a local run gives it to every listener.
 	if edgePort != 0 {
 		for _, other := range []struct{ setting, addr string }{
 			{"BROKER_LISTEN_ADDR", cfg.ListenAddr},
 			{"BROKER_METRICS_LISTEN_ADDR", cfg.MetricsListenAddr},
 			{"BROKER_AIRLOCK_LISTEN_ADDR", cfg.AirlockListenAddr},
 		} {
-			// Each port is read as the bind reads it (listenPort), so a spelling of the same
-			// number, 013382 beside 13382, is the same port. An address that does not parse is
-			// not this check's to refuse: its own bind refuses the boot, naming it.
 			if port, ok := listenPort(other.addr); ok && port == int(edgePort) {
 				return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR (%s) and %s (%s) name the same port, %d: the edge is a listener of its own, which the public load balancer reaches and no other caller does, so give it a port no other listener of the broker binds",
 					cfg.EdgeListenAddr, other.setting, other.addr, edgePort)
@@ -71,9 +66,6 @@ func loadEdge(cfg *Config) error {
 	if err != nil || (edgeURL.Scheme != "http" && edgeURL.Scheme != "https") || edgeURL.Host == "" || edgeURL.Path != "" {
 		return fmt.Errorf("BROKER_EDGE_URL must be an absolute http or https URL with no path: %q", redact.URL(cfg.EdgeURL))
 	}
-	// One origin for both would let a DPoP proof made for one listener be spent at the other,
-	// which naming each its own address is there to prevent. The origins are compared as the
-	// proof's htu is (record.SameOrigin): https://secrets.example:443 is https://secrets.example.
 	if record.SameOrigin(cfg.EdgeURL, cfg.PublicURL) {
 		return fmt.Errorf("BROKER_EDGE_URL (%s) is BROKER_PUBLIC_URL's origin: the edge's callers name an address of its own in their request objects and proofs, so that one made for either listener is never spent at the other", redact.URL(cfg.EdgeURL))
 	}
@@ -83,7 +75,7 @@ func loadEdge(cfg *Config) error {
 	if cfg.MachineLoginURL == "" {
 		return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR needs BROKER_MACHINE_LOGIN_URL: the edge serves the device grant, which the broker composes only with a machine-login page")
 	}
-	if cfg.SignInOff {
+	if cfg.PolicyConfiguration.SignInOff {
 		return fmt.Errorf("BROKER_EDGE_LISTEN_ADDR needs BROKER_SIGNIN_DOMAIN: the edge refuses a machine login naming a person of the Workspace, and %s=%s names no Workspace", signInSwitchSetting, signInOffValue)
 	}
 	return nil

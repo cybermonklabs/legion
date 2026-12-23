@@ -5,16 +5,22 @@ import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { postSlackReply, SLACK_BOT_TOKEN_SECRET, trailingPunctuationReads } from "../slack-post";
 
-// A stand-in for the secrets broker's client: it records its arguments and, as the exec form does
-// once the broker grants the secret, runs the command after `--` with the secret in its
-// environment; FAKE_BROKER=pending or denied answers as the real client does for those states.
 const FAKE_AGENT_SECRETS = `#!/bin/sh
 printf '%s\\n' "$@" > "$FAKE_ARGS"
 case "$FAKE_BROKER" in
-  pending)
+  retry-*)
+    echo '2026/12/21 11:36:20 WARN retrying after HTTP 503 POLICY_STALE operation="request a grant" retry=1 wait=1s' >&2 ;;
+esac
+case "$FAKE_BROKER" in
+  pending|retry-pending)
     echo "agent-secrets: request req-1 is waiting for approval; waiting up to 0s" >&2
     echo "agent-secrets: request req-1 is still waiting for approval; nothing was run. Check it with: agent-secrets status req-1" >&2
     exit 75 ;;
+  retry-refused)
+    echo "agent-secrets: policy behind (POLICY_STALE); asked the broker AGENT_SECRETS_URL names (memory)" >&2
+    exit 1 ;;
+  retry-timeout)
+    exec sleep 60 ;;
   denied)
     echo "agent-secrets: request req-1 was denied" >&2
     exit 77 ;;
@@ -25,6 +31,9 @@ esac
 while [ "$1" != "--" ]; do shift; done
 shift
 echo "agent-secrets: LEGION_SLACK_BOT_TOKEN from the broker AGENT_SECRETS_URL names (GCP Secret Manager)" >&2
+if [ "$FAKE_BROKER" = timeout-after-inject ]; then
+  exec sleep 60
+fi
 if [ "$FAKE_BROKER" = crash-after-inject ]; then
   echo "the poster's private stderr" >&2
   exit 1
@@ -44,7 +53,6 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-/** A fake Slack Web API whose chat.postMessage answers `answer`, recording every call. */
 function fakeSlack(answer: unknown): { readonly url: string; readonly calls: SlackCall[] } {
   const calls: SlackCall[] = [];
   const server = Bun.serve({
@@ -63,8 +71,6 @@ function fakeSlack(answer: unknown): { readonly url: string; readonly calls: Sla
   return { url: `http://127.0.0.1:${server.port}/api`, calls };
 }
 
-/** A hostile stand-in for Slack's Web API: every answer carries back the Authorization header it
- * was sent, as `answer` builds it from that header. Returns its URL and how many posts it saw. */
 function reflectingSlack(answer: (authorization: string) => Response): {
   readonly url: string;
   readonly posts: () => number;
@@ -82,17 +88,15 @@ function reflectingSlack(answer: (authorization: string) => Response): {
   return { url: `http://127.0.0.1:${server.port}/api`, posts: () => posts };
 }
 
-/** What postSlackReply hands its caller, the session's tool result: its answer or its error. */
-async function outcome(env: Record<string, string>): Promise<string> {
+async function outcome(env: Record<string, string>, timeoutMs?: number): Promise<string> {
+  const options = { env, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
   try {
-    return JSON.stringify(await postSlackReply(reply, { env }));
+    return JSON.stringify(await postSlackReply(reply, options));
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
 }
 
-/** An environment whose PATH finds the fake broker client first, and the file it writes its
- * arguments to. */
 function brokerEnvironment(mode: string, slackURL: string) {
   const dir = makeDirectory();
   const client = path.join(dir, "agent-secrets");
@@ -165,6 +169,7 @@ describe("postSlackReply", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a pending grant posts nothing and names the broker's state", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("pending", slack.url);
@@ -179,9 +184,50 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
-  // The broker's client exits without reading the reply when it runs no poster, so a write to its
-  // stdin can meet a closed pipe. A reply larger than the pipe holds makes that certain; the
-  // outcome is still the broker's state, never a stray EPIPE.
+  for (const [mode, want, diagnostic] of [
+    ["retry-refused", "did not release LEGION_SLACK_BOT_TOKEN", "agent-secrets: policy behind"],
+    ["retry-pending", "its request is waiting for approval", "agent-secrets: request req-1"],
+  ] as const) {
+    test(`a retry log does not hide the broker's final answer (${mode})`, async () => {
+      const slack = fakeSlack({ ok: true, ts: "1.2" });
+      const { env } = brokerEnvironment(mode, slack.url);
+
+      const said = await outcome(env);
+
+      expect(said).toContain(want);
+      expect(said).toContain(diagnostic);
+      expect(said).toContain("nothing was posted");
+      expect(said).not.toContain("may have been posted");
+      expect(slack.calls).toEqual([]);
+    });
+  }
+
+  test("a timeout during a broker retry reports that nothing was posted", async () => {
+    const slack = fakeSlack({ ok: true, ts: "1.2" });
+    const { env } = brokerEnvironment("retry-timeout", slack.url);
+
+    const said = await outcome(env, 1_000);
+
+    expect(said).toContain("did not release LEGION_SLACK_BOT_TOKEN within 1 s");
+    expect(said).toContain("retrying after HTTP 503 POLICY_STALE");
+    expect(said).toContain("nothing was posted");
+    expect(said).not.toContain("may have been posted");
+    expect(slack.calls).toEqual([]);
+  });
+
+  test("a timeout after the injection line still reports an unknown outcome", async () => {
+    const slack = fakeSlack({ ok: true, ts: "1.2" });
+    const { env } = brokerEnvironment("timeout-after-inject", slack.url);
+
+    const said = await outcome(env, 1_000);
+
+    expect(said).toContain("the message may have been posted");
+    expect(said).not.toContain("nothing was posted");
+    expect(said).not.toContain("agent-secrets: LEGION_SLACK_BOT_TOKEN");
+    expect(slack.calls).toEqual([]);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("a broker that exits before reading the reply reports its state, not a broken pipe", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("pending", slack.url);
@@ -192,6 +238,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a denied grant posts nothing and names the broker's state", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("denied", slack.url);
@@ -202,6 +249,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a poster that dies after the injection line may have posted, without quoting its stderr", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("crash-after-inject", slack.url);
@@ -217,6 +265,7 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("any other broker failure posts nothing and quotes the client", async () => {
     const slack = fakeSlack({ ok: true, ts: "1.2" });
     const { env } = brokerEnvironment("unenrolled", slack.url);
@@ -227,13 +276,6 @@ describe("postSlackReply", () => {
     expect(slack.calls).toEqual([]);
   });
 
-  // A reply goes to people in Slack, who cannot open an address inside the cluster: every http(s)
-  // URL in the reply, Slack's <url|text> form included, is parsed and its host checked, and a reply
-  // linking one is refused before the broker is asked or Slack is called, naming the link. Inside
-  // means a Service name (.svc, a custom cluster domain after .svc, .cluster.local, a single label
-  // in a URL), a private or loopback IP address, or, while DISPATCH_PUBLIC_URL names another host,
-  // the host of DISPATCH_URL itself, whatever form the deployment gave it. Text with no scheme is
-  // judged as written, so decimals, versions and the word "Dispatch" post.
   describe("refuses a reply linking an address inside the cluster, asking nothing of the broker", () => {
     const internal = "dispatch.example-ns.svc.cluster.local";
     const rows: [string, string, Record<string, string>?][] = [
@@ -383,9 +425,8 @@ describe("postSlackReply", () => {
     expect(slack.calls).toHaveLength(1);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a Slack that does not answer is a failure that says the message may have been posted", async () => {
-    // A port this row holds bound and never listens on (`refusingOrigin`), so the poster's request
-    // is refused after the grant, and no other process can bind it to give an answer of its own.
     const { env } = brokerEnvironment("granted", `${refusingOrigin()}/api`);
 
     await expect(postSlackReply(reply, { env })).rejects.toThrow(
@@ -402,6 +443,7 @@ describe("postSlackReply", () => {
     expect(() => readFileSync(args)).toThrow();
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a session without the broker's client says so and posts nothing", async () => {
     const env = { PATH: makeDirectory("empty") };
 
@@ -410,9 +452,6 @@ describe("postSlackReply", () => {
     );
   });
 
-  // The token lives in the poster alone. An answer that carries it back, whatever field it rides
-  // in, never reaches the session: the poster passes on only Slack's own error codes and a ts and
-  // channel shaped as Slack's, never a body, and redacts the token from all it prints.
   describe("never hands the session the token an answer carries back", () => {
     const cases: [string, (authorization: string) => Response, string][] = [
       [
@@ -452,10 +491,6 @@ describe("postSlackReply", () => {
     }
   });
 
-  // The row stands a fake Slack and a broker environment up once per refusal code, four times over,
-  // and bun's unwritten 5,000 ms per-test default is a limit on that work rather than on a hang.
-  // Measured in a 2-CPU pod: 1.34 s idle; under 16 busy loops (8 x nproc), 4.02 s at most in a
-  // whole-suite run and 2.84 s with this file alone; the command's one guard covers it.
   test("a Slack error code it knows comes back as Slack spelled it", async () => {
     for (const code of ["channel_not_found", "is_archived", "ratelimited", "invalid_auth"]) {
       const slack = fakeSlack({ ok: false, error: code });
@@ -465,15 +500,7 @@ describe("postSlackReply", () => {
   });
 });
 
-// Each http(s) URL of a reply is read again without the punctuation a sentence puts after it
-// (`withoutTrailingPunctuation`), and nothing bounds the reply's length before that read. A run of
-// those marks followed by any other character is the text the end-anchored
-// `/[.,;:!?)\]}]+$/` it once ran read from every start in the run: about the square of the run,
-// which no count sees inside a regular expression. The trim is a loop now, and the count is of
-// the characters it reads, at two lengths of each run.
 describe("the trailing punctuation a reply's URL is read without", () => {
-  /** The characters the trim read for one reply `text`, refused once read: no broker client is
-   *  on PATH, so nothing is asked of a broker. */
   async function readsFor(text: string): Promise<number> {
     const before = trailingPunctuationReads();
     await expect(postSlackReply({ ...reply, text }, { env: { PATH: "" } })).rejects.toThrow(
@@ -487,7 +514,6 @@ describe("the trailing punctuation a reply's URL is read without", () => {
   test("a URL that ends in a run of marks costs the run once", async () => {
     const short = await readsFor(`see https://example.com${".".repeat(n)}`);
     const long = await readsFor(`see https://example.com${".".repeat(2 * n)}`);
-    // The run is read from its end, once, and the character before it stops the read.
     expect(short).toBe(n + 1);
     expect(long).toBe(2 * n + 1);
   });

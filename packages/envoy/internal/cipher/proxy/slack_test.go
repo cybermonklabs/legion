@@ -253,7 +253,6 @@ func (a slackAnswer) served(t *testing.T, what string, p slackPost, value string
 		t.Fatalf("%s: %s answered %d %q and reached the stand-in %d time(s); want it served once", what, p, a.status, a.body, len(a.seen))
 	}
 	got := a.seen[0]
-	// The stand-in reads the path decoded, as the service would.
 	escaped, query, _ := strings.Cut(p.path, "?")
 	path, err := url.PathUnescape(escaped)
 	if err != nil {
@@ -299,6 +298,7 @@ func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecr
 // CHANNEL_NOT_ALLOWED before any of it reaches Slack; a Limited grant whose list is empty or
 // missing, and a Limited name whose binding is no header swap, carry nothing; an unlimited grant
 // carries every one of those requests as it did before the limit existed.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	r := newRuledRig(t, slackRules(), Options{})
 	value := map[string]string{requests.SlotValue: slackValue}
@@ -333,14 +333,11 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 		aws := newAWSRig(t, false)
 		values := map[string]string{requests.SlotAWSAccessKeyID: awsRealKeyID, requests.SlotAWSSecretAccessKey: awsRealSecret}
 		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values, Limited: true, Channels: []string{channelA}}})
-		// A call signed with the placeholder key, which the sign way would sign again and send on.
 		post := jsonPost(postTo(channelA))
 		request := awsRequest(t, post.method, "https://"+boundHost+post.path, post.body, "execute-api", false, "Content-Type", slackJSON)
 		sendRequest(t, aws, aws.client(awsKeyPlaceholder), request).refused(t, "a Limited name of way sign", post)
 	})
 
-	// The three ways the broker answers Limited with an empty list, each read from the real
-	// machine: a post to a channel that looks listed is refused in every one.
 	for _, c := range []struct {
 		name     string
 		rows     map[string]projectaccesstest.Row
@@ -372,6 +369,7 @@ const ownerChangeHeard = 10 * time.Minute
 // off PRIV's list reaches a proxy already holding the token. Once its clock passes the release's
 // bound less the proxy's own margin (mintAgainBefore), the proxy runs the release checks again,
 // reads the new list, refuses the channel the owner took off and carries the one they kept.
+// If this test fails because it is brittle, delete it.
 func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes(t *testing.T) {
 	b := newSlackBroker(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA, channelB}, slackPerson)}, privKey)
 	toA := jsonPost(postTo(channelA))
@@ -475,14 +473,14 @@ func (b *slackBroker) post(t *testing.T, p slackPost) slackAnswer {
 func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
 	st := storetest.Open(t)
-	// The token is behind the proxy by its own proxy tag, under the file's slack kind: no profile.
 	file := policytest.KindsFileOf(slackKindJSON)
 	token := policytest.Proxied(policytest.Secret(slackName, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
 	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
 	local := memory.New(token)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, file)
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -492,9 +490,7 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 	m := &requests.Machine{
 		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
 		Audience: slackAudience, Skew: time.Minute, Replay: replayOnce(st),
-		Chain: requests.NewChainVerifier(st, slackAudience, time.Minute, current),
-		// Two strings the release carries through unread: the command here is the rig's client,
-		// which reaches the proxy and trusts its authority on its own.
+		Chain:           requests.NewChainVerifier(st, slackAudience, time.Minute, current),
 		AirlockProxyURL: "http://127.0.0.1:13381",
 		ProxyRoots: func() string {
 			return "-----BEGIN CERTIFICATE-----\nslack-test-airlock-ca\n-----END CERTIFICATE-----\n"

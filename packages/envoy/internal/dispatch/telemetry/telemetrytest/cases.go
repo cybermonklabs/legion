@@ -80,8 +80,8 @@ type Publish struct {
 
 // Messages is what one publish through p's route puts on the bus, built anew at each call, as
 // its producer builds it at each publish:
-//   - dispatch-outbox: the outbox's envelope (outbox.Envelope) on each owner subject
-//     (outbox.OwnerSubjects), one encoding for every subject;
+//   - dispatch-outbox: the outbox's envelope on each owner subject (outbox.Envelope answers
+//     both), one encoding for every subject;
 //   - listener-publish: contracts.MessageEnvelope, a new event_id, source_event_id and issued_at
 //     at each call, on the topic;
 //   - github-webhook: each envelope of contracts.GithubEnvelopes on its own topic, with the new
@@ -100,7 +100,7 @@ func (p Publish) Messages() ([]Message, error) {
 		if err := json.Unmarshal(p.Event, &event); err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: read the event: %w", err)
 		}
-		item, err := outbox.Envelope(event, p.Slug)
+		item, subjects, err := outbox.Envelope(event, p.Slug)
 		if err != nil {
 			return nil, fmt.Errorf("dispatch-outbox: %w", err)
 		}
@@ -109,7 +109,7 @@ func (p Publish) Messages() ([]Message, error) {
 			return nil, err
 		}
 		var messages []Message
-		for _, subject := range outbox.OwnerSubjects(event, item) {
+		for _, subject := range subjects {
 			messages = append(messages, Message{Subject: subject, Data: data})
 		}
 		return messages, nil
@@ -242,6 +242,36 @@ type Case struct {
 	Checks    []Check
 }
 
+// SameCase reports whether the case directories a and b hold the same files: the same names, and
+// each pair one file once symlinks are followed (os.SameFile). A Bazel test reads its cases from
+// its runfiles, directories of symlinks to the checkout's files, so the case a person names by its
+// checkout path (TELEMETRY_RIG_EVENTS) is the same case as its runfiles copy though the two paths
+// differ, and a test that delivered both would deliver one case's events twice.
+func SameCase(a, b string) bool {
+	left, err := os.ReadDir(a)
+	if err != nil || len(left) == 0 {
+		return false
+	}
+	right, err := os.ReadDir(b)
+	if err != nil || len(right) != len(left) {
+		return false
+	}
+	for i, entry := range left {
+		if right[i].Name() != entry.Name() {
+			return false
+		}
+		l, err := os.Stat(filepath.Join(a, entry.Name()))
+		if err != nil {
+			return false
+		}
+		r, err := os.Stat(filepath.Join(b, entry.Name()))
+		if err != nil || !os.SameFile(l, r) {
+			return false
+		}
+	}
+	return true
+}
+
 // LoadCase reads the case at dir. A .sql without its .want, or a .want without its .sql, refuses
 // the case, as does a case with no publish or no check: such a case would pass on nothing.
 func LoadCase(dir string) (Case, error) {
@@ -372,17 +402,10 @@ type TableCounts struct {
 // CaseCounts are a case's TableCounts, for each typed table its messages reach.
 type CaseCounts map[string]TableCounts
 
-// redeliveryDeadline bounds the wait for the stream to deliver a held message again: a durable
-// that waits 1 s for an acknowledgement delivers it again within seconds, so three minutes is a
-// durable that does not.
-const redeliveryDeadline = 3 * time.Minute
-
-// The first way's hold (Store.HoldAcks): each durable that reads a publish waits 1 s for an
-// acknowledgement, and the reader's insert of each block on a held subject takes 2.5 s, so the
-// stream delivers each held message again before its first acknowledgement.
 const (
-	ackWait = time.Second
-	ackHold = 2500 * time.Millisecond
+	redeliveryDeadline = 3 * time.Minute
+	ackWait            = 250 * time.Millisecond
+	ackHold            = time.Second
 )
 
 // DeliverTwice runs both second deliveries of each message of c through send, fails t on each
@@ -409,6 +432,9 @@ const (
 func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	t.Helper()
 	views := s.typedViews(t)
+	if s.caseMessages == nil {
+		s.caseMessages = make(map[heldMessageKey]bool)
+	}
 	var first []Message
 	for _, publish := range c.Publishes {
 		first = append(first, c.redeliver(t, s, views, publish, send)...)
@@ -422,6 +448,7 @@ func (c Case) DeliverTwice(t testing.TB, s *Store, send Sender) CaseCounts {
 	all, newEnvelope := slices.Clone(first), false
 	for _, publish := range c.Publishes {
 		for _, message := range c.publishAgain(t, s, views, publish, send, first, afterFirst) {
+			s.caseMessages[heldMessageKey{message.Subject, string(message.Data)}] = true
 			newEnvelope = newEnvelope || !envelopes[envelopeID(message)]
 			all = append(all, message)
 		}
@@ -465,7 +492,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 	}()
 	began := s.Query(t, Admin, "SELECT now64(3, 'UTC')")
 	storedBefore := s.storedOn(t, subjects)
-	deliveredBefore := s.deliveredBy(t, subjects)
+	baseline := s.deliveryBaseline(t, subjects)
 	release := func() {}
 	if len(subjects) > 0 {
 		release = s.HoldAcks(t, subjects, ackWait, ackHold)
@@ -476,6 +503,9 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		t.Fatalf("%s: first way: the route stored %d of the %d messages it holds for the publish (duplicate %t), want each stored anew", name, sent.Stored, len(sent.Messages), sent.Duplicate)
 	}
 	held := s.read(sent.Messages)
+	for _, message := range held {
+		requireUniqueHeld(t, s.caseMessages, message)
+	}
 	deadline := time.Now().Add(redeliveryDeadline)
 	for _, message := range held {
 		testwait.Until(t, fmt.Sprintf("%s: first way: a second copy in events.bus of the message on %s", name, message.Subject), func() (int, bool) {
@@ -487,7 +517,7 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		})
 	}
 	release()
-	deliveredAfter := s.awaitEveryDelivery(t, name, held, subjects, deliveredBefore)
+	received := s.awaitEveryDelivery(t, name, subjects, baseline)
 	s.Settle(t)
 
 	storedAfter := s.storedOn(t, subjects)
@@ -498,17 +528,17 @@ func (c Case) redeliver(t testing.TB, s *Store, views map[string]string, publish
 		}
 	}
 	t.Logf("%s: first way: the stream stored %d messages on %v, the %d the publish stored", name, len(held), subjects, sent.Stored)
-	for _, d := range slices.SortedFunc(maps.Keys(deliveredAfter), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
+	for _, d := range slices.SortedFunc(maps.Keys(received), func(a, b durable) int { return strings.Compare(a.name, b.name) }) {
 		heldOn := uint64(0)
 		for _, message := range held {
 			if durableOf(s, message.Subject) == d {
 				heldOn++
 			}
 		}
-		made := deliveredAfter[d] - deliveredBefore[d]
-		t.Logf("%s: first way: durable %s made %d deliveries of the %d messages held on it", name, d.name, made, heldOn)
+		made := received[d] - baseline[d].received
+		t.Logf("%s: first way: the reader received %d messages from %s for %d held messages", name, made, d.name, heldOn)
 		if made <= heldOn {
-			t.Errorf("%s: first way: durable %s made %d deliveries of the %d messages held on it: the stream delivered nothing again", name, d.name, made, heldOn)
+			t.Errorf("%s: first way: the reader received %d messages from %s for %d held messages: the stream delivered nothing again", name, made, d.name, heldOn)
 		}
 	}
 	for _, message := range held {
@@ -801,53 +831,75 @@ func (s *Store) storedOn(t testing.TB, subjects []string) map[string]uint64 {
 	return stored
 }
 
-// deliveredBy is each durable that reads one of subjects, with its consumer sequence: every
-// delivery it made, a message delivered again included.
-func (s *Store) deliveredBy(t testing.TB, subjects []string) map[durable]uint64 {
-	t.Helper()
-	delivered := map[durable]uint64{}
-	for _, subject := range subjects {
-		d := durableOf(s, subject)
-		if _, ok := delivered[d]; ok {
-			continue
-		}
-		info, err := s.JS.ConsumerInfo(d.stream, d.name)
-		if err != nil {
-			t.Fatalf("read durable %s of %s: %v", d.name, d.stream, err)
-		}
-		delivered[d] = info.Delivered.Consumer
-	}
-	return delivered
+type deliveryCount struct {
+	received, stored uint64
 }
 
-// awaitEveryDelivery waits until events.bus holds a copy of held for each delivery each durable of
-// subjects made since before, and the reader runs no insert, and answers the durables' consumer
-// sequences then. The reader acknowledges a message once its first copy is in, so a delivery made
-// again before that acknowledgement can still be in the reader when the durable holds nothing
-// unacknowledged (Settle); and an insert writes events.bus before the typed views under it, so a
-// copy in events.bus can still lack its typed rows while its insert runs. Either would land rows
-// under a check that has begun.
-func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, subjects []string, before map[durable]uint64) map[durable]uint64 {
+func (s *Store) receivedBy(t testing.TB, subjects []string) map[durable]uint64 {
+	t.Helper()
+	deliveries := make(map[durable]uint64)
+	if len(subjects) == 0 {
+		return deliveries
+	}
+	counts := s.inputCounts(t)
+	for _, subject := range subjects {
+		d := durableOf(s, subject)
+		label := "clickhouse_notifications"
+		if d.stream == testnatsstream.CIStream {
+			label = "clickhouse_ci"
+		}
+		count, ok := counts[label]
+		if !ok {
+			t.Fatalf("the reader exported no input_received counter for %s: %v", label, counts)
+		}
+		deliveries[d] = count
+	}
+	return deliveries
+}
+
+func (s *Store) streamCopies(t testing.TB, d durable) uint64 {
+	t.Helper()
+	return uint64(s.count(t, "SELECT count() FROM events.bus WHERE stream = "+quote(d.stream)))
+}
+
+func (s *Store) deliveryBaseline(t testing.TB, subjects []string) map[durable]deliveryCount {
+	t.Helper()
+	return testwait.Until(t, "the reader and bus to have a settled baseline between deliveries", func() (map[durable]deliveryCount, bool) {
+		received := s.receivedBy(t, subjects)
+		s.Settle(t)
+		counts := make(map[durable]deliveryCount, len(received))
+		for d, count := range received {
+			counts[d] = deliveryCount{received: count, stored: s.streamCopies(t, d)}
+		}
+		return counts, maps.Equal(received, s.receivedBy(t, subjects))
+	})
+}
+
+// The reader counts messages it actually received, not attempted JetStream sends.
+// Compare across the whole stream because Dispatch publishes unrelated messages
+// on the same durable, and check each held message separately.
+func (s *Store) awaitEveryDelivery(t testing.TB, name string, subjects []string, before map[durable]deliveryCount) map[durable]uint64 {
 	t.Helper()
 	deadline := time.Now().Add(redeliveryDeadline)
 	var delivered map[durable]uint64
 	testwait.Until(t, name+": first way: a copy in events.bus of each delivery, and no insert the reader still runs", func() (string, bool) {
-		delivered = s.deliveredBy(t, subjects)
+		delivered = s.receivedBy(t, subjects)
 		short := ""
 		for d, after := range delivered {
-			copies := uint64(0)
-			for _, message := range held {
-				if durableOf(s, message.Subject) == d {
-					copies += uint64(s.count(t, "SELECT count() FROM events.bus WHERE "+copiesOf(message)))
-				}
+			total := s.streamCopies(t, d)
+			base := before[d]
+			if after < base.received || total < base.stored {
+				t.Fatalf("%s: delivery counters or bus rows went backwards for %s", name, d.name)
 			}
-			if copies < after-before[d] {
-				short = fmt.Sprintf("durable %s made %d deliveries and events.bus holds %d copies of them", d.name, after-before[d], copies)
+			if copies, received := total-base.stored, after-base.received; copies < received {
+				short = fmt.Sprintf("the reader received %d messages from %s and events.bus holds %d copies", received, d.name, copies)
 			}
 		}
 		if short == "" {
 			if running := s.count(t, "SELECT count() FROM system.processes WHERE user = "+quote(Connect.User)); running > 0 {
 				short = fmt.Sprintf("the reader still runs %d inserts", running)
+			} else if !maps.Equal(delivered, s.receivedBy(t, subjects)) {
+				short = "the reader received another delivery during the check"
 			}
 		}
 		if short != "" && time.Now().After(deadline) {
@@ -858,16 +910,17 @@ func (s *Store) awaitEveryDelivery(t testing.TB, name string, held []Message, su
 	return delivered
 }
 
-// readerLogTail is how many of the reader's last log lines readerState shows.
-const readerLogTail = 40
-
 // readerState says what a failed redelivery leaves to read: each durable that reads one of
 // subjects, as the server holds it; the reader's last inserts, with how long each took and how it
 // ended (system.query_log); and the reader's last log lines.
 func (s *Store) readerState(t testing.TB, subjects []string) string {
 	t.Helper()
 	var state strings.Builder
-	for d := range s.deliveredBy(t, subjects) {
+	durables := make(map[durable]bool)
+	for _, subject := range subjects {
+		durables[durableOf(s, subject)] = true
+	}
+	for d := range durables {
 		info, err := s.JS.ConsumerInfo(d.stream, d.name)
 		if err != nil {
 			t.Fatalf("read durable %s of %s: %v", d.name, d.stream, err)
@@ -877,8 +930,7 @@ func (s *Store) readerState(t testing.TB, subjects []string) string {
 	}
 	s.exec(t, "SYSTEM FLUSH LOGS")
 	fmt.Fprintf(&state, "the reader's last inserts (start, ms, rows, blocks ClickHouse dropped as duplicates, outcome):\n%s\n", s.Query(t, Admin, "SELECT query_start_time_microseconds, query_duration_ms, written_rows, ProfileEvents['DuplicatedInsertedBlocks'], if(exception = '', 'ok', exception) FROM system.query_log WHERE user = "+quote(Connect.User)+" AND query_kind = 'Insert' AND type != 'QueryStart' ORDER BY query_start_time_microseconds DESC LIMIT 12"))
-	lines := strings.Split(strings.TrimRight(s.ReaderLog(t), "\n"), "\n")
-	fmt.Fprintf(&state, "the reader's last %d log lines:\n%s", min(len(lines), readerLogTail), strings.Join(lines[max(0, len(lines)-readerLogTail):], "\n"))
+	state.WriteString(s.readerLogSummary(t))
 	return state.String()
 }
 

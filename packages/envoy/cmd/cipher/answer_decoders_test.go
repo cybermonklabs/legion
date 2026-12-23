@@ -30,7 +30,6 @@ import (
 // decoder prints.
 func TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint(t *testing.T) {
 	t.Parallel()
-	// Built from parts, so no line of this file reads as a credential.
 	password := "hunter2pw-" + "decoders-5e1b"
 	echo := `"` + password + `"`
 	key, err := proof.NewKey()
@@ -48,7 +47,7 @@ func TestTheAnswerDecodersPrintTheAnswerOnlyAsTheAddressLetsItPrint(t *testing.T
 		run  func(c *client) error
 	}{
 		{"decode create request response", `4815162342`, func(c *client) error {
-			_, _, err := c.postRequest(ctx, signer, func(bool) ([]byte, error) { return []byte("{}"), nil })
+			_, _, err := c.CreateRequest(ctx, signer, []string{"SCRATCH_TEST"}, "", nil, "", nil)
 			return err
 		}},
 		{"decode request status", `{"state":"granted","decided_at":` + echo + `}`, func(c *client) error {

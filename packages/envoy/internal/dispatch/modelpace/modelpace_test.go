@@ -206,10 +206,9 @@ func hostOf(t *testing.T, raw string) string {
 	return parsed.Host
 }
 
-// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS, else the quota a
-// caller's setting states for it (the answerer's), else the largest ceiling any caller sets; a
-// deployment nothing sets a rate for is not paced.
-func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing.T) {
+// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS, else the largest ceiling
+// any caller sets; a deployment nothing sets a rate for is not paced.
+func TestADeploymentsRateIsItsQuotaElseTheLargestCeiling(t *testing.T) {
 	deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
 	for name, row := range map[string]struct {
 		quotas map[string]int
@@ -218,11 +217,7 @@ func TestADeploymentsRateIsItsQuotaElseTheStatedElseTheLargestCeiling(t *testing
 	}{
 		"the quota": {
 			quotas: map[string]int{"chat": 6000},
-			shares: []Share{{TokensPerMinute: 9000, StatesQuota: true}, {TokensPerMinute: 12000}},
-			want:   6000,
-		},
-		"the stated quota, the answerer's": {
-			shares: []Share{{TokensPerMinute: 3000}, {TokensPerMinute: 6000, StatesQuota: true}, {TokensPerMinute: 12000}},
+			shares: []Share{{TokensPerMinute: 9000}, {TokensPerMinute: 12000}},
 			want:   6000,
 		},
 		"the largest ceiling": {
@@ -319,6 +314,40 @@ func TestAReservationPastItsDeadlineIsRefusedAndTakesNoTokens(t *testing.T) {
 	}
 	if err := ask(t.Context(), 601); !errors.Is(err, ErrPastDeadline) {
 		t.Errorf("a call past a minute's quota: %v, want ErrPastDeadline", err)
+	}
+}
+
+// A call given a deadline of its own is weighed against the earlier of that deadline and its
+// context's: a call that would wait 20 s is refused with 1 s left on either, and served after its
+// wait where both leave it the time.
+func TestAReservationIsWeighedAgainstTheEarlierOfItsDeadlines(t *testing.T) {
+	c := newClock()
+	pacer := New(c.config(map[string]int{"chat": 600}))
+	caller := pacer.Join(Share{Deployment: Deployment{Name: "chat"}, TokensPerMinute: 600})
+	if _, err := caller.Reserve(t.Context(), 0, 400); err != nil {
+		t.Fatalf("the first call: %v, want served from the burst", err)
+	}
+	soon, late := c.now.Add(time.Second), c.now.Add(time.Minute)
+	ctxSoon, cancelSoon := context.WithDeadline(t.Context(), soon)
+	defer cancelSoon()
+	ctxLate, cancelLate := context.WithDeadline(t.Context(), late)
+	defer cancelLate()
+	for _, row := range []struct {
+		name     string
+		ctx      context.Context
+		deadline time.Time
+	}{
+		{"its own deadline sooner than its context's", ctxLate, soon},
+		{"its context's deadline sooner than its own", ctxSoon, late},
+		{"its own deadline and no context deadline", t.Context(), soon},
+	} {
+		if _, err := caller.ReserveBy(row.ctx, row.deadline, 0, 400); !errors.Is(err, ErrPastDeadline) {
+			t.Errorf("%s: a call that would wait 20s with 1s left: %v, want ErrPastDeadline", row.name, err)
+		}
+	}
+	start := c.now
+	if _, err := caller.ReserveBy(ctxLate, late, 0, 400); err != nil || c.now.Sub(start) != 20*time.Second {
+		t.Errorf("a call with a minute left on both: %v after %s, want served after its 20s wait", err, c.now.Sub(start))
 	}
 }
 
@@ -629,7 +658,7 @@ func TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				pacer := New(Config{})
 				deployment := Deployment{Kind: "azure", Host: "models.example", Name: "chat"}
-				answerer := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.quota, StatesQuota: true})
+				answerer := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.quota})
 				group := pacer.Join(Share{Deployment: deployment, TokensPerMinute: row.ceiling})
 				start := time.Now()
 				for range row.calls {

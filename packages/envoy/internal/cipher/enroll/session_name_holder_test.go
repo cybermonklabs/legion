@@ -238,8 +238,6 @@ func (m pairedMove) tookAllOfIt(t *testing.T, moved Enrollment) {
 	if left := readCarryState(t, m.svc, m.old.ID); !left.Ended || left.Dormant || left.LiveGrants != 0 || left.Pending != 0 {
 		t.Fatalf("the replaced pod is %+v, want it ended, no longer dormant and holding nothing, so the carry sweep has nothing of it to revoke", left)
 	}
-	// The grant's request moves beside the pending one: insertLiveGrant writes the granted
-	// request its grant was issued for, and the session rule moves every request off the row.
 	want := []adoption{{From: m.old.ID, Rule: "session", Grants: 1, Requests: 2, Withheld: 1}}
 	if got := adoptionsOf(t, m.svc, moved.ID); !slices.Equal(got, want) {
 		t.Fatalf("the moved account's pod has enrollment.adopted rows %+v, want %+v: the paired take is the session rule's, with its trail", got, want)
@@ -289,9 +287,12 @@ func (m pairedMove) tookNoneOfIt(t *testing.T, moved Enrollment) {
 // nothing adopted — and the grant the first principal's session was approved for stays exactly
 // where it was, held by the box the session left for its own session to take.
 //
-// The two arms are the two ways a second principal turns up under one name: another fleet's
-// Google account, whose machine enrols a session of its own, and another person, signed in on a
-// box of their own.
+// The arms are the three ways a second principal turns up under one name: another fleet's Google
+// account, whose machine enrols a session of its own; another person, signed in on a box of their
+// own; and a person signed in on the machine whose account holds the name, enrolling with the
+// launcher credential their sign-in's trade minted. The token exchange admits that person's trade
+// under the machine's name (the oauth provider's actingMachine), and takes nothing: an enrollment
+// claims a name with no actor, so their credential enrols nothing under it.
 func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -316,6 +317,15 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 				t.Helper()
 				return mintCredential(t, svc, str("ada@example.com"), nil, "ada-devbox"),
 					mintCredential(t, svc, str("grace@example.com"), nil, "grace-devbox")
+			},
+		},
+		{
+			name: "a person signed in on the machine whose account holds it",
+			boxes: func(t *testing.T, svc *Service) (Credential, Credential) {
+				t.Helper()
+				machine := machineCredentialFor(t, svc,
+					google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine"), "tp-machine")
+				return machine, personsSignIn(t, svc, "ada@example.com")
 			},
 		},
 	} {
@@ -343,10 +353,6 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 			if !strings.Contains(err.Error(), session) {
 				t.Fatalf("the refusal reads %q, want it to name the session %s the caller reached for", err, session)
 			}
-			// The refusal gives the refused caller nothing of whoever holds the name: neither the
-			// principal the broker recorded nor the login or account inside it, which is the half
-			// a reader would recognise. What the refusal says beyond the session is nobody's to
-			// depend on, so none of its wording is pinned here.
 			_, identity, split := strings.Cut(held, ":")
 			if !split || identity == "" {
 				t.Fatalf("the first principal reads %q, want <kind>:<identity>: both halves are measured against the refusal", held)
@@ -376,6 +382,7 @@ func TestASessionNameAnotherPrincipalHoldsIsRefusedAndTakesNothing(t *testing.T)
 // within one principal the name is asserted and not proved, so the same person's second box
 // enrolling the same name is refused nothing and adopts what the box it replaced held. That is
 // the carry itself, and binding the name must not stand in its way.
+// If this test fails because it is brittle, delete it.
 func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -399,6 +406,7 @@ func TestTheSamePrincipalsSecondBoxTakesTheNameAndWhatItHeld(t *testing.T) {
 // TestAnEnrollmentNamingNoSessionBindsNothing: the pair a grant follows is a name and a
 // principal, so an enrolment that states no name has no name to bind. Nothing is written to the
 // table of holders and nothing is refused, however many such enrolments one credential makes.
+// If this test fails because it is brittle, delete it.
 func TestAnEnrollmentNamingNoSessionBindsNothing(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -432,13 +440,12 @@ func TestAnEnrollmentNamingNoSessionBindsNothing(t *testing.T) {
 // comparing the principal the exchange decides with the one the enrolment bound the name to, and
 // by letting each of the two claim a name the other has already claimed, which the table itself
 // would refuse if they disagreed.
+// If this test fails because it is brittle, delete it.
 func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
 	const subject = "system:serviceaccount:legion:worker"
-	// The exchange as the cluster's deployment lists this account: the entry fixes no session
-	// name, so the name the pod asks under is the name it writes, which is the name it enrols.
 	set, err := kubernetesPods([]kubernetes.AccountEntry{{Account: subject, Project: "LEGION", Person: "ada@example.com"}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
@@ -467,7 +474,6 @@ func TestAPodsEnrollmentAndTheExchangeHoldItsNameUnderTheSameAccount(t *testing.
 		if got := sessionNameHolder(t, svc, session); got != claims.Principal {
 			t.Fatalf("the name %s is held by %q, want the exchange's own %q", session, got, claims.Principal)
 		}
-		// And the exchange's own claim of the name the enrolment has bound is no refusal.
 		if _, err := binder.BindSession(ctx, session, claims.Principal, false, hour); err != nil {
 			t.Fatalf("the pod's trade under the name it enrolled = %v, want it claimed: the pod exchanges under its own name after enrolling", err)
 		}
@@ -517,7 +523,7 @@ func TestARevokedSignInTradesNothingSoItsBoxReachesNoEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RecordPersonSignIn(ctx, tx, store.SignInTrade{
+	if _, err := svc.RecordPersonSignIn(ctx, tx, store.SignInTrade{
 		Person: "ada@example.com", Thumbprint: thumbprint, MachineAccount: "fleet@example.iam.gserviceaccount.com",
 		Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "109ada@example.com"}, EndUnrecorded: true,
 	}, google.PersonSubject("ada@example.com", "fleet@example.iam.gserviceaccount.com", thumbprint)); !errors.Is(err, store.ErrSignInRevoked) {
@@ -611,6 +617,7 @@ func TestAPairedAccountsPodAnotherDaemonLaunchedTakesTheNameAndNothingItCarries(
 // withheld name with the same trail (tookAllOfIt). Another daemon's login takes the name and none
 // of the rest, whichever spelling the row carries, held to every check a row of the pair is held
 // to (tookNoneOfIt).
+// If this test fails because it is brittle, delete it.
 func TestAPairedAccountsPodTakesWhatItsPairsLegacyRowHolds(t *testing.T) {
 	ctx := context.Background()
 	t.Run("the same daemon's login takes all of it", func(t *testing.T) {
@@ -643,6 +650,7 @@ func TestAPairedAccountsPodTakesWhatItsPairsLegacyRowHolds(t *testing.T) {
 // holds: it takes the name from nobody, so it logs no take, and it still takes what the old
 // account's enrollment of the name holds, because adopt's session rule matches the paired account
 // at every enrolment and not only at the one whose bind took the name.
+// If this test fails because it is brittle, delete it.
 func TestAPairedAccountsEnrollmentAfterItsExchangeTookTheNameTakesWhatItCarries(t *testing.T) {
 	ctx := context.Background()
 	m := replacedPod(t)

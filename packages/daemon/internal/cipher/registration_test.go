@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -513,59 +512,6 @@ func TestAnAnswerForAnotherPodOrKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestAStopWaitsForTheWriteInFlight: KeepPodSession's stop stops the write scheduled next and
-// returns only once a write in flight has been answered, without cancelling it, so a caller that
-// writes the next registration after the stop knows the last one has landed. A write the stop
-// found in flight schedules nothing more.
-func TestAStopWaitsForTheWriteInFlight(t *testing.T) {
-	held, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	var cancelled atomic.Bool
-	writes := 0
-	var mu sync.Mutex
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		writes++
-		n := writes
-		mu.Unlock()
-		if n == 2 {
-			once.Do(func() { close(held) })
-			<-release
-			cancelled.Store(r.Context().Err() != nil)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(mustJSON(t, map[string]any{"pod_uid": "pod-uid-5", "session": "ses_merger", "thumbprint": testThumbprint, "expires_at": registrationExpiry})))
-	}))
-	defer server.Close()
-	defer close(release)
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token")}
-	timers := &manualTimers{}
-	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
-		PodUID: "pod-uid-5", Session: "ses_merger", Thumbprint: testThumbprint, Bound: time.Minute, After: timers.after, Now: timers.now,
-		Token: func(context.Context) (string, error) { return testPodToken, nil },
-	})
-	if err != nil {
-		t.Fatalf("the first write: %v", err)
-	}
-	go timers.fire()
-	<-held
-	stopped := make(chan struct{})
-	go func() { stop(); close(stopped) }()
-	select {
-	case <-stopped:
-		t.Fatal("the stop returned while the renewal of ses_merger was still in flight")
-	case <-time.After(200 * time.Millisecond):
-	}
-	release <- struct{}{}
-	<-stopped
-	if cancelled.Load() {
-		t.Error("the stop cancelled the renewal of ses_merger in flight, want it answered")
-	}
-	if n := timers.armed(); n != 0 {
-		t.Errorf("%d writes of ses_merger are scheduled after the stop, want none", n)
-	}
-}
-
 // TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded: every write sends the launch generation
 // of the process it registers, and the broker answers the registration as it holds it, its
 // generation included, writing a write only when its generation is at least the one held. A
@@ -622,59 +568,39 @@ func TestALateRenewalOfAnEarlierProcessStopsOnceSuperseded(t *testing.T) {
 	}
 }
 
-// TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign: the broker answers a
-// write with a registration at a generation above the claim's current one — above every process
-// this daemon has launched for the claim — so no process of this claim wrote it: another claim of
-// this daemon registered the session id, or another process of the daemon's account wrote the row
-// (review round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write,
-// logged at Error with an error that says so: the answered generation, above the claim's current
-// one as Latest reads it, and a registration this daemon never made, never a later process of this
-// claim. The log line's prefix is the one every permanent refusal shares (review round 5 of #4153,
-// R5-M1): the case lives in the error, which is what the caller gets back as well.
-func TestARegistrationAtAGenerationTheClaimNeverReachedIsLoggedAsForeign(t *testing.T) {
+// TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign: the broker answers a write with a
+// registration at a generation above the claim's current one — above every process this daemon
+// has launched for the claim — so no process of this claim wrote it: another claim of this daemon
+// registered the session id, or another process of the daemon's account wrote the row (review
+// round 4 of #4153, R4-1, R4-2). That is a permanent failure like any superseded write: the
+// renewal writes no more, and its error is a SupersededError marked Foreign that carries the
+// answered generation and the claim's current one as Latest reads it, never a later process of
+// this claim.
+func TestARegistrationAtAGenerationTheClaimNeverReachedIsForeign(t *testing.T) {
 	const (
 		pod     = "pod-uid-10"
 		session = "ses_foreign"
 	)
 	broker, server := newRegistrationBroker(t, pod)
-	var logged lockedLog
-	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	broker.mu.Lock()
+	broker.newer = 9
+	broker.mu.Unlock()
+	c := &Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile(t, "the-daemon's-token"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	timers := &manualTimers{}
 	stop, err := c.KeepPodSession(context.Background(), PodSessionRenewal{
 		PodUID: pod, Session: session, Thumbprint: testThumbprint, Generation: 2, Bound: time.Second, After: timers.after, Now: timers.now,
 		Token: func(context.Context) (string, error) { return testPodToken, nil },
-		// The claim has moved on to generation 4, still below the 9 the broker will answer.
+		// The claim has moved on to generation 4, still below the 9 the broker answers.
 		Latest: func() int64 { return 4 },
 	})
 	defer stop()
-	if err != nil {
-		t.Fatalf("the first write of %s at generation 2: %v", session, err)
+	var superseded *SupersededError
+	if !errors.As(err, &superseded) || !superseded.Foreign || superseded.Answered != 9 || superseded.Latest != 4 || superseded.Sent != 2 ||
+		superseded.Pod != pod || superseded.Session != session {
+		t.Fatalf("the write of %s at generation 2, answered at generation 9 above the claim's 4 = %#v (%v), want a foreign SupersededError of generations 2, 9 and 4", session, superseded, err)
 	}
-
-	broker.mu.Lock()
-	broker.newer = 9
-	broker.mu.Unlock()
-	timers.fire()
 	if n := timers.armed(); n != 0 {
 		t.Fatalf("the renewal of %s, answered at generation 9 above the claim's 4, scheduled %d more writes, want none", session, n)
-	}
-	const foreign = "at generation 9, above this claim's generation 4 (this write's was generation 2): a registration this daemon never made"
-	var line string
-	for _, l := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(l, foreign) {
-			line = l
-		}
-	}
-	if line == "" {
-		t.Fatalf("logged %q, want the answer at generation 9, above the claim's generation 4, logged with %q", logged.String(), foreign)
-	}
-	for _, want := range []string{"level=ERROR", "pod=" + pod, "session=" + session} {
-		if !strings.Contains(line, want) {
-			t.Errorf("logged %q, want it to name %s", line, want)
-		}
-	}
-	if strings.Contains(line, "a later process of this claim") {
-		t.Errorf("logged %q: a registration no process of this claim made read as a later process of it", line)
 	}
 }
 

@@ -40,8 +40,6 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 	cluster, github := oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
-	// os/exec keeps the last value of a key given twice, so these two override exchangeEnv's
-	// own, which list registrarAccount alone.
 	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_SERVICE_LOGINS="+registrarService+"="+registrarAccount+" legion-daemon-b="+secondRegistrarAccount,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount+" "+secondRegistrarAccount+"="+podAccount)
@@ -51,17 +49,12 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	daemonA := accountToken(t, cluster, clusterKey, registrarAccount)
 	daemonB := accountToken(t, cluster, clusterKey, secondRegistrarAccount)
-	// Each pod's two tokens: the enrolment-audience one its registration names it by, and the
-	// exchange-audience one it trades itself, both bound to the one pod uid.
 	enrolment := func(uid string) string {
 		return mintPodToken(t, cluster, clusterKey, podAccount, enrolmentAudience, uid)
 	}
 	subject := func(uid string) string {
 		return mintPodToken(t, cluster, clusterKey, podAccount, exchangeAudience, uid)
 	}
-	// trades answers "" when the pod uid's trade under the session is answered 200 with a token
-	// the API account reads back live under the session, and otherwise what was answered instead,
-	// with no token in it.
 	trades := func(uid string) string {
 		status, body := live.exchange(t, exchangeForm(subject(uid), session))
 		token, _ := body["access_token"].(string)
@@ -75,23 +68,21 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 		return ""
 	}
 
-	if status, body := live.registerPodSession(t, enrolment("a-1"), session, daemonA); status != http.StatusOK || body["session"] != session {
+	if status, body := live.registerPodSession(t, enrolment("a-1"), session, "", daemonA); status != http.StatusOK || body["session"] != session {
 		t.Fatalf("UNKNOWN: %s's registration of a-1 for %s = %d %v, want 200 naming %s", registrarAccount, session, status, body, session)
 	}
 	if failed := trades("a-1"); failed != "" {
 		t.Fatalf("UNKNOWN: a-1, which %s registered for %s, does not trade for a token read back live under %s: %s", registrarAccount, session, session, failed)
 	}
 
-	if status, body := live.registerPodSession(t, enrolment("a-2"), session, daemonA); status != http.StatusOK || body["session"] != session {
+	if status, body := live.registerPodSession(t, enrolment("a-2"), session, "", daemonA); status != http.StatusOK || body["session"] != session {
 		t.Fatalf("%s's registration of a second pod, a-2, for %s = %d %v, want 200 naming %s: the daemon holding a name registers the pod that replaces another under it", registrarAccount, session, status, body, session)
 	}
 	if failed := trades("a-2"); failed != "" {
 		t.Fatalf("a-2, which %s registered for %s, does not trade for a token read back live under %s: %s", registrarAccount, session, session, failed)
 	}
 
-	// Each check below reports and goes on, so a registration wrongly admitted also shows whether
-	// its pod then trades.
-	status, body := live.registerPodSession(t, enrolment("b-1"), session, daemonB)
+	status, body := live.registerPodSession(t, enrolment("b-1"), session, "", daemonB)
 	t.Logf("%s's registration of b-1 for %s = %d %v", secondRegistrarAccount, session, status, body)
 	if status != http.StatusConflict || body["code"] != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
 		t.Errorf("%s, listed for %s, registering b-1 for %s, which %s's pods trade under = %d %v; want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR: %s is %s's",

@@ -18,17 +18,12 @@ import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "./pending";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 afterEach(cleanup);
 
-/** Whether this deployment serves the machine-code page, which every pending row reads
- *  (`useMachineCodePage`, GET /api/v1/credentials/capabilities): it serves none unless the test
- *  under way says it does. No row of this section reads `dispatch_sign_in`. */
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
 beforeEach(() => {
@@ -52,8 +47,6 @@ function pendingSecretRow(overrides: Partial<CredentialPendingRow> = {}): Creden
   };
 }
 
-/** An expired secret request: its deadline passed two hours ago, before anybody decided it. It
- *  carries the broker's page, which an expired row must not link to. */
 function expiredSecretRow(overrides: Partial<CredentialPendingRow> = {}): CredentialPendingRow {
   return pendingSecretRow({
     approve_url: "https://secrets.example.com/approve/req-9",
@@ -78,9 +71,6 @@ function renderSection(
   );
 }
 
-// The machine row links to `/credentials/machine` only where this deployment serves that page,
-// which the credential capabilities say (`useMachineCodePage`, GET
-// /api/v1/credentials/capabilities), so the row's link is there once that answer is in.
 test("renders every pending credential request, linking a secret row to its broker page and a machine row to /credentials/machine", async () => {
   const machineRow: CredentialPendingRow = {
     dispatch_scopes: null,
@@ -114,11 +104,29 @@ test("renders every pending credential request, linking a secret row to its brok
   expect(screen.getAllByText("No session named.")).toHaveLength(2);
 });
 
-// A pending Dispatch sign-in is decided on the same page as a machine login, but it is no machine
-// login: its row says what it is and the scopes it asks for, in the words Settings uses for them,
-// a word this build does not know as itself. A sign-in that asks for none says so. A sign-in names
-// no session, so under its line it shows the reason it gave, or that it gave none, never "No
-// session named.".
+test("shows a separate reason beside each secret request for the same name", async () => {
+  await act(async () => {
+    renderSection({
+      requests: [
+        pendingSecretRow({
+          reason: "read the invoice",
+          session: { enrollment: null, request: "session-a" },
+        }),
+        pendingSecretRow({
+          record_id: "req-2",
+          reason: "review the invoice",
+          session: { enrollment: null, request: "session-b" },
+        }),
+      ],
+      status: "listed",
+    });
+  });
+  const [first, second] = screen.getAllByRole("listitem");
+  if (!first || !second) throw new Error("Expected two credential requests");
+  expect(within(first).getByText("read the invoice")).toBeDefined();
+  expect(within(second).getByText("review the invoice")).toBeDefined();
+});
+
 test("a pending Dispatch sign-in's row names it, the scopes it asks for and its reason", async () => {
   capabilities.mockResolvedValue({ dispatch_sign_in: true, machine_code_page: true });
   renderSection({
@@ -174,9 +182,6 @@ test("a pending Dispatch sign-in's row names it, the scopes it asks for and its 
   expect(screen.queryByText("No session named.")).toBeNull();
 });
 
-// A broker older than its own approval page names none, and an approve_url that is not an
-// absolute http(s) URL is no page to send anyone to: either row reads as the same summary with
-// no link, since Dispatch decides no secret request of its own any more.
 test("a secret row with no usable approve_url renders its summary with no link", () => {
   for (const approve_url of [undefined, "javascript:alert(1)", "/approve/req-1"]) {
     const view = renderSection({ requests: [pendingSecretRow({ approve_url })], status: "listed" });
@@ -188,9 +193,6 @@ test("a secret row with no usable approve_url renders its summary with no link",
   }
 });
 
-// A row an older broker sends carries no `state`, and a newer broker's pending row says
-// `pending`: either is a pending request, a link to where it is decided, with no mark and nothing
-// to dismiss.
 test("a row with no state, or a pending one, links to its broker page with no mark and no Dismiss", () => {
   for (const state of [undefined, "pending"] as const) {
     const view = renderSection({
@@ -209,11 +211,6 @@ test("a row with no state, or a pending one, links to its broker page with no ma
   }
 });
 
-// INFRA-3921: a request whose deadline passed before anybody decided it stays listed until
-// somebody dismisses it, and every decision of it is refused. So neither kind links to where a
-// pending one is decided - not the broker's page, not the machine-code page, which this
-// deployment serves, as the pending machine row's link shows - and each is marked, says when its
-// deadline passed and offers Dismiss, under a name that says which row it dismisses.
 test("an expired row of either kind is marked, says when its deadline passed, links nowhere and offers Dismiss", async () => {
   const deadline = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
   const machineRow = (
@@ -263,8 +260,6 @@ test("an expired row of either kind is marked, says when its deadline passed, li
   }
 });
 
-// A broker that names no deadline for an expired row still marks it expired: the line then says
-// only that the deadline passed.
 test("an expired row with no deadline says only that its deadline passed", () => {
   renderSection({ requests: [expiredSecretRow({ expires_at: undefined })], status: "listed" });
   const line = screen.getByText(/^Its deadline passed/);
@@ -291,10 +286,6 @@ test("Dismiss on an expired row sends that record's dismissal and reads the list
   }
 });
 
-// Dismiss is held (`aria-disabled`), never disabled, from its press through the read of the list
-// that takes the row away: the dismissal's answer alone does not let it go, so it keeps the focus
-// and the press is still the cause of the row's going (`causedByReader`). Once that read settles
-// the button is let go.
 test("Dismiss stays held and keeps the focus after its dismissal lands, until the list is read again", async () => {
   const user = userEvent.setup();
   const dismiss = spyOn(api, "dismissCredentialRequest").mockResolvedValue(undefined);
@@ -323,8 +314,6 @@ test("Dismiss stays held and keeps the focus after its dismissal lands, until th
   }
 });
 
-// The broker's refusal is shown under the row it names, and the list is read again, since the
-// refusal says the list the page holds is not what the broker holds.
 test("a refused dismissal shows the broker's message and reads the list again", async () => {
   const user = userEvent.setup();
   const refusal = "only an approver of this request may dismiss it";
@@ -346,8 +335,6 @@ test("a refused dismissal shows the broker's message and reads the list again", 
   }
 });
 
-// A dismissal the reader stopped may have been made: the row says so, and that Dismiss is a press
-// of its own, rather than that the dismissal failed.
 test("a dismissal the reader stopped says it may have been made, not that it failed", async () => {
   const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
     new NetworkError("/api/v1/credentials/requests/req-9/dismiss", new TypeError("Failed to fetch"))
@@ -376,23 +363,15 @@ test("a dismissal the reader stopped says it may have been made, not that it fai
   }
 });
 
-/** The section over the list it reads itself, as the Inbox draws it (`useCredentialRequests`). */
 function ListedSection(): ReactNode {
   return <CredentialRequestsSection credentials={useCredentialRequests()} />;
 }
 
-// `DispatchQueryClient` answers the invalidation of the idle list after a dismissal with the
-// list's own fetch, which TanStack pauses while the browser is offline, and no request deadline
-// runs while a fetch is paused. So Dismiss's hold through that read has a timer of its own, the
-// request deadline (`REQUEST_DEADLINE_MS`): Dismiss whose dismissal landed offline is let go
-// then, and the row says the list is not read yet and why. Once the network returns, the list is
-// read and the row goes.
 test("offline, Dismiss whose dismissal landed is let go at the request deadline, and the row says why", async () => {
   const online = onlineManager.isOnline();
   const getPending = spyOn(api, "getCredentialPending").mockResolvedValue({
     pending: [expiredSecretRow()],
   });
-  // The dismissal's answer, held until the case moves the clock, so what it sets off runs in `act`.
   const dismissal = Promise.withResolvers<void>();
   const dismiss = spyOn(api, "dismissCredentialRequest").mockImplementation(() => {
     getPending.mockResolvedValue({ pending: [] });
@@ -420,7 +399,6 @@ test("offline, Dismiss whose dismissal landed is let go at the request deadline,
     expect(client.getQueryState(["credential-pending"])?.fetchStatus).toBe("paused");
     expect(button).toHaveAttribute("aria-disabled", "true");
 
-    // The dismissal landed within the second before, which is when the hold's timer started.
     await tick(REQUEST_DEADLINE_MS - 2_000);
     expect(button).toHaveAttribute("aria-disabled", "true");
 
@@ -435,7 +413,6 @@ test("offline, Dismiss whose dismissal landed is let go at the request deadline,
     await tick(0);
     expect(screen.queryByRole("button", { name })).toBeNull();
   } finally {
-    // The section and its reads go before the network returns, so no read paused offline goes on.
     view.unmount();
     client.clear();
     onlineManager.setOnline(online);
@@ -458,10 +435,6 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
   expect(screen.getByText("Couldn't load credential requests.")).toBeDefined();
 });
 
-// LEGION-587: a row whose session names a live agent links to it; one whose session names an id
-// the agents list doesn't carry reads as not running, with neither mistaken for the other. Every
-// line carries the full id: a request's id is an unsigned claim, and a short form is shared by
-// any id with the same first eight characters.
 test("a row's session reads as a running session's title, linked to its live conversation", async () => {
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
@@ -483,10 +456,6 @@ test("a row's session reads as a running session's title, linked to its live con
   }
 });
 
-// LEGION-587's review (round 3): `generatePath` does not escape its params, so a running
-// session's own id - an unsigned claim nothing here can constrain the shape of - must be
-// percent-encoded before it reaches the live link, or an id crafted with `/` and `..` segments
-// would navigate somewhere other than `/agents/:sessionId/live`.
 test("encodes a running session's id before building its live link", async () => {
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "../../settings" })])
@@ -503,9 +472,6 @@ test("encodes a running session's id before building its live link", async () =>
   }
 });
 
-// An id the agents list does not carry is the agent's not-running state: its short id, marked
-// not running, still linked, then its full id and "isn't running" in words, with no directory or
-// machine.
 test("a row's session naming an id the agents list doesn't carry reads as not running", async () => {
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   try {
@@ -524,9 +490,6 @@ test("a row's session naming an id the agents list doesn't carry reads as not ru
   }
 });
 
-// Envoy unavailable or not configured: the agents list never answers, so an id is the agent's
-// unknown state, never not running, and the line says in words, with the full id, that it
-// couldn't check.
 test("a row's session reads as unknown while the agents list cannot be read", async () => {
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(new Error("envoy unavailable"));
   try {
@@ -547,8 +510,6 @@ test("a row's session reads as unknown while the agents list cannot be read", as
   }
 });
 
-// A request-only session id - the common case for a host Oh My Pi session, which has no enrollment
-// session_id of its own - is shown as written, with no preamble.
 test("a row's request-only session id is shown with no preamble", async () => {
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([runningAgent()]));
   try {
@@ -569,8 +530,6 @@ test("a row's request-only session id is shown with no preamble", async () => {
   }
 });
 
-// Mount rows beyond the query's 10 s staleTime to expose per-row refetches that deduplication
-// would hide if all rows mounted together.
 test("reads the states of its sessions once for the whole list, not once per pending row", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent()])

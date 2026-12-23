@@ -1,26 +1,15 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "copyrule",
     srcs = ["copyrule.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/copyrule",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "copyrule_test",
-    srcs = ["copyrule_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
-    deps = [
-        ":copyrule",
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

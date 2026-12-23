@@ -29,11 +29,11 @@ import (
 // lock, so the set refuses every socket from then on, and a socket counted after the wait returned
 // would serve on while the database pool closes.
 //
-// The wait begins with sockets serving, as a deploy's does. Nothing the test does orders their
-// handlers' count of them before that wait, so only the set's own lock can: add counts a socket
-// and puts it in the set under that lock, and wait stops the count under it, so each socket is
-// either counted and in the set, where the shutdown closes it, or refused. Pages open sockets
-// throughout the shutdown, and each opens one more once the wait has returned, which it keeps
+// The wait begins with sockets already serving, as a deploy's does. The racing dials do not
+// order their handlers' count before that wait, so only the set's own lock can: add counts a
+// socket and puts it in the set under that lock, and wait stops the count under it, so each
+// socket is either counted and in the set, where the shutdown closes it, or refused. Pages open
+// sockets throughout shutdown, and each opens one more after the wait returns, which it keeps
 // open without answering its close: a server that counted that socket would hold it in its set
 // for liveSocketCloseWait more, waiting for the answer. That wait runs on the sockets'
 // read-deadline clock, a fake no one moves here (liveSocketClock), so such a socket stays in the
@@ -46,13 +46,18 @@ import (
 // leaves none behind.
 func TestSocketsOpeningAsDispatchShutsDownCloseWithServiceRestart(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+	// This test drives shutdown, not credential rechecks, age rotation, or read deadlines.
+	// A slow credential recheck can rotate a socket with 4001 before the shutdown signal.
+	// Hold the clocks that drive these timers; the test controls when shutdown starts.
+	held := clocktest.Held()
+	rig := newLiveSocketRig(t, testServerOptions{clock: held, liveSocketClock: held}, nil)
 
 	const pages = 16
 	serving := make([]*socketClient, pages)
 	for i := range serving {
 		serving[i] = rig.dialBuild(t, "dev", asUser("alice"))
 	}
+	rig.sockets(t, pages)
 
 	type pageRun struct {
 		opened   int
@@ -203,8 +208,8 @@ func endsWithServiceRestart(conn *gws.Conn) error {
 
 const agentSubscriptionExitWarning = "dispatch: stopped waiting for agent-stream subscriptions at exit"
 
+//nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
-	// Not parallel: it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 	testnats.RequireSocketQueues(t)
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)

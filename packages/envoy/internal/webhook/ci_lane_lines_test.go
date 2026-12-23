@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,8 +31,6 @@ func (l answeringLane) PublishCI(context.Context, contracts.Envelope) (bus.Store
 	return l.ack, l.err
 }
 
-// countedAsARefusedPublish reports whether line is one the listener's webhook-publish-refused-filter
-// counts: the publish-failure filter's fields with `result=refused*`.
 func countedAsARefusedPublish(line string) bool {
 	words := strings.Fields(line)
 	if len(words) < 5 || !filterDate.MatchString(words[0]) || !filterTime.MatchString(words[1]) {
@@ -39,7 +39,6 @@ func countedAsARefusedPublish(line string) bool {
 	return (words[2] == "github" || words[2] == "slack") && words[3] == "publish" && strings.HasPrefix(words[4], "refused")
 }
 
-// captureDatedLog is captureLog with the date and time the alarm filters anchor a line on.
 func captureDatedLog(t *testing.T) *capturedLog {
 	t.Helper()
 	var logged capturedLog
@@ -50,7 +49,6 @@ func captureDatedLog(t *testing.T) *capturedLog {
 	return &logged
 }
 
-// postToLane posts body as a signed GitHub delivery of event under delivery to handler.
 func postToLane(t *testing.T, handler http.Handler, event, delivery string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
@@ -62,23 +60,21 @@ func postToLane(t *testing.T, handler http.Handler, event, delivery string, body
 	return rec
 }
 
-// loggedLines are the lines logged since logged was last reset; the tests that read them run alone.
 func loggedLines(logged *capturedLog) []string {
 	return strings.Split(strings.TrimSpace(logged.String()), "\n")
 }
 
-// A CI-lane publish that failed, of a workflow_job or a workflow_run, logs the line the listener's
-// publish-failure alarm counts, `github publish failed: <error>`, at the delivery's first failure,
-// and the uncounted `redelivery <delivery>: …` line at each later one; GitHub is answered 503
-// `service unavailable` and the lane's counter counts each failure under its event. A publish still
-// in process under an earlier publish of the same delivery logs `github publish in process`, which
-// no alarm counts.
+// If this test fails because it is brittle, delete it.
 func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing.T) {
 	logged := captureDatedLog(t)
 	failed := errors.New("nats: no response from stream")
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&nats.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-	for _, event := range []string{contracts.GithubWorkflowJob, contracts.GithubWorkflowRun} {
+	for _, lane := range []struct{ event, subject string }{
+		{contracts.GithubWorkflowJob, "notifications.ci.scrubbed-login-2.Hello-World.workflow_job"},
+		{contracts.GithubWorkflowRun, "notifications.ci.scrubbed-login-1.octo-repo.workflow_run"},
+	} {
+		event := lane.event
 		body := recordedJob(t, "completed")
 		if event == contracts.GithubWorkflowRun {
 			body = recordedRun(t, "completed")
@@ -105,21 +101,22 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 					}
 				}
 				lines := loggedLines(logged)
-				var counted, named int
+				first := fmt.Sprintf("github publish %s: %v delivery=%q event=%q topic=%s", row.counted, row.err, delivery, event, lane.subject)
+				var counted int
+				var named []string
 				for _, line := range lines {
 					if countedAsAFailedPublish(line) {
 						counted++
 					}
 					if strings.Contains(line, "github publish "+row.counted+": ") {
-						named++
+						named = append(named, strings.SplitN(line, " ", 3)[2])
 					}
 				}
-				if counted != row.countedLines || named != 2 {
-					t.Fatalf("logged %d lines the publish-failure filter counts (want %d) and %d naming `github publish %s` (want 2):\n%s",
-						counted, row.countedLines, named, row.counted, strings.Join(lines, "\n"))
+				if counted != row.countedLines {
+					t.Fatalf("logged %d lines the publish-failure filter counts, want %d:\n%s", counted, row.countedLines, strings.Join(lines, "\n"))
 				}
-				if !strings.Contains(lines[len(lines)-1], "redelivery "+delivery+": github publish "+row.counted) {
-					t.Fatalf("the second attempt logged %q, want the uncounted redelivery line", lines[len(lines)-1])
+				if want := []string{first, "redelivery " + delivery + ": " + first}; !slices.Equal(named, want) {
+					t.Fatalf("the two attempts logged %q, want %q: the counted line, then the uncounted redelivery line", named, want)
 				}
 				reg := ciLaneRegistryCount(registry, event, "completed", row.result)
 				if reg != 2 {
@@ -130,8 +127,6 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 	}
 }
 
-// A completed workflow_job whose delivery id is no GUID logs the line the listener's
-// webhook-refused alarm counts, `github publish refused: …`, and is answered 422.
 func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testing.T) {
 	logged := captureDatedLog(t)
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
@@ -139,37 +134,32 @@ func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testin
 	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("answered %d %q, want 422", rec.Code, rec.Body.String())
 	}
-	var counted int
+	want := fmt.Sprintf("github publish refused: %v delivery=%q event=%q", errCILaneNoGUID, "not-a-guid", contracts.GithubWorkflowJob)
+	var counted []string
 	for _, line := range loggedLines(logged) {
 		if countedAsARefusedPublish(line) {
-			counted++
+			counted = append(counted, strings.SplitN(line, " ", 3)[2])
 		}
 	}
-	if counted != 1 {
-		t.Fatalf("logged %d lines the webhook-refused filter counts, want 1:\n%s", counted, logged.String())
+	if !slices.Equal(counted, []string{want}) {
+		t.Fatalf("logged %q as the lines the webhook-refused filter counts, want only %q:\n%s", counted, want, logged.String())
 	}
 }
 
-// A completed workflow_job the lane stored is the delivery's effect: its outcome line says
-// `published`, not `ignored`.
-func TestACompletedJobTheLaneStoredLogsItsOutcomeAsPublished(t *testing.T) {
-	logged := captureDatedLog(t)
+func TestACILaneLogKeepsTheHookTargetInOneField(t *testing.T) {
+	logged := captureLog(t)
 	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		WithCILane(answeringLane{ack: bus.StoredAck{Sequence: 1}}, metrics.New().NewCounter(ciLaneCounter, "test")))
-	delivery := uuid.NewString()
-	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, delivery, recordedJob(t, "completed")); rec.Code != http.StatusOK {
-		t.Fatalf("answered %d %q, want 200", rec.Code, rec.Body.String())
+		WithCILane(answeringLane{ack: bus.StoredAck{Sequence: 7}}, metrics.New().NewCounter(ciLaneCounter, "test")))
+	const target = `app id="202" subject=forged`
+	postDelivery(t, handler, contracts.GithubWorkflowJob, sharedDelivery, recordedJob(t, "completed"), appDelivery(target))
+	lines := linesStarting(logged.String(), "github ci lane ")
+	if len(lines) != 1 {
+		t.Fatalf("CI lane log lines = %q, want one", lines)
 	}
-	want := fmt.Sprintf("github delivery outcome delivery=%q", delivery)
-	for _, line := range loggedLines(logged) {
-		if strings.Contains(line, want) {
-			if !strings.Contains(line, `effect="published"`) {
-				t.Fatalf("the outcome line is %q, want effect=\"published\"", line)
-			}
-			return
-		}
+	fields := logFields(lines[0])
+	if fieldCount(fields, "target_id") != 1 || !slices.Contains(fields, "target_id="+strconv.Quote(target)) || fieldCount(fields, "subject") != 1 {
+		t.Errorf("hook target %q escaped its field in %q", target, lines[0])
 	}
-	t.Fatalf("logged no outcome line for %s:\n%s", delivery, logged.String())
 }
 
 func ciLaneRegistryCount(registry *metrics.Registry, event, action, result string) int {

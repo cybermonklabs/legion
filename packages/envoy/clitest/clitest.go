@@ -160,48 +160,25 @@ import (
 // Case is a command line's commands and how its binary reaches a server, as Conformance checks
 // them.
 type Case struct {
-	// Commands is every command a person runs, by its words after the binary's name, its groups
-	// included: {"version"}, {"config"}, {"config", "check"}. None of them sets Hidden.
 	Commands [][]string
-	// Hidden is every command only a program runs, which sets Hidden, by its words, as Commands
-	// lists them: {"worker-shim"}, {"workspace-init", "fetch"}.
-	Hidden [][]string
-	// Env is added to each run's environment after PATH, HOME and TMPDIR. It points every address
-	// the binary calls at Server.URL(), and one of its values holds Server's host and port.
-	Env []string
-	// Server is the recorder the binary's Env points it at. It serves one Conformance call at a
-	// time.
-	Server *Recorder
+	Hidden   [][]string
+	Env      []string
+	Server   *Recorder
 }
 
-// runTimeout bounds one run of the binary or of a shell: a run still going after it is killed and
-// reported, so a binary that waits on a server or on its input fails rather than holding the test.
 const runTimeout = time.Minute
 
-// runClock is the clock each run's bound is armed on: the wall clock, which a test of this package
-// replaces with a clocktest.Fake that it moves to the bound of a run that hangs, or of a run whose
-// process group outlives its bound.
 var runClock clock.Timeouts = clock.Real()
 
-// groupWaitBegins, when set, runs just before run's wait for the binary's process group
-// (waitGroup), with that run's command, so that a test may act on the run there: one ends the
-// group through cmd.Cancel (releaseTheHeldOutput), one moves the clock the run's bound is armed on
-// (endTheHeldRunAtItsBound), and one marks the moment (holdTheLateRequest). readScript's wait for
-// a shell's process group calls no hook. Only a test of this package sets it.
 var groupWaitBegins func(cmd *exec.Cmd)
 
 const (
-	// positional is the argument flag-after-positional puts before --help.
-	positional = "clitest-positional"
-	// unknownFlag is the flag unknown-flag gives each command.
-	unknownFlag = "--clitest-unknown-flag"
-	// unknownShell is the shell usage-error asks completion for.
+	positional   = "clitest-positional"
+	unknownFlag  = "--clitest-unknown-flag"
 	unknownShell = "clitest-unknown-shell"
-	// unknownTopic is the topic usage-error asks help for.
 	unknownTopic = "clitest-unknown-topic"
 )
 
-// syntaxCheck is the flag each shell reads a script with without running it.
 var syntaxCheck = map[string]string{"bash": "-n", "zsh": "-n", "fish": "--no-execute"}
 
 // Conformance checks the binary bin, a path or a name on PATH, against c, as the package
@@ -221,11 +198,8 @@ func Conformance(t *testing.T, bin string, c Case) {
 	t.Run("complete", h.complete)
 }
 
-// newHarness is the harness of the Conformance call t makes on bin and c. Each directory a run
-// gets, and the one its output files go to, is t's own, so t's end removes what a run left there.
 func newHarness(t *testing.T, bin string, c Case) *harness {
 	t.Helper()
-	// Each run starts in HOME, and os/exec reads a relative path against the run's directory.
 	path, err := exec.LookPath(bin)
 	if err == nil {
 		path, err = filepath.Abs(path)
@@ -247,7 +221,6 @@ func newHarness(t *testing.T, bin string, c Case) *harness {
 	}
 }
 
-// validate refuses a Case Conformance cannot check whole.
 func (c Case) validate() error {
 	if len(c.Commands) == 0 {
 		return errors.New("Case.Commands lists no command, so there is nothing to check: UNKNOWN")
@@ -295,11 +268,7 @@ func (c Case) validate() error {
 	return nil
 }
 
-// harness is one Conformance call's binary, the environment and directory it runs in, the
-// directory its output files go to, the Case's commands, and the bound of its waits.
 type harness struct {
-	// waits ends where the waits of Conformance's test give up (testwait.Context): the bound of the
-	// wait for the recorder's count after each run.
 	waits    context.Context
 	bin      string
 	name     string
@@ -319,7 +288,6 @@ func (h *harness) help(t *testing.T) {
 			t.Errorf("%s: printed nothing", root.argv)
 		}
 	}
-	// root is the run of `bin help`, which a command's own help must not repeat.
 	for _, command := range h.commands {
 		for _, args := range [][]string{with(command, "-h"), with(command, "--help"), slices.Concat([]string{"help"}, command)} {
 			h.run(args...).wantHelpOf(t, command, root)
@@ -350,7 +318,6 @@ func (h *harness) unknownFlag(t *testing.T) {
 	}
 }
 
-// builtinUsageErrors asks cobra's own completion and help commands for a word neither knows.
 func (h *harness) builtinUsageErrors(t *testing.T) {
 	h.wantUsageError(t, unknownShell, "completion", unknownShell)
 	h.wantUsageError(t, unknownTopic, "help", unknownTopic)
@@ -365,8 +332,6 @@ func (h *harness) typo(t *testing.T) {
 	}
 }
 
-// typoOf runs command with one letter of its last word changed; suggested says whether the output
-// must name the command, as cobra's suggestion of a command that is not hidden does.
 func (h *harness) typoOf(t *testing.T, command []string, suggested bool) {
 	t.Helper()
 	group, word := command[:len(command)-1], command[len(command)-1]
@@ -395,10 +360,6 @@ func (h *harness) completion(t *testing.T) {
 	}
 }
 
-// readScript has shell read the script r printed without running it, where the package
-// documentation says it must or may. The shell runs as a run of the binary does (run): on a Unix
-// system it is a process group of its own, whose end readScript waits for before it reads what
-// the shell printed.
 func (h *harness) readScript(t *testing.T, shell string, r result) {
 	t.Helper()
 	flag, ok := syntaxCheck[shell]
@@ -476,7 +437,6 @@ func (h *harness) complete(t *testing.T) {
 	}
 }
 
-// children is the last word of each command of list directly under group.
 func children(list [][]string, group []string) []string {
 	var names []string
 	for _, command := range list {
@@ -487,8 +447,6 @@ func children(list [][]string, group []string) []string {
 	return names
 }
 
-// siblings is every name a word under group may not be typed as: each listed command's name
-// there, and at the top the commands cobra adds itself.
 func (h *harness) siblings(group []string) map[string]bool {
 	names := map[string]bool{}
 	if len(group) == 0 {
@@ -504,9 +462,6 @@ func (h *harness) siblings(group []string) map[string]bool {
 	return names
 }
 
-// wantUsageError runs args, which must be a usage error that refuses word: exit 2, an output that
-// names word and holds no line the Go runtime starts a crash with, and no contact with the
-// recorder.
 func (h *harness) wantUsageError(t *testing.T, word string, args ...string) result {
 	t.Helper()
 	r := h.run(args...)
@@ -527,27 +482,17 @@ func (h *harness) wantUsageError(t *testing.T, word string, args ...string) resu
 	return r
 }
 
-// result is one run of the binary.
 type result struct {
-	// argv is how a report names the run: the binary's name and its arguments.
 	argv           string
 	code           int
 	stdout, stderr string
-	// failed is why the run has no exit code of its own: it did not start, it or a process of its
-	// group did not exit within runTimeout, it was ended by a signal, or the recorder's count
-	// after it could not be read.
-	failed string
-	// requests and connections are what the recorder took during the run: the requests it read,
-	// and how many connections were made to it.
-	requests    []string
-	connections int
+	failed         string
+	requests       []string
+	connections    int
 }
 
-// crashLine is the line the Go runtime starts its report with when it ends a program, with exit
-// 2, on an unrecovered panic or a fatal error.
 var crashLine = regexp.MustCompile(`(?m)^(panic|fatal error): `)
 
-// crashed answers whether the Go runtime ended the run.
 func (r result) crashed() bool { return crashLine.MatchString(r.stdout + "\n" + r.stderr) }
 
 func (h *harness) run(args ...string) result {
@@ -572,8 +517,6 @@ func (h *harness) run(args ...string) result {
 		groupWaitBegins(cmd)
 	}
 	groupEnded := cmd.Process == nil || waitGroup(ctx, cmd)
-	// On a Unix system, every process that could write the output has ended, or was killed, by
-	// now; elsewhere, what a process left behind writes after the binary's exit is not read.
 	r.stdout, errStdout = stdout.read()
 	r.stderr, errStderr = stderr.read()
 	readErr := errors.Join(errStdout, errStderr)
@@ -598,38 +541,26 @@ func (h *harness) run(args ...string) result {
 	return r
 }
 
-// command is a run of path with args in the environment and the directory every run gets, killed
-// when ctx ends. Its output goes to files (streamFile), never to a pipe: os/exec copies a pipe in a
-// goroutine of this process, and a copy a loaded machine leaves unscheduled past WaitDelay ends
-// the run as cut short (exec.ErrWaitDelay), though every process of it ended in time. With no pipe
-// to copy, WaitDelay bounds only the wait for an exit after ctx ends and Cancel killed the run.
 func (h *harness) command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env, cmd.Dir, cmd.WaitDelay = h.env, h.dir, time.Second
 	return cmd
 }
 
-// streamFile is a file of its own, in the directory of the test's own that the harness keeps for
-// output (harness.outputs), that a run writes one of its streams to (command). The test's end
-// removes that directory, so a file a run never dropped goes with it.
 type streamFile struct {
 	file *os.File
 }
 
-// newStreamFile is a new, empty streamFile.
 func (h *harness) newStreamFile() (streamFile, error) {
 	file, err := os.CreateTemp(h.outputs, "clitest-output-")
 	return streamFile{file: file}, err
 }
 
-// read is what the run wrote to the file. Read it once every process of the run has ended, so
-// nothing it writes is still to come.
 func (s streamFile) read() (string, error) {
 	out, err := os.ReadFile(s.file.Name())
 	return string(out), err
 }
 
-// drop closes and removes the file, where there is one.
 func (s streamFile) drop() {
 	if s.file != nil {
 		_ = s.file.Close()
@@ -637,7 +568,6 @@ func (s streamFile) drop() {
 	}
 }
 
-// display is how a report names a run of args.
 func (h *harness) display(args []string) string {
 	quoted := []string{h.name}
 	for _, arg := range args {
@@ -652,7 +582,6 @@ func (h *harness) display(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// wantExit fails the test unless the run exited with code, and answers whether it did.
 func (r result) wantExit(t *testing.T, code int) bool {
 	t.Helper()
 	switch {
@@ -666,8 +595,6 @@ func (r result) wantExit(t *testing.T, code int) bool {
 	return false
 }
 
-// wantHelpOf fails the test unless the run exited 0 and printed command's own help: its words,
-// and other than root, the run of `bin help`, when that run exited 0 and printed something.
 func (r result) wantHelpOf(t *testing.T, command []string, root result) {
 	t.Helper()
 	if !r.wantExit(t, 0) {
@@ -682,7 +609,6 @@ func (r result) wantHelpOf(t *testing.T, command []string, root result) {
 	}
 }
 
-// hasLine answers whether a line of the run's output is one of names, white space around it aside.
 func (r result) hasLine(names ...string) bool {
 	for line := range strings.Lines(r.stdout + "\n" + r.stderr) {
 		if slices.Contains(names, strings.TrimSpace(line)) {
@@ -692,7 +618,6 @@ func (r result) hasLine(names ...string) bool {
 	return false
 }
 
-// output is the run's output as a report quotes it, each stream cut at outputLimit bytes.
 func (r result) output() string {
 	return fmt.Sprintf("\n  stdout: %q\n  stderr: %q", cut(r.stdout), cut(r.stderr))
 }
@@ -706,8 +631,6 @@ func cut(s string) string {
 	return s[:outputLimit] + "…"
 }
 
-// completions is each name a __complete run listed: every line of its standard output but cobra's
-// directive (":4"), up to its tab.
 func completions(stdout string) map[string]bool {
 	names := map[string]bool{}
 	for line := range strings.Lines(stdout) {
@@ -721,8 +644,6 @@ func completions(stdout string) map[string]bool {
 	return names
 }
 
-// misspell is word with one letter changed: its last ASCII letter that can become x, q or z, in
-// that order, without naming one of taken. It answers false when no letter can change so.
 func misspell(word string, taken map[string]bool) (string, bool) {
 	for i := len(word) - 1; i >= 0; i-- {
 		c := word[i] | 0x20
@@ -741,7 +662,6 @@ func misspell(word string, taken map[string]bool) (string, bool) {
 
 func words(command []string) string { return strings.Join(command, " ") }
 
-// with is command followed by more, in a slice of its own.
 func with(command []string, more ...string) []string {
 	return slices.Concat(command, more)
 }
@@ -750,24 +670,14 @@ func with(command []string, more ...string) []string {
 // connection made to it, for a binary's Case.Env to point each address it calls at, so
 // Conformance counts what a run asked.
 type Recorder struct {
-	server   *httptest.Server
-	mu       sync.Mutex
-	requests []string
-	// connections is the client address of each connection the server took, in the order it took
-	// them, but for the ones contactsSince opened itself.
-	connections []string
-	// taken is closed, and a new one made, each time the server takes a connection.
-	taken chan struct{}
-	// beforeTake, when set, runs each time the server takes a connection, before it is counted: a
-	// test's hold on the count.
-	beforeTake func()
-	// beforeRecord and afterRecord, when set, run with each request the server reads, as its
-	// method and path ("GET /v1/late"), just before the recorder records it and just after: a
-	// test's hold on the record, and its act on one.
+	server                    *httptest.Server
+	mu                        sync.Mutex
+	requests                  []string
+	connections               []string
+	taken                     chan struct{}
+	beforeTake                func()
 	beforeRecord, afterRecord func(request string)
-	// waiting, when set, runs each time contactsSince begins to wait for the server to take a
-	// connection: a test's mark of the moment the count waits.
-	waiting func()
+	waiting                   func()
 }
 
 // NewRecorder starts a Recorder on a port the kernel chooses, at the loopback address testport.ListenLoopback picks (one of 127.0.0.0/8 other than 127.0.0.1 on Linux, 127.0.0.1 elsewhere), closed when the test ends.
@@ -804,9 +714,6 @@ func (r *Recorder) record(w http.ResponseWriter, req *http.Request) {
 	http.Error(w, "clitest: the recorder serves nothing", http.StatusNotFound)
 }
 
-// connState counts each connection the server takes, whether or not it then reads a request on
-// it. The server takes its connections one at a time, in the order its listener queued them, and
-// calls this before it takes the next.
 func (r *Recorder) connState(c net.Conn, state http.ConnState) {
 	if state != http.StateNew {
 		return
@@ -824,18 +731,12 @@ func (r *Recorder) connState(c net.Conn, state http.ConnState) {
 	r.taken = make(chan struct{})
 }
 
-// marks is how many requests and connections the recorder has counted.
 func (r *Recorder) marks() (requests, connections int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.requests), len(r.connections)
 }
 
-// contactsSince answers the requests and the number of connections counted after the marks given,
-// once the server has taken every connection made to it before the call. It connects to the server
-// itself and waits until the server takes that connection: the server takes connections in the
-// order they came, so every earlier one has been counted by then. Its own connection is not
-// counted.
 func (r *Recorder) contactsSince(ctx context.Context, requests, connections int) ([]string, int, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp", r.address())
@@ -866,7 +767,6 @@ func (r *Recorder) contactsSince(ctx context.Context, requests, connections int)
 	}
 }
 
-// address is the recorder's loopback host and port.
 func (r *Recorder) address() string { return r.server.Listener.Addr().String() }
 
 // URL is the recorder's base URL, http://<its loopback address>:<port>.

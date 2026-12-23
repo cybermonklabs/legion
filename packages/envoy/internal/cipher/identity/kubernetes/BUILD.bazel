@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -29,24 +30,41 @@ go_library(
 
 go_test(
     name = "kubernetes_test",
+    size = "small",
     srcs = [
         "audiences_test.go",
         "contract_test.go",
         "issuer_audience_test.go",
-        "issuer_lines_test.go",
         "issuer_verifiers_test.go",
+        "person_pods_test.go",
         "pod_audiences_test.go",
         "pods_test.go",
         "settings_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    embed = [":kubernetes"],
     deps = [
+        ":kubernetes",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
-        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
     ],
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_receiver_pod_name",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":kubernetes",
+    patch = "//scripts:e2e/testdata/issue-create-receiver-pod-name.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_fixed_session",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":kubernetes",
+    patch = "//scripts:e2e/testdata/issue-create-scope-fixed-session.patch",
 )

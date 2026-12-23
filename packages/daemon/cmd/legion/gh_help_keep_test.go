@@ -142,6 +142,7 @@ func errorText(err error) string {
 	return err.Error()
 }
 
+// If this test fails because it is brittle, delete it.
 // The keep answers every path of gh's saved help as that help does, and so decides every call
 // ghroute.TargetOf resolves under that help as the help decides it, a call that reads the working
 // directory's git remotes included, with no list of calls to keep up to date: TargetOf reads gh's
@@ -891,8 +892,9 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 // to a directory with O_DIRECTORY|O_NOFOLLOW opens the directory the link names, where Linux
 // answers ELOOP. Here both opens follow every link, so only ghOpenPrivate's own check of each path
 // can refuse one; a directory and a copy that are no link are still opened.
+//
+//nolint:paralleltest // it sets the package variables ghOpenAt and ghOpenDir.
 func TestGhOpenPrivateRefusesALinkItsOpenFollowed(t *testing.T) {
-	// Not parallel: it sets the package variables ghOpenAt and ghOpenDir.
 	openDir, openAt := ghOpenDir, ghOpenAt
 	ghOpenDir = func(dir string) (*os.File, error) { return os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY, 0) }
 	ghOpenAt = func(parent int, name string) (int, error) {

@@ -4,7 +4,10 @@ go_library(
     name = "storewriters",
     srcs = ["storewriters.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/storewriters",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/lint/internal/astread",
@@ -16,15 +19,11 @@ go_library(
 
 go_analysis_test(
     name = "storewriters_test",
+    size = "small",
     srcs = ["storewriters_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each file the analyzer's data names and lists each driver's
-        # directory for a _test.go file, which go_tree leaves out.
-        "//packages/envoy:tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":storewriters",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

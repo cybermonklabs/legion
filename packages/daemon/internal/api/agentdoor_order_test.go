@@ -25,6 +25,7 @@ import (
 // CLAIM_TOKEN_FAILED, so the architect's 403 comes from the order of the checks, not from a lookup
 // that happened to succeed.
 func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	grants := credential.New(nil)
 	server := func(withRecord bool) http.Handler {
@@ -60,6 +61,7 @@ func TestAnArchitectsGrantIsRefusedBeforeTheClaimIsLookedUp(t *testing.T) {
 }
 
 func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const issue = "LEGION-208"
 	role := claim.RoleImplementer
@@ -67,7 +69,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the tree: %v", err)
 	}
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: issue, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "role prompt")
 	if err != nil {
@@ -91,7 +93,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 	var suspensionDone chan struct{}
 	t.Cleanup(func() {
 		close(release)
-		testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
+		_ = testwait.ReceiveWithin(t, bound(), "the launch decision", "cleanup released the runtime", launchDone)
 		if suspensionDone != nil {
 			testwait.ReceiveWithin(t, bound(), "the suspension decision", "cleanup released the runtime", suspensionDone)
 		}

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags odatrace
+
 # The tests intake_check_states_test runs; intake_test skips them and runs every other test.
 CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
@@ -14,9 +16,12 @@ go_library(
         "copies.go",
         "decode.go",
         "defects.go",
+        "doc.go",
+        "durable_names.go",
         "event_log.go",
         "fact_issue.go",
         "facts.go",
+        "fixed_names.go",
         "giveup.go",
         "handoff.go",
         "kept.go",
@@ -39,6 +44,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/fault",
@@ -53,12 +59,16 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/cicase",
+        "//packages/envoy/commitid",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsversion",
-        "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
     ],
@@ -77,12 +87,11 @@ _INTAKE_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
-    "//scripts:e2e/consumer-lag-judge.sh",
 ]
 
 go_test(
     name = "intake_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "ackprogress_test.go",
         "approval_readers_test.go",
@@ -90,12 +99,15 @@ go_test(
         "attestation_test.go",
         "auth_service_grant_test.go",
         "backlog_test.go",
+        "bind_test.go",
         "checks_concluded_test.go",
         "checks_skipped_test.go",
         "checks_statuses_test.go",
+        "ci_copies_test.go",
         "commit_outcome_test.go",
-        "consumer_lag_judge_test.go",
         "consumer_lag_test.go",
+        "converted_store_test.go",
+        "cut_test.go",
         "cutcontext_test.go",
         "daemon_handlers_test.go",
         "decode_check_state_test.go",
@@ -109,12 +121,22 @@ go_test(
         "drain_test.go",
         "dropped_settlement_test.go",
         "duplicate_log_test.go",
+        "durable_names_forced_order_test.go",
+        "durable_names_mode_test.go",
+        "durable_names_naming_test.go",
+        "durable_names_open_count_test.go",
+        "durable_names_race_test.go",
+        "durable_names_reader_close_test.go",
+        "durable_names_rig_test.go",
+        "durable_names_store_test.go",
+        "durable_names_test.go",
         "envelope_role_field_test.go",
         "event_log_test.go",
         "fact_issue_test.go",
         "facts_test.go",
         "failing_fact_alone_test.go",
         "first_message_wake_test.go",
+        "github_caught_up_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
         "giveup_reconcile_test.go",
@@ -132,9 +154,9 @@ go_test(
         "kept_hold_delivery_test.go",
         "kept_test.go",
         "label_setter_test.go",
-        "lag_test.go",
         "legacy_subjects_test.go",
         "linked_pull_requests_test.go",
+        "lock_order_test.go",
         "main_test.go",
         "no_transaction_test.go",
         "nul_consume_test.go",
@@ -142,7 +164,6 @@ go_test(
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
         "own_write_asker_test.go",
-        "parallel_rule_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
         "position_test.go",
@@ -160,6 +181,7 @@ go_test(
         "review_kind_test.go",
         "status_change_test.go",
         "status_changed_test.go",
+        "stream_decode_test.go",
         "unexpected_message_test.go",
         "version_refusal_test.go",
         "wake_project_test.go",
@@ -174,29 +196,39 @@ go_test(
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = _INTAKE_TEST_DATA,  # keep
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":intake"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since 55 of
-    # its pool tests run in parallel, not the job's NATS, which is core-only nats 2.15.1; the rows
-    # that need a server of their own start one in the test process (the consumer-lag row's nkey
-    # server, the refusal row's server announcing v2.10.29). Its Postgres is still the job's
-    # (job_services), so it stays external. The test binaries its tests start come from Bazel,
-    # named here.
+    # its pool tests run in parallel; the rows that need a server of their own start one in the test
+    # process (the consumer-lag row's nkey server, the refusal row's server announcing v2.10.29).
+    # Its Postgres is the target's postgres service, a server of its own
+    # (bazel/postgres/pg_server.sh), so it reads no server a job runs and Bazel may reuse its
+    # result; intake_check_states_test takes both services from it. The test binaries its tests
+    # start come from Bazel, named here.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
-    job_services = ["postgres"],
     race = "on",  # keep
-    services = ["nats_jetstream_pool"],
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
+    # Each shard starts its own services, so timing-sensitive cases stay serial in their binary.
+    shard_count = 2,  # keep
     tags = ["x86_64"],  # keep
+    # forced-order.sh's run of this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_intake_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
@@ -219,19 +251,24 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testnatscallout",
-        "//packages/envoy/testparallel",
+        "//packages/envoy/testnatsinprocess",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
     ],
@@ -304,6 +341,7 @@ filegroup(
     srcs = glob(["testdata/dispatch-resolved/*"]),
     visibility = [
         "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
 

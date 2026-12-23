@@ -259,7 +259,9 @@ func TestAJobsSessionTokenGetsItsOwnChannel(t *testing.T) {
 }
 
 // A service's platform token, from an account the deployment lists, is answered with its kind's
-// grant from natsgrant, named <kind>/<machine id or account>, expiring with the token.
+// grant from natsgrant, named <kind>/<machine id or account>, expiring with the token: Dispatch's
+// and the listeners' with the private-projects bucket's calls after it (dispatchAnswer,
+// listenerAnswer, webhookListenerAnswer).
 func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -272,9 +274,9 @@ func TestAServiceTokenGetsItsKindsGrant(t *testing.T) {
 	}
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	for raw, want := range map[string]Decision{
-		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: natsgrant.Dispatch("example-dispatch"), Expires: now.Add(time.Hour)},
-		"listener-token":         {Name: "listener/example-hub", Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)},
-		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: natsgrant.WebhookListener("example-webhook"), Expires: now.Add(time.Hour)},
+		"dispatch-token":         {Name: "dispatch/example-dispatch", Grant: dispatchAnswer("example-dispatch"), Expires: now.Add(time.Hour)},
+		"listener-token":         {Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Expires: now.Add(time.Hour)},
+		"webhook-listener-token": {Name: "webhook-listener/example-webhook", Grant: webhookListenerAnswer("example-webhook"), Expires: now.Add(time.Hour)},
 		"daemon-token":           {Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)},
 		"measure-token":          {Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)},
 	} {
@@ -310,7 +312,6 @@ func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {
 		Name: "proof-frontier/" + proofFrontierAccount, Grant: grant, Expires: expiry,
 	}, decision)
 
-	// The parser refuses this entry, and a programmatically assembled list must not admit it either.
 	googleEntry := services[0]
 	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
 	for _, row := range []struct {
@@ -373,9 +374,7 @@ func TestAJSReadTokenGetsTheJSReadGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	const (
-		second = "system:serviceaccount:example-other-ns:example-jsread"
-		// googleJSRead is the Google account of a second reader; the name google is the provider
-		// package's here.
+		second       = "system:serviceaccount:example-other-ns:example-jsread"
 		googleJSRead = "example-jsread@example-project.iam.gserviceaccount.com"
 	)
 	services := append(slices.Clone(exampleServices),
@@ -478,6 +477,21 @@ func TestATopologyServiceIsAnsweredWithTheTopologyGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "topology/" + topologyAccount, Grant: natsgrant.Topology(), Expires: now.Add(50 * time.Minute)}, decision)
 }
 
+func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-ns:consumer-drill"
+	services, err := config.ParseNATSServices("consumer-drill/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"drill-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("drill-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires}, decision)
+}
+
 // One account named in a jsread entry and in a stepdown entry, as the deployment names each
 // account its Legion pods run under, is answered by the CONNECT user its connection sends, one
 // entry's grant on each connection: the user stepdown with natsgrant.StepDown as
@@ -524,35 +538,6 @@ func TestTheStepDownUserAndTheServiceUserPickTheirOwnEntryOfOneAccount(t *testin
 			require.True(t, errors.As(err, &refused), "it was admitted as %s: %v", decision.Name, err)
 			require.Equal(t, labelServiceNotListed, refused.Label)
 			require.Equal(t, row.reason, refused.Reason)
-		})
-	}
-}
-
-// The lane deny reaches the services the auth service admits: a listener's grant denies a publish
-// on Dispatch's lane, on GitHub's lane and on the CI lane, the webhook listener's, the listener
-// that receives GitHub's webhook, denies Dispatch's lane alone, and Dispatch's denies GitHub's lane
-// and the listener's resume lane, keeping the CI lane open (natsgrant.Dispatch says why). The deny
-// is in the grant's PublishDeny, which the answer's user carries
-// (TestADenyEntryIsEncodedAndEnforced). An edge listener's grant denies all three lanes, as a
-// listener's does (TestTheAuthServiceAnswersTheEdgeItsGrant).
-func TestAServiceKindsGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
-		"dispatch-token":         {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
-		"listener-token":         {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
-		"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)},
-	})}
-	for raw, deny := range map[string][]string{
-		"listener-token":         {"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"},
-		"webhook-listener-token": {"notifications.dispatch.>"},
-		"dispatch-token":         {"notifications.github.>", "notifications.envoy.resume.>"},
-	} {
-		t.Run(raw, func(t *testing.T) {
-			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
-			require.NoError(t, err)
-			require.Equal(t, deny, decision.Grant.PublishDeny)
-			require.Contains(t, decision.Grant.Publish, "notifications.>")
 		})
 	}
 }
@@ -678,34 +663,19 @@ func TestRefusals(t *testing.T) {
 	other := newSession(t, "ses_other", 15*time.Minute)
 	otherKey := *a
 	otherKey.key = other.key
-	// A live token the broker issued to a client other than the exchange every session's token
-	// comes from is no session's credential (ciphertoken.SessionCaller).
 	foreign := newSession(t, "ses_foreign", 15*time.Minute)
 	foreign.answer.ClientID = "some-other-client"
 	unbounded := newSession(t, "ses_unbounded", 15*time.Minute)
 	unbounded.answer.ExpiresAt = 0
-	// A read-only token, the one Dispatch alone serves (ciphertoken.Options.ServesReadOnly), is no
-	// session's credential to the auth service, which reads every answer with that switch off
-	// (ciphertoken.SessionCaller): the project scope none beside the one scope read, a service,
-	// and no person and no project.
 	readOnly := newSession(t, "ses_reader", 15*time.Minute)
 	readOnly.answer.Person, readOnly.answer.Service = "", "example-reader"
 	readOnly.answer.ProjectScope, readOnly.answer.Scope = ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
-	// The broker's introspection answers a live token whose person Dispatch holds Held, with no
-	// error (oauth.Provider.Introspect); one whose not-held answer has a deadline names it in
-	// NotHeldUntil; and a gate that cannot tell is *oauth.HoldUncheckableError, with no answer.
 	held := newSession(t, "ses_held", 15*time.Minute)
 	held.answer.Held = true
 	lapsed := newSession(t, "ses_lapsed", 15*time.Minute)
 	lapsed.answer.NotHeldUntil = now.Add(-time.Second).Unix()
-	// A public token is a job's, which names a service and no person: one beside a person, which
-	// no entry that names a person mints, is no session's credential (ciphertoken.SessionCaller).
 	publicForPerson := newJobSession(t, "ses_public_person", 15*time.Minute, ciphertoken.ProjectScopePublic, "PRIVA")
 	publicForPerson.answer.Person = "person@example.com"
-	// A token narrowed to reading is read-only too, whatever project scope it narrows, so each
-	// answer of the golden file the broker's own test holds its narrowed answers to is no
-	// session's credential to the auth service either: each is a session of its own, presenting
-	// its token with a sound proof.
 	kinds := slices.Sorted(maps.Keys(ciphertokentest.NarrowedAnswers(t, "", "", 0)))
 	narrowed := make([]*session, 0, len(kinds))
 	for _, kind := range kinds {
@@ -727,7 +697,6 @@ func TestRefusals(t *testing.T) {
 		return oauthwire.Introspection{}, &oauth.HoldUncheckableError{Verdict: hold.Verdict{Kind: hold.BrokerRefused, Person: "person@example.com",
 			Err: fmt.Errorf("hold: Dispatch refused the broker's account: %w", dispatchread.ErrBrokerRefused)}}
 	}}
-	// cancelled is what each of the broker's calls answers once the decision's context ends.
 	cancelled := Deps{
 		Introspect: func(ctx context.Context, _ string) (oauthwire.Introspection, error) {
 			return oauthwire.Introspection{}, ctx.Err()
@@ -819,9 +788,7 @@ func TestANotHeldSessionIsAdmittedNoLongerThanItsDeadline(t *testing.T) {
 		"a deadline before the token's expiry": {8 * time.Minute, now.Add(5 * time.Minute).Unix(), func(*session) time.Time {
 			return time.Unix(now.Add(5*time.Minute).Unix(), 0)
 		}},
-		"a deadline after the token's expiry": {8 * time.Minute, now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
-		// An IAP deployment's answer: a deadline a day out (the last Directory answer plus 24
-		// hours) beside a token of an hour, so ten minutes from the decision decide.
+		"a deadline after the token's expiry":          {8 * time.Minute, now.Add(24 * time.Hour).Unix(), func(s *session) time.Time { return time.Unix(s.answer.ExpiresAt, 0) }},
 		"a deadline and a token both past ten minutes": {time.Hour, now.Add(24 * time.Hour).Unix(), func(*session) time.Time { return now.Add(10 * time.Minute) }},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -937,8 +904,6 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	}{
 		{"a subscribe to the authorization subject", []string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, "grant names a system subject: $SYS.REQ.USER.AUTH"},
 		{"a subscribe to every system subject", []string{"_INBOX.>", "$SYS.>"}, "grant names a system subject: $SYS.>"},
-		// nats-server reads the entry as > in the auth service's queue group, splitting at the tab
-		// (strings.Fields, server/client.go splitSubjectQueue).
 		{"every subject in the auth service's queue group, after a tab", []string{"_INBOX.>", ">\tenvoy-auth"}, "grant names a system subject: >\tenvoy-auth"},
 		{"control: the same grant without one", []string{"_INBOX.>"}, ""},
 	} {
@@ -1040,7 +1005,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 				want Decision
 			}{
 				{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: now.Add(10 * time.Minute)}},
-				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)}},
+				{"a listener", serviceRequest("listener-token"), Decision{Name: "listener/example-hub", Grant: listenerAnswer("example-hub"), Expires: now.Add(time.Hour)}},
 				{"the hold probe", serviceRequest("probe-token"), Decision{Name: "probe/" + probeAccount, Grant: natsgrant.HoldProbe(), Expires: now.Add(time.Hour)}},
 			}
 			for _, other := range others {

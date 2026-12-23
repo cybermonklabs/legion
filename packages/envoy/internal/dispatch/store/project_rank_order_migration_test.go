@@ -2,14 +2,15 @@ package store
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // The three migrations of a project's delivery-rank setting: the table project_rank_orders
@@ -66,12 +67,18 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 // or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
 // A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
 // The store is a clone of the template at the version before rankOrderVersion
-// (openMigratedTestStore), to which it applies that set. It fails t when the embedded set holds
-// no file of the migrations to leave out or replace, since a set made from it would not be the
-// one that release ran.
+// (openMigratedTestStore), to which it applies that set. The set leaves the baseline out, since it
+// drops and changes files the baseline covers (pgmigrate.WithoutBaselines). It fails t when the
+// embedded set holds no file of the migrations to leave out or replace, since a set made from it
+// would not be the one that release ran.
 func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 	t.Helper()
 	set := migrationsThrough(t, latestVersion)
+	for name, file := range set {
+		if pgmigrate.IsBaselineText(string(file.Data)) {
+			delete(set, name)
+		}
+	}
 	later := slices.Concat(rankOrderCarryFiles, oneBoardOrderFiles, rankRevisionSettingFiles)
 	every := slices.Concat(rankOrderFiles, later)
 	for _, name := range every {
@@ -156,9 +163,8 @@ func storeRankOrder(database *Store, project, value string) error {
 // requireRankOrderRefused fails t unless err is the refusal of project_rank_orders' check.
 func requireRankOrderRefused(t *testing.T, err error, what string) {
 	t.Helper()
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != "project_rank_orders_rank_order_check" {
-		t.Fatalf("%s: %v, want SQLSTATE 23514 from project_rank_orders_rank_order_check", what, err)
+	if refusal := ReadSQLState(err); !refusal.Is(pgerrcode.CheckViolation) || refusal.PgError().ConstraintName != "project_rank_orders_rank_order_check" {
+		t.Fatalf("%s: %v, want SQLSTATE %s from project_rank_orders_rank_order_check", what, err, pgerrcode.CheckViolation)
 	}
 }
 
@@ -268,8 +274,8 @@ func requireRankOrderTableShape(t *testing.T, database *Store, widened bool) {
 		}
 	}
 	for _, value := range refused {
-		if err := insert(value); !isSQLState(err, "23514") {
-			t.Errorf("project_rank_orders answered rank_order %q with %v, want its check to refuse it (SQLSTATE 23514)", value, err)
+		if err := insert(value); !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("project_rank_orders answered rank_order %q with %v, want its check to refuse it (SQLSTATE %s)", value, err, pgerrcode.CheckViolation)
 		}
 	}
 }

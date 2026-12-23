@@ -54,7 +54,7 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 			source.Tags[policy.TagScopes] = c.sourceScopes
 			fixtureStore(machine).Put(source)
-			machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), policytest.ProfilesFile(c.profiles), fixtureService)
+			machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, policytest.ProfilesFile(c.profiles), fixtureService)
 			var mu sync.Mutex
 			var asked [][]string
 			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,9 +86,11 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values[c.asked] != "minted-1" {
 				t.Fatalf("the first Values = %v, %v; want %s's token", release.Values, err, c.asked)
 			}
+			mu.Lock()
 			if want := [][]string{c.firstScopes}; !reflect.DeepEqual(asked, want) {
-				t.Fatalf("the first release asked IAM for %v, want %v", asked, want)
+				t.Errorf("the first release asked IAM for %v, want %v", asked, want)
 			}
+			mu.Unlock()
 
 			source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 			retag(t, machine, source)

@@ -172,11 +172,14 @@
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
-// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection. A
-// room of a document of a project that person cannot see answers 404 as a room no document has,
-// and an open socket closes at its next heartbeat once that person can no longer see the project.
+// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It
+// admits the browser's sign-in cookie or, with IAP, the assertion on the upgrade, and an access
+// token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
+// reads no other Authorization header. During the connection it rechecks only the credential that
+// admitted it, once a second, and reads whether that credential still sees the document's project
+// once each fifteen seconds. A room of a document of a project that credential cannot see answers
+// 404 as a room no document has, and an open socket whose credential can no longer see the project
+// closes within fifteen seconds, at the first project read after.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -278,6 +281,9 @@
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
+// A broker-issued token's socket also closes with 4001 and reason credential expired when its
+// check has no broker answer one CredentialCheck past the verifier's kept answer
+// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
@@ -363,14 +369,16 @@
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
-// POST /api/v1/artifacts/_test/schema-recheck runs one pass of the current process's
-// schema-admission re-check now, the pass its ticker runs every live window of the registry. It
-// returns {"closed": n}, the writable document sockets the pass closed; each is still closing when
-// the response is written.
-//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.
+//
+// GET /api/v1/artifacts/_test/schema-rechecks reads the current process.
+//
+// It returns {"passes": n, "closed": n, "live_window_ms": n}: the passes its schema-admission
+// re-check made since it started, the writable document sockets those passes closed, and the live
+// window of the registry that paces them. The re-check reports nowhere else, so a test that needs
+// a pass to have run reads passes and waits for it to rise.
 //
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.
@@ -407,10 +415,14 @@
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
 // resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
+// flush_released_holds counts the holds of the document's appends that another process's flush
+// query ended before their duration ran out (until_flush below).
+//
 // POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process.
 //
-// The body is {"duration": "<Go duration>"}. Appends wait for that duration from the time of the
-// request.
+// The body is {"duration": "<Go duration>", "until_flush": bool}. Appends wait for that duration
+// from the time of the request. With until_flush they also go once another process's flush query
+// for the document has read their not-yet-stored updates.
 //
 // The route returns 204 after setting the hold or 400 DURATION_INPUT if the duration is invalid or
 // not positive.

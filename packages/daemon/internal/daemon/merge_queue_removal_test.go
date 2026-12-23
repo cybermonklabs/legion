@@ -223,6 +223,15 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	closedFirst := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	rig.oweNews(t, owed)
 	rig.boot(t)
+	checkRemovalLog := func(t *testing.T, issue dequeueIssue, msg, reason string, merging bool, reads float64) {
+		t.Helper()
+		lines := rig.logged(t, msg, issue.key)
+		if len(lines) != 1 || lines[0]["reason"] != reason || lines[0]["merging_at_head"] != merging ||
+			lines[0]["merge_queue_reads"] != reads {
+			t.Fatalf("%s: removal lines %v, want one with reason %q, merging_at_head %t and merge_queue_reads %g",
+				issue.key, lines, reason, merging, reads)
+		}
+	}
 
 	t.Run("a released merger is woken and told once its session holds the role", func(t *testing.T) {
 		issue := woken
@@ -239,6 +248,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		})
 		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
+		checkRemovalLog(t, issue, dequeueReadQueued, "CI_FAILURE", true, 1)
 		rig.wokenOnce(t, issue)
 		if stands := rig.phase(t, issue.key); stands != phase.Merging {
 			t.Fatalf("%s stands in %s after the removal, want %s: the merger decides what a removal means, and the daemon moves no phase for it",
@@ -321,21 +331,19 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.readsWere(t, issue, reads, 1)
 	})
 
+	// On boot, replaying the merger's stored failure does not hold the issue. The workflow core
+	// owes the merger a start (worker_lost), but the closed design gate holds it, so the claim
+	// stays failed.
 	for _, tc := range []struct {
 		name  string
 		issue dequeueIssue
 		state supervise.ClaimState
-		// before puts the issue where the case reads it, nil where the boot already has.
-		before func(t *testing.T, issue dequeueIssue)
 	}{
 		{name: "a retired merger is not told", issue: retired, state: supervise.StateRetired},
-		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
+		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := tc.issue
-			if tc.before != nil {
-				tc.before(t, issue)
-			}
 			reads := rig.publish(t, issue, issue.head)
 			rig.await(t, "the message's row to end on the merger's claim", func() bool {
 				return len(rig.logged(t, dequeueMergerEnded, issue.key)) == 1 &&
@@ -466,6 +474,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if queued := rig.logged(t, dequeueReadQueued, issue.key); len(queued) != 0 {
 			t.Fatalf("the workflow queued the read %v, want none: GitHub's reason says the pull request merged", queued)
 		}
+		checkRemovalLog(t, issue, dequeueByMerge, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -494,9 +503,10 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			stands := rig.phase(t, issue.key)
 			return stands == phase.Verifying || stands == phase.Done
 		})
-		if taken := rig.logged(t, dequeueMergeTaken, issue.key); len(taken) != 1 {
-			t.Fatalf("the workflow logged %v for the removal, want one line that it applied the merge the event reports", taken)
-		}
+		rig.await(t, "the workflow's line that it applied the merge the event reports", func() bool {
+			return len(rig.logged(t, dequeueMergeTaken, issue.key)) != 0
+		})
+		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -540,6 +550,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the workflow's drop of the removal", func() bool {
 			return len(rig.logged(t, dequeueReadDropped, issue.key)) == 1
 		})
+		checkRemovalLog(t, issue, dequeueReadDropped, "MERGE", false, 0)
 		if applied := rig.logged(t, dequeueMergeTaken, issue.key); len(applied) != 0 {
 			t.Fatalf("the workflow applied the removal's merge %v after the closed, want nothing applied", applied)
 		}
@@ -1028,22 +1039,6 @@ func (r *dequeueRig) nobodyWoken(t *testing.T, issue dequeueIssue) {
 	t.Helper()
 	if resumed, resumes := podResumes(t, r.pool, issue.key), len(resumesOf(r.rt, issue.merger)); resumed != 0 || resumes != 0 {
 		t.Fatalf("%d resumes are recorded for %s and the runtime resumed its merger %d times, want neither", resumed, issue.key, resumes)
-	}
-}
-
-// retryHeld is the architect's retry of issue's held merging phase (intake.RetryOrEscalate),
-// applied through the engine as the API's route applies it, once the boot's replay of the
-// merger's stored failure (replayTerminal, workflow's claimFailed) has held the phase. The retry
-// puts the issue back in merging and writes the start that relaunches the failed merger, which
-// the issue's closed design gate holds, so the merger's claim stays failed.
-func (r *dequeueRig) retryHeld(t *testing.T, issue dequeueIssue) {
-	t.Helper()
-	r.await(t, "the boot's replay of the merger's failure to hold the phase", func() bool {
-		return r.phase(t, issue.key) == phase.Held
-	})
-	applyFact(t, r.pool, "api", "retry:"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}, r.engine)
-	if stands := r.phase(t, issue.key); stands != phase.Merging {
-		t.Fatalf("%s stands in %s after the retry of its held phase, want %s", issue.key, stands, phase.Merging)
 	}
 }
 

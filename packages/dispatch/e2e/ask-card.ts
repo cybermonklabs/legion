@@ -1,7 +1,7 @@
 /** The ask card's browser checks: the question they
  *  are read against, its surfaces, and the stand-in model's answers for Rewrite and Define.
- *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts`,
- *  `ask-card-quote.e2e.ts` and `ask-card-badge.e2e.ts`.
+ *  Shared by `ask-card-rewrite.e2e.ts`, `ask-card-define.e2e.ts`, `ask-card-menu.e2e.ts` and
+ *  `ask-card-quote.e2e.ts`.
  *
  *  Everything here is made up: this repository is public, so nothing names a real person, host or
  *  project. The question is the shape of a Legion finding: a short first line
@@ -451,12 +451,18 @@ async function recordedQuestion(
 }
 
 /** The stand-in's answer to a Rewrite whose request holds `contains` (any rewrite where it is
- *  the prompt's own sentence). */
+ *  the prompt's own sentence), sent in pieces `chunkMs` apart where that is given, as a model
+ *  writes its reply. */
 export function rewriteRule(
   text: string,
-  { contains = REWRITE_PROMPT, delayMs }: { contains?: string; delayMs?: number } = {}
+  {
+    chunkMs,
+    contains = REWRITE_PROMPT,
+    delayMs,
+    held,
+  }: { chunkMs?: number; contains?: string; delayMs?: number; held?: boolean } = {}
 ): FakeModelRule {
-  return { contains, model: REWRITE_DEFINE_MODEL, reply: { delayMs, text } };
+  return { contains, model: REWRITE_DEFINE_MODEL, reply: { chunkMs, delayMs, held, text } };
 }
 
 /** The stand-in's definition of `words` for any Define, citing `links`. */

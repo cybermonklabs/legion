@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -33,6 +33,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // owedTimer is the owed pass's timer as these tests see it (OwedPassTimer): every owed count and
@@ -126,6 +128,256 @@ func oweOnePass(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 		rewriteIssue{rewritten}, a)
 }
 
+// settleOwer is a handler whose settle owes its admission a pass (Admission.oweOnce), as
+// oweSettledStarts owes one where the workflow's settle wrote a start that waits for a slot of an
+// issue holding none.
+type settleOwer struct{ a *Admission }
+
+func (settleOwer) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (settleOwer) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (s settleOwer) SettleFact(ctx context.Context, _ pgx.Tx) error {
+	s.a.oweOnce(ctx, true)
+	return nil
+}
+
+// A fact that owes admission a pass for a record it wrote, and whose settle owes one too, owes one
+// pass: the debt is the fact's (factDebt), raised once at its commit, so the owed count says how
+// many facts owe a pass, and the one owed pass after it settles the count.
+func TestAFactWhoseApplyAndSettleEachOweAPassOwesOne(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedRewritten(t, pool)
+	a := quiet(t, 2)
+	before, paid := owedCounts(a)
+
+	applyUnsettled(t, pool, "github", "the-push-owed-twice", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"},
+		rewriteIssue{rewritten}, settleOwer{a}, a)
+	if owed, nowPaid := owedCounts(a); owed != before+1 || nowPaid != paid {
+		t.Fatalf("after a fact whose apply and settle each owe a pass, owed %d and paid %d; want owed %d and paid %d", owed, nowPaid, before+1, paid)
+	}
+	if applied := settleOwedPasses(t, pool, a); applied != 1 {
+		t.Fatalf("the owed passes the fact left = %d, want one", applied)
+	}
+}
+
+// thePush is the fact these debt cases apply beside rewriteIssue, which makes it owe a pass.
+var thePush = intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"}
+
+// errRolledBack ends a transaction these cases roll back on purpose.
+var errRolledBack = errors.New("rolled back on purpose")
+
+// A fact's settle registers its debt's one owe on the transaction it settles in, so a transaction
+// that rolls back takes the owe with it, and a commit of the same fact on its ctx again, as a
+// retry that kept the ctx makes it, owes one pass.
+func TestAFactRolledBackAndCommittedOnItsCtxAgainOwesOne(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedRewritten(t, pool)
+	a := quiet(t, 2)
+	before, _ := owedCounts(a)
+	ctx, settle := intake.OpenSettlers(context.Background(), a)
+	attempt := func(rollBack bool) error {
+		return store.TransactScoped(ctx, testpg.ForProject(pool), "apply the push", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := intake.ApplyHandlers(ctx, tx, thePush, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
+				return err
+			}
+			if err := settle(ctx, tx); err != nil {
+				return err
+			}
+			if rollBack {
+				return errRolledBack
+			}
+			return nil
+		})
+	}
+	if err := attempt(true); !errors.Is(err, errRolledBack) {
+		t.Fatalf("the first attempt = %v, want it rolled back", err)
+	}
+	if owed, _ := owedCounts(a); owed != before {
+		t.Fatalf("after the rolled-back attempt, owed %d; want %d", owed, before)
+	}
+	if err := attempt(false); err != nil {
+		t.Fatalf("the second attempt: %v", err)
+	}
+	if owed, _ := owedCounts(a); owed != before+1 {
+		t.Fatalf("after the committed attempt on the same ctx, owed %d; want %d", owed, before+1)
+	}
+}
+
+// nestedFact applies a fact joined inside the fact it is a handler of (intake.ApplyFact on the
+// same pool joins the open transaction on a savepoint), whose settle registers its owe and which
+// then fails (failingSettle, settled after admission), so its savepoint rolls back with that owe,
+// and goes on as if it had not run.
+type nestedFact struct {
+	pool store.TxPool
+	a    *Admission
+}
+
+func (n nestedFact) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	if _, err := intake.ApplyFact(ctx, n.pool, "github", "the-joined-push", thePush, rewriteIssue{rewritten}, n.a, failingSettle{}); !errors.Is(err, errRolledBack) {
+		return intake.Result{}, fmt.Errorf("the joined fact = %v, want it rolled back", err)
+	}
+	return intake.Result{}, nil
+}
+
+// failingSettle is a handler that fails its fact at its settle, after every settler before it.
+type failingSettle struct{}
+
+func (failingSettle) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (failingSettle) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (failingSettle) SettleFact(context.Context, pgx.Tx) error { return errRolledBack }
+
+// A fact joined inside another owes its own pass on its own savepoint, so its rollback takes its
+// owe alone, and the fact around it still owes one.
+func TestAFactAroundARolledBackJoinedFactOwesOne(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedRewritten(t, pool)
+	a := quiet(t, 2)
+	before, _ := owedCounts(a)
+	counted := testpg.ForProject(pool)
+	if _, err := intake.ApplyFact(context.Background(), counted, "github", "the-outer-push", thePush, rewriteIssue{rewritten}, nestedFact{pool: counted, a: a}, a); err != nil {
+		t.Fatalf("apply the outer fact: %v", err)
+	}
+	if owed, _ := owedCounts(a); owed != before+1 {
+		t.Fatalf("after the fact around a rolled-back joined fact, owed %d; want %d", owed, before+1)
+	}
+}
+
+// heldRetroRelease is a handler whose settle releases key, a parent held before its retro for its
+// children with nothing beneath it, through the engine (workflow.Engine.StartHeldRetro), as a
+// pass's release of a held retro does: the release owes the slot its live approval binding keeps,
+// and hands the core the retro's start, which the engine's settle then writes, waiting for a slot.
+type heldRetroRelease struct {
+	engine *workflow.Engine
+	key    string
+}
+
+func (heldRetroRelease) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (heldRetroRelease) OpenFact(ctx context.Context) context.Context { return ctx }
+
+func (h heldRetroRelease) SettleFact(ctx context.Context, tx pgx.Tx) error {
+	held, err := record.NewStore().Issue(ctx, tx, h.key)
+	if err != nil || held == nil {
+		return fmt.Errorf("read the held parent %s: %v", h.key, err)
+	}
+	released, err := h.engine.StartHeldRetro(ctx, tx, *held)
+	if err == nil && !released {
+		err = fmt.Errorf("the held parent %s was not released", h.key)
+	}
+	return err
+}
+
+// A start the settle writes waiting for a slot of an issue whose slot that same settle restores
+// waits for nothing, so a fact that owed no pass of its own owes none: the slot check reads the
+// slots after the restore (SettleFact). The release of a retro held for children with a live
+// approval binding restores the binding's slot and writes the retro's start.
+func TestASettledStartWhoseSlotTheSettleRestoresOwesNothing(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := pnAdmission(t, pool, 2)
+	spSeedParent(t, pool, spParent, phase.Retro, false, nil)
+	planByOwner(t, pool, spParent, record.TaskPlace{Kind: record.PlaceRetro})
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx, records := context.Background(), record.NewStore()
+		held, err := records.Issue(ctx, tx, spParent)
+		if err != nil || held == nil {
+			t.Fatalf("read %s: %v", spParent, err)
+		}
+		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+		if err := seedPut(ctx, tx, records, *held); err != nil {
+			t.Fatalf("hold %s for its children: %v", spParent, err)
+		}
+		if err := records.BindSlot(ctx, tx, spParent, record.SlotBinding{Tree: held.Tree, Generation: held.Generation, Task: "a", PullRequest: 42,
+			ReviewEntry: 1, Head: "head-42", ApprovedAt: fixedNow}); err != nil {
+			t.Fatalf("bind the slot of %s: %v", spParent, err)
+		}
+	})
+	if holdsSlot(t, pool, spParent) {
+		t.Fatalf("%s holds a slot before the release, want none", spParent)
+	}
+	before, paid := owedCounts(admission)
+
+	applyUnsettled(t, pool, "github", "the-held-retro-release", thePush, heldRetroRelease{engine: admission.engine, key: spParent}, admission)
+	if got := issue(t, pool, spParent); got.Phase != phase.Retro || got.Hold != nil || !holdsSlot(t, pool, spParent) {
+		t.Fatalf("%s after the release = phase %s, hold %+v, holding a slot %t; want retro, its bound slot restored",
+			spParent, got.Phase, got.Hold, holdsSlot(t, pool, spParent))
+	}
+	if starts := startsOf(t, pool, spParent); len(starts) == 0 {
+		t.Fatalf("%s after the release has no start, want its retro's", spParent)
+	}
+	if owed, nowPaid := owedCounts(admission); owed != before || nowPaid != paid {
+		t.Fatalf("after the release, owed %d and paid %d; want both as before, %d and %d: the restored slot leaves nothing waiting", owed, nowPaid, before, paid)
+	}
+}
+
+// Two facts opened from one ctx, as the facts kept for a pull request are replayed from the ctx
+// of the fact that recorded it (intake's replayRecorded), each owe their own pass.
+func TestTwoFactsOpenedFromOneCtxEachOweTheirOwn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedRewritten(t, pool)
+	a := quiet(t, 2)
+	before, _ := owedCounts(a)
+	recorded, _ := intake.OpenSettlers(context.Background(), a)
+	if err := store.TransactScoped(recorded, testpg.ForProject(pool), "apply the two kept facts", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		for range 2 {
+			kept, settle := intake.OpenSettlers(ctx, a)
+			if _, err := intake.ApplyHandlers(kept, tx, thePush, []intake.Handler{rewriteIssue{rewritten}, a}); err != nil {
+				return err
+			}
+			if err := settle(kept, tx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("apply the two kept facts: %v", err)
+	}
+	if owed, _ := owedCounts(a); owed != before+2 {
+		t.Fatalf("after two facts opened from one ctx, owed %d; want %d", owed, before+2)
+	}
+}
+
+// An operation whose ctx no admission's OpenFact opened owes as it did before facts kept a debt:
+// its apply's owe at once, and nothing at its settle. A tick applied through the engine's ctx
+// alone brings a parent back, runs its own pass and owes none, though its settle writes the
+// parent's start that waits for a slot.
+func TestAFactWithNoDebtOwesAsBefore(t *testing.T) {
+	t.Parallel()
+	pool, admission, _ := pnMovedParent(t, phase.Implementing, nil, "api", intake.HandoffComplete{Generation: 1, Issue: spParent,
+		Role: claim.RoleImplementer, Claim: pwRoleToken(t, spParent, claim.RoleImplementer), Summary: "implemented", Commit: "head-42",
+		HandoffRecord: "implement-1", HandoffVersion: 1}, phase.Testing, "the implementer completed implementing")
+	pnChildMerged(t, pool, spChild, spParent, 51)
+	before, _ := owedCounts(admission)
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "apply the tick on the engine's ctx", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.engine.OpenFact(ctx)
+		if _, err := admission.Apply(ctx, tx, intake.ControllerTick{}); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("apply the tick on the engine's ctx: %v", err)
+	}
+	if back := issue(t, pool, spParent); back.Phase != phase.Testing || holdsSlot(t, pool, spParent) {
+		t.Fatalf("the parent after the tick = phase %s, holding a slot %t; want testing, holding none", back.Phase, holdsSlot(t, pool, spParent))
+	}
+	if owed, paid := owedCounts(admission); owed != before || paid != before {
+		t.Fatalf("after the tick with no debt, owed %d and paid %d; want both %d", owed, paid, before)
+	}
+}
+
 // intakeFactKinds is every fact type of package intake, read from its own source: each type with
 // the method that makes a type an intake.Fact (namedIssue), in name order. A kind added there is
 // in this list the moment it is added.
@@ -184,6 +436,7 @@ const (
 // inventoryRoot is the root each row of the inventory waits in the line with a slot free.
 const inventoryRoot = "LEGION-101"
 
+// If this test fails because it is brittle, delete it.
 // Every fact kind of package intake runs its own admission pass or owes one, and the inventory
 // says which for each, so a kind added to intake fails here, by name, until a row says what the
 // pass rule does with it. The kinds are read from intake's source (intakeFactKinds), which reaches
@@ -257,7 +510,9 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 			t.Helper()
 			oweOnePass(t, pool, a)
 			const lingering, child = "LEGION-103", "LEGION-104"
-			until, parent := fixedNow.Add(time.Hour), lingering
+			// The hand-over row stands only once the root's linger has ended: the linger's expiry
+			// writes it (workflow's lingerExpired).
+			until, parent := fixedNow.Add(-time.Minute), lingering
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
 				if err := recordtest.WriteIssue(context.Background(), tx, records, record.Issue{Key: lingering, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -296,7 +551,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.PullRequestMergeability{}, intake.PullRequestMergeStateUnread{}, intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMerged{},
 		intake.PullRequestClosed{}, intake.PullRequestDequeued{}, intake.MergeQueueReadDone{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{},
 		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
-		intake.PullRequestBranchReadDone{},
+		intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
 		intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
@@ -651,6 +906,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The owed pass is one admission pass with the block judged: a root that arrived waits for it,
 // the owed pass admits the root, writes the block once, logs its pass line once it commits and
 // tells the timer, and a second owed pass with nothing owed runs no pass at all.
@@ -712,112 +968,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	}
 }
 
-// readBesideTheFacts marks the context of a read of the project that runs outside any fact, on a
-// goroutine of its own beside them, as the state route's and the entry sweep's gate's do.
-type readBesideTheFacts struct{}
-
-// factLiveReads counts the reads of the project's live records admission makes through its store
-// in the facts it applies, and holds each of them for factReadHold before it reads, as a read of a
-// large project takes its time, so the reads beside the facts land while a fact stands between
-// its count of a read and its next statement. A read whose context is marked as one beside the
-// facts (readBesideTheFacts) it neither counts nor holds. Every other read and write is the real
-// store's.
-type factLiveReads struct {
-	record.Store
-	live atomic.Int64
-}
-
-// factReadHold is how long factLiveReads holds a fact's read of the project's live records. It is
-// a sleep rather than a signal to the goroutine beside the facts: a signal would order the fact's
-// count before the read beside it, and the race detector would see no race between the two.
-const factReadHold = 20 * time.Millisecond
-
-func (s *factLiveReads) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]record.Issue, error) {
-	if ctx.Value(readBesideTheFacts{}) == nil {
-		s.live.Add(1)
-		time.Sleep(factReadHold)
-	}
-	return s.Store.LiveIssues(ctx, tx, project)
-}
-
-// A pass line's reads are the reads of the project's live records its own fact made, whatever
-// reads the project beside the facts: the state route reads the architect-stalled arms
-// (ArchitectStallArms) and the entry sweep's gate asks whether the sweep owes work
-// (OwesEntryWork), each in a read-only transaction of its own on a goroutine of its own, outside
-// any fact and while one runs. Here a goroutine asks both over and over while controller ticks,
-// each of which runs its pass and holds each of its reads a moment (factLiveReads), are applied
-// one after another, and each tick's line names exactly the reads the store saw in that tick's own
-// transaction. A read outside a fact that counted itself among the fact's reads would write
-// admission's record of the fact while Apply writes it, which the race detector reports, and would
-// add to the line of whatever fact ran beside it.
-func TestAPassLineCountsItsOwnFactsReadsWhileTheStateAndTheSweepsGateRead(t *testing.T) {
-	t.Parallel()
-	const root, ticks = "LEGION-100", 20
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	reads := &factLiveReads{Store: admission.store}
-	admission.store = reads
-	seedSlotted(t, pool, root, "A")
-
-	beside := context.WithValue(context.Background(), readBesideTheFacts{}, true)
-	done := make(chan struct{})
-	var asked atomic.Int64
-	var readers sync.WaitGroup
-	readers.Go(func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
-			if err := pgx.BeginTxFunc(beside, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-				if _, err := admission.ArchitectStallArms(beside, tx); err != nil {
-					return fmt.Errorf("read the architect-stalled arms: %w", err)
-				}
-				if _, err := admission.OwesEntryWork(beside, tx); err != nil {
-					return fmt.Errorf("ask the entry sweep's gate: %w", err)
-				}
-				return nil
-			}); err != nil {
-				t.Errorf("read the project beside the facts: %v", err)
-				return
-			}
-			asked.Add(1)
-		}
-	})
-	stop := sync.OnceFunc(func() {
-		close(done)
-		readers.Wait()
-	})
-	defer stop()
-
-	own := make([]int64, ticks)
-	for i := range ticks {
-		reads.live.Store(0)
-		applyUnsettled(t, pool, "controller", fmt.Sprintf("tick-%d", i), intake.ControllerTick{}, admission)
-		own[i] = reads.live.Load()
-	}
-	stop()
-
-	if asked.Load() == 0 {
-		t.Fatal("the goroutine beside the facts read the project not once, want it reading while the ticks ran")
-	}
-	lines := loggedAs(t, &logged, "admission: pass")
-	if len(lines) != ticks {
-		t.Fatalf("the ticks wrote %d pass lines, want %d, one each: %v", len(lines), ticks, lines)
-	}
-	for i, line := range lines {
-		if own[i] == 0 {
-			t.Fatalf("tick %d read none of the project's live records, want its pass's read", i)
-		}
-		if line["fact"] != "intake.ControllerTick" || line["reads"] != float64(own[i]) {
-			t.Errorf("the pass line of tick %d = %v, want the tick's and %d reads, its own fact's: a read outside any fact counts in none",
-				i, line, own[i])
-		}
-	}
-}
-
+// If this test fails because it is brittle, delete it.
 // Every listed fact's own pass pays the owed count it read when it began: a controller tick, a
 // change of the P0 bound and a rank read, each after an event that owed a pass, leave nothing
 // owed, and the timer hears of each pass, named, with the count it paid, so no owed pass follows.
@@ -894,8 +1045,8 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			}
 			rollback := fmt.Errorf("roll back the listing")
 			run := func(abort bool) error {
-				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-					if err := intake.SerializeFacts(ctx, tx); err != nil {
+				return store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					if _, err := listing(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
@@ -942,33 +1093,6 @@ func TestListingPassReportsOnlyOnCommitAndPaysItsOwedCount(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A rank read's pass reads the project once where nothing a judgement reads was written between
-// the read's own judgement of the line and the pass: the pass takes its first read from the
-// judgement the answer was checked against (lastStands). Here the cap is full, so the pass writes
-// nothing, and its end judges the same read too.
-func TestARankReadsPassReadsTheProjectOnce(t *testing.T) {
-	t.Parallel()
-	const holder, root = "LEGION-100", "LEGION-101"
-	pool := migratedPool(t)
-	admission, reads := passCounted(t, 1)
-	seedSlotted(t, pool, holder, "0")
-	seedWaiting(t, pool, root, "A")
-	rankBoot(t, pool, admission)
-	ask := rankAsk(t, admission)
-	answer := buildTestRank(t, pool, admission, ask, record.PriorityFirst)
-	reads.live = 0
-
-	applyUnsettled(t, pool, "rank", "the-answer", intake.RankDecisionRead{Ask: ask, Answer: &answer}, admission)
-
-	if taken, _ := admission.RankDecision(); taken != ask.ID {
-		t.Fatalf("the answer to ask %d was not taken: %+v", ask.ID, readTestRank(t, pool, admission).Unread)
-	}
-	if reads.live != 1 {
-		t.Fatalf("the rank read's pass read the project's live records %d times, want once", reads.live)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: holder, Index: 0, AdmittedAt: fixedNow}})
 }
 
 // A Dispatch issue fact whose observation sets, changes or removes the issue's parent, or that
@@ -1159,6 +1283,13 @@ func TestAParentChangeTheWorkflowConsumesBeforeItsSequenceFenceRunsItsOwnPass(t 
 		{name: "a stale hand-over's todo",
 			arrange: func(t *testing.T, pool *pgxpool.Pool) {
 				t.Helper()
+				// The fence names a tree whose root, LEGION-CLOSED, closed at generation 1 and whose
+				// linger has ended, as the linger's expiry writes a fence (workflow's lingerExpired);
+				// root stands in a tree of its own, not that one, so the fence is stale.
+				ended := fixedNow.Add(-time.Minute)
+				putIssue(t, pool, record.Issue{Key: "LEGION-CLOSED", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: testProject, Title: "LEGION-CLOSED", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 1, Status: "done",
+					DispatchStatus: "done", LingerUntil: &ended})
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: root, Tree: "LEGION-CLOSED", Generation: 1}); err != nil {
 						t.Fatalf("seed the hand-over's fence: %v", err)

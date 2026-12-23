@@ -69,6 +69,17 @@ func judgeRun(t *testing.T, run time.Duration) (*clocktest.Fake, context.Context
 	return clocktest.New(end.Add(-run)), ctx
 }
 
+// onTheRunsClock sets fake as m's clock, as judgeRun's machine reads it, and gives m a policy on
+// the same clock, as cmd/cipherd gives the machine and its Current one clock: an approval's age
+// bound (PolicyAgeLimit) reads the policy's full-validation time on m's clock, and the fake stands
+// nearly an hour ahead of the wall clock the fixture's first policy loaded on. The new policy's
+// first load finds the fixture's revision unchanged and only validates it, at fake's time.
+func onTheRunsClock(t *testing.T, m *Machine, fake *clocktest.Fake) {
+	t.Helper()
+	m.Clock = fake
+	m.Policy = policytest.Bound(t, policytest.Loader(fixtureStore(m), fixtureService), m.Store, fake)
+}
+
 // TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow: the judge's approval asks Dispatch
 // again before its transaction, and the judge writes its request.judged row on what is left of its
 // run when that approval fails. The run is 2 seconds long (judgeRun): its end is its context's
@@ -81,6 +92,7 @@ func judgeRun(t *testing.T, run time.Duration) (*clocktest.Fake, context.Context
 // deadline. LogJudged then writes the row on the run's context. The control is a Dispatch that
 // answers at once, on the same run: the approval is granted, writing its own row, and the second
 // row is the one written after it.
+// If this test fails because it is brittle, delete it.
 func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 	t.Parallel()
 	const run = 2 * time.Second
@@ -100,12 +112,12 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			const reason = "TEAM-7: rotate the deploy key"
 			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 			fake, ctx := judgeRun(t, run)
-			m.Clock = fake
+			onTheRunsClock(t, m, fake)
 			if private, err := m.JudgeProject(t.Context(), enr, "DEEL_API_KEY", reason); err != nil || private {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
 			approve := func() (Decision, error) {
-				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+				return m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(ctx, *req.RecordID))
 			}
 
 			var approval callAnswer[Decision]
@@ -127,10 +139,6 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			if !c.granted && (!errors.As(err, &uncheckable) || !errors.Is(err, context.DeadlineExceeded)) {
 				t.Errorf("the judge's approval failed with %v; want a *projectaccess.MemberKindUncheckable cut short by the bound's deadline: its first Dispatch read was cut short", err)
 			}
-			// The slow case writes the costliest row LogJudged writes, one whose applied is
-			// unknown, so the row is written through the read that resolves it too, on what the
-			// approval left of the run. The fast case writes a referral's row, beside the
-			// approval's own.
 			row := map[string]any{"verdict": "approve"}
 			if !c.granted {
 				row = map[string]any{"verdict": "approve", "applied": AppliedUnknown, "not_applied": err.Error()}
@@ -243,7 +251,7 @@ func TestNoDispatchReadOnTheJudgesPathSkipsItsBound(t *testing.T) {
 		t.Fatalf("JudgeRequestState = %q, %v; want pending", state, err)
 	}
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 
@@ -273,7 +281,7 @@ func TestAnApprovalAsksTheMemberKindFirstUnderTheDecisionsOneBound(t *testing.T)
 	log := &boundLog{inner: m.Projects}
 	m.Projects = log
 	log.during("ApplyJudgeDecision")
-	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}); err != nil || dec.State != "granted" {
+	if dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID)); err != nil || dec.State != "granted" {
 		t.Fatalf("ApplyJudgeDecision = %+v, %v; want granted", dec, err)
 	}
 	asked := log.questions()

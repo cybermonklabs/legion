@@ -96,7 +96,7 @@ func writeProfileRefusal(w http.ResponseWriter, err error) bool {
 
 // projectAccessUnavailable is the one sentence a session reads for a 503
 // PROJECT_ACCESS_UNAVAILABLE. It names no project: what the K3 client answered names the tag's
-// project key ("dispatch answered /api/v1/access/projects/PRIV 503"), and the broker names no
+// project key ("dispatch answered /api/v1/projects/PRIV/membership 503"), and the broker names no
 // project to a session, so that text goes to the broker's log alone
 // (writeProjectAccessUnavailable).
 const projectAccessUnavailable = "the broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released; ask again once Dispatch answers"
@@ -108,15 +108,34 @@ func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) 
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
+// policyStale is the one sentence a caller reads for a 503 POLICY_STALE: the broker process it
+// reached could not use the committed policy revision, after the one catch-up load it may take,
+// so it decided, released and reread nothing. The error itself, which names revisions and digests,
+// goes to the broker's log alone (writePolicyStale). Another try reaches the same or another
+// process, which has the revision or loads it.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was decided, released or reread; send it again shortly"
+
+// writePolicyStale answers err, a policy.ErrPolicyStale, 503 POLICY_STALE with policyStale, and
+// logs it at WARN under op, and reports whether it did: any other error is the caller's.
+func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
+	if !errors.Is(err, policy.ErrPolicyStale) {
+		return false
+	}
+	slog.Warn("broker: "+op+": the policy is behind the committed revision", "error", err)
+	writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", policyStale)
+	return true
+}
+
 // createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
-// unsigned fields: session_id (wake-only), github_app and replaces. The v8 "secrets"/"reason"/
-// "issue" top-level fields are gone — they now live inside the signed request object itself.
+// unsigned fields: session_id, github_app and replaces. The v8 "secrets"/"reason"/"issue"
+// top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
 	// reason.
 	Request string `json:"request"`
-	// Optional: the Envoy session the broker notifies if this request expires undecided.
+	// Optional: the agent session to notify if the request expires. The broker uses it to
+	// identify the requester if the enrollment does not record a session id.
 	SessionID *string `json:"session_id"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The request is served as a profile of that secret the profiles file grants
@@ -175,6 +194,30 @@ func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, 
 	writeJSON(w, status, successorRefusal{Code: code, Error: msg, ReplacedExpiresAt: end})
 }
 
+// sessionRefusal adds pending request details to the usual 409 REQUEST_PENDING response.
+type sessionRefusal struct {
+	// The refusal's code, REQUEST_PENDING.
+	Code string `json:"code"`
+	// The refusal's sentence names the pending request, its session id and reason.
+	Error string `json:"error"`
+	// RequestID is the pending request's id.
+	RequestID string `json:"request_id"`
+	// SessionID names the enrollment's session or, if unset, the session the request body named.
+	SessionID *string `json:"session_id"`
+	// The reason the request's signed request object gave.
+	Reason string `json:"reason"`
+	// Whether the request belongs to the asking session, including an unnamed match.
+	ThisSession bool `json:"this_session"`
+}
+
+// writeSessionRefusal includes the pending request's diagnostics in a refusal.
+func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal *requests.SessionRefusal) {
+	writeJSON(w, status, sessionRefusal{
+		Code: code, Error: msg, RequestID: refusal.RequestID, SessionID: strPtr(refusal.SessionID),
+		Reason: refusal.Reason, ThisSession: refusal.ThisSession,
+	})
+}
+
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
 // grant_id, record_id, approver, lifetime_seconds, coalesced, detail, approve_url — nothing else.
 // requests.Request itself carries additional fields (decided_at, decided_by) this route's contract
@@ -205,7 +248,7 @@ type createRequestResponse struct {
 	// its own, which equals the one asked for. A client that asked for a lifetime and reads null,
 	// or no such field from a broker before it, was not given that lifetime.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
-	// True when the request joined an identical one this session already had pending.
+	// True when the request joined an identical pending request of the same session.
 	Coalesced bool `json:"coalesced,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null
@@ -252,11 +295,12 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	default:
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
 		return
 	}
 	var bounded *requests.LifetimeBoundError
 	var noProgress *requests.SuccessorNotLaterError
+	var pending *requests.SessionRefusal
 	switch {
 	case rosterUnavailable(w, "create request", err):
 		return
@@ -267,68 +311,48 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
 	case errors.As(err, &bounded):
-		// A secret's max-grant tag, or a judge key's judge seconds, bounds the lifetime its
-		// request may sign; the answer names that bound for a client to ask within.
 		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
 		return
 	case errors.Is(err, requests.ErrGrantRequiresLifetime):
-		// The same refusal where no bound was carried with it.
 		writeError(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error())
 		return
 	case errors.Is(err, requests.ErrReplacedGrantUnknown):
-		// The answer for an id no grant has, given alike for another session's grant and a
-		// revoked or expired one, so the session learns nothing of a grant not its own.
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
 		return
 	case errors.Is(err, requests.ErrReplacedGrantNeverEnds):
-		// The session's own grant lasts until its session ends, so it needs no successor and no
-		// grant can end later; nothing was reused or written.
 		writeError(w, http.StatusBadRequest, "GRANT_NEVER_ENDS", err.Error())
 		return
 	case errors.As(err, &noProgress):
 		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
-	case errors.Is(err, requests.ErrRequestPending):
-		writeError(w, http.StatusConflict, "REQUEST_PENDING", err.Error())
+	case errors.As(err, &pending):
+		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
+		return
+	case errors.Is(err, requests.ErrPendingRequestLimit):
+		writeError(w, http.StatusConflict, "PENDING_REQUEST_LIMIT", err.Error())
 		return
 	case errors.Is(err, requests.ErrSessionIDInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, policy.ErrServedOnlyAsProfiles):
-		// A source asked for by its own name, which profiles of other names use: the message
-		// names those the policy serves, so the caller asks for one of those instead, or says
-		// that the policy refuses each of them. It is final, as UNKNOWN_SECRET is, and asked
-		// before that code, since the policy's error is that one too.
 		writeError(w, http.StatusForbidden, "SERVED_ONLY_AS_PROFILES", err.Error())
 		return
 	case errors.Is(err, policy.ErrProfileRefused):
-		// A profile the policy refuses against its source, or a github-app secret no profile
-		// names: the message gives the reason and its detail, which the profiles file or the
-		// source's tags fix.
 		writeError(w, http.StatusForbidden, "PROFILE_REFUSED", err.Error())
 		return
 	case errors.Is(err, policy.ErrUnknownSecret):
 		writeError(w, http.StatusBadRequest, "UNKNOWN_SECRET", err.Error())
 		return
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// A requested secret belongs to a Dispatch project, and the broker could not ask Dispatch
-		// about it. Nothing was decided; the same request succeeds once Dispatch answers.
 		writeProjectAccessUnavailable(w, "create request", err)
 		return
 	case errors.Is(err, policy.ErrPendingValue):
-		// A secret `agent-secrets secret create` made and has not yet filled: not final, unlike
-		// UNKNOWN_SECRET, so the caller may ask again once the owner stores the value.
 		writeError(w, http.StatusBadRequest, "PENDING_VALUE", err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):
-		// The proof was verified moments ago against a live enrollment, but it was revoked (or
-		// its lease lapsed) before Create read it or locked it to write — the same race
-		// enroll.Renew guards against. The caller's proof is no longer good for anything.
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "enrollment is not live")
 		return
 	case writeMemberKindUncheckable(w, "the secret request", err):
-		// The broker could not learn whether Dispatch calls the session's person a restricted
-		// member, so it decides nothing and writes no request: 503, and the session asks again.
 		return
 	case err != nil:
 		writeInternal(w, "create request", err)
@@ -361,8 +385,10 @@ type requestDecision struct {
 }
 
 // requestStatusResponse is GET /v1/requests/{id}'s answer: state, grant_id, record_id, approver,
-// lifetime_seconds, decided_at, decision, detail and, while it is pending, approve_url — nothing
-// else.
+// lifetime_seconds, decided_at, decision, detail, while it is pending approve_url, and who made the
+// request, for what and when: session_id, reason, secrets and created_at — nothing else. The read
+// answers only a caller of the request's own owner that the request's private project does not
+// hide it from (readRequest), so who made it goes to nobody else.
 type requestStatusResponse struct {
 	// "pending", "granted", "denied", "expired" or "cancelled".
 	State string `json:"state"`
@@ -397,6 +423,15 @@ type requestStatusResponse struct {
 	// True while the model judge holds the request, as POST /v1/requests answers it; absent for
 	// every other request.
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	// The enrollment's session id, or the request body's id if the enrollment names none.
+	SessionID *string `json:"session_id"`
+	// The reason the request's signed request object gave.
+	Reason string `json:"reason"`
+	// Each name the request asked for, with how the policy decided it ("automatic", "approval"
+	// or "deny"), as POST /v1/requests answers them.
+	Secrets []requests.SecretDecision `json:"secrets"`
+	// When the broker wrote the request.
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // grantValuesBody is POST /v1/grants/{id}/values's optional body: no body at all releases every
@@ -528,6 +563,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
+		SessionID: req.SessionID, Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
@@ -596,9 +632,27 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	}
 }
 
-// cancelRequest ends a pending request for any enrollment of the principal that made it, by the
-// read route's rule (requests.Machine.Cancel): 403 NOT_YOURS for every other enrollment, but before
-// that owner check a session other than the one that holds the request is answered 404 exactly as
+// sessionActionBody is the optional body of a request cancel or grant revoke.
+type sessionActionBody struct {
+	// The calling session's id, used when the enrollment names none. With no body, or if
+	// neither names a session, only the owner check applies.
+	SessionID string `json:"session_id"`
+}
+
+func readSessionAction(w http.ResponseWriter, r *http.Request) (*string, bool) {
+	if r.ContentLength == 0 {
+		return nil, true
+	}
+	var body sessionActionBody
+	if !readJSON(w, r, &body, "INVALID_REQUEST") {
+		return nil, false
+	}
+	return &body.SessionID, true
+}
+
+// cancelRequest ends a pending request for an enrollment of the principal that made it.
+// With a body, a known caller session must also match the request's session (403 NOT_YOURS).
+// Before that check, a session other than the one that holds the request is answered 404 exactly as
 // for an id no request has when the request touches a private project the session cannot see, and
 // 503 PROJECT_ACCESS_UNAVAILABLE, cancelling nothing, when Dispatch could not say.
 func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
@@ -606,12 +660,19 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	if !ok {
 		return
 	}
-	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
+	sessionID, ok := readSessionAction(w, r)
+	if !ok {
+		return
+	}
+	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID, sessionID)
 	switch {
 	case rosterUnavailable(w, "cancel request", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionIDInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, requests.ErrTerminal):
 		writeError(w, http.StatusConflict, "REQUEST_TERMINAL", err.Error())
@@ -663,7 +724,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	} else {
 		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "read grant values", err) {
 		return
 	}
 	switch {
@@ -682,34 +743,19 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeError(w, http.StatusNotFound, "SECRET_NOT_IN_STORE", err.Error())
 		return
 	case errors.Is(err, requests.ErrMintedOnly):
-		// A stored secret under a proxy block of kind dpop: that name is a capability the broker
-		// mints and holds, and nothing of the stored value is released, to the session or to the
-		// proxy. The refusal is the policy's, never a fault of the broker's.
 		writeError(w, http.StatusForbidden, "MINTED_ONLY", err.Error())
 		return
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
-		// The caller went away first, so whatever its leaving cut short failed on it, not on the
-		// broker: no "read grant values failed", and no mint failure line unless the minter
-		// refused the stored value, which the release logs and refuses whoever waits
-		// (requests.MintFailedMessage).
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
 	case errors.Is(err, requests.ErrMintFailed):
-		// The type's upstream (GitHub or Google) refused or failed a mint the profile's scope is
-		// not at fault for: an App with no installation, a Google login that needs a new sign-in,
-		// an upstream that could not be asked. Its message says why and never holds the stored
-		// value.
 		writeError(w, http.StatusBadGateway, "MINT_FAILED", err.Error())
 		return
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// The grant holds a secret of a Dispatch project, which is checked again on every release,
-		// and Dispatch did not answer. Nothing was released and the grant stays live.
 		writeProjectAccessUnavailable(w, "read grant values", err)
 		return
 	case writeMemberKindUncheckable(w, "the release", err):
-		// As the request route answers it: nothing is released while the broker cannot learn
-		// whether the session's person is a restricted member.
 		return
 	case err != nil:
 		writeInternal(w, "read grant values", err)
@@ -720,8 +766,6 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		values = map[string]string{}
 	}
 	if narrowing != nil {
-		// The answer a released client reads: its values and the narrowing applied, nothing
-		// it does not know.
 		writeJSON(w, http.StatusOK, grantValuesResponse{ExpiresAt: release.Expires, Values: values,
 			GitHubApp: &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}})
 		return
@@ -742,12 +786,19 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	if !ok {
 		return
 	}
-	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID)
+	sessionID, ok := readSessionAction(w, r)
+	if !ok {
+		return
+	}
+	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID, sessionID)
 	switch {
 	case rosterUnavailable(w, "revoke grant", err):
 		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
+		return
+	case errors.Is(err, requests.ErrSessionIDInvalid):
+		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")

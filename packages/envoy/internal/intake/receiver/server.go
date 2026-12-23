@@ -16,19 +16,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// DrainLimit includes five seconds out of readiness, seven seconds for requests
-// already admitted, and one second for the connection drain.
-const DrainLimit = 13 * time.Second
+// DrainLimit leaves two seconds before Cloud Run sends SIGKILL.
+const DrainLimit = 8 * time.Second
 
-// maxRequestHeaderBytes bounds the request line and headers the public server reads
-// (http.Server.MaxHeaderBytes): net/http answers a request above it 431 before any handler runs,
-// and Server records that refusal (Ready). GitHub's X-GitHub-Event, X-GitHub-Hook-ID and
-// X-GitHub-Hook-Installation-Target-Type become headers of the stored delivery, whose block
-// nats-server refuses above 65,535 bytes. net/http reads up to 8 KiB past the bound: 4,096 bytes
-// of its own slop (initialReadLimitSize), and on a kept-alive connection up to 4,096 bytes of the
-// next request that it reads ahead before it arms the bound. A stored delivery's headers that copy
-// nothing from the request take under 1 KiB (delivery.Message), so every request net/http reads
-// gives a block within 57 KiB. GitHub's and Slack's own request heads take under 1 KiB.
 const maxRequestHeaderBytes = 48 << 10
 
 // Server owns the receiver's listeners and service-specific stop order. The
@@ -63,6 +53,9 @@ func NewServer(public, observations string, registry *metrics.Registry, logger *
 	}
 	s := &Server{clock: c, logger: logger, registry: registry, health: listenerwire.Health{Status: listenerwire.HealthStarting, Error: "waiting for NATS, intake stores and processor durables"}, stopHeartbeat: make(chan struct{}), heartbeatDone: make(chan struct{}), errors: make(chan error, 2)}
 	s.public = &http.Server{Addr: public, Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 7 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: maxRequestHeaderBytes}
+	s.public.Protocols = new(http.Protocols)
+	s.public.Protocols.SetHTTP1(true)
+	s.public.Protocols.SetUnencryptedHTTP2(true)
 	s.public.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
 		c := conn.(*requestConnection)
 		c.refusedByServer = s.recordServerRefusal
@@ -128,8 +121,15 @@ func (s *Server) heartbeat() {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
-	if conn, ok := r.Context().Value(firstByteKey{}).(*requestConnection); ok {
-		conn.handling()
+	if r.ProtoMajor == 1 {
+		if conn, ok := r.Context().Value(firstByteKey{}).(*requestConnection); ok {
+			conn.handling()
+		}
+	}
+	switch r.URL.Path {
+	case "/healthz", "/readyz":
+		s.serveHealth(w, r)
+		return
 	}
 	s.mu.RLock()
 	handler := s.handler
@@ -141,9 +141,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// recordServerRefusal records an answer net/http writes before any handler runs (requestConnection):
-// through the refusal Ready installed, and before Ready, when no receiver counts yet, as a refusal
-// line alone.
 func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.mu.RLock()
 	refused := s.refusedByServer
@@ -165,18 +162,18 @@ func (s *Server) Waiting(reason string) {
 	}
 }
 
-// Ready installs the routes only after startup checks succeed, with refusedByServer, which records
-// each answer net/http writes before any handler runs (Receiver.RefusedByServer). A stop that won
-// a race with boot cannot become ready again. connected is read without network I/O.
-func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route, int), connected func() bool, drain func() error) {
+// Ready installs the routes and the HTTP/1 refusal recorder after startup checks.
+// A stop that won the boot race cannot become ready again. connected does no network I/O.
+func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route, int), connected func() bool, drain func() error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.drain = drain
 	if s.stopping {
-		return
+		return false
 	}
+	s.drain = drain
 	s.handler, s.refusedByServer, s.connected = handler, refusedByServer, connected
 	s.health = listenerwire.Health{Status: listenerwire.HealthHealthy}
+	return true
 }
 
 // HealthHandler serves the shared health wire contract and the metrics registry.
@@ -184,34 +181,34 @@ func (s *Server) Ready(handler http.Handler, refusedByServer func(delivery.Route
 func (s *Server) HealthHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", s.registry.Handler())
-	for _, path := range []string{"/healthz", "/readyz"} {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet {
-				w.Header().Set("Allow", http.MethodGet)
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			s.mu.RLock()
-			health, connected := s.health, s.connected
-			s.mu.RUnlock()
-			if health.Status == listenerwire.HealthHealthy && connected != nil && !connected() {
-				health.Status = listenerwire.HealthDegraded
-				health.Error = "required gate nats failing"
-			}
-			status := http.StatusOK
-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && health.Status != listenerwire.HealthHealthy) {
-				status = http.StatusServiceUnavailable
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(health)
-		})
-	}
+	mux.HandleFunc("/healthz", s.serveHealth)
+	mux.HandleFunc("/readyz", s.serveHealth)
 	return mux
 }
 
-// Stop removes readiness before its first wait, keeps serving for five seconds,
-// drains HTTP requests, then NATS, and closes the observation listener last.
+func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.mu.RLock()
+	health, connected := s.health, s.connected
+	s.mu.RUnlock()
+	if health.Status == listenerwire.HealthHealthy && connected != nil && !connected() {
+		health.Status = listenerwire.HealthDegraded
+		health.Error = "required gate nats failing"
+	}
+	status := http.StatusOK
+	if health.Status == listenerwire.HealthUnhealthy || (r.URL.Path == "/readyz" && health.Status != listenerwire.HealthHealthy) {
+		status = http.StatusServiceUnavailable
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(health)
+}
+
+// Stop removes readiness, immediately drains HTTP then NATS, and closes observations last.
 // serviceboot.Run enforces DrainLimit even if a dependency ignores its context.
 func (s *Server) Stop(ctx context.Context) error {
 	s.mu.Lock()
@@ -219,9 +216,6 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.health = listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "required gate accepting failing: receiver stopping"}
 	opened := s.opened
 	s.mu.Unlock()
-	if err := s.clock.Sleep(ctx, 5*time.Second); err != nil {
-		return err
-	}
 	if err := s.public.Shutdown(ctx); err != nil {
 		return err
 	}

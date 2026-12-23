@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
@@ -374,7 +375,7 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	})
 	mark := lastOutboxID(t, rig.pool)
 	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
 		t.Fatalf("the retro's report = %+v, want it taken", res.Refusal)
 	}
 	if row, found := runRetroOf(t, rig.pool, child.Key, child.Generation); !found || row.ended == nil || row.endedBy != record.RetroEndReport {
@@ -543,7 +544,7 @@ func beginLingerReachesSecondClaim(t *testing.T) {
 func lingerCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", LingerEventID(root.Key, root.Generation),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", LingerEventID(root.Key, root.Generation),
 		intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
 	}
@@ -592,7 +593,7 @@ func suspendedOwnerReachesSecondClaim(t *testing.T) {
 			const key = "LEGION-208"
 			pool := migratedPool(t)
 			engine, id, fact := tc.seed(t, pool)
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", id, fact, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 			second, own := walkSecondAgent(t, key, tc.role), claim.Token(treeRoleToken(t, key, tc.role))
@@ -691,7 +692,8 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 // worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
 // claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
 // worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
-// implementer-2's claim released with its step's settlement untold.
+// implementer-2's claim released with its step's settlement untold. Task z, needing a and b and
+// not started, is the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
 func settlementWakeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -699,7 +701,8 @@ func settlementWakeReachesSecondClaim(t *testing.T) {
 	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
 		seedTasks(t, pool, key, wakeIssueGeneration,
 			planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent(claim.RoleImplementer)}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)})
+			planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{agent}, state: record.TaskRunning, place: stepPlace(1)},
+			planTask{id: "z", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	})
 	own, second := wakeToken(t, claim.RoleImplementer), agentClaim(t, key, agent)
 	for _, run := range []struct {

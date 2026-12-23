@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -62,17 +62,15 @@ func readRoleHolders(t *testing.T, handler http.Handler, issueKey string) issueR
 	return decodeBody[issueRoleHolders](t, response)
 }
 
-// requireHeldRole fails unless heldRole answers want for session on issueKey: the role the stored
-// set gives the session, which is the role a result stores (resultRoleOf) wherever the project
-// records no proven sessions or the credential proves the session.
+// requireHeldRole checks the role Dispatch gives a caller who proves its session.
 func requireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
-	got, err := heldRole(context.Background(), database.Pool, issueKey, session)
+	got, err := readIssueActorRole(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
 	if err != nil {
 		t.Fatalf("read the role %s holds on %s: %v", session, issueKey, err)
 	}
-	if got != want {
-		t.Fatalf("session %q holds %q on %s, want %q", session, got, issueKey, want)
+	if got.role != want {
+		t.Fatalf("session %q holds %q on %s, want %q", session, got.role, issueKey, want)
 	}
 }
 
@@ -426,7 +424,7 @@ func requireStoredRoleHolderTimes(t *testing.T, stored []storedRoleHolder, want 
 // ROLE_HOLDER_FORBIDDEN, naming the daemon's session and the legion-status scope, or by the check
 // in front of the handler with its own code, and the stored set and its times stay as they were.
 // The daemon's own token publishes the set the shared token published, which keeps every pair and
-// its time. Neither publication marks the project or sets daemon_proven on a pair.
+// its time. Neither publication marks the project or sets proof on the legacy fold.
 func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	t.Parallel()
 	const sharedAsTheDaemon = "the shared token naming the daemon's session"
@@ -636,7 +634,7 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-a", "tester")
 }
 
-// A role the deployment defines holds a role of an issue as Legion's six do (legionclaim.IsRole):
+// A role the issue's plan defines holds a role of an issue as Legion's six do (legionclaim.IsRole):
 // a set naming checker and linter beside the tester is stored whole, and the read the results route
 // makes finds the checker's session. A role is a name of the role grammar, so one of 32 characters
 // is taken too. The set reads back with Legion's six in the order of the default steps, then
@@ -846,7 +844,7 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 }
 
 // The contract spells a role as the route takes it, a name of the role grammar, in the `pattern` of
-// each shape, and lists no enum of roles: the route takes a role the deployment defines, which no
+// each shape, and lists no enum of roles: the route takes a role the issue's plan defines, which no
 // list names. The tag must spell the pattern legionclaim.IsRole matches.
 func TestTheRoleHolderShapesSpellTheRoleGrammar(t *testing.T) {
 	t.Parallel()
@@ -859,7 +857,7 @@ func TestTheRoleHolderShapesSpellTheRoleGrammar(t *testing.T) {
 			t.Errorf("%T.Role spells the pattern %q, want %q", shape, got, want)
 		}
 		if enum, listed := field.Tag.Lookup("enum"); listed {
-			t.Errorf("%T.Role lists the roles %q, want no enum: a role the deployment defines is a role of an issue", shape, enum)
+			t.Errorf("%T.Role lists the roles %q, want no enum: a role the issue's plan defines is a role of an issue", shape, enum)
 		}
 	}
 }
@@ -910,7 +908,7 @@ func TestTheContractRequiresTheRoleAndTheSessionOfEachHolder(t *testing.T) {
 
 // The table's own check on role holds the role grammar the route takes (legionclaim.IsRole), so a
 // row the route writes is never refused by the table, a 500, and a row written past the route is
-// held to the same rule: a role the deployment defines and a name of 32 characters are stored, and
+// held to the same rule: a role the issue's plan defines and a name of 32 characters are stored, and
 // the controller, a name with a capital and a name of 33 characters are refused by the check.
 func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 	t.Parallel()
@@ -927,9 +925,8 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
 		}
 	}
 	for _, role := range []string{"controller", "Checker", "c" + strings.Repeat("h", 32)} {
-		var refusal *pgconn.PgError
-		if err := insert(role, "ses-x"); !errors.As(err, &refusal) || refusal.Code != "23514" {
-			t.Errorf("the table answered the role %q with %v, want its check refusing it (23514)", role, err)
+		if err := insert(role, "ses-x"); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("the table answered the role %q with %v, want its check refusing it (%s)", role, err, pgerrcode.CheckViolation)
 		}
 	}
 }

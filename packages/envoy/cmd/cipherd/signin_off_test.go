@@ -126,13 +126,13 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 		t.Fatalf("the sign-in-on broker exited with %v, want 0:\n%s", err, on.Log())
 	}
 
-	off := f.start(t, databaseURL, base, signInOffEnv()...)
+	// BROKER_SIGNIN=off is a policy setting of its own, so the broker that turns it on the head the
+	// first one committed comes at the next profile generation, as a deployment's must.
+	off := f.start(t, databaseURL, base, append(signInOffEnv(), emptyProfilesAt(t, 1))...)
 	public.route(t, off)
 	if len(recordsWith(off.Boot, "approval sign-in off", nil)) != 1 || strings.Contains(off.Boot, "approval sign-in on") {
 		t.Fatalf("the boot log does not say the approval sign-in is off, and that alone:\n%s", off.Boot)
 	}
-	// The judge's boot line agrees with the sign-in's: with sign-in off no request waits for a
-	// person, so the line no longer says one does.
 	if detail, _ := off.AwaitRecord(t, "model judge", map[string]any{"state": "off"})["detail"].(string); !strings.Contains(detail, "BROKER_SIGNIN=off") || strings.Contains(detail, "waits for the person") {
 		t.Fatalf("the sign-in-off broker's model judge line reads %q, want it to say no request waits for a person under BROKER_SIGNIN=off", detail)
 	}
@@ -176,8 +176,6 @@ func TestTheBinaryWithSignInOffServesNoApprovalPageAndRefusesWhatAPersonWouldApp
 		for _, ask := range []struct{ secret, reason string }{
 			{signInOffHumanSecret, "pod-a needs " + signInOffHumanSecret},
 			{signInOffAgentSecret, "pod-a needs " + signInOffAgentSecret},
-			// With no reason too: asking again with one would be refused the same way, so the
-			// denial names the switch and not the missing reason.
 			{signInOffHumanSecret, ""},
 		} {
 			reply := pods.AskWithReason(pod, ask.secret, ask.reason)

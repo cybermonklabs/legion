@@ -32,6 +32,7 @@ import (
 // refuses the reviewer completion with 409 HANDOFF_STALE_ENTRY, comparing tester entry 4 with
 // the reviewer's run entry 2. The owed route would wrongly answer owes=false and no work.
 func TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole(t *testing.T) {
+	t.Parallel()
 	h, facts, keyed := retiredKeyedReviewer(t)
 	keyed.owes(t, "the reviewing phase of "+keyed.issue)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: keyed.grant(t), Summary: "reviewed",
@@ -135,10 +136,11 @@ func retiredKeyedReviewer(t *testing.T) (*harness, *factRecorder, liveClaim) {
 // and the owed decision, after retirement. The idle reminder and daemon backstop keep the same
 // role-local served entries.
 func TestARetiredKeyedClaimsCompletionAndOwedReadTheStepEntry(t *testing.T) {
+	t.Parallel()
 	h, _, keyed := retiredKeyedReviewer(t)
 	c := h.stored(keyed.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
-	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil)
+	position, err := s.handoffPosition(h.ctx, keyed.issue, c.Role, c.Token, nil, nil, true)
 	if err != nil {
 		t.Fatalf("read the retired keyed claim's completion position: %v", err)
 	}

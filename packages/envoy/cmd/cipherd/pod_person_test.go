@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/podperson/podpersontest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
@@ -38,6 +39,9 @@ const (
 	podPersonTeam          = "team@example.com"
 	podPersonGroupReader   = "group-reader@example-project.iam.gserviceaccount.com"
 	podPersonClusterReader = "pod-reader@example-project.iam.gserviceaccount.com"
+	// podPersonAPIAccount is the account BROKER_API_ACCOUNTS lists, whose own projected token
+	// reads an introspection: the one caller here that is no person's pod.
+	podPersonAPIAccount = "system:serviceaccount:dispatch:api"
 )
 
 // startPodPersonDirectory starts a Directory whose members.list answers, with the token every
@@ -113,8 +117,6 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
-		// The person pods' cluster is the second issuer, so a broker that took the first issuer
-		// alone, as an entry that names none does, would serve nobody's pod here.
 		"BROKER_K8S_OIDC_ISSUER=" + podPersonElsewhere + "=" + elsewhere.URL() + "," + podPersonCluster + "=" + central.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
 		"BROKER_PERSON_ROSTER_GROUPS=engineering=" + podPersonEngineering + " research=" + podPersonResearch,
@@ -124,17 +126,15 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 		"BROKER_PERSON_DOMAIN=example.com",
 		"BROKER_DIRECTORY_ACCOUNT=" + podPersonGroupReader,
 		"BROKER_DIRECTORY_URL=" + startPodPersonDirectory(t),
+		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
+		"BROKER_EXCHANGE_K8S_ISSUER=" + podPersonCluster,
+		"BROKER_API_ACCOUNTS=dispatch=" + podPersonAPIAccount + "=" + podPersonCluster,
 	}, google.env()...)})
 	base := "http://" + broker.Addr
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
 		t.Fatalf("the broker refused a secret at boot, %v; it must serve ada's two secrets:\n%s", refused, broker.Boot)
 	}
 
-	// enrol runs `agent-secrets enroll --pod` with no --service, as a person's pod runs it, with a
-	// projected token of account, signed by issuer's key and bound to the pod podName whose UID is
-	// session.runtimeID. Where labels is not nil, the cluster holds that pod, in the account's
-	// namespace, with labels, and accepts the token for it. It answers the session, its exit code
-	// and its stderr.
 	enrol := func(session requesterSession, issuer *oidctest.Issuer, key *oidctest.Key, account, podName string, labels map[string]string) (requesterSession, int, string) {
 		t.Helper()
 		claims := issuer.Claims(account, personPodAudience)
@@ -173,8 +173,6 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 			t.Fatalf("the broker minted at %v, want %s among them", google.mints(), want)
 		}
 	}
-	// cloud-platform for the API server's IAM check, and userinfo.email, without which GKE names a
-	// Google account by its numeric id and the RBAC bound to its email admits nothing.
 	wantScopes := []string{"https://www.googleapis.com/auth/cloud-platform", "https://www.googleapis.com/auth/userinfo.email"}
 	for _, mint := range google.mintRequests() {
 		if mint.path == wantMints[0] && !slices.Equal(mint.scopes, wantScopes) {
@@ -197,6 +195,24 @@ func TestAPersonsPodActsForItsOwnerWithNoEntry(t *testing.T) {
 	}
 	if want := "waiting for " + personPodPerson + " to approve it"; !strings.Contains(stdout, want) {
 		t.Fatalf("ada's pending request does not wait on %s; want %q in:\n%s", personPodPerson, want, stdout)
+	}
+
+	t.Log("--- ada's pod trades its projected token for a Dispatch token that acts as ada")
+	live := newLiveBroker(broker.Addr, proofKey(t))
+	tradeClaims := central.Claims(podPersonAccount, exchangeAudience)
+	tradeClaims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": "ada-agent-0", "uid": adaPod.runtimeID}}
+	tradeToken := central.Mint(t, centralKey, tradeClaims)
+	cluster.AddPod(tradeToken, podPersonAccount, "engineering", "ada-agent-0", adaPod.runtimeID, podpersontest.Owned("ada"), exchangeAudience)
+	status, traded := live.post(t, live.dpop, "/v1/oauth/token", exchangeForm(tradeToken, "ada-pod-session"), "")
+	access, _ := traded["access_token"].(string)
+	if status != http.StatusOK || access == "" {
+		t.Fatalf("ada's pod traded its projected token = %d %v, want 200 and an access token", status, traded)
+	}
+	apiClaims := central.Claims(podPersonAPIAccount, personPodAudience)
+	answer := live.introspected(t, access, central.Mint(t, centralKey, apiClaims))
+	if answer.Person != personPodPerson || answer.ProjectScope != oauthwire.ProjectScopePerson || !answer.PersonPod || answer.Session != "ada-pod-session" {
+		t.Fatalf("ada's pod's Dispatch token introspects as %+v, want person %s, the person scope, the person-pod mark and the session it traded under",
+			answer, personPodPerson)
 	}
 
 	for _, refused := range []struct {

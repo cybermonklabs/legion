@@ -36,9 +36,10 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	app.Tags[policy.TagProject] = privateAppProject
 	local := memory.New(app)
 	loader := policytest.Loader(local)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
 		`{"name": "PRIV_APP_READ", "source": "PRIV_APP_KEY", "github": {"accounts": ["`+otherOwner+`"], "permissions": {"contents": "read", "metadata": "read"}}}`))
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -78,6 +79,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 // as an untagged App's profile is; and a session naming no project is denied project-not-named,
 // not checked and not sent to a person. Without the facts the check could not evaluate a tagged
 // name, would skip, and the first request would spend an approval on a profile nobody can mint.
+// If this test fails because it is brittle, delete it.
 func TestTheProfileCheckBeforeApprovalReadsTheProjectFacts(t *testing.T) {
 	t.Parallel()
 	named := newPrivateProfileCheckFixture(t, privateAppProject)

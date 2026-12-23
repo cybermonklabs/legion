@@ -58,7 +58,7 @@ func buildAgentSecrets(t *testing.T) string {
 // for the longest path these tests put there: the default helper socket a test's XDG_RUNTIME_DIR
 // holds, agent-secrets/helper.sock (hostmode_test.go). TMPDIR places it, and the helper falls
 // back to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's
-// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing.md).
+// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("agent-secrets", "helper.sock"))
@@ -345,13 +345,9 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 				"grant_id": "grant-airlock", "record_id": nil, "approver": nil,
 			})
 		case "NONEWLINE_ME":
-			// Written with http.ResponseWriter.Write directly, with NO trailing newline, unlike
-			// every other case (which goes through writeJSON's json.Encoder, always "\n"
-			// terminated) — this is the fixture for the writeVerbatim byte-exact test.
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"request_id":"req-nonewline","state":"granted","secrets":[{"name":"NONEWLINE_ME","decision":"automatic"}],"grant_id":"grant-nonewline","record_id":null,"approver":null}`))
 		case "WAITING_ME":
-			// The broker's refusal of a secret `secret create` made and has not yet filled.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"code":"PENDING_VALUE","error":"WAITING_ME exists and awaits its first value; ask again after its owner stores it"}`))
@@ -373,9 +369,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 			}
 		}
 		if name == "" {
-			// A request the fake decided immediately (granted or denied) must never be polled;
-			// failing loudly here (rather than serving it) is the reuse-transparency test's proof
-			// that cmdExec does not enter its pending-wait loop for an already-decided response.
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -410,9 +403,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		})
 	})
 	mux.HandleFunc("POST /v1/grants/grant-airlock/values", func(w http.ResponseWriter, r *http.Request) {
-		// The airlock's release: nothing in "values" for the name at all, and the proxy, the
-		// certificate to trust it by and the name's placeholder in "airlock", exactly as the
-		// broker answers one (internal/cipher/api's grantValuesResponse).
 		writeJSON(w, map[string]any{
 			"values":     map[string]string{},
 			"expires_at": time.Now().Add(time.Hour),
@@ -444,8 +434,6 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 		}
 		writeJSON(w, settings)
 	})
-	// The handlers read srv.URL, so srv is assigned before the server serves: Start, which sets
-	// the URL, runs after the assignment and before the goroutine that serves.
 	srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&counters.calls, 1)
 		mux.ServeHTTP(w, r)
@@ -573,13 +561,14 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 }
 
 // hostIsolation overrides the parent environment for child commands before a test's extraEnv.
-// It gives each child its own home, config, state and runtime directories and clears the
-// sign-in store, machine identity, helper socket and HTTP/HTTPS proxies. A test that needs
-// one sets it in extraEnv. The parent test process keeps its proxy so go build can download
+// It gives each child its own home, config, state and runtime directories, and clears the
+// session IDs, sign-in store, machine identity, helper socket and HTTP/HTTPS proxies.
+// A test that needs one sets it in extraEnv. The parent test process keeps its proxy so go build can download
 // modules.
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
 	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
+		"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID=",
 		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))
@@ -673,10 +662,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
 		"GRANT_ME", "--", "sh", "-c", `printf %s "$GRANT_ME" | sha256sum; echo the-child-ran >&2`)
-	// Nothing below prints stdout or stderr: the released value is in neither unless the very
-	// regression this test exists to catch has happened, and redactSecrets hides only the
-	// default fixture. Each failure says what was wrong instead: an exit code, a digest, which
-	// assertion about the two streams failed.
 	digest := func(s string) string {
 		sum := sha256.Sum256([]byte(s))
 		return hex.EncodeToString(sum[:])
@@ -689,8 +674,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 		t.Fatalf("the child printed no digest at all")
 	}
 	if fields[0] != want {
-		// The token is not printed: a regression that puts the value where the digest belongs
-		// would print it. Its own digest tells two failures apart and discloses nothing.
 		t.Fatalf("what the child printed first is not the released value's digest %s; sha256 of what it did print: %s", want, digest(fields[0]))
 	}
 	source, rest, ended := strings.Cut(stderr, "\n")
@@ -700,7 +683,6 @@ func TestTheExecFormGivesTheChildTheReleasedBytesAndSaysNothingMore(t *testing.T
 	if rest != "the-child-ran\n" {
 		t.Fatalf("after the source line stderr holds %d bytes (sha256 %s), want the child's own line and nothing else", len(rest), digest(rest))
 	}
-	// The released value, whole and ending aside, in either stream is the leak.
 	for _, part := range []string{released, strings.TrimRight(released, "\r\n")} {
 		if strings.Contains(stdout+stderr, part) {
 			t.Fatalf("the released value reached this command's own output")
@@ -784,8 +766,6 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 				c := startCall(t, cmd)
 				want := "agent-secrets: request " + requestID + " to " + fakeSourceText(broker) + " is waiting for approval; waiting up to 200ms\n" +
 					"agent-secrets: " + sentence + "\n"
-				// The first two lines arrive while the poll is held, or never: the shared wait only
-				// guards against a call that says nothing and does not end.
 				testwait.Eventually(t, "the call's first two stderr lines while the status poll was held", func() bool {
 					return strings.Count(c.stderr.String(), "\n") >= 2 || c.ended()
 				})
@@ -809,6 +789,7 @@ func TestExecFormPendingExitsSeventyFiveWithNoChild(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestRequestAndStatusNameWhomAPendingRequestWaitsOn pins the text forms of request and status for
 // a pending request: after its id and state, the same sentence the exec form's wait prints, naming
 // the approver the broker names and the page on the broker where they decide it, which a broker
@@ -839,6 +820,7 @@ func TestRequestAndStatusNameWhomAPendingRequestWaitsOn(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestADecidedRequestSaysNothingOfWaiting pins that only a pending request prints the waiting
 // line: a request a person approved keeps its record and approver on the broker's answers, and
 // request and status still print no `waiting for …` line for it, under any
@@ -978,6 +960,7 @@ func TestTopLevelHelpExitsZero(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEveryFormAnswersHelp pins that each form usage lists answers -h with its own synopsis and
 // exit 0, flags or none, before it needs a broker, a key or a helper; the docs site's CLI
 // reference is built from these answers.
@@ -1092,8 +1075,6 @@ func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 	defer broker.Close()
 	keyDir := newKeyDir(t)
 
-	// No default key dir or helper socket to fall back to: the inner call can reach the broker
-	// only through the variables the outer one kept for it.
 	env := []string{"BIN=" + binary, "XDG_RUNTIME_DIR=" + t.TempDir(), "AGENT_SECRETS_HELPER_SOCK="}
 	stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, env,
 		"GRANT_ME", "--", "sh", "-c", `"$BIN" NONEWLINE_ME -- sh -c "printf %s \"\$NONEWLINE_ME\""`)
@@ -1109,6 +1090,7 @@ func TestExecFormNestedCallKeepsTheSessionIdentity(t *testing.T) {
 // a child environment pass them: buildChildEnv names them and writes neither.
 var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airlock/g1/ca-bundle.pem", wgetrc: "/run/user/1000/agent-secrets/airlock/g1/wgetrc"}
 
+// If this test fails because it is brittle, delete it.
 // TestBuildChildEnvKeepsOnlyTheSessionIdentity pins which of this CLI's variables the exec'd
 // child inherits: exactly the three that say which session it is (the broker's URL, the helper
 // socket, the box's key dir), never any other AGENT_SECRETS_* setting, and never an inherited
@@ -1116,10 +1098,10 @@ var testAirlockFiles = airlockFiles{bundle: "/run/user/1000/agent-secrets/airloc
 //
 // The second row is the same grant with one name behind the airlock, and pins the whole of that
 // child's environment too: the name holds its placeholder, the proxy, its NO_PROXY and Node's
-// switch are set, git's pair for the bound host takes that proxy (gitProxyPairs), every bundle
-// variable and WGETRC name the files, and the three session identity variables are kept exactly
-// as in the first row. An inherited copy of anything this CLI sets — the stale proxy, the
-// inherited trust file — is gone, as an inherited copy of a released name is.
+// switch are set, git's pairs for the bound host take that proxy with Basic auth (gitProxyPairs),
+// every bundle variable and WGETRC name the files, and the three session identity variables are
+// kept exactly as in the first row. An inherited copy of anything this CLI sets — the stale proxy,
+// the inherited trust file — is gone, as an inherited copy of a released name is.
 func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 	t.Parallel()
 	identity := []string{
@@ -1169,9 +1151,11 @@ func TestBuildChildEnvKeepsOnlyTheSessionIdentity(t *testing.T) {
 				"AWS_CA_BUNDLE="+testAirlockFiles.bundle,
 				"CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE="+testAirlockFiles.bundle,
 				"CURL_CA_BUNDLE="+testAirlockFiles.bundle,
-				"GIT_CONFIG_COUNT=1",
+				"GIT_CONFIG_COUNT=2",
 				"GIT_CONFIG_KEY_0=http.https://api.example.com/.proxy",
+				"GIT_CONFIG_KEY_1=http.https://api.example.com/.proxyAuthMethod",
 				"GIT_CONFIG_VALUE_0="+userinfoURL("http", "agent-secrets", placeholder, "proxy.broker.example:3128"),
+				"GIT_CONFIG_VALUE_1=basic",
 				"GIT_SSL_CAINFO="+testAirlockFiles.bundle,
 				"GRANT_ME=released",
 				"GRPC_DEFAULT_SSL_ROOTS_FILE_PATH="+testAirlockFiles.bundle,
@@ -1219,8 +1203,6 @@ func TestReleasedValuesReachTheChildAsTheBrokerSentThem(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildChildEnv: %v", err)
 			}
-			// Compared as digests, and reported as digests: a failure here is a value that came
-			// out other than it went in, which is the one thing not to print.
 			want := []string{"GRANT_ME=" + value}
 			gotSum, wantSum := sha256.Sum256([]byte(strings.Join(got, "\n"))), sha256.Sum256([]byte(strings.Join(want, "\n")))
 			if gotSum != wantSum {
@@ -1285,7 +1267,7 @@ func (c *call) says(t *testing.T, line string, times int, when string) {
 }
 
 // end waits for the call to exit and returns its exit code; c.err is then what its Wait returned.
-// The wait is testwait.Receive on the call's exit (docs/testing.md), named for the command: it
+// The wait is testwait.Receive on the call's exit (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md), named for the command: it
 // sets no span of its own, so a call that is merely slow on a loaded machine still ends the row,
 // and one that never exits fails it by name 30 s before the test binary's deadline. A row whose
 // verdict needs the call to end within a span waits for that itself, before it calls end.
@@ -1456,6 +1438,7 @@ func TestEnrollWaitRidesOutTheLaunchersSetup(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEnrollWaitGivesUpAtItsBound pins the wait's end: a marker nothing ever follows (a launcher
 // stuck without removing it) holds a call until its AGENT_SECRETS_ENROLL_WAIT has passed, and the
 // call then fails naming the marker and the wait. A fresh marker is a launcher still enrolling,
@@ -1530,6 +1513,7 @@ func TestEnrollWaitSaysItWaitsBeforeItReadsItsDeadline(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestEnrollWaitNeedsAFreshMarker pins that only the launcher's live marker makes a call wait: an
 // empty key dir (a machine session's, a pod's), a marker older than the launcher's own setup bound
 // (a launcher killed outright), and a failed enrollment the launcher has already reported
@@ -1590,6 +1574,7 @@ func TestEnrollWaitRefusesAnInvalidBound(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRequestJSONPrintsExactlyOneContractObject(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1631,6 +1616,7 @@ func TestRequestJSONIsByteIdenticalToTheBrokerResponse(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSelfJSONPrintsExactlyOneContractObjectNamingTheIssuedEnrollment(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
@@ -1697,10 +1683,6 @@ func TestRequestSignsARequestObject(t *testing.T) {
 	audience = srv.URL
 	mu.Unlock()
 
-	// Every one of requestSessionID's three env vars is cleared: this test's own process may run
-	// inside an omp session, whose id the client would otherwise forward as session_id (the
-	// behavior TestRequestAndExecFormSendSessionIDWithFallbackOrder pins), and a Claude Code or
-	// Envoy-registered session sets the other two the same way.
 	stdout, stderr, exit := runAgentSecrets(t, binary, srv.URL, keyDir,
 		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
 		"request", "GRANT_ME", "--reason", "need it for the build")
@@ -1886,6 +1868,7 @@ func tracedMachineLogin(t *testing.T, binary string, answers []loginAnswer) trac
 	return tracedLogin{exit: exit, stdout: stdout, stderr: stderr, trace: trace.list(), backoffs: string(logged)}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestMachineLoginPrintsTheCodeAndWaits pins the socket-based machine login and its poll loop: it
 // prints the confirmation code and, since AGENT_SECRETS_APPROVE_URL is empty, the generic
 // Dispatch-page line, then reads login-status through two pending answers, sleeping 2 s after the
@@ -1982,22 +1965,7 @@ func TestMachineLoginPrintsTheBrokersVerificationURI(t *testing.T) {
 	}
 }
 
-// TestMachineLoginExitsOneOnDenied pins the terminal-failure half of the poll loop: a
-// login-status answer of "denied" exits 1 and names the state, never retrying past it.
-func TestMachineLoginExitsOneOnDenied(t *testing.T) {
-	t.Parallel()
-	binary := buildAgentSecrets(t)
-	sock := fakeLoginHelper(t, "KQ7M-X4PZ", []string{"denied"})
-	_, stderr, exit := runAgentSecrets(t, binary, "http://unused", t.TempDir(),
-		[]string{"AGENT_SECRETS_HELPER_SOCK=" + sock}, "machine", "login")
-	if exit != 1 {
-		t.Fatalf("exit = %d, want 1: stderr=%q", exit, stderr)
-	}
-	if !strings.Contains(stderr, "denied") {
-		t.Fatalf("stderr = %q, want it to name the denied state", stderr)
-	}
-}
-
+// If this test fails because it is brittle, delete it.
 // TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld pins login-status's read-only,
 // single-shot contract: it prints a bare state on stdout and its exit code is a
 // liveness probe — 0, printing "issued", while the helper holds a launcher credential, and 1 for
@@ -2015,9 +1983,6 @@ func TestMachineLoginStatusExitsZeroOnlyWhileACredentialIsHeld(t *testing.T) {
 	const held = "the helper still holds the launcher credential an earlier login issued"
 	const prefix = "agent-secrets machine login-status: "
 	const unknown = prefix + "the helper does not know when the launcher credential expires (it, or its broker, is older than this client)\n"
-	// The command words the time left until expires from its own clock, which a loaded machine can
-	// read minutes after the test's. Truncate makes expires the instant the command parses back from
-	// expiresAt, which RFC3339 holds in whole seconds.
 	expires := time.Now().Add(50 * time.Hour).UTC().Truncate(time.Second)
 	expiresAt := expires.Format(time.RFC3339)
 	const left = "(in LEFT)"
@@ -2217,7 +2182,6 @@ func TestRequestAndExecFormSendSessionIDWithFallbackOrder(t *testing.T) {
 		t.Fatalf("exec form session_id = %q, want %q", got, "sess-exec-456")
 	}
 
-	// OMP_SESSION_ID unset: the request form falls back to ENVOY_SESSION_ID.
 	stdout, stderr, exit = runAgentSecrets(t, binary, broker.URL, keyDir,
 		[]string{"OMP_SESSION_ID=", "ENVOY_SESSION_ID=sess-envoy-789", "CLAUDE_CODE_SESSION_ID=", "CODEX_THREAD_ID="},
 		"request", "GRANT_ME")

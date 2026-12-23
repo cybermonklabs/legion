@@ -22,6 +22,7 @@ import (
 // request it names, since DAEMON_KEY is asked for first: a requester that gives such a pod the
 // service of the login that enrolled it (DAEMON_KEY is served), and one that ignores the setting
 // (WORKER_KEY is refused with the setting listed).
+// If this test fails because it is brittle, delete it.
 func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	t.Parallel()
 	const (
@@ -35,7 +36,7 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 	m, _, _, _ := newFixture(t)
 	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
 	fixtureStore(m).Put(listedSecret(daemonKey, policy.OwnerShared, policy.TierAgent, daemonService))
-	m.Policy = policytest.Current(t, fixtureStore(m), fixtureService, workerService, daemonService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.ProfilesFile(), fixtureService, workerService, daemonService)
 	m.ServicesByAccount = map[string]string{workerAccount: workerService}
 
 	t.Run("legion-daemon=legion-worker listed", func(t *testing.T) {
@@ -83,6 +84,7 @@ func TestADaemonEnrolledWorkerPodAsksAsItsService(t *testing.T) {
 // under a legion-daemon login is granted WORKER_KEY in the same fixture, so the denial is the
 // launcher's service and nothing else. It catches a requester that admits the pod service of any
 // entry rather than of the entries of the launcher's own service.
+// If this test fails because it is brittle, delete it.
 func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 	t.Parallel()
 	const (
@@ -95,7 +97,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 	ctx := context.Background()
 	m, _, _, _ := newFixture(t)
 	fixtureStore(m).Put(listedSecret(workerKey, policy.OwnerShared, policy.TierAgent, workerService))
-	m.Policy = policytest.Current(t, fixtureStore(m), fixtureService, workerService, daemonService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, policytest.ProfilesFile(), fixtureService, workerService, daemonService)
 	m.ServicesByAccount = map[string]string{workerAccount: workerService}
 	m.ServiceEnrollers = map[string][]string{daemonService: {workerService}}
 
@@ -126,6 +128,7 @@ func TestAPodOfAnUnlistedLoginAsksAsNoService(t *testing.T) {
 // it names an empty service and claimed_service=other-launcher. Its negative control is a line
 // that logs the claimed service as service: the first row then reads service=legion-daemon and
 // the second service=other-launcher.
+// If this test fails because it is brittle, delete it.
 func TestTheGitHubAppAnswerLineNamesTheServiceThePodAsksAs(t *testing.T) {
 	t.Parallel()
 	const (

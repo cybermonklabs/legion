@@ -2,8 +2,8 @@ package receiver
 
 import (
 	"bytes"
-	"context"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,17 +28,6 @@ func (l *requestListener) Accept() (net.Conn, error) {
 	return &requestConnection{Conn: conn, clock: l.clock}, nil
 }
 
-// requestConnection records arrival before net/http finishes the headers. Idle
-// resets it for the next request on a keep-alive connection. The stamp lives on
-// the connection's request context, not in any sender-controlled header.
-//
-// It also sees each answer net/http writes for a request no handler ran for, which this receiver
-// must count: 431 for a request line and headers past maxRequestHeaderBytes, and the 400, 417, 501
-// and 505 net/http answers a request it cannot read as HTTP. net/http writes those answers on the
-// connection itself, so the connection reports them (refusedByServer), under the route of its
-// first request line where it read that line whole, and NoRoute otherwise: the bytes read after an
-// answer can begin anywhere in a later request net/http has already buffered, so they name no
-// request line.
 type requestConnection struct {
 	net.Conn
 	clock           clock.Clock
@@ -46,19 +35,14 @@ type requestConnection struct {
 	mu              sync.Mutex
 	at              time.Time
 	buffered        time.Time
-	line            []byte // the first request line's first bytes, up to requestLineCap
-	lineWhole       bool   // the first request line was read to its end
-	later           bool   // the connection answered its first request, so no line is read
-	handled         bool   // a handler ran for the request, or its refusal was reported
+	line            []byte
+	lineWhole       bool
+	later           bool
+	handled         bool
 }
 
-// requestLineCap is the most of a request line kept to name its route: a route's method and
-// path, with room to spare.
 const requestLineCap = 256
 
-// answerLines are how Go 1.27's net/http begins each answer it writes, its refusals of a request no
-// handler ran for among them: in HTTP/1.1, and in HTTP/1.0 where it answers an HTTP/1.0 request in
-// that request's own protocol (writeStatusLine), as its 417 for an Expect other than 100-continue.
 var answerLines = [][]byte{[]byte("HTTP/1.1 "), []byte("HTTP/1.0 ")}
 
 // CloseWrite preserves net/http's half-close when a refusal leaves an upload unread.
@@ -106,8 +90,6 @@ func (c *requestConnection) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// refusalStatus is the status of the answer p begins where that is a 4xx or 5xx status line, and
-// 0 otherwise.
 func refusalStatus(p []byte) int {
 	var rest []byte
 	ok := false
@@ -126,16 +108,12 @@ func refusalStatus(p []byte) int {
 	return status
 }
 
-// handling marks that a handler runs for the connection's current request, so no answer written
-// for it is net/http's own refusal.
 func (c *requestConnection) handling() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.handled = true
 }
 
-// reset readies the connection for its next request once it answered one: that request's line is
-// never read (requestConnection), so a refusal of it counts under NoRoute.
 func (c *requestConnection) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -146,7 +124,6 @@ func (c *requestConnection) reset() {
 	c.line, c.lineWhole, c.later, c.handled = nil, false, true, false
 }
 
-// lineRoute is the route whose path a request line names, NoRoute for any other.
 func lineRoute(line string) delivery.Route {
 	fields := strings.Fields(line)
 	if len(fields) < 2 {
@@ -161,13 +138,13 @@ func lineRoute(line string) delivery.Route {
 	return NoRoute
 }
 
-func firstByte(ctx context.Context, c clock.Clock) time.Time {
-	if conn, ok := ctx.Value(firstByteKey{}).(*requestConnection); ok {
+func requestStart(req *http.Request, c clock.Clock) time.Time {
+	if req.ProtoMajor == 2 {
+		return c.Now()
+	}
+	if conn, ok := req.Context().Value(firstByteKey{}).(*requestConnection); ok {
 		conn.mu.Lock()
 		at := conn.at
-		// net/http can already hold a pipelined request in its buffer, with
-		// no new socket read after Idle. Keep the earlier read's bound rather
-		// than giving those bytes a fresh deadline when their handler starts.
 		if at.IsZero() {
 			at = conn.buffered
 		}

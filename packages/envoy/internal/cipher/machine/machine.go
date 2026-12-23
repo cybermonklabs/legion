@@ -9,6 +9,9 @@
 // enrolls) logs in with its own projected Kubernetes ServiceAccount token instead (TokenLogin),
 // and no person approves it. A machine holding a Google identity token logs in nowhere here: the
 // RFC 8693 token exchange mints its launcher credential when it trades that token.
+// Every record this package opens, decides or expires is written through its RecordWriter, the
+// requests package's where cmd/cipherd builds the service (New): requests is the one writer of
+// the credential-request tables.
 //
 // A Dispatch sign-in is a device login of its own scope, which its person approves for Dispatch
 // alone: this file holds the login, and dispatch_signin.go the scope rules it reads — what scope
@@ -169,6 +172,43 @@ func NewApprovalsWithoutGeneration(r *metrics.Registry) *metrics.Counter {
 		"Machine-login approves that carried no approver_session_generation, from a Dispatch that sends no approver fields; the no-generation fallback (machine.ApprovalInFlightWindow) comes out once it stays at zero.")
 }
 
+// RecordWriter writes a machine login's credential-request record and its events: the record a
+// login opens (LoginDevice), the decision a person makes of it (ApplyDecision) and the expiry of
+// one nobody decided (ExpirePending). The requests package is the one writer of the record
+// tables and implements it (requests.RecordWriter), which cmd/cipherd wires; this package declares
+// it because requests imports this package, which therefore cannot import requests. Each method
+// runs in tx, its caller's transaction, and commits nothing: a record commits with its login's
+// jti, and a decision's event with the credential it mints and the device decision it records.
+type RecordWriter interface {
+	// CreateLogin writes body as a launcher_credential record under its own id, with its approver,
+	// code and expiry, and dispatchScopes as its dispatch_scopes column: nil for a machine login,
+	// and the scopes a Dispatch sign-in asks for, {} for one that asks none.
+	CreateLogin(ctx context.Context, tx pgx.Tx, body record.Body, dispatchScopes *[]string) error
+	// DecideLogin writes record recordID's decision event, "approved" or "denied", by login, with
+	// credentialID as the credential an approval minted, nil for a denial. A record that already
+	// carries a terminal event is the insert's unique violation (store.IsUniqueViolation).
+	DecideLogin(ctx context.Context, tx pgx.Tx, recordID, event, login string, credentialID *string) error
+	// ExpireLogins writes an expired event for every launcher_credential record whose expires_at
+	// is before now and that carries no terminal event, and leaves alone one a decision committed
+	// first rather than fail on it.
+	ExpireLogins(ctx context.Context, tx pgx.Tx, now time.Time) error
+}
+
+// errNoRecordWriter is New's refusal of a nil RecordWriter.
+var errNoRecordWriter = errors.New("machine: a Service writes every machine-login record through a RecordWriter, and none was given")
+
+// New answers s writing each machine-login record through records, the requests package's
+// RecordWriter where cmd/cipherd builds it. It refuses a nil records (errNoRecordWriter): a
+// Service opens, decides and expires a login only by writing its record, so one without a writer
+// is never built.
+func New(s Service, records RecordWriter) (*Service, error) {
+	if records == nil {
+		return nil, errNoRecordWriter
+	}
+	s.records = records
+	return &s, nil
+}
+
 type Service struct {
 	Store  *store.Store
 	Enroll *enroll.Service
@@ -216,6 +256,9 @@ type Service struct {
 	// ApprovalsWithoutGeneration counts each approve ApplyDecision is handed that carries no
 	// session generation (NewApprovalsWithoutGeneration); nil counts nothing.
 	ApprovalsWithoutGeneration *metrics.Counter
+
+	// records writes each machine-login record (RecordWriter), set by New and by nothing else.
+	records RecordWriter
 }
 
 // jtiRetentionMargin is how long past a request object's expiry its jti is remembered, mirroring
@@ -319,12 +362,12 @@ func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time
 // and the user code the provider minted. form's request is the machine's signed request object
 // (verifyPersonLogin, its jti recorded, so a replay is refused), and its dpop_jkt must be that
 // object's key thumbprint, so the tokens the login is issued are bound to the key its credential
-// is (record.ErrRequestInvalid otherwise). The jti, like the record, is written in that
-// transaction (Replay reads it from ctx), so a login holds the one pooled connection its
-// transaction took and never waits for another, and a refused login leaves no jti behind. The
-// record's code is the user code; the machine polls with its device code. The record also carries
-// the request object, its approver, the credential lifetime an approval mints (CredentialLifetime),
-// the policy version, and an expiry PendingTTL past Clock's present.
+// is (record.ErrRequestInvalid otherwise). The jti, like the record (RecordWriter.CreateLogin), is
+// written in that transaction (Replay reads it from ctx), so a login holds the one pooled
+// connection its transaction took and never waits for another, and a refused login leaves no jti
+// behind. The record's code is the user code; the machine polls with its device code. The record
+// also carries the request object, its approver, the credential lifetime an approval mints
+// (CredentialLifetime), the policy version, and an expiry PendingTTL past Clock's present.
 //
 // form's scope (DeviceScope, servedScope) decides what the record is, and the record keeps it in
 // its dispatch_scopes column (migration 0053), which credential_requests' append-only trigger
@@ -344,8 +387,6 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 	if scope, err = s.servedScope(scope); err != nil {
 		return err
 	}
-	// The request object is verified at the wall clock's now, against its own iat and exp; the
-	// login's deadline is stamped from Clock, as an approval's credential expiry is.
 	now := time.Now()
 	compact := form.Get("request")
 	obj, err := s.verifyPersonLogin(ctx, compact, now, form.Get("dpop_jkt"), scope)
@@ -369,9 +410,7 @@ func (s *Service) LoginDevice(ctx context.Context, form url.Values, userCode str
 		ExpiresAt:       s.clock().Now().Add(s.PendingTTL).UTC().Truncate(time.Second),
 		Code:            userCode,
 	}
-	_, err = tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, code, expires_at, dispatch_scopes) values ($1,$2,'launcher_credential',$3,$4,$5,$6)`,
-		body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt, asked)
-	return err
+	return s.records.CreateLogin(ctx, tx, body, asked)
 }
 
 // verifyPersonLogin verifies a person's machine login request object at now (verifyLauncherRequest)
@@ -403,8 +442,6 @@ func personLoginCheck(dpopJKT, scope string) func(record.RequestObject) error {
 		if dpopJKT != obj.Thumbprint {
 			return fmt.Errorf("%w: dpop_jkt is not the request object's key thumbprint", record.ErrRequestInvalid)
 		}
-		// The detail's actions as its JSON held them: nil where it named no actions member (or
-		// null), and non-nil, also when empty, where it named a list.
 		actions := obj.Details[0].Actions
 		switch scope {
 		case oauthwire.Scope:
@@ -493,17 +530,6 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 	}
 	defer tx.Rollback(ctx)
 
-	// The row lock serializes every decision of this record; a lock fires no update trigger, so
-	// the append-only record allows it. It is `for no key update`, not `for update`: the foreign
-	// key check of another transaction's event insert (the sweeper's 'expired') takes `for key
-	// share` on this row, which `for update` would block while this transaction then waited on
-	// that insert's unique-index entry, a deadlock; the weaker lock lets that insert commit, and
-	// this decision's own insert then hits that same unique index. Decisions of one record
-	// serialize on this lock, so the only other writer that can win that index while this
-	// transaction holds it is the sweeper's ExpirePending — a concurrent decision never reaches
-	// the insert at all; it queues on this same lock and reads the sweeper's event from the
-	// switch below instead. So that collision always means the login expired while this decision
-	// was in flight, and the insert answers ErrLoginExpired, never ErrAlreadyDecided.
 	var canonical, storedCode string
 	var createdAt time.Time
 	var expired bool
@@ -528,13 +554,10 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		return "", "", err
 	}
 
-	// now is the record's own creation time: the request object's iat and exp bound how fresh it
-	// had to be when its login was opened, never how long the login may wait for its decision.
 	obj, err := record.VerifyStoredRequestObject(body.Request, s.Audience, s.EdgeAudience, s.Skew, createdAt)
 	if err != nil {
 		return "", "", err
 	}
-	// A machine login's approver is never a group, so no group reader is asked.
 	login, err = body.ApproverLogin(record.KindLauncherCredential, obj.Service(), login, nil)
 	if err != nil {
 		return "", "", err
@@ -559,9 +582,6 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		return "", "", ErrAlreadyDecided
 	}
 
-	// What the record is, its own column says (LoginDevice): null for a machine login, and the
-	// scopes a Dispatch sign-in asked for, so a sign-in reads as one whatever has become of its
-	// device code. A record an earlier broker opened, before the column, is a machine login.
 	if approve && asked != nil && !s.servesDispatchSignIn() {
 		return "", "", oauth.DispatchSignInOff()
 	}
@@ -627,9 +647,7 @@ func (s *Service) ApplyDecision(ctx context.Context, recordID string, approve bo
 		credID = &idStr
 	}
 
-	if _, err := tx.Exec(ctx, `insert into credential_request_events (record_id, event, login, credential_id, actor) values ($1,$2,$3,$4,$5)`,
-		recordID, event, login, credID, record.HumanActor(login)); store.IsUniqueViolation(err) {
-		// Only ExpirePending can win this race: see the row-lock comment above.
+	if err := s.records.DecideLogin(ctx, tx, recordID, event, login, credID); store.IsUniqueViolation(err) {
 		return "", "", ErrLoginExpired
 	} else if err != nil {
 		return "", "", err
@@ -945,16 +963,12 @@ func (s *Service) LookupByCode(ctx context.Context, code string) (RecordView, er
 }
 
 // ExpirePending writes an 'expired' event for every launcher_credential record whose own
-// expires_at has passed now and that has no terminal event yet. The insert's own ON CONFLICT
-// target is credential_request_events' partial unique index on (record_id) where event names a
-// decision, so a record a concurrent ApplyDecision just decided is silently left alone rather
-// than raising a constraint violation. That target spells the index's own predicate literally,
-// not record.TerminalEventNames(): Postgres infers a partial index only from a predicate it can
-// prove implies the index's, and a bound parameter proves nothing.
+// expires_at has passed now and that has no terminal event yet (RecordWriter.ExpireLogins), in a
+// transaction of its own that holds that one statement. A record a concurrent ApplyDecision just
+// decided is left alone rather than raising a constraint violation: the statement's ON CONFLICT
+// names credential_request_events' partial unique index of decisions (requests.RecordWriter).
 func (s *Service) ExpirePending(ctx context.Context, now time.Time) error {
-	_, err := s.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, actor)
-		select id, 'expired', 'broker' from credential_requests
-		where kind='launcher_credential' and expires_at < $1
-		on conflict (record_id) where event in ('approved','denied','expired','cancelled') do nothing`, now)
-	return err
+	return pgx.BeginFunc(ctx, s.Store.Pool, func(tx pgx.Tx) error {
+		return s.records.ExpireLogins(ctx, tx, now)
+	})
 }

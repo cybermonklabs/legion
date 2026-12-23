@@ -1,9 +1,3 @@
-// The family fence, the owner check and adoption: which consumers a record of a logical name may
-// name, which consumer the server holds is that logical name's own, and which candidate an open
-// operation may publish. Names applies the fence to every record it reads (check), the owner
-// check to every read and delete of a name a record supplies (info, deleteOwned), and the adoption
-// check to every candidate it did not see created (adopt).
-
 package consumernames
 
 import (
@@ -15,31 +9,17 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// fixed is logical's fixed name (Config.Fixed).
 func (n *Names) fixed(logical string) string {
 	return n.cfg.Fixed(logical)
 }
 
-// freshOf reports whether name is a fresh name of logical: Prefix(logical), '~', and a suffix of
-// [0-9A-Za-z] alone (FreshName).
 func (n *Names) freshOf(logical, name string) bool {
 	suffix, ok := strings.CutPrefix(name, n.cfg.Prefix(logical)+"~")
 	return ok && suffix != "" && !strings.ContainsFunc(suffix, func(r rune) bool {
-		return !('0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z')
+		return (r < '0' || '9' < r) && (r < 'a' || 'z' < r) && (r < 'A' || 'Z' < r)
 	})
 }
 
-// check refuses, as ErrMalformedRecord naming the field and the name, a record of logical that
-// names a consumer outside logical's own family: its current, each retired name and an open
-// operation's candidate must be fresh names of logical (freshOf), and an open operation's old name
-// one of those or logical's fixed name, which the cutover's convert replaces. Each is a name the
-// protocol creates, binds, updates or deletes, so a record never gets one of those calls on a
-// consumer of another prefix than its key's (a session's under a durable's key, a daemon's durable
-// under a session's). It judges the names by the key's own prefix and fixed name, so it cannot
-// tell a key of another family's: a record keyed by the listener's durable in a daemon's store
-// names that durable as its own. The key rule refuses such a key before any record is read
-// (Config.CheckKey, the family's Naming.CheckKey, which FamilyNaming applies). It is the creator's
-// own fence on every record it reads (read), and a reader's by the family's naming (CheckFamily).
 func (n *Names) check(logical string, record Record) error {
 	refuse := func(field, name string) error {
 		return fmt.Errorf("%w: the key %s's %s %q is no %s~<random> name", ErrMalformedRecord, logical, field, name, n.cfg.Prefix(logical))
@@ -63,7 +43,6 @@ func (n *Names) check(logical string, record Record) error {
 	return nil
 }
 
-// metadata is the metadata every consumer of logical carries (Config.Metadata).
 func (n *Names) metadata(logical string) map[string]string {
 	if n.cfg.Metadata != nil {
 		return n.cfg.Metadata(logical)
@@ -89,8 +68,6 @@ func (n *Names) Owns(logical string, info *jetstream.ConsumerInfo) error {
 	return nil
 }
 
-// info reads consumer name, which a record of logical names, and answers it only when it is
-// logical's own (Owns); a consumer the server does not hold is ErrNotFound.
 func (n *Names) info(ctx context.Context, logical, name string) (*jetstream.ConsumerInfo, error) {
 	info, err := n.cfg.Server.Info(ctx, name)
 	if err != nil {
@@ -102,9 +79,6 @@ func (n *Names) info(ctx context.Context, logical, name string) (*jetstream.Cons
 	return info, nil
 }
 
-// deleteOwned deletes consumer name, which a record of logical names, once its info shows it is
-// logical's own (info); one the server does not hold is no error, and one of another key is
-// ErrMalformedRecord and is not deleted.
 func (n *Names) deleteOwned(ctx context.Context, logical, name string) error {
 	if _, err := n.info(ctx, logical, name); err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -115,10 +89,6 @@ func (n *Names) deleteOwned(ctx context.Context, logical, name string) error {
 	return n.cfg.Server.Delete(ctx, name)
 }
 
-// adopt publishes sel's candidate, which the server holds as info and this call did not see
-// created (Step 0, or a create whose outcome was unknown), once it is as the operation reserved it
-// (adoptable); one that is not is refused, naming it, and the operation stays open, as it does
-// when the family's check could not read the candidate.
 func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo, operation Operation) (Selection, error) {
 	if err := n.adoptable(ctx, sel, info); err != nil {
 		n.observeErr(operation, err)
@@ -127,12 +97,6 @@ func (n *Names) adopt(ctx context.Context, sel Selection, info *jetstream.Consum
 	return n.publish(ctx, sel, info, operation, OutcomeAdopted)
 }
 
-// adoptable refuses, as ErrUnexpectedConsumer, a candidate whose start is not the one sel's
-// operation reserved, which no update can change: the native policy of a native create, else a
-// start by sequence no later than the saved start (a create clamps a start past the stream's end to
-// an earlier one, which can only deliver again); and answers the family's own check
-// (Config.Adopt), a refusal or a read that failed. Its owner is checked already (Owns), as every
-// consumer a record names is.
 func (n *Names) adoptable(ctx context.Context, sel Selection, info *jetstream.ConsumerInfo) error {
 	op, config := sel.Record.Op, info.Config
 	var why string

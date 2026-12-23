@@ -1,156 +1,16 @@
 #!/usr/bin/env bash
-# scripts/e2e/nats-callout-sessions.sh — the live proof of the NATS auth service's r-kinds and
-# r-refusal with sessions (its verification's checks c-callout-kinds-plugins, the default mode,
-# and c-callout-kinds, --real-hosts): an Oh My Pi session, a Claude Code session and two Codex
-# CLI sessions, each connecting to the hub with its own broker token (NATS_AUTH=broker),
-# are admitted to their own channels, receive a direct message, and keep receiving across a
-# restart of the listener and across a restart of the hub's server on the same store; and a probe
-# run in one session's own environment is refused another session's channel by name.
-#
-# The stack is packages/envoy/scripts/dev-stack.sh --callout: the brokers, the listener, Dispatch
-# and nats-server behind the NATS auth service, each the process production runs, built from this
-# checkout. By default (plugins mode, below) the sessions are the three plugins, each the real code
-# a host runs, in processes of their own and with no model: this checkout's Oh My Pi extension
-# (packages/pi-envoy) under the stand-in host its own suite drives (role-takeover/omp-client.ts,
-# whose heartbeat this script ticks before each message, as the host's timer would), Claude
-# Code's channel server (packages/claude-envoy) under a stand-in `claude` that speaks MCP to it and
-# plays the Legion inbox it writes each delivery to (role-takeover/claude-client.ts), and the Codex
-# plugin, @sjawhar/codex-envoy (packages/claude-envoy's `envoy-channel.js --host codex` and its
-# hooks), built and packed as the release packs it and installed into a Codex home of each
-# session's own, under a stand-in `codex` (role-takeover/codex-client.ts, compiled into a binary
-# named codex): it starts the plugin's MCP server from the installed manifest with only that
-# manifest's env_vars and the variables Codex hands every server, runs the plugin's hooks, keeps
-# the transcript the plugin reads, and answers the plugin's `codex queue`. The Oh My Pi session is
-# told NATS_AUTH=broker in its environment and the Claude Code session `natsAuth: broker` in its
-# envoy.json, so both ways of naming it run; a Codex session can be told either way, so each runs
-# in a session of its own: codex-env by NATS_AUTH=broker in its environment alone, which reaches
-# the plugin's server only because the plugin's manifest names NATS_AUTH in its env_vars, and
-# codex-file by `natsAuth: broker` in its envoy.json. Each trades the stack's pod identity (the
-# exchange token file the issuer wrote, AGENT_SECRETS_MACHINE_IDENTITY=kubernetes) for a token
-# naming its own session, which this script first registers for that pod, as a deployment's
-# daemon does. dev-stack.sh restarts natsd and the listener in place on SIGUSR1 and SIGUSR2.
-#
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/nats-callout-sessions.sh [--real-hosts] [--binaries <dir>]
-#
-# It needs a Postgres server it may create two databases on and drops them on exit
-# (LEGION_TEST_PG_DSN, else DATABASE_URL, as dev-stack.sh reads them), go (unless --binaries, passed
-# on to dev-stack.sh, names the stack's binaries), bun with this checkout's node_modules
-# (`bun install`), psql, curl, jq and python3; in plugins mode no model, no container and no
-# credential, so a GitHub-hosted runner runs it. It inherits no AGENT_SECRETS_*, DISPATCH_*, ENVOY_*,
-# NATS_*, OMP*, PI_*, ANTHROPIC_*, CLAUDE_*, CODEX_* or OPENAI_* variable of its caller's: a Legion
-# pod exports its deployment's, and none may reach this stack.
-#
-# Each check prints `PASS <name>` or `FAIL <name>: <reason>`, every check runs whatever the one
-# before it did, and the last line says how many passed; the run exits 0 only when all did. A
-# message has reached a session when the session's own consumer (`s-<id>`, read from the hub's
-# /jsz) acks the stream sequence it was delivered: the listener acks only on the host's `done`,
-# which a host sends once the message is in its turn (a Codex session's once `codex queue` has
-# stored it), so no model reply is read. A receive that fails says which step it stopped at:
-# `not admitted` when the hub's connection list (/connz?auth=true) names no connection by the user
-# the auth service admits the session as, `session/<id>`; `not acked` when the host shows the
-# message but its consumer acked nothing new.
-#
-#   receives                           a direct message to each session reaches it
-#   receives-after-listener-restart    the listener restarted on its port; again
-#   receives-after-hub-restart         natsd restarted on its port and store; again
-#   receives-after-switch              the Oh My Pi session switched (/new), the Claude Code
-#                                      session cleared (/clear) and each Codex session started a
-#                                      new thread (/new, whose SessionStart hook names the new id)
-#                                      to session ids of their own, each plugin moving its
-#                                      connection to the new id's token; again
-#   probe-refused-other-session        natsprobe in the Oh My Pi session's environment is served its
-#                                      own channel and refused the Claude Code session's, by name;
-#                                      and, a row per Codex session, natsprobe in the environment
-#                                      that session's plugin server got (its /proc environ, as the
-#                                      manifest's env_vars filtered it), presenting the credential
-#                                      the plugin's own settings resolve there
-#                                      (role-takeover/codex-probe.ts), is served its own channel and
-#                                      refused the Oh My Pi session's, and in the Oh My Pi session's
-#                                      it is refused the Codex session's
-#   transcript-in-evidence             (--real-hosts) a row per Codex session, read after the
-#                                      teardown: the evidence it left holds that session's own
-#                                      transcript, the file its receives read
-#
-# Negative controls, NATS_CALLOUT_SESSIONS_CONTROL:
-#   seedless      every session starts with no credential named (neither NATS_AUTH nor natsAuth),
-#                 so the hub's auth service admits no connection and every receive FAILs
-#                 `not admitted`, and each Codex probe row FAILs, its plugin's settings presenting
-#                 no credential; the Oh My Pi probe row, which trades with the broker variables
-#                 alone, passes. The run then exits 1.
-#                 In plugins mode, Claude waits only for MCP transport initialization, never ready:true,
-#                 so the control still reaches its receive and switch rows without an admitted identity.
-#   withhold-ack  (default mode) the Claude Code stand-in takes each delivery into its inbox and
-#                 never answers it, so the channel server never sends `done` and the listener never
-#                 acks: the first Claude Code receive FAILs `not acked` (the host shows it, its
-#                 consumer acked nothing), the later ones FAIL `not acked` or held behind it, and
-#                 the Oh My Pi and Codex ones and every probe row pass - the ack check failing for
-#                 the one reason a transcript check is blind to.
-#   withhold-ack-codex  (default mode) each Codex stand-in takes each message its plugin's
-#                 `codex queue` hands it and never answers, so that command does not return while
-#                 the session runs, the plugin never sends `done` and the listener never acks: the
-#                 first receive of each Codex session FAILs `not acked`, the later ones FAIL `not
-#                 acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe
-#                 row pass.
-#   manifest-drops-nats-auth  the Codex plugin is installed with NATS_AUTH taken out of its
-#                 manifest's env_vars, so Codex hands codex-env's server no NATS_AUTH: it dials
-#                 with no credential, and codex-env's receives FAIL `not admitted`, naming the
-#                 manifest, and its probe row FAILs, presenting none; codex-file's rows, which name
-#                 the credential in its envoy.json, and the Oh My Pi and Claude Code ones pass.
-#
-# Two kinds of session:
-#   default       what e2e.yaml runs on a hosted runner: each plugin's own code under a stand-in
-#                 host, as described above, with no model.
-#   --real-hosts  the hosts themselves: the Oh My Pi binary in RPC mode (`omp --mode rpc`) with this
-#                 checkout's pi-envoy packed as the release packs it (lib/pack-plugin.sh), the
-#                 pinned Claude Code under `legion claude-bridge` (built from this checkout) with
-#                 this checkout's claude-envoy, which writes each delivery to the bridge's inbox,
-#                 which hands it to Claude Code as a user turn, and the pinned Codex CLI, in a
-#                 terminal of its own (a tmux server of the run's own), with this checkout's
-#                 codex-envoy packed as the release packs it and installed from a marketplace of
-#                 the run's own (`codex plugin marketplace add`, `codex plugin add`) into a fresh
-#                 Codex home under ${XDG_CACHE_HOME:-$HOME/.cache}, outside TMPDIR, since Codex
-#                 refuses its helper binaries under a temporary directory; the plugin puts each
-#                 delivery into the session with `codex queue`. Each delivery may start a model
-#                 turn, so this mode needs model routes and the pins:
-#     LEGION_E2E_MODEL_BASE_URL   the Anthropic-compatible endpoint Oh My Pi and Claude Code call
-#     LEGION_E2E_MODEL_KEY_FILE   a file holding that endpoint's key, preflighted
-#                                 (lib/model-endpoint.sh) before anything starts
-#     LEGION_E2E_MODEL_ID         the anthropic/<id> Oh My Pi runs
-#     LEGION_E2E_CLAUDE_MODEL     the model id Claude Code runs
-#     LEGION_E2E_OMP_PATH         the omp binary (default the build .omp-pin names, where mise has
-#                                 it; else the omp on PATH; else the worker image's
-#                                 /opt/omp/bin/omp), its --version held to .omp-pin's release and,
-#                                 for a mise install of oh-my-pi, its install to .omp-pin's build
-#     LEGION_E2E_CLAUDE_CODE_PIN  the directory holding the package.json and package-lock.json that
-#                                 pin @anthropic-ai/claude-code (default the worker image's
-#                                 /opt/legion/claude-code), installed under $TMPDIR with `npm ci`
-#                                 and its --version held to the pin
-#     LEGION_E2E_CODEX_BASE_URL   the OpenAI Responses-compatible endpoint Codex calls, its /v1
-#                                 included (Codex's model provider base_url, wire_api responses)
-#     LEGION_E2E_CODEX_KEY_FILE   a file holding that endpoint's key, preflighted
-#                                 (lib/model-endpoint.sh, responses_key_preflight) before anything
-#                                 starts: its /models must answer the key 200 and list the model
-#     LEGION_E2E_CODEX_MODEL      the model id Codex runs
-#     LEGION_E2E_CODEX_PATH       the codex binary, or the @openai/codex launcher with node on PATH
-#     LEGION_E2E_CODEX_VERSION    the Codex CLI release the deployment pins (tested with 0.154.0),
-#                                 which `codex --version` must print as `codex-cli <version>`
-#                 the first six as envoy-session-states.sh takes them; a missing input refuses the
-#                 run, naming it, and this mode also needs tmux. It runs on a Legion pod, which
-#                 carries the pins and its model routes, or any box given them. The switch step
-#                 runs in the default mode alone: it drives each host's /new and /clear through
-#                 the stand-in.
-#
-# NATS_CALLOUT_SESSIONS_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed)
-# keeps the stack's logs, each client's output and every answer the checks read.
+
+
 set -Eeuo pipefail
 
 pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
 control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
-# --real-hosts is this script's own; every other argument is dev-stack.sh's.
 hosts=plugins
 stack_args=()
+if [ -n "${LEGION_CALLOUT_BIN:-}" ]; then
+  stack_args+=(--binaries "${TEST_SRCDIR:?}/$LEGION_CALLOUT_BIN")
+fi
 for argument in "$@"; do
   if [ "$argument" = --real-hosts ]; then hosts=real; else stack_args+=("$argument"); fi
 done
@@ -167,12 +27,6 @@ refuse() {
   echo "nats-callout-sessions: $*" >&2
   exit 2
 }
-# omp_install_refusal PIN OMP: why OMP, an omp binary's resolved path, is not the build PIN names,
-# where OMP is a mise install of PIN's tool; nothing otherwise, a binary from anywhere else
-# included. mise installs `<backend>:<owner>/<repo>@<build>` in a directory named for the tool with
-# its `:` and `/` turned into `-` (github:cybermonklabs/oh-my-pi in github-cybermonklabs-oh-my-pi),
-# one directory per build, so the directory is read from the tool .omp-pin names, never written
-# here: a fork that moves owner moves it with the pin.
 omp_install_refusal() {
   local tool=${1%@*} build=${1##*@} directory installed
   directory=${tool//[:\/]/-}
@@ -185,15 +39,8 @@ omp_install_refusal() {
       ;;
   esac
 }
-# ---- the sessions and the controls, decided once ----------------------------------------------
-# The Codex sessions, by label: one for each way a Codex session can be told its credential.
 codex_labels=(codex-env codex-file)
-# How each session is told to use its broker token: `env`, NATS_AUTH=broker in its environment, or
-# `file`, `natsAuth: broker` in its envoy.json. Every launcher reads it through `told`.
 declare -A told_by=([omp]=env [claude]=file [codex-env]=env [codex-file]=file)
-# What each control changes, and nothing else does: `told_nothing`, no session is told at all;
-# `withheld`, the sessions whose stand-in takes each delivery and never answers it; and
-# `manifest_drops`, the variables taken out of the Codex plugin's manifest's env_vars.
 told_nothing=false
 withheld=()
 manifest_drops=()
@@ -207,8 +54,6 @@ case $control in
 esac
 [ "${#withheld[@]}" = 0 ] || [ "$hosts" = plugins ] ||
   refuse "the $control control runs in the default mode alone: a real host answers what it is handed"
-# told LABEL: sets told_env, the assignments that tell that session in its environment (none, or
-# NATS_AUTH=broker), and told_file, whether its envoy.json tells it (natsAuth: broker).
 told() {
   told_env=()
   told_file=false
@@ -218,7 +63,6 @@ told() {
     file) told_file=true ;;
   esac
 }
-# withholds LABEL: whether that session's stand-in takes each delivery and never answers it.
 withholds() {
   local label
   for label in "${withheld[@]}"; do
@@ -230,13 +74,13 @@ withholds() {
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+# shellcheck source=scripts/e2e/lib/host-tools.sh
+source "$root/scripts/e2e/lib/host-tools.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: LEGION_TEST_PG_DSN or DATABASE_URL"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-# The drivers ($drivers, packages/pi-envoy/scripts/role-takeover) import nats from pi-envoy's own install.
 [ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
-# lib/model-endpoint.sh's own messages go out through these two.
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
 if [ "$hosts" = real ]; then
@@ -268,9 +112,6 @@ if [ "$hosts" = real ]; then
   [[ $model_id =~ ^anthropic/[^[:space:]]+$ ]] || refuse "LEGION_E2E_MODEL_ID is '$model_id'; it must be anthropic/<id>"
   [ -n "$claude_model" ] || refuse "LEGION_E2E_CLAUDE_MODEL is required with --real-hosts: the model id Claude Code runs"
   [[ -n "$omp_bin" && -x "$omp_bin" ]] || refuse "LEGION_E2E_OMP_PATH names '$omp_bin', which is no executable omp"
-  # .omp-pin names <backend>:<owner>/oh-my-pi@<release>-<build> (github:cybermonklabs/oh-my-pi@…);
-  # omp --version prints omp/<release> alone, so a mise install, whose directory is named for the
-  # build, is held to the build too (omp_install_refusal).
   omp_release=${omp_build%%-*}
   omp_reported=$("$omp_bin" --version 2>/dev/null | head -n 1) || true
   [ "$omp_reported" = "omp/$omp_release" ] ||
@@ -282,8 +123,6 @@ if [ "$hosts" = real ]; then
     refuse "LEGION_E2E_CLAUDE_CODE_PIN names $claude_pin, which holds no package.json and package-lock.json pinning @anthropic-ai/claude-code"
   claude_version=$(jq -er '.dependencies["@anthropic-ai/claude-code"]' "$claude_pin/package.json") ||
     refuse "$claude_pin/package.json pins no @anthropic-ai/claude-code"
-  # Codex's own route and pin: an OpenAI Responses-compatible endpoint, its key, the model and the
-  # binary, each named, since no image carries a Codex pin of its own.
   codex_base_url=${LEGION_E2E_CODEX_BASE_URL:-}
   codex_key_file=${LEGION_E2E_CODEX_KEY_FILE:-}
   codex_model=${LEGION_E2E_CODEX_MODEL:-}
@@ -312,32 +151,20 @@ work=$scratch
 mkdir -p "$work/logs"
 echo "nats-callout-sessions: evidence in $evidence (hosts: $hosts${control:+, control: $control})"
 
-# ---- teardown -----------------------------------------------------------------------------------
 stack_pid=""
 scenario_pids=()
 scenario_fds=()
-# The real hosts' transcripts, which the teardown keeps in the evidence.
 transcripts=()
-# The real Codex sessions' tmux servers, each one session named codex, which the teardown quits.
 codex_tmux_sockets=()
 cleanup_running=false
-# teardown: every process the run started stopped, its evidence kept and its scratch removed. A
-# run that gets to its end calls it itself, before the rows that read the evidence it leaves
-# (transcript-in-evidence); every other way out reaches it through cleanup.
 teardown() {
   local pid fd
-  # Once: a repeated INT or TERM, or the EXIT after one, finds the stop already running. Both are
-  # ignored from here on rather than put back on their default, which a repeat would then end the
-  # run by, before the stack stopped and dropped its databases.
   [ "$cleanup_running" = false ] || return 0
   cleanup_running=true
   trap - EXIT
   trap '' INT TERM
   set +e
   codex_stop
-  # A client's input ending is its host going away: each closes the end this shell holds of every
-  # fifo before it starts, so it sees the end here, runs its shutdown (deregistering its session)
-  # and exits; one still running 5 s later is killed with its process group.
   for fd in "${scenario_fds[@]}"; do
     exec {fd}>&-
   done
@@ -354,7 +181,6 @@ teardown() {
     wait "$stack_pid" 2>/dev/null
   fi
   cp -R "$work/logs" "$evidence/client-logs" 2>/dev/null
-  # The clients' answers, which the receive checks read beside the hub's consumer state.
   for out in "$work"/*.out; do
     [ -f "$out" ] && cp "$out" "$evidence/client-logs/"
   done
@@ -370,7 +196,6 @@ teardown() {
       [ -f "$transcript" ] && cp "$transcript" "$evidence/sessions/"
     done
   fi
-  # After the copy above: codex_clean removes the real Codex homes, which hold those transcripts.
   codex_clean
   [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
   case $scratch in
@@ -392,7 +217,12 @@ trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
-# ---- the real hosts' pieces, built from this checkout before anything starts ------------------
+host_names=(bun python3)
+[ "$hosts" = plugins ] || host_names+=(tmux)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  refuse "a program the sessions start has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
+
 if [ "$hosts" = real ]; then
   mkdir -p "$work/bin" "$work/real" "$work/bun-cache"
   (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
@@ -415,8 +245,6 @@ if [ "$hosts" = real ]; then
   (cd "$root" && bun packages/claude-envoy/scripts/build.ts --out "$claude_plugin") >"$work/logs/build-claude-envoy.log" 2>&1 ||
     refuse "claude-envoy did not build; see $work/logs/build-claude-envoy.log"
   [ -r "$claude_plugin/dist/envoy-channel.js" ] || refuse "$claude_plugin has no dist/envoy-channel.js"
-  # Claude Code itself: the pinned release, installed from the pin with `npm ci` into a directory
-  # of the run's own, held to the pin's version - the install a pod's launch makes.
   mkdir -p "$work/claude-code" "$work/npm-cache"
   cp "$claude_pin/package.json" "$claude_pin/package-lock.json" "$work/claude-code/" ||
     refuse "could not copy the Claude Code pin out of $claude_pin"
@@ -433,7 +261,6 @@ fi
 
 codex_pack
 
-# wait_for SECONDS COMMAND...: runs COMMAND every 0.2 s until it succeeds; 1 once SECONDS passed.
 wait_for() {
   local deadline=$((SECONDS + $1))
   shift
@@ -443,14 +270,8 @@ wait_for() {
   done
 }
 
-# ---- the stack ----------------------------------------------------------------------------------
 stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
-# The stack's TMPDIR is short and of its own: dev-stack.sh binds unix sockets in its work directory
-# (its port keepers'), and a socket path past 107 bytes is refused, which a caller's deep TMPDIR
-# with this run's scratch directory inside it can pass.
-# The server reaches it as LEGION_TEST_PG_DSN for that one command, never in its arguments, where
-# a password the DSN holds would be in the process list.
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
 LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" \
   >"$stack_log" 2>&1 &
@@ -464,10 +285,6 @@ stack_ready() {
   return 1
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
-# The banner's exports, from its own block of the log alone (packages/envoy/scripts/lib/rig-banner.sh):
-# the log holds the stack's processes' output too, and a line there that looks like an export runs
-# nothing. Each value is decoded without eval, undoing the printf %q escapes dev-stack.sh prints on
-# paths. packages/envoy/scripts/callout-check.sh reads the banner the same way.
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
@@ -476,10 +293,7 @@ for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR 
 done
 command -v natsprobe >/dev/null || refuse "natsprobe is not among the stack's binaries"
 
-# ---- the sessions -------------------------------------------------------------------------------
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
-# Each Codex session's id, by label: a thread id is a UUID, which a stand-in is told and a real
-# Codex mints, read below from the record its SessionStart hook writes.
 declare -A codex_session=()
 if [ "$hosts" = plugins ]; then
   omp_session=ses_ncs_omp_$run
@@ -488,16 +302,9 @@ if [ "$hosts" = plugins ]; then
     codex_session[$label]=$(cat /proc/sys/kernel/random/uuid)
   done
 else
-  # Claude Code takes the session id it is told, a UUID; Oh My Pi mints its own, read below.
   omp_session=""
   claude_session=$(cat /proc/sys/kernel/random/uuid)
 fi
-# A session trades only under a name its pod is registered for: the registrar stands in for the
-# daemon that writes that row as it starts a pod. Both tokens reach curl by file, never in an argv,
-# which /proc shows every user: the registrar's bearer as a 0600 header file (`-H @file`, as
-# lib/model-endpoint.sh sends the model key), and the pod token read by jq itself (`--rawfile`)
-# into a 0600 body file (`--data-binary @file`), both in a directory of this call's own under the
-# run's scratch directory and removed before it returns.
 register_session() {
   local session=$1 code sent
   sent=$(mktemp -d "$work/register.XXXXXX")
@@ -516,7 +323,6 @@ register_session "$claude_session"
 for label in "${!codex_session[@]}"; do
   register_session "${codex_session[$label]}"
 done
-# session_of LABEL: the session id that label's host runs now.
 session_of() {
   case $1 in
     omp) printf '%s' "$omp_session" ;;
@@ -532,17 +338,12 @@ broker_env=(
 )
 heartbeat_ms=5000
 client_reply_timeout=60
-# clients.sh's client_fifo, client_ready and send: one stdin fifo per client, its ready line, and
-# one command answered on its stdout.
 # shellcheck source=packages/pi-envoy/scripts/role-takeover/clients.sh
 source "$root/packages/pi-envoy/scripts/role-takeover/clients.sh"
 
 told omp
 omp_auth=("${told_env[@]}")
 
-# close_held_fifos: closes, in a client's own subshell, the end this shell holds of every client's
-# fifo, so the client sees its input end when this shell closes its own (a child that held one
-# would hold its own input, or another client's, open).
 close_held_fifos() {
   local fd
   for fd in "${scenario_fds[@]}"; do
@@ -550,9 +351,6 @@ close_held_fifos() {
   done
 }
 
-# isolated VAR=VALUE... -- CMD...: CMD with the environment the assignments make and nothing of
-# this shell's, the model key among them, so the key reaches the session's environment and never
-# an argv, which /proc shows every user. Run it as `(isolated ... -- cmd) &`.
 isolated() {
   local variable
   for variable in $(compgen -e); do unset "$variable"; done
@@ -565,15 +363,12 @@ isolated() {
 }
 
 if [ "$hosts" = plugins ]; then
-# The Oh My Pi session, told NATS_AUTH=broker in its environment.
 omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
 jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
   '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
-# Every client closes the ends this shell holds of every client's fifo (close_held_fifos), so it
-# sees its input end when this shell closes its own at teardown, and shuts down.
 (close_held_fifos && cd -- "$root/packages/pi-envoy" &&
   exec env -i PATH="$PATH" HOME="$omp_home" TMPDIR="$scratch" ENVOY_CONFIG_FILE="$omp_home/envoy.json" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ROLE_TAKEOVER_CWD="$omp_home/cwd" \
@@ -584,7 +379,6 @@ scenario_pids+=($!)
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
 
-# The Claude Code session, told `natsAuth: broker` in its envoy.json.
 claude_config=$work/claude-config
 claude_state=$work/claude-state
 mkdir -p "$claude_config" "$claude_state"
@@ -593,13 +387,10 @@ jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" 
   '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
 printf '%s\n' "${broker_env[@]}" >"$work/claude.env"
-# The inbox socket goes in a short directory of its own: a unix socket path past 107 bytes is
-# refused, which a caller's deep TMPDIR with this run's scratch directory inside it can pass.
 claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
-# Seedless cannot obtain an admitted identity. Its distinct signal leaves the negative rows runnable.
 claude_startup=client_ready
 if [ "$told_nothing" = true ]; then
   claude_flags+=(--startup-stage transport-initialized)
@@ -619,8 +410,6 @@ scenario_pids+=($!)
 wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
 else
-  # Real Oh My Pi in RPC mode, this checkout's packed pi-envoy its one extension, told
-  # NATS_AUTH=broker in its environment and its Envoy in ~/.config/legion/envoy.json.
   omp_home=$work/real/omp
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
@@ -638,7 +427,6 @@ else
     --no-title -e "$pi_plugin") <"$omp_home/stdin" >"$omp_home/rpc.log" 2>"$omp_home/stderr.log" &
   scenario_pids+=($!)
   printf '%s\n' '{"type":"get_state","id":"ncs-state"}' >&"$omp_fd"
-  # The first poll can come before the shell made rpc.log, and jq names a missing file on stderr.
   rpc_state() {
     [ -f "$omp_home/rpc.log" ] &&
       jq -ecnR 'first(inputs | fromjson? | select(.type == "response" and .id == "ncs-state"))' "$omp_home/rpc.log"
@@ -649,28 +437,20 @@ else
   omp_transcript=$(jq -r '.data.sessionFile' <<<"$state")
   transcripts+=("$omp_transcript")
   [ -n "$omp_session" ] && [ "$omp_session" != null ] || refuse "Oh My Pi named no session id: $state"
-  # Its plugin trades under this name at its next pass, once the pod is registered for it.
   register_session "$omp_session"
   note "Oh My Pi session $omp_session"
 
-  # Real Claude Code under `legion claude-bridge`, with this checkout's claude-envoy as its one MCP
-  # server and plugin, told `natsAuth: broker` in its envoy.json. The bridge's inbox takes each
-  # delivery the channel server writes and hands it to Claude Code as a user turn.
   claude_home=$work/real/claude
   mkdir -p "$claude_home/home" "$claude_home/config" "$claude_home/cwd"
-  # The bridge's TMPDIR is short and of its own: it binds its inbox socket there, and a unix socket
-  # path past 107 bytes is refused, which a run's nested scratch directory can pass.
   claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
   told claude
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" --argjson named "$told_file" \
     '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$claude_home/config/envoy.json"
-  jq -n --arg bun "$(command -v bun)" --arg entry "$claude_plugin/dist/envoy-channel.js" \
+  jq -n --arg bun "$host_bin/bun" --arg entry "$claude_plugin/dist/envoy-channel.js" \
     --arg data "$claude_home/config/envoy-plugin-data" \
     '{mcpServers: {legion: {command: $bun, args: [$entry], env: {CLAUDE_PLUGIN_DATA: $data}}}}' \
     >"$claude_home/config/mcp.json"
-  # The implementer's generated plugins (claudelaunch.RolePluginDirs), as LEGION_ROLE below says,
-  # where the build holds them.
   plugin_dirs=(--plugin-dir "$claude_plugin")
   if [ -d "$claude_plugin/legion/roles/implementer" ]; then
     for plugin in legion superpowers compound-engineering; do
@@ -691,10 +471,6 @@ else
     --session-id "$claude_session" --model "$claude_model") \
     <"$claude_home/stdin" >"$claude_home/rpc.log" 2>"$claude_home/stderr.log" &
   scenario_pids+=($!)
-  # One turn of its own first, in the bridge's own prompt frame (it ignores Claude Code's raw user
-  # frames): Claude Code's print mode starts its MCP servers with a turn. The session is up once its
-  # channel server has registered it with the listener; a session whose connection the hub does not
-  # admit (the seedless control) may never register, and its receives then say so.
   jq -cn '{type: "prompt", id: "ncs-first", message: "Reply with the one word: ready."}' >&"$claude_fd"
   claude_registered() { printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" | curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$claude_session"; }
   wait_for 240 claude_registered ||
@@ -702,10 +478,8 @@ else
   note "Claude Code session $claude_session"
 fi
 
-# ---- the two Codex sessions (lib/codex-host.sh) -----------------------------------------------
 codex_start
 
-# ---- the checks ---------------------------------------------------------------------------------
 ran=0
 passed=0
 pass() {
@@ -718,20 +492,11 @@ failed() {
   echo "FAIL $1: $2"
 }
 
-# admitted_as SESSION: the hub's connection list names a connection the auth service admitted as
-# that session's own user.
 admitted_as() {
   curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
     jq -e --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u)] | length > 0' >/dev/null
 }
 
-# received LABEL MARKER: that session holds a delivery naming MARKER. A stand-in host answers what
-# its plugin handed it; a real host's own record holds it: an envoy-message card or a user message
-# of Oh My Pi's, a user message of Claude Code's (the turn the bridge made of the delivery). Oh My
-# Pi's record is read from the host itself (`get_entries` over its RPC), never from its session
-# file: the host writes that file first with the session's first assistant turn, so a card it
-# holds the moment its plugin hands it over reaches the file only once the model has answered
-# (15.6 s after the card in one run, past the wait below).
 # shellcheck disable=SC2016 # jq's variables, not the shell's
 readonly omp_entry_text='def text: if type == "string" then . else (map(.text? // empty) | join("\n")) end;
   select((.type == "custom_message" and .customType == "envoy-message")
@@ -746,12 +511,6 @@ claude_transcript() {
   done
   return 1
 }
-# omp_entries ID: the texts of Oh My Pi's session entries as the host holds them now, its answer
-# to one `get_entries` request named ID. Each request needs an ID of its own, or the first answer
-# in the log would be read again; received numbers them in its own shell, since this function
-# runs in the subshell of the command substitution that reads it. An answer that is an error is
-# no record of the host's: it fails, and its error is kept in omp_entries_error for the failure
-# line, which would otherwise say the host shows no message.
 omp_requests=0
 omp_entries_error=$scratch/omp-entries-error
 omp_answer() {
@@ -784,8 +543,6 @@ received() {
     codex_received "$1" "$2"
   fi
 }
-# not_received LABEL MARKER: why received found no MARKER: the host's own error, where its last
-# answer was one, else that it shows no such message.
 not_received() {
   if [ "$1" = omp ] && [ "$hosts" = real ] && [ -s "$omp_entries_error" ]; then
     printf "Oh My Pi's get_entries answered an error, so the host's record could not be read: %s" \
@@ -812,12 +569,8 @@ acked_past() {
     <<<"$state"
 }
 
-# message_each STEP: one direct message to each session, by the listener's own send route, then a
-# check per session that its own consumer acked it, naming where it stopped when it did not.
 message_each() {
   local step=$1 label session marker code floor sequence acked
-  # A stand-in Oh My Pi host's timer is this script's to tick: a pass, which registers the session
-  # again, as it would by now. A real host ticks its own.
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
@@ -851,10 +604,6 @@ message_each() {
   done
 }
 
-# restart WHAT SIGNAL: dev-stack.sh restarts that process in place, and says so once it serves.
-# natsd serving again is not yet the listener back on it: its reconnect goes through the auth
-# service a moment later, and a send before then is refused, so a natsd restart also waits for
-# the listener's own `nats reconnected` line.
 restart() {
   local what=$1 signal=$2 before reconnects
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
@@ -870,7 +619,6 @@ restart() {
   fi
 }
 
-# Every session connects once its token is traded; the first message waits for that.
 for label in omp claude "${codex_labels[@]}"; do
   wait_for 60 admitted_as "$(session_of "$label")" || true
 done
@@ -882,12 +630,6 @@ message_each receives-after-listener-restart
 restart natsd USR1
 message_each receives-after-hub-restart
 
-# A session switch in each host: Oh My Pi's /new (the extension's session_switch), Claude Code's
-# /clear (the handoff file its SessionStart hook writes, which the channel server adopts on its
-# own) and Codex's /new (a new thread, whose SessionStart hook writes that handoff file and the
-# record the Codex parts follow). Each plugin moves its connection to the new id's token before it
-# subscribes that id's subjects, so the new id is admitted as its own user and receives. Driven
-# through the stand-ins.
 if [ "$hosts" = plugins ]; then
   omp_session=ses_ncs_omp_next_$run
   claude_session=ses_ncs_claude_next_$run
@@ -906,10 +648,6 @@ if [ "$hosts" = plugins ]; then
   message_each receives-after-switch
 fi
 
-# probe AS ARGS...: natsprobe in session AS's own environment: its trade names that session. With
-# probe_in naming a Codex session's label, the environment is the one that session's plugin server
-# got, and the credential the one the plugin's settings resolve there (codex_probe); else it is the
-# broker variables every session trades with.
 probe_in=""
 probe() {
   local as=$1
@@ -938,7 +676,6 @@ probe_refused() {
     printf 'the probe as %s was not refused %s by name (exit %s): %s' "$1" "$other" "$probe_rc" "$probe_out"
 }
 mkdir -p "$work/probe-home"
-# As the Oh My Pi session: served its own channel, refused the Claude Code session's.
 why=$(probe_served "$omp_session")
 [ -n "$why" ] || why=$(probe_refused "$omp_session" "$claude_session")
 if [ -z "$why" ]; then
@@ -946,8 +683,6 @@ if [ -z "$why" ]; then
 else
   failed probe-refused-other-session "$why"
 fi
-# As each Codex session, in the environment its plugin's server got: served its own channel and
-# refused the Oh My Pi session's; and as the Oh My Pi session, refused the Codex session's.
 for label in "${codex_labels[@]}"; do
   codex=${codex_session[$label]}
   probe_in=$label
@@ -962,7 +697,6 @@ for label in "${codex_labels[@]}"; do
   fi
 done
 
-# The teardown first: the transcript rows read the evidence it leaves, as a reader of the run does.
 teardown
 codex_transcripts_in_evidence
 

@@ -51,7 +51,7 @@ func stepTenths(t *testing.T, seconds string) int {
 // provisionLog runs `provision` for issue on the volume inside this test process, its standard
 // output and its standard error written to one log in the order they come, as an init container's
 // log takes them, and answers its exit, that log, and the wall time from before the run started to
-// after it ended. The test binary's deadline is the wait's only bound (testwait.Receive).
+// after it ended. It waits for the run with testwait.Receive.
 func (v *issueVolume) provisionLog(t *testing.T, issue string) (code int, log string, wall time.Duration) {
 	t.Helper()
 	var output testlog.Buffer
@@ -230,6 +230,7 @@ var freshCloneSteps = []string{
 
 var keptCloneSteps = []string{"jj-configuration", "github-delta", "ref-pruning", "jj-import", "jj-track"}
 
+// If this test fails because it is brittle, delete it.
 func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 	t.Parallel()
 	fromCache := func(t *testing.T, v *issueVolume, cache string) {

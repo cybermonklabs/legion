@@ -9,7 +9,9 @@
 -- unknown. A block is part_of its item, a mention written inside it is an edge out of it, and a
 -- reply can name the block it answers. Additive while the previous build serves: new tables, two
 -- nullable columns, a function no trigger calls yet (0143 and 0144 attach it, and seed the state
--- rows of the items already stored), and the view restated with six more arms.
+-- rows of the items already stored), and the graph_edges view restated with six more arms: a
+-- current block's part_of edge to its comment or message, the links a current block holds, and a
+-- reply's replies_to edge to the block it names.
 --
 -- A node id is the item's uuid, '#' and a block id; the primary key makes it unique within the
 -- item, so it needs no unique constraint. Every read of node_id and from_node is an equality, so
@@ -35,6 +37,7 @@
 -- and writes, and reference reads through the view, wait behind these locks. This migration writes
 -- no row; the trigger migrations seed the new state. It refuses and rewrites no existing row.
 -- replaces: 0142_item_blocks.up.sql sha256:623c2fe4c6aa90d5bc8c541ad1a4a9bf82935fbec584cdeda5cc6d03dd42696e
+-- replaces: 0142_item_blocks.up.sql sha256:c52c7cdda9f6aba13038e7f5edd68b86c8a0eb19d2187282b9c62b753cfa440b
 create table comment_blocks (
   comment_id uuid not null references comments (id) on delete cascade,
   block_id text not null,

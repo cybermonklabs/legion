@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
 // SweepRecoveredMessage is logged, at INFO, by Tick for one of its sweeps on the first run of that
@@ -54,8 +53,8 @@ var sweeps = [...]struct{ name, failed string }{
 // whose lease lapsed (revoking their grants and cancelling their pending requests), ends the
 // dormant enrollments whose carry window passed, expires overdue
 // pending agent_secret requests (waking each one's owner), denies on a broker with
-// BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves
-// (Machine.denyUndecidable), expires overdue pending machine logins,
+// BROKER_SIGNIN=off each pending one a broker with sign-in on left or leaves, under the committed
+// policy head alone (Machine.denyUndecidable), expires overdue pending machine logins,
 // deletes spent OAuth state (oauthstore.Store.Sweep), deletes expired browser sessions, and
 // deletes the airlock placeholders of grants that have ended — all
 // read fresh from Postgres, never from memory, so a restart resumes exactly where the rows are. A
@@ -118,15 +117,11 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	}
 	s.settle(ctx, sweepDormantEnrollments, err)
 	now := time.Now()
-	// The pending-requests sweep: the overdue expire, and on a broker with BROKER_SIGNIN=off the
-	// denial of every request a broker with sign-in on left or leaves pending
-	// (Machine.denyUndecidable), each one's session woken once with the state it reached.
-	// One sweep, so a failure of either is one run of failures.
 	expired, err := s.Machine.expirePending(ctx, now)
 	denied, deniedErr := s.Machine.denyUndecidable(ctx, now)
 	s.settle(ctx, sweepPendingRequests, errors.Join(err, deniedErr))
 	for _, ended := range []struct {
-		requests []store.EndedRequest
+		requests []endedRequest
 		state    string
 	}{{expired, "expired"}, {denied, "denied"}} {
 		for _, r := range ended.requests {
@@ -142,13 +137,6 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	if err == nil && deleted > 0 {
 		s.logger().Info("broker sweeper: deleted expired browser sessions", "count", deleted)
 	}
-	// The placeholders of a revoked or expired grant, which the table would otherwise keep for
-	// as long as the grant row lives. Deleting them is safe at the moment the grant ends,
-	// whatever still holds one: every read of a placeholder checks its grant's liveness first
-	// (AirlockConnection), so such a placeholder already opens nothing, and the only thing the
-	// rows still do is answer a 407 a little more slowly. A deleted grant takes its rows with
-	// it through the foreign key's on delete cascade; this is for the far commoner grant that
-	// ends without being deleted.
 	deleted, err = s.Machine.deleteSpentPlaceholders(ctx)
 	s.settle(ctx, sweepEndedGrantPlaceholders, err)
 	if err == nil && deleted > 0 {

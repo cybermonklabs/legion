@@ -1,24 +1,90 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
+_UNIT_TESTS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    size = "small",
+    srcs = glob(_UNIT_TESTS),
     data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
+        [
+            "checks/**",
+            "consumer/**",
+            "src/**",
+            "test/**",
+        ],
+        exclude = _UNIT_TESTS + [
+            "consumer/*.e2e.ts",
+            "consumer/expected-colours.ts",
+            "consumer/rows.ts",
+        ],
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob([
+        "checks/**/*.ts",
+        "consumer/**/*.ts",
+        "consumer/**/*.tsx",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "test/**/*.ts",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "tsconfig.json",
+    ],
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+bun_script_test(
+    name = "consumer_browser",
+    size = "small",
+    command = [
+        "scripts/consumer-browser.sh",
+        "$(rlocationpath @playwright_webkit_linux_amd64//:fonts.conf)",
+    ],
+    data = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
+        "package.json",
+        "playwright.config.ts",
+        "scripts/consumer-browser.sh",
+        "scripts/row-lists.ts",
+        "tsconfig.json",
+        "@playwright_webkit_linux_amd64//:browsers",
+        "@playwright_webkit_linux_amd64//:fonts.conf",
+    ],
+    directory = "packages/design",
+    env_inherit = [
+        "LANG",
+        "LC_ALL",
+    ],
+    tags = [
+        "browser",
+        "cpu:16",
+        "e2e-lane:design-consumer",
+        "e2e-shard:1",
+        "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = ["playwright_chromium"],
+)
+
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -28,6 +94,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [
@@ -37,15 +104,23 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+filegroup(
+    name = "contrast_inputs",
+    srcs = [
+        "checks/contrast.ts",
+        "package.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
+exports_files(
+    ["src/theme.css"],
+    visibility = ["//packages/envoy:__pkg__"],
 )
+
+all_files()

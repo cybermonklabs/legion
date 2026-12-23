@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -69,17 +70,16 @@ const (
 // The broker's answer about each token then reaches a verifier built with the options Dispatch
 // gives it (cmd/dispatch, brokerTokenVerifier), through a stub of the broker's introspection
 // route. The live route answers the provider's answer unchanged (internal/cipher/api,
-// handlers_introspect.go), so the stub gives the verifier what the route gives it. Verifier.Live
+// handlers_introspect.go), so the stub gives the verifier what the route gives it. Verifier.LiveUntil
 // reads that answer as Verify does, without the proof check. The Caller it answers has
 // LegionStatus set for the daemon's token alone.
+// If this test fails because it is brittle, delete it.
 func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	t.Parallel()
 	legion := func(claims map[string]any) {
 		claims["workflow_ref"] = repository + "/" + legionWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
 	}
-	// One policy holds every entry, so one broker mints every row's token. NewSet refuses two
-	// entries that fix one session name, so each entry below fixes a name of its own.
 	f := newSignInFixtureWith(t, func(*oauth.Config) {}, listingWithReads(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
@@ -192,11 +192,9 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 	})
 
 	t.Run("a caller that names a Legion daemon's session for itself", func(t *testing.T) {
-		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, otherProjectAccount, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
+		if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: otherProjectAccount}, "pod-uid-otherp", "legion-daemon:OTHERP", "", 0); !errors.Is(err, exchange.ErrSessionInvalid) {
 			t.Errorf("the registration of %s's pod for legion-daemon:OTHERP = %v, want exchange.ErrSessionInvalid", otherProjectAccount, err)
 		}
-		// Each trade's subject is minted first: a machine login's subject is itself an access token
-		// (devBoxToken), which the count below must not take for one the refused trades minted.
 		podKey, devKey, boxKey := newKey(t), newKey(t), newKey(t)
 		trades := []struct {
 			name string
@@ -227,7 +225,7 @@ func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
 // newDispatchVerifier is a broker-token verifier built with the options Dispatch gives its own
 // (cmd/dispatch, brokerTokenVerifier), over a stub of the broker's introspection route. Only the
 // replay store differs: Dispatch's is a table of its database, and this one is the test's own.
-// Verifier.Live checks no proof, so it never writes to that store.
+// Verifier.LiveUntil checks no proof, so it never writes to that store.
 func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoken.Verifier) {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
@@ -242,8 +240,7 @@ func newDispatchVerifier(t *testing.T) (*ciphertokentest.StubBroker, *ciphertoke
 		Replay:         unusedProofs{},
 		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true,
-		// The tests read what the broker answers, not its five-second bound.
-		WaitArm: testwait.BoundArm(t),
+		WaitArm:        testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)
@@ -257,17 +254,17 @@ func liveCaller(t *testing.T, verifier *ciphertoken.Verifier, token string) ciph
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 	request.Header.Set("Authorization", "DPoP "+token)
-	caller, err := verifier.Live(t.Context(), request)
+	caller, _, err := verifier.LiveUntil(t.Context(), request)
 	if err != nil {
-		t.Fatalf("Verifier.Live: %v", err)
+		t.Fatalf("Verifier.LiveUntil: %v", err)
 	}
 	return caller
 }
 
-// unusedProofs is a DPoP replay store that Verifier.Live never reaches. It records no proof and
+// unusedProofs is a DPoP replay store that Verifier.LiveUntil never reaches. It records no proof and
 // answers every call with an error, so a proof check that reaches it fails the test.
 type unusedProofs struct{}
 
 func (unusedProofs) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
-	return false, errors.New("a DPoP proof reached the replay store, but Verifier.Live checks no proof")
+	return false, errors.New("a DPoP proof reached the replay store, but Verifier.LiveUntil checks no proof")
 }

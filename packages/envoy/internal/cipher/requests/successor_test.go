@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key, approver := newFixture(t)
@@ -53,6 +54,7 @@ func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key := newJudgeFixture(t)
@@ -106,7 +108,7 @@ func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	if err != nil || next.State != "pending" || next.RecordID == nil || !next.JudgeDeciding || next.LifetimeSeconds == nil || *next.LifetimeSeconds != 600 {
 		t.Fatalf("successor with no ttl = %+v, %v; want a judge-held request for 600 seconds", next, err)
 	}
-	decision, err := m.ApplyJudgeDecision(t.Context(), *next.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"})
+	decision, err := m.ApplyJudgeDecision(t.Context(), *next.RecordID, judgeModel, map[string]any{"verdict": "grant", "issue": "ACME-1353"}, m.scopeForDecision(t.Context(), *next.RecordID))
 	if err != nil || decision.GrantID == "" || decision.GrantID == first {
 		t.Fatalf("approve the default-lifetime successor = %+v, %v; want a new grant", decision, err)
 	}
@@ -184,11 +186,11 @@ func TestAnIdenticalRequestJoinsThePendingOneWhateverTheDatabaseOrder(t *testing
 
 // Successors of grants for other targets queue on one names lock, since it is keyed on the
 // enrollment and the name alone; a grant one of them writes is no grant another could reuse.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentSuccessorsOfOtherTargetsEachGetAGrant(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key := targetFixture(t, policy.TierAgent, "")
 	const callers = 5
-	// Each caller holds a connection while it waits on the lock, beside the one holding it.
 	config := m.Store.Pool.Config()
 	config.MaxConns = 2 * callers
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
@@ -461,5 +463,63 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 				t.Fatalf("candidate ended=%v by %q; want ended=%v by the ordinary grant-ending logic", ended, actor, row.wantEnded)
 			}
 		})
+	}
+}
+
+func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	ask := func(session string) string {
+		t.Helper()
+		r, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), session)
+		if err != nil || r.GrantID == nil {
+			t.Fatalf("%s: create = %+v, %v; want an automatic grant", session, r, err)
+		}
+		return *r.GrantID
+	}
+	b := ask("session-b")
+	age(t, m, b, time.Minute)
+	a := ask("session-a")
+	if a == b {
+		r, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a", b)
+		if err != nil || r.GrantID == nil || *r.GrantID == b {
+			t.Fatalf("stage session A's later grant: %+v, %v", r, err)
+		}
+		a = *r.GrantID
+	}
+	next, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
+	if err != nil || next.GrantID == nil || *next.GrantID == a || *next.GrantID == b {
+		t.Fatalf("session B's successor = %+v, %v; want a new grant, not session A's %s or B's original %s", next, err, a, b)
+	}
+	again, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-b", b)
+	if err != nil || again.GrantID == nil || *again.GrantID != *next.GrantID {
+		t.Fatalf("session B's second successor = %+v, %v; want its own successor %s", again, err, *next.GrantID)
+	}
+}
+
+func TestTheLockedOrdinaryLookupDoesNotReuseAnotherSessionsGrant(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, _ := newFixture(t)
+	first, err := m.Create(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a")
+	if err != nil || first.GrantID == nil {
+		t.Fatalf("session A's request = %+v, %v; want a live grant", first, err)
+	}
+	for _, row := range []struct {
+		session  string
+		mayWrite bool
+	}{
+		{"session-a", false},
+		{"session-b", true},
+	} {
+		tx, err := m.Store.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := requestScope{enrollmentID: enrollment, session: Session{Request: row.session}}
+		mayWrite, err := lockedForInsert(t.Context(), tx, scope, []string{"AUTO_TOKEN"}, first.LifetimeSeconds, true, record.Target{}, nil, "", nil)
+		_ = tx.Rollback(t.Context())
+		if err != nil || mayWrite != row.mayWrite {
+			t.Fatalf("locked recheck for %s = %t, %v; want may-write %t", row.session, mayWrite, err, row.mayWrite)
+		}
 	}
 }

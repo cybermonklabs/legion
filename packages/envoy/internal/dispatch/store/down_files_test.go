@@ -4,67 +4,57 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"path"
 	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// checkDownFiles applies each down file of the set fsys holds under migrations/ right after its up
-// file, on a fresh database it walks in version order, and compares the schema the down file leaves
-// with the one that stood before the up file. For each migration with a down file it migrates the
-// database through the migration before it, dumps the schema (schemaDump), migrates through the
-// migration itself, applies the down file on a connection of its own outside any transaction
-// (applyStatements), as an operator's psql runs it, and dumps the schema again. It then deletes the
-// migration's version row, so the next migrateThrough applies the up file again and the walk goes
-// on over the schema the runner leaves. 20261125125702_after_merge_states.down.sql deletes its own
-// row, and the delete then finds none.
-//
-// ran is each down file the walk applied, in version order. Each failure names the down file and
-// its up file, with the diff of the two dumps (schemaDiff), whose lines name what the down file
-// leaves or takes. A down file that fails leaves a schema no migration of the set was written for,
-// so the walk goes on from a fresh database, which the next migrateThrough brings up from the first
-// migration: each failure is the down file's own, never one an earlier down file left behind.
-func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string, failures []error) {
+// checkDownFiles compares the schema before each up file and after its down file. Keep the
+// rolled-back copy on success so the next migration also checks the data the down file left.
+func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
 	t.Helper()
-	// The runner reads the set as LoadBuilt does, so the walk does too; the caller holds ran to the
-	// names of the *.down.sql files of the migrations directory, which it reads with no loader.
-	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
-	if err != nil {
-		t.Fatalf("load the set the down files belong to: %v", err)
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
+	admin := adminDatabaseURL(t)
 	var store *Store
+	var next int
 	for i, migration := range migrations {
 		if migration.DownName == "" {
 			continue
 		}
+		var predecessor int
+		if i > 0 {
+			predecessor = migrations[i-1].Version
+		}
 		if store == nil {
-			store = openEmptyTestStore(t)
-		}
-		// The first migration of a set has none before it: the schema before it is an empty
-		// database's with the runner's version table, which the dump after it holds too.
-		if i == 0 {
-			_, err = store.prepareVersionTable(ctx, migrations)
+			store = openTemplateCopy(t, admin, ladder.template(t, admin, predecessor))
 		} else {
-			err = store.migrateThrough(ctx, fsys, migrations[i-1].Version)
-		}
-		if err != nil {
-			t.Fatalf("migrate through the migration before %s: %v", migration.Name, err)
+			for _, pending := range migrations[next:i] {
+				if err := store.applyMigration(ctx, migrations, pending); err != nil {
+					t.Fatalf("apply %s after the preceding down migration: %v", pending.Name, err)
+				}
+			}
 		}
 		databaseURL := store.Pool.Config().ConnString()
 		before := schemaDump(t, databaseURL)
-		if err := store.migrateThrough(ctx, fsys, migration.Version); err != nil {
+		if err := store.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("migrate through %s: %v", migration.Name, err)
 		}
 		conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
+		// Like psql, run the statements outside a transaction.
 		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
@@ -78,6 +68,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 			if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = $1", migration.Version); err != nil {
 				t.Fatalf("delete the version row of %s after its down file: %v", migration.Name, err)
 			}
+			next = i
 			continue
 		}
 		store.Pool.Close()
@@ -95,7 +86,11 @@ func checkDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) (ran []string
 // walk that passed one over, or a loader that did not give one with its migration, fails naming it.
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
-	ran, failures := checkDownFiles(t, context.Background(), migrationFiles)
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the set the down files belong to: %v", err)
+	}
+	ran, failures := checkDownFiles(t, t.Context(), migrations, migratedTemplates)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
@@ -130,14 +125,14 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	set := func(down string) fstest.MapFS {
-		return fstest.MapFS{
+	run := func(down string) ([]string, []error) {
+		return checkCraftedDownFiles(t, ctx, fstest.MapFS{
 			"migrations/0001_t.up.sql":   {Data: []byte("create table t (a integer)")},
 			"migrations/0002_b.up.sql":   {Data: []byte("alter table t add column b integer")},
 			"migrations/0002_b.down.sql": {Data: []byte(down)},
-		}
+		})
 	}
-	ran, failures := checkDownFiles(t, ctx, set("-- Drops nothing, so the column b stays.\nselect 1"))
+	ran, failures := run("-- Drops nothing, so the column b stays.\nselect 1")
 	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) {
 		t.Errorf("the walk ran %v, want %v", ran, want)
 	}
@@ -152,8 +147,25 @@ func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 		}
 	}
 
-	ran, failures = checkDownFiles(t, ctx, set("alter table t drop column b"))
+	ran, failures = run("alter table t drop column b")
 	if want := []string{"0002_b.down.sql"}; !slices.Equal(ran, want) || len(failures) != 0 {
 		t.Errorf("with a down file that drops b, the walk ran %v and failed with %v, want it to run %v and fail nothing", ran, failures, want)
 	}
+}
+
+func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]string, []error) {
+	t.Helper()
+	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
+	if err != nil {
+		t.Fatalf("load the crafted migrations: %v", err)
+	}
+	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
+	admin := adminDatabaseURL(t)
+	started := time.Now()
+	t.Cleanup(func() {
+		if err := ladder.dropAll(admin, testdb.TeardownDeadline(started)); err != nil {
+			t.Error(err)
+		}
+	})
+	return checkDownFiles(t, ctx, migrations, ladder)
 }

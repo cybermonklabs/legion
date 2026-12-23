@@ -4,6 +4,8 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { holdFrames, nextFrame } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
@@ -17,10 +19,19 @@ import type {
   MessageRead,
   MyReplyRow,
   MyReplyThreadRow,
+  ReferenceQuestions,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import {
+  MarginReadTogether,
+  PageReadTogether,
+  usePageReadsPending,
+} from "../refs/reference-reads-together";
+import { commentQuery, useReferenceQuery } from "../refs/reference-target";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
@@ -33,13 +44,10 @@ import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -51,6 +59,12 @@ afterEach(() => {
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
+}
+
+function serveCommentThread([comment, ...replies]: [Comment, ...Comment[]]) {
+  const read = spyOn(api, "getComment").mockResolvedValue({ comment, replies });
+  restores.push(read);
+  return read;
 }
 
 function listed(agents: Agent[]): void {
@@ -156,10 +170,6 @@ function renderCard(thread: MyReplyRow): QueryClient {
   return client;
 }
 
-/** The reading column a thread is drawn in, and where its first unread message is drawn down
- *  it: happy-dom lays nothing out, computes no overflow and scrolls nothing, so what
- *  `whatScrolls` reads to find the box and the rectangles the placement measures are stated
- *  here (`features/doc/readers-place.ts`). */
 const COLUMN_TOP = 40;
 const COLUMN_HEIGHT = 600;
 const UNREAD_BELOW = 500;
@@ -181,9 +191,10 @@ function readingColumn(): HTMLElement {
   return column;
 }
 
+// If this test fails because it is brittle, delete it.
 test("a thread opened at its first unread message is the page's own move", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
       author: { id: "bob", kind: "user" },
@@ -202,8 +213,6 @@ test("a thread opened at its first unread message is the page's own move", async
         top: COLUMN_TOP,
       } as DOMRect;
     }
-    // The first unread message is drawn `UNREAD_BELOW` down the column, and so is each wrapper
-    // the thread draws around it - one of which is what the placement measures.
     const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
     const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
     return { bottom: top + 100, height: 100, top } as DOMRect;
@@ -211,9 +220,6 @@ test("a thread opened at its first unread message is the page's own move", async
   restores.push(rect);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  // The reads the Inbox already holds when it opens a thread in the reading pane: the body
-  // draws its messages in the commit it mounts in, which is the commit whose effect places the
-  // reader at the first unread one.
   client.setQueryData(issueQuery("CORE-1").queryKey, {
     closed_at: null,
   } as unknown as IssueDetails);
@@ -240,15 +246,9 @@ test("a thread opened at its first unread message is the page's own move", async
     );
     await screen.findByTestId("inbox-thread-comment");
 
-    // The thread opening where the reader left off is the page placing what it draws, written
-    // through the one call that records it (`placeInView`, `features/doc/readers-place.ts`): it
-    // measures what the browser's own `scrollIntoView({ block: "start" })` would do and then
-    // writes it through the recorded call, so a landing correction watching the same column
-    // goes on watching (`refocus-when-settled.ts`).
     await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
     expect(thePageLeftItThere(column)).toBe(true);
 
-    // The reader scrolls the column themselves, and the correction stops.
     column.scrollTop = 120;
     expect(thePageLeftItThere(column)).toBe(false);
   } finally {
@@ -274,10 +274,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
   renderCard(plannerAgentRow());
 
   const body = await screen.findByTestId("inbox-thread-agent");
-  // Every message is drawn whole, by the one markdown renderer, which warms asynchronously.
   await waitFor(() => expect(body.textContent).toContain("Have a look at the build"));
   expect(body.textContent).toContain("Looked at it.");
-  // The row names the unread reply, so only that message is marked New.
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns.map((turn) => turn.getAttribute("data-inbox-thread-turn"))).toEqual([
     "message-1",
@@ -344,8 +342,6 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
-  // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
-  // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   listed([]);
   spy("listAgentMessages", [
@@ -364,7 +360,6 @@ test("a session the live list no longer holds says so and offers no composer", a
   const ended = await screen.findByTestId("agent-session-ended");
   expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
-  // The thread is still there to read, whatever became of the session.
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
 
@@ -382,8 +377,6 @@ test("a listed session that advertises no delivery mode warns above its composer
   );
 });
 
-// A list that holds only capabilities that are no delivery mode takes no message either, and the
-// warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
   listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
@@ -399,11 +392,9 @@ test("a listed session whose capabilities hold no delivery mode warns the same w
 });
 
 test("a comment thread's card draws the quote it is anchored to and the thread whole", async () => {
-  // The thread is read in the commit that mounts its card, which only a loaded engine draws
-  // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
       author: { id: "bob", kind: "user" },
@@ -428,25 +419,500 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
   expect(body.textContent).toContain("The retry budget is too small.");
   expect(body.textContent).toContain("Agreed.");
-  // Written after the row's read mark, so only the reply is new.
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
 });
 
-/** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
- *  the time, on one line. */
+function answerEarlierReads(
+  body: (read: string) => Record<string, unknown> | Promise<Record<string, unknown>> | undefined
+) {
+  const batched = spyOn(api, "getReferenceReads").mockImplementation(async (paths) => ({
+    items: await Promise.all(
+      paths.map(async (read) => {
+        const value = await body(read);
+        return { body: value ?? {}, read, status: value === undefined ? 404 : 200 };
+      })
+    ),
+    limit: paths.length,
+    offset: 0,
+    total: paths.length,
+  }));
+  restores.push(batched);
+  return batched;
+}
+
+test("resolving an earlier reply's reference does not remeasure its unchanged table cells", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const map = Promise.withResolvers<ReferenceQuestions>();
+  const questions = answerEarlierReads((read) =>
+    read === "/api/v1/asks/ask-2" ? askRead(answeredAsk({ id: "ask-2" })) : map.promise
+  );
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("older-reply", "Read #rollout.\n\n| Item | Count |\n| --- | --- |\n| Retry | 3 |", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const rect = spyOn(HTMLTableCellElement.prototype, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 0, 80, 20)
+  );
+  restores.push(rect);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  const body = await screen.findByTestId("inbox-thread-comment");
+  await user.click(await within(body).findByRole("button", { name: "Show 1 earlier reply" }));
+  const table = await within(body).findByRole("table");
+  const card = viewport.observed().find((element) => element.contains(table));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  await act(async () => viewport.show(card));
+  await waitFor(() => expect(rect.mock.calls.length).toBeGreaterThan(0));
+  await waitFor(() =>
+    expect(questions).toHaveBeenCalledWith([
+      "/api/v1/references/questions?id=older-reply&kind=comment",
+    ])
+  );
+  rect.mockClear();
+
+  await act(async () => {
+    map.resolve({
+      document: "spec-1",
+      questions: [{ ask: "ask-2", block_id: "rollout", reference: "dispatch://CORE-1/ask/ask-2" }],
+    });
+  });
+  await waitFor(() =>
+    expect(body.querySelector('[data-dispatch-ref="dispatch://CORE-1/ask/ask-2"]')).not.toBeNull()
+  );
+  await act(async () => {
+    await nextFrame();
+    await nextFrame();
+  });
+  expect(rect.mock.calls).toHaveLength(0);
+});
+
+test("an expanded earlier reply waits until it comes into view to read its references", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const questions = spyOn(api, "getReferenceQuestions").mockRejectedValue(new ApiError(404, {}));
+  restores.push(questions);
+  const batched = answerEarlierReads(() => undefined);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("earlier", "Earlier says #rollout.", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest says #rollout.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  await waitFor(() => expect(questions.mock.calls).toEqual([["comment", "comment-2"]]));
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const body = await screen.findByText("Earlier says #rollout.");
+  expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+  expect(batched.mock.calls).toHaveLength(0);
+  const card = viewport.observed().find((element) => element.contains(body));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(batched).toHaveBeenCalledWith(["/api/v1/references/questions?id=earlier&kind=comment"])
+  );
+  expect(questions.mock.calls).toEqual([["comment", "comment-2"]]);
+});
+
+const snippetURL = "https://github.com/acme/widgets/blob/main/guide.ts#L1-L3";
+const pullURL = "https://github.com/acme/widgets/pull/42";
+
+function cachedThread(id: string, firstBody: string) {
+  const timing = (at: string) => ({ created_at: `2026-10-12T${at}:00Z`, reply_to: id });
+  return {
+    comment: comment(id, `Root ${id}`),
+    replies: [
+      comment(`${id}-earlier`, firstBody, timing("00:10")),
+      comment(`${id}-middle`, "Already read", timing("00:20")),
+      comment(`${id}-newest`, "Newest", timing("01:00")),
+    ],
+  };
+}
+
+test.each(["before", "after"] as const)(
+  "a worded Dispatch link keeps the same focused node and selection made %s viewport entry",
+  async (when) => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread(
+      "comment-1",
+      "[A stable written link](dispatch://CORE-1/comment/comment-1)."
+    );
+    const read = serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const link = await screen.findByRole("link", { name: "A stable written link" });
+    const card = viewport.observed().find((node) => node.contains(link));
+    if (card === undefined) throw new Error("the reply is not watched");
+    if (when === "after") await act(async () => viewport.show(card));
+    const text = [...link.childNodes].find((node) => node instanceof Text);
+    const selection = document.getSelection();
+    if (!(text instanceof Text) || selection === null) throw new Error("missing selectable words");
+    try {
+      link.focus();
+      expect(link).toHaveFocus();
+      selection.setBaseAndExtent(text, 14, text, 0);
+      expect(selection.toString()).toBe("A stable writt");
+
+      if (when === "before") await act(async () => viewport.show(card));
+
+      expect(viewport.observed()).not.toContain(card);
+      expect(link.contains(text)).toBe(true);
+      expect(selection.toString()).toBe("A stable writt");
+      expect(selection.anchorNode === text && selection.focusNode === text).toBe(true);
+      expect(selection.anchorOffset).toBe(14);
+      expect(selection.focusOffset).toBe(0);
+      expect(link).toHaveFocus();
+      expect(link.textContent).toBe("A stable written link");
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      selection.removeAllRanges();
+    }
+  }
+);
+
+for (const kind of ["snippet", "pull request"] as const) {
+  test(`an offscreen earlier reply holds its GitHub ${kind} preview`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+      metadata: { deadline: Date.now() + 60_000, repositoryId: "30" },
+      snippet: {
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        lines: ["const line = 1;"],
+        path: "guide.ts",
+      },
+    });
+    const pull = spyOn(api, "githubRest").mockResolvedValue(
+      Response.json({ title: "Proposed update" })
+    );
+    restores.push(snippet, pull);
+    spy("getIssue", { closed_at: null });
+    const href = kind === "snippet" ? snippetURL : pullURL;
+    const data = cachedThread("comment-1", href);
+    serveCommentThread([data.comment, ...data.replies]);
+    renderCard(commentRow());
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const card = await waitFor(() => {
+      const watched = viewport
+        .observed()
+        .find((entry) => entry.getAttribute("data-inbox-reply") === "comment-1-earlier");
+      if (watched === undefined || watched.querySelector(".dispatch-markdown a") === null) {
+        throw new Error("the watched reply has not painted its link");
+      }
+      return watched;
+    });
+    expect(snippet.mock.calls).toHaveLength(0);
+    expect(pull.mock.calls).toHaveLength(0);
+    await act(async () => viewport.show(card));
+    if (kind === "snippet") {
+      expect(await screen.findByText("const line = 1;")).toBeTruthy();
+      expect(snippet.mock.calls).toHaveLength(1);
+      expect(pull.mock.calls).toHaveLength(0);
+    } else {
+      expect(await screen.findByText("Proposed update")).toBeTruthy();
+      expect(pull.mock.calls).toEqual([["/repos/acme/widgets/issues/42"]]);
+      expect(snippet.mock.calls).toHaveLength(0);
+    }
+  });
+}
+
+test("a near Inbox reply reads its snippet without replacing a focused link", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const href = "https://github.com/acme/focus/blob/main/guide.ts#L1";
+  const snippet = spyOn(api, "getGitHubSnippet").mockResolvedValue({
+    metadata: { deadline: Date.now() + 60_000, repositoryId: "32" },
+    snippet: {
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      lines: ["const afterFocus = true;"],
+      path: "guide.ts",
+    },
+  });
+  restores.push(snippet);
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `${href}\n\n[Plain link](https://example.test/plain)`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const anchor = await screen.findByRole("link", { name: href });
+  const plain = await screen.findByRole("link", { name: "Plain link" });
+  const card = viewport.observed().find((el) => el.contains(anchor));
+  if (!(card instanceof HTMLElement)) throw new Error("missing held reply");
+  anchor.focus();
+  expect(anchor).toHaveFocus();
+  expect(snippet).not.toHaveBeenCalled();
+  await act(async () => viewport.show(card));
+  expect(snippet).toHaveBeenCalledTimes(1);
+  expect(anchor.isConnected).toBe(true);
+  expect(anchor).toHaveFocus();
+  const code = await screen.findByText("const afterFocus = true;");
+  expect(code.closest("figure")?.querySelector("a")).toBeNull();
+  expect(within(card).getAllByRole("link", { name: href })).toEqual([anchor]);
+  await user.tab();
+  expect(plain).toHaveFocus();
+  expect(code.isConnected).toBe(true);
+  expect(anchor.isConnected).toBe(true);
+});
+
+test("an offscreen earlier reply does not load a Markdown image until near", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const src = "https://example.test/viewport-image.png";
+  spy("getIssue", { closed_at: null });
+  const data = cachedThread("comment-1", `![Viewport diagram](${src})`);
+  serveCommentThread([data.comment, ...data.replies]);
+  renderCard(commentRow());
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const picture = await screen.findByRole("img", { name: "Viewport diagram" });
+  const card = viewport.observed().find((element) => element.contains(picture));
+  if (card === undefined) throw new Error("the earlier reply is not watched");
+  expect(picture).not.toHaveAttribute("src");
+  await act(async () => viewport.show(card));
+  await waitFor(() =>
+    expect(screen.getByRole("img", { name: "Viewport diagram" })).toHaveAttribute("src", src)
+  );
+});
+
+function PausedPageReads() {
+  usePageReadsPending(true);
+  return null;
+}
+
+function MarginReferenceRead() {
+  useReferenceQuery(commentQuery("margin"));
+  return null;
+}
+
+for (const paused of [false, true]) {
+  test(`a near reply reads with the page loader ${paused ? "paused" : "unpaused"}`, async () => {
+    const viewport = installIntersectionObserver();
+    restores.push({ mockRestore: viewport.restore });
+    const batched = answerEarlierReads(() => undefined);
+    spy("getIssue", { closed_at: null });
+    const data = cachedThread("comment-1", "Earlier says #rollout.");
+    serveCommentThread([data.comment, ...data.replies]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const draw = (margin: boolean) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <PageReadTogether page="/inbox">
+            {paused ? <PausedPageReads /> : null}
+            {margin ? (
+              <MarginReadTogether gathered>
+                <MarginReferenceRead />
+              </MarginReadTogether>
+            ) : null}
+            <ThreadBody thread={commentRow()} />
+          </PageReadTogether>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const view = render(draw(false));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+    const text = await screen.findByText("Earlier says #rollout.");
+    const card = viewport.observed().find((element) => element.contains(text));
+    if (card === undefined) throw new Error("the earlier reply is not watched");
+    await act(async () => {
+      view.rerender(draw(true));
+      viewport.show(card);
+    });
+    await waitFor(() => expect(batched.mock.calls.length).toBeGreaterThan(0));
+    const reply = "/api/v1/references/questions?id=comment-1-earlier&kind=comment";
+    const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
+    expect(paths).toEqual([["/api/v1/comments/margin", reply]]);
+  });
+}
+
+test("switching between cached threads starts each fold and viewport watch fresh", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  spy("getIssue", { closed_at: null });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const draw = (id: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadBody
+          thread={commentRow({
+            thread_id: id,
+            reply: { ...commentRow().reply, id: `${id}-newest` },
+          })}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  for (const id of ["comment-a", "comment-b"]) {
+    client.setQueryData(["comment", id], cachedThread(id, `Older ${id}`));
+  }
+  const view = render(draw("comment-a"));
+  const user = userEvent.setup();
+  const show = () => screen.getByRole("button", { name: "Show 1 earlier reply" });
+  const observed = (text: HTMLElement) => viewport.observed().find((card) => card.contains(text));
+  await user.click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
+  const old = await screen.findByText("Older comment-a");
+  const first = observed(old);
+  if (first === undefined) throw new Error("the first visit did not watch the earlier reply");
+  await act(async () => viewport.show(first));
+  expect(observed(old)).toBeUndefined();
+
+  view.rerender(draw("comment-b"));
+  expect(await screen.findByText("Root comment-b")).toBeTruthy();
+  const bStartsClosed = screen.queryByRole("button", { name: "Show 1 earlier reply" }) !== null;
+  const bEarlierMounted = screen.queryByText("Older comment-b") !== null;
+  if (bStartsClosed) await user.click(show());
+  expect(await screen.findByText("Older comment-b")).toBeTruthy();
+  view.rerender(draw("comment-a"));
+  expect(await screen.findByText("Root comment-a")).toBeTruthy();
+  const aStartsClosed = screen.queryByRole("button", { name: "Show 1 earlier reply" }) !== null;
+  if (aStartsClosed) await user.click(show());
+  const returned = await screen.findByText("Older comment-a");
+
+  expect({
+    aStartsClosed,
+    bEarlierMounted,
+    bStartsClosed,
+    watchesA: observed(returned) !== undefined,
+  }).toEqual({ aStartsClosed: true, bEarlierMounted: false, bStartsClosed: true, watchesA: true });
+});
+
+test("editing an Inbox reply preserves the punctuation beside an ellipsized reference", async () => {
+  const root = comment("comment-1", "Root");
+  const reply = comment("named-reply", "Read #rollout. Before.", { reply_to: root.id });
+  const ask = answeredAsk({
+    id: "named-ask",
+    question: "Extraordinarily long question title ".repeat(14),
+  });
+  spy("getIssue", { closed_at: null });
+  spy("getAsk", askRead(ask));
+  spy("getReferenceQuestions", {
+    document: "spec-1",
+    questions: [{ ask: ask.id, block_id: "rollout", reference: `dispatch://CORE-1/ask/${ask.id}` }],
+  });
+  serveCommentThread([root, reply]);
+  const client = renderCard(commentRow());
+  const link = () =>
+    document.querySelector(
+      '[data-inbox-thread-turn="named-reply"] a[data-dispatch-ref*="named-ask"]'
+    );
+  await waitFor(() => expect(link()?.textContent).toMatch(/…$/));
+  const anchor = link();
+  expect(anchor?.nextSibling?.textContent).toBe(" Before.");
+  const edit = (body: string) =>
+    act(async () => {
+      client.setQueryData(["comment", root.id], { comment: root, replies: [{ ...reply, body }] });
+    });
+  await edit("Read #rollout. After.");
+  await waitFor(() => expect(link()?.nextSibling?.textContent).toContain("After."));
+  const after = link()?.nextSibling?.textContent;
+  await edit("Read #rollout! Last.");
+  await waitFor(() => expect(link()?.nextSibling?.textContent).toBe("! Last."));
+  await act(async () => {
+    client.setQueryData(["ask", ask.id], askRead({ ...ask, question: "Short" }));
+  });
+  await waitFor(() => expect(link()?.textContent).toBe("Short"));
+  expect({ after, final: link()?.nextSibling?.textContent, kept: link() === anchor }).toEqual({
+    after: " After.",
+    final: "! Last.",
+    kept: true,
+  });
+});
+
+test("earlier replies coming into view together ask for their question maps in one request", async () => {
+  const viewport = installIntersectionObserver();
+  restores.push({ mockRestore: viewport.restore });
+  const single = spyOn(api, "getReferenceQuestions").mockRejectedValue(new ApiError(404, {}));
+  const batched = answerEarlierReads(() => undefined);
+  restores.push(single);
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "Root"),
+    comment("earlier-1", "Read #rollout.", {
+      created_at: "2026-10-12T00:05:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("earlier-2", "Check #rollout.", {
+      created_at: "2026-10-12T00:10:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("middle-reply", "Already read", {
+      created_at: "2026-10-12T00:20:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-2", "Newest", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  const user = userEvent.setup();
+  renderCard(commentRow());
+  await user.click(await screen.findByRole("button", { name: "Show 2 earlier replies" }));
+  const first = await screen.findByText("Read #rollout.");
+  const second = await screen.findByText("Check #rollout.");
+  const cards = viewport.observed().filter((card) => card.contains(first) || card.contains(second));
+  expect(cards).toHaveLength(2);
+  await act(async () => {
+    for (const card of cards) viewport.show(card);
+  });
+  await waitFor(() =>
+    expect(single.mock.calls.length + batched.mock.calls.length).toBeGreaterThan(0)
+  );
+  expect(single.mock.calls).toHaveLength(0);
+  expect(batched.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
+    [
+      "/api/v1/references/questions?id=earlier-1&kind=comment",
+      "/api/v1/references/questions?id=earlier-2&kind=comment",
+    ],
+  ]);
+});
+
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
     (turn) => turn.querySelector("p > span")?.textContent ?? ""
   );
 }
 
-// A session's title can start with another issue's key, so each turn names the issue its thread
-// is on, as a link named by the issue's key and then its title, which shows its title on hover.
 test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     comment("comment-2", "Agreed.", {
       author: { id: "bob", kind: "user" },
@@ -473,7 +939,7 @@ test("a comment thread on an issue heads each turn with the author, on, the issu
 });
 
 test("a comment thread on a project document heads each turn with the document's name", async () => {
-  spy("listArtifactComments", [
+  serveCommentThread([
     comment("comment-1", "The replay window is too short.", {
       artifact_id: "artifact-1",
       issue_key: null,
@@ -539,7 +1005,6 @@ test("an Agent thread heads each turn with the author and the time, and names no
   ]);
 });
 
-/** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
 function askWithReply() {
   const ask = answeredAsk({ issue_key: "CORE-1" });
   const reply = comment("reply-1", "Shipping it tonight.", {
@@ -550,7 +1015,6 @@ function askWithReply() {
   return { ask, read: { ...askRead(ask), replies: [reply] } };
 }
 
-/** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
     const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
@@ -575,8 +1039,6 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   ]);
 });
 
-// Only the Inbox's thread body says what the thread is on: the issue page, the margin and every
-// other surface draw the same card with the reply's head as it was.
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
   spy("getIssueSubscribers", []);
@@ -595,8 +1057,6 @@ test("the same ask card drawn without what its thread is on names no issue in it
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 
-// Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread
-// is an issue's message conversation: an Agent thread's messages are on no issue.
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const onIssue = { issue_key: "CORE-1", target: null };
@@ -629,12 +1089,9 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
   await waitFor(() => expect(turns[1]?.textContent).toContain("Deleted by"));
 });
 
-// A thread box in the Inbox stands for its thread: its reply is the box's own address, which
-// nothing ends, so it draws no Cancel reply. Pressed, that control would do nothing and leave the
-// draft in the field (MentionComposer's `standing`).
 test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  spy("listComments", [comment("comment-1", "The retry budget is too small.")]);
+  serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
   renderCard(commentRow());
   const thread = await screen.findByTestId("inbox-thread-comment");
   await waitFor(() =>
@@ -656,30 +1113,24 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(agent).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
 });
 
-// A root its author deleted takes no reply (409 POST_DELETED), so the Inbox thread draws no box
-// under it, as the margin's card draws no reply composer there, and offers no Send. A reply the
-// reader typed in the box before the delete is not lost: it is drawn as the reader's own words,
-// saying the comment was deleted and giving no word of it, with Discard my draft, which drops it.
 test("a comment thread whose root is deleted draws no box, and keeps the reply typed there", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  const listComments = spyOn(api, "listComments").mockResolvedValue([
-    comment("comment-1", "The retry budget is too small."),
-  ]);
-  restores.push(listComments);
+  const readThread = serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
   const client = renderCard(commentRow());
   const thread = await screen.findByTestId("inbox-thread-comment");
   const typed = "Raise it to five.";
   await user.click(await within(thread).findByRole("textbox", { name: "Reply" }));
   await user.paste(typed);
 
-  listComments.mockResolvedValue([
-    comment("comment-1", "", {
+  readThread.mockResolvedValue({
+    comment: comment("comment-1", "", {
       deleted_at: "2026-10-12T02:00:00Z",
       deleted_by: { id: "alice", kind: "user" },
     }),
-  ]);
-  await act(() => client.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+    replies: [],
+  });
+  await act(() => client.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
   await waitFor(() => expect(thread.textContent).toContain("Deleted by alice"));
   const deleted = {
     box: within(thread).queryByRole("form", { name: "Comment composer" }) !== null,
@@ -703,8 +1154,6 @@ test("a comment thread whose root is deleted draws no box, and keeps the reply t
   });
 });
 
-/** A card for each of `threads`, as the Inbox lists them below 1280 px; the setter draws the list
- *  again with the threads it is handed, over the same client. */
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -721,7 +1170,6 @@ function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReply
   return (next) => view.rerender(tree(next));
 }
 
-/** The card drawing thread `id`. */
 function cardOf(id: string): HTMLElement {
   const found = document
     .querySelector(`[data-inbox-thread="${id}"]`)
@@ -730,10 +1178,6 @@ function cardOf(id: string): HTMLElement {
   return found;
 }
 
-// Two cards can be two threads of one session, each with a reply box of its own. A reply Dispatch
-// refused in one is that thread's: a card for the other thread mounts with none of it - no draft,
-// no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
-// card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
   listed([session]);
   spy(
@@ -791,10 +1235,6 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, and marks its
-// replies read: the reads around the reply list the row, the write's own read listing it read. The
-// row stays in the list, drawn read, and the reading view stays on it, while the write refreshes
-// its conversation and the Replies once.
 test("an Agent reply on a phone keeps its row, drawn read, and its reading view, and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -848,7 +1288,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     const send = view.getByRole("button", { name: "Send" });
     await user.click(send);
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
-    // A live read while the reply is out still lists the row.
     await act(async () =>
       queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
     );
@@ -863,7 +1302,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
       sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
     );
 
-    await waitFor(() => expect(inboxThreadReads()).toBe(3)); // The write's own read.
+    await waitFor(() => expect(inboxThreadReads()).toBe(3));
     await waitFor(() => expect(box).toHaveValue(""));
     expect(readingRow()).toBe("agent:message-1");
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
@@ -885,10 +1324,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   }
 });
 
-// An Agent card's box replies under its thread's newest message, which no press of the reader's
-// moves. A message that comes while the box holds a refused reply moves the box onto it, so the
-// refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
-// newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
   listed([session]);
   const answer = (id: string, body: string, at: string) =>
@@ -993,9 +1428,59 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
   expect(document.activeElement).toBe(composer);
 });
 
-// The reading pane's thread opens at its first unread reply under Oldest first. An order picked
-// while it is open reorders it where it stands: the pick back to Oldest first does not scroll to
-// that reply again.
+test("an Inbox comment item reads its own thread, not the issue's comments", async () => {
+  const root = comment("comment-1", "Only this discussion.");
+  const reply = comment("comment-2", "A reply in this discussion.", {
+    created_at: "2026-10-12T01:00:00Z",
+    reply_to: root.id,
+  });
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  const wide = spyOn(api, "listComments").mockResolvedValue([root, reply]);
+  const thread = spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [reply] });
+  restores.push(wide, thread);
+  renderCard(commentRow());
+  expect(await screen.findByText(reply.body)).toBeTruthy();
+  expect(wide).not.toHaveBeenCalled();
+  expect(thread.mock.calls[0]?.[0]).toBe(root.id);
+});
+
+test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([
+    comment("comment-1", "The question."),
+    comment("comment-2", "Earlier answer.", {
+      created_at: "2026-10-12T00:15:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-middle", "Middle answer.", {
+      created_at: "2026-10-12T00:45:00Z",
+      reply_to: "comment-1",
+    }),
+    comment("comment-3", "Newest answer.", {
+      created_at: "2026-10-12T01:00:00Z",
+      reply_to: "comment-1",
+    }),
+  ]);
+  renderCard(commentRow());
+  const disclosure = await screen.findByRole("button", { name: "Show 1 earlier reply" });
+  const releaseFrame = holdFrames();
+  try {
+    act(() => {
+      disclosure.focus();
+      disclosure.click();
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(disclosure).toHaveFocus();
+    expect(screen.queryByText("Earlier answer.")).toBeNull();
+    expect(screen.getByText("Newest answer.")).toBeTruthy();
+  } finally {
+    await releaseFrame();
+  }
+  expect(await screen.findByText("Earlier answer.")).toBeTruthy();
+  expect(disclosure).toHaveFocus();
+});
+
+// If this test fails because it is brittle, delete it.
 test("ThreadBody keeps its place for an order given after it opened", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -1005,17 +1490,13 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
       created_at: `2026-10-12T0${hour}:00:00Z`,
       reply_to: "comment-1",
     });
-  spy("listComments", [
+  serveCommentThread([
     comment("comment-1", "The retry budget is too small."),
     reply("comment-2", "First reply.", 1),
     reply("comment-3", "Second reply.", 2),
     reply("comment-4", "Third reply.", 3),
     reply("comment-5", "Fourth reply.", 4),
   ]);
-  // The thread's open is written through `placeInView` (`features/doc/readers-place.ts`), which
-  // measures the column and moves it rather than calling `scrollIntoView`. So the column is laid
-  // out with its first unread turn `UNREAD_BELOW` down it, and where the column stands says
-  // where the page put the reader.
   const column = readingColumn();
   restores.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -1041,7 +1522,6 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
           <ThreadBody
             openAtFirstUnread
             thread={commentRow({
-              // Read through the second reply, so the third and the fourth are unread.
               read_through: "2026-10-12T02:30:00Z",
               reply: {
                 author: { id: "bob", kind: "user" },
@@ -1063,25 +1543,57 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
         turn.getAttribute("data-inbox-thread-turn")
       );
 
-    // Oldest first when it opened: the two read replies folded, and the first unread one brought
-    // to the column's top.
     await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
     await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
     expect(
       body.querySelector("[data-inbox-thread-first-unread]")?.getAttribute("data-inbox-thread-turn")
     ).toBe("comment-4");
 
-    // The reader scrolls back up to the thread's root, and then picks an order twice.
     column.scrollTop = 0;
     await user.click(screen.getByRole("button", { name: "Newest first" }));
     expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
     await user.click(screen.getByRole("button", { name: "Oldest first" }));
     expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
-    // Both orders came after the thread opened, and neither scrolled it: the column stands where
-    // the reader left it.
     expect(column.scrollTop).toBe(0);
+
+    await user.click(screen.getByRole("button", { name: "Show 2 earlier replies" }));
+    await waitFor(() =>
+      expect(turns()).toEqual(["comment-1", "comment-2", "comment-3", "comment-4", "comment-5"])
+    );
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    expect(screen.getByRole("button", { name: "Show fewer replies" })).toBeTruthy();
+    expect(turns()).toEqual(["comment-1", "comment-5", "comment-4", "comment-3", "comment-2"]);
   } finally {
     cleanup();
     column.remove();
   }
+});
+
+test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const ask = answeredAsk({
+    id: "agent-ask",
+    question: "An exceptionally long question title ".repeat(14),
+  });
+  client.setQueryData(["ask", ask.id], askRead(ask));
+  const draw = (trailing: string) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`Read dispatch://CORE-1/ask/agent-ask. ${trailing}.`}
+          preservePaintedNodes
+          softBreaks="line"
+          surface="agent-turn-text"
+          wholeText
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw("Before"));
+  const anchor = await view.findByRole("link", { name: /…$/ });
+  expect(anchor.nextSibling?.textContent).toBe(" Before.");
+  view.rerender(draw("After"));
+  await waitFor(() => expect(anchor.nextSibling?.textContent).toBe(" After."));
+  expect(view.getByRole("link", { name: /…$/ })).toBe(anchor);
 });

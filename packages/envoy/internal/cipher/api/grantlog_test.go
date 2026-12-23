@@ -126,8 +126,6 @@ func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 	t.Helper()
 	flow := grantLogFlow{runtimeID: "box-grant-log", podUID: uuid.NewString(), reason: "close the quarter"}
 
-	// A listed secret nobody in this flow may ask for, so one request is refused by the
-	// requesters rule rather than by an owner's denial.
 	listed := policytest.ListedSecret("LISTED_KEY", testApprover, policy.TierAgent, listedOwner, "listed-v1")
 	ts.Secrets.Put(listed)
 	if status, body := ts.sessionReread(t, "LISTED_KEY"); status != http.StatusOK {
@@ -183,9 +181,6 @@ func driveGrantLogFlow(t *testing.T, ts *testServer) grantLogFlow {
 		t.Fatalf("POST /v1/grants/%s/revoke = %d %s, want 200", flow.grantID, status, body)
 	}
 
-	// A pod of an account BROKER_SERVICES maps to nothing, enrolled by the daemon's own service
-	// login, whose launcher credential claims legion-daemon: the broker records the claim and
-	// verifies no service for it.
 	daemonCredential, daemonKey := ts.mintServiceLauncherCredential(t)
 	podKey := newSigningKey(t)
 	status, body = ts.launcher(t, daemonKey, daemonCredential, http.MethodPost, "/v1/enrollments", map[string]any{
@@ -275,8 +270,11 @@ func eventFor(t *testing.T, events []store.GrantLogEvent, kind, requestID string
 // one line per decision and grant end beside those rows, and none per row of this read. The two
 // callers that reach every other named-caller route — Dispatch's server and the Envoy listener —
 // read nothing here at all.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestGrantLog(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	ts, reviewToken, listenerToken := newGrantLogServer(t)
@@ -331,8 +329,6 @@ func TestGrantLog(t *testing.T) {
 		if ev.Reason != flow.reason || ev.LifetimeSeconds != 3600 {
 			t.Errorf("the approved request = reason %q lifetime %d, want %q and 3600", ev.Reason, ev.LifetimeSeconds, flow.reason)
 		}
-		// The person's own session proves no service, so the pair below says exactly that: the
-		// broker verified none and the machine's credential claimed none either.
 		if ev.Service != "" || ev.ClaimedService != "" {
 			t.Errorf("the approved request = service %q claimed_service %q, want neither: a person's own machine acts for no service", ev.Service, ev.ClaimedService)
 		}
@@ -413,9 +409,6 @@ func TestGrantLog(t *testing.T) {
 	})
 
 	t.Run("a limit above the cap, and one of zero, are both answered with the cap", func(t *testing.T) {
-		// A thousand and two hundred rows of their own, in a period of their own, so that the
-		// cap is read off a real answer: the page the route sends back is counted, which is the
-		// only way the caller can see the cap at all.
 		bulk := seedBulkAudit(t, ts, 1200)
 		params := bulk.params()
 		params.Set("limit", "5000")
@@ -436,8 +429,6 @@ func TestGrantLog(t *testing.T) {
 		if status != http.StatusOK || len(second.Events) != 200 {
 			t.Fatalf("the second page = %d, %d events, want 200 and the period's remaining 200 rows", status, len(second.Events))
 		}
-		// Zero names no page at all, which store.ReadGrantLog refuses; the route reads it as
-		// naming nothing and answers the same cap, so a caller sending it is never refused.
 		params.Del("after")
 		params.Set("limit", "0")
 		status, body = ts.grantLog(t, reviewToken, params)
@@ -622,6 +613,7 @@ const grantLogPage = 1000
 // It reads through store.ReadGrantLog rather than over HTTP because the plan is of that one
 // statement, and tracing it needs a pool of the test's own; the route's own answer over HTTP,
 // its paging included, is TestGrantLog's.
+// If this test fails because it is brittle, delete it.
 func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -646,8 +638,6 @@ func TestGrantLogPagesByPrimaryKey(t *testing.T) {
 			t.Fatalf("seed %d %s rows: %v", n, kind, err)
 		}
 	}
-	// Rows on both sides of the period, so the read is one that has to find the period's start
-	// and stop at its end rather than one that happens to read the whole table.
 	const inside = 2500
 	seed(period.since.Add(-24*time.Hour), 2000, "grant.used")
 	seed(at, inside, "request.created")

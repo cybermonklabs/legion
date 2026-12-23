@@ -24,13 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// heldChildHarness is the daemon's own handler chain (the mirror, the engine, admission) behind
-// the architect's routes, as statusHarness builds it, over the tree this proof needs: the root
-// LEGION-208 stands in retro, its own reviewed head accepted, and its child LEGION-209 is the
-// labelled issue a person moved to todo there, which the daemon records at admitted and holds
-// (record.HeldUnderAccepted). The engine's log is read, which is why the chain is built here
-// rather than taken from statusHarness.
-func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *bytes.Buffer) {
+// unstartedChildHarness builds the daemon's handler chain with a root in retro and a child that has
+// not started. It keeps the engine's log so the test can see if a stale hand-over was rejected.
+func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
@@ -65,8 +61,8 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 	return h, handlers, statuses, logs
 }
 
-// A root that closes while it is accepted leaves nothing behind on the child it was holding at
-// admitted, so the architect's rerun of that child, after the root comes back, runs it.
+// A root that closes leaves no hand-over fence on its unstarted child. The architect can rerun
+// that child after the root reopens.
 //
 // The close used to record the hand-over it would make at its linger's end as the linger began,
 // and the root's re-admission only marked that row cancelled: with no Dispatch write of its own
@@ -77,7 +73,8 @@ func heldChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder
 // written at the linger's start now, and the hand-over is decided at its end from the member's
 // own state (the workflow's unfinishedHandOvers).
 func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
-	h, handlers, statuses, logs := heldChildHarness(t)
+	t.Parallel()
+	h, handlers, statuses, logs := unstartedChildHarness(t)
 	ctx := context.Background()
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()

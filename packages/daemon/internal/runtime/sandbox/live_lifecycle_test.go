@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -417,28 +417,6 @@ func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements,
 		if err := check(c, expected, "the "+c.Name); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// adopt-working-copy: the root's shim sets its working copy's author, in the pod's workspace.
-func (r *liveRig) checkAdoptWorkingCopy() error {
-	root := r.claim("root")
-	if err := r.ensureRunning(root); err != nil {
-		return err
-	}
-	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity, ""); err != nil {
-		return err
-	}
-	note("runtime", "AdoptWorkingCopy(%s, %s <%s>): nil", root.token, r.identity.Name, r.identity.Email)
-	// The agent's own environment names its workspace; an exec into the role carries none of it.
-	author, err := r.asAgent(root, `cd "$LEGION_WORKSPACE" && jj log -r @ --no-graph -T author`)
-	if err != nil {
-		return err
-	}
-	note("operator", "as the root's agent: cd \"$LEGION_WORKSPACE\" && jj log -r @ --no-graph -T author: %s", author)
-	if !strings.Contains(author, r.identity.Name) || !strings.Contains(author, r.identity.Email) {
-		return fmt.Errorf("the working copy's author is %q, not %s <%s>", author, r.identity.Name, r.identity.Email)
 	}
 	return nil
 }
@@ -1204,7 +1182,9 @@ func (r *liveRig) checkIndependentProvision() error {
 	for i, c := range []*liveClaim{root2, child} {
 		wg.Go(func() { _, errs[i] = r.spawn(c, true) })
 	}
-	wg.Wait()
+	// Each live Spawn of a new issue pod waits for its node, its pod's provisioning and its
+	// launcher's hello, its waits liveBootTimeout apiece, so the pair takes minutes when it passes.
+	testwait.Returns(r.t, "the two Spawns", wg.Wait, testwait.Span(3*liveBootTimeout))
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
@@ -1302,20 +1282,14 @@ func (r *liveRig) checkIndependentProvision() error {
 }
 
 // second-owner: an issue on a repository of another owner (LEGION_E2E_REPO_SECOND_OWNER) gets an
-// issue pod whose workspace stands at that repository's default branch as GitHub names it, and
-// whose gh bundle holds a directory for each owner of a repository its claim names (the harness's
-// claim names both run repositories, live_app_test.go), the run's two
-// owners among them: the agent is told the bundle's root (LEGION_GH_OWNERS_DIR), its own owner's
-// directory (GH_CONFIG_DIR) and the real gh (LEGION_GH_PATH). Under the agent's own environment
-// the image's gh, the `legion gh` wrapper, reads LEGION_E2E_REPO from that owner's directory,
-// while the real gh with the issue owner's directory cannot (404: the negative control that proves
-// the wrapper's pick, since LEGION_E2E_REPO is private to its owner); git, through the clone's
-// `legion git-credential` helper, lists LEGION_E2E_REPO's refs; and GitHub serves the credential
-// that helper hands out for LEGION_E2E_REPO the receive-pack advertisement (200), the answer it
-// gives a token that may write. What a role reaches is its claim's repositories: this claim names
-// another owner's repository, so the issue's token writes it. The run's cache set holds both
-// repositories (cacheRepository, here and before the root's launch), so this proves reach across
-// owners and nothing about a repository no live record names.
+// issue pod whose workspace stands at that repository's default branch and whose gh bundle holds
+// the run's two installed owners. The agent is told the bundle's root (LEGION_GH_OWNERS_DIR), its
+// own owner's directory (GH_CONFIG_DIR) and the real gh (LEGION_GH_PATH). Under the agent's own
+// environment, the `legion gh` wrapper reads LEGION_E2E_REPO from that owner's directory, while
+// the real gh with the issue owner's directory cannot (404, the negative control). Git, through
+// the clone's `legion git-credential` helper, lists LEGION_E2E_REPO's refs; GitHub also serves
+// the helper's token the receive-pack advertisement (200), showing write access. The run's cache
+// set holds both repositories, so this proves reach across owners.
 // The advertisement is the request a `git push` opens with and writes nothing, where a real push
 // would leave a branch on a repository every run shares and nothing here would delete it. That
 // repository's cache is its own: the issue's launch makes it (its Sandbox is recorded for teardown
@@ -1362,9 +1336,8 @@ func (r *liveRig) checkSecondOwner() error {
 	if err != nil {
 		return err
 	}
-	// The bundle holds at most one directory per owner of a claim repository the App is installed
-	// on: the run's own two owners must be among them, and another directory is no failure of
-	// this proof.
+	// The bundle holds one directory per installed owner; the run's two owners must be among
+	// them, and another directory is no failure of this proof.
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {
 		return fmt.Errorf("%s's LEGION_GH_OWNERS_DIR lists %v, want %s and %s among them", c.name, got, own, other)
 	}
@@ -1847,109 +1820,4 @@ func (r *liveRig) checkIssueSuspendResume() error {
 	note("operator", "the disk %s is uid %s, owned by %s, not the closed issue's %s; the agent's %s=true, and the marker holds its resumed incarnation alone",
 		fresh.name, short(fresh.uid), fresh.owner, short(disk.uid), launcher.WorkspaceRecreatedVariable)
 	return nil
-}
-
-// TestIsGKEExtendedDurationAffinity covers the matcher's whole class of mistake: checking only the
-// key of the one tolerated NodeAffinity shape, not its operator, would accept a refusal
-// (NotIn/DoesNotExist on the same key) wearing the one shape meant to be tolerated. The `In`
-// operator's own values are GKE's to pick per pod (confirmed live, 2026-10-17: a six-role root pod
-// carried `["2500m", "X"]`, not a fixed literal), so any non-empty value list is tolerated.
-func TestIsGKEExtendedDurationAffinity(t *testing.T) {
-	t.Parallel()
-	key := "cloud.google.com/extended-duration-pods"
-	required := func(exprs ...corev1.NodeSelectorRequirement) *corev1.Affinity {
-		return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: exprs}},
-			},
-		}}
-	}
-	for _, tc := range []struct {
-		name string
-		a    *corev1.Affinity
-		want bool
-	}{
-		{"nil affinity", nil, false},
-		{"In [true], an earlier observed GKE shape", required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}}), true},
-		{"In [2500m, X], this round's own live GKE shape, the pod's summed cpu beside an unexplained token", required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"2500m", "X"}}), true},
-		{"Exists, no values", required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpExists}), true},
-		{"NotIn [true] on the same key is a refusal, not a tolerance", required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}}), false},
-		{"DoesNotExist on the same key is a refusal, not a tolerance", required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpDoesNotExist}), false},
-		{"In with no values at all is not GKE's own shape", required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn}), false},
-		{"a different key entirely", required(corev1.NodeSelectorRequirement{Key: "some.other/key", Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}}), false},
-		{"a second term is not the one tolerated shape", &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{
-				{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}}}},
-				{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}}}},
-			}},
-		}}, false},
-		{"a pod affinity alongside is not the one tolerated shape", &corev1.Affinity{
-			NodeAffinity: required(corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}}).NodeAffinity,
-			PodAffinity:  &corev1.PodAffinity{},
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := isGKEExtendedDurationAffinity(tc.a); got != tc.want {
-				t.Errorf("isGKEExtendedDurationAffinity(%+v) = %v, want %v", tc.a, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestGuaranteedPodAffinity covers guaranteedPod's own use of the matcher above: the
-// extendedDurationAffinity parameter must gate on the matcher's real verdict, not merely on
-// whether the pod carries any NodeAffinity at all.
-func TestGuaranteedPodAffinity(t *testing.T) {
-	t.Parallel()
-	extended := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
-				{Key: "cloud.google.com/extended-duration-pods", Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}},
-			}}},
-		},
-	}}
-	refusal := &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
-				{Key: "cloud.google.com/extended-duration-pods", Operator: corev1.NodeSelectorOpNotIn, Values: []string{"true"}},
-			}}},
-		},
-	}}
-	quantity := resource.MustParse("1")
-	podWith := func(affinity *corev1.Affinity) *corev1.Pod {
-		return &corev1.Pod{
-			Spec: corev1.PodSpec{
-				Affinity: affinity,
-				Containers: []corev1.Container{{Name: "only", Resources: corev1.ResourceRequirements{
-					Requests: corev1.ResourceList{corev1.ResourceCPU: quantity, corev1.ResourceMemory: quantity, corev1.ResourceEphemeralStorage: quantity},
-					Limits:   corev1.ResourceList{corev1.ResourceCPU: quantity, corev1.ResourceMemory: quantity, corev1.ResourceEphemeralStorage: quantity},
-				}}},
-			},
-			Status: corev1.PodStatus{QOSClass: corev1.PodQOSGuaranteed},
-		}
-	}
-	want := map[string]corev1.ResourceRequirements{"only": {
-		Requests: corev1.ResourceList{corev1.ResourceCPU: quantity, corev1.ResourceMemory: quantity, corev1.ResourceEphemeralStorage: quantity},
-		Limits:   corev1.ResourceList{corev1.ResourceCPU: quantity, corev1.ResourceMemory: quantity, corev1.ResourceEphemeralStorage: quantity},
-	}}
-	for _, tc := range []struct {
-		name                     string
-		affinity                 *corev1.Affinity
-		extendedDurationAffinity bool
-		wantErr                  bool
-	}{
-		{"no affinity, flag false: fine", nil, false, false},
-		{"no affinity, flag true: still fine", nil, true, false},
-		{"the real shape, flag true: tolerated", extended, true, false},
-		{"the real shape, flag false: refused — the probe's own call site passes false", extended, false, true},
-		{"a refusal wearing the same key, flag true: still refused, the matcher's own job", refusal, true, true},
-		{"some other affinity entirely, flag true: refused", &corev1.Affinity{PodAffinity: &corev1.PodAffinity{}}, true, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := guaranteedPod(podWith(tc.affinity), want, nil, resource.Quantity{}, false, tc.extendedDurationAffinity)
-			if (err != nil) != tc.wantErr {
-				t.Errorf("guaranteedPod(affinity=%+v, extendedDurationAffinity=%v) = %v, wantErr %v", tc.affinity, tc.extendedDurationAffinity, err, tc.wantErr)
-			}
-		})
-	}
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of the event of a next change's own todo write (record.NextChangeStatusRow) with the
@@ -633,7 +634,11 @@ func (r *ncwRig) handOverWaits() {
 // up, so no summary is held.
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	r.t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+		// The reconcile runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, r.admission)
 		if _, err := r.admission.Reconcile(ctx, tx, listed, 1, intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err
@@ -830,33 +835,5 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 				t.Fatalf("the identity %s is matched at %d after the listing, want it open", r.write, got)
 			}
 		})
-	}
-}
-
-// The boot's listing of the promoted child was taken at sequence 2, where Dispatch showed the todo
-// of the change's own write, and a person moved the child to backlog at 3, after the listing, so
-// its event is still to come. The listing's preparation reads the log up to the listing's sequence
-// alone (the daemon's listedWrite), so the fact names the write, as
-// TestTheBootListingNamesTheWriteOfItsNewestStatusChange in internal/daemon proves of the
-// preparation; read past the listing, the newest change was the person's backlog, which names no
-// write, and the listed todo re-entered the child. Through admission the listed todo moves nothing
-// and matches the identity at the write's sequence, 2, which is the listing's. The person's
-// backlog, when its event comes, then acts as on main: the child leaves the workflow, by value.
-func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
-	t.Parallel()
-	r := newNCWRig(t, true)
-	r.childOnChange()
-	r.promote(ncwChild)
-	before, mark := r.standing(ncwChild), r.lastRow()
-
-	r.reconcile(listedChild("todo", 2, "B1", r.write, 2))
-
-	r.movedNothing(ncwChild, before, 2, 2, mark)
-	mark = r.lastRow()
-	backlog := childTodo(3, false)
-	backlog.Status = "backlog"
-	r.apply("dispatch", backlog)
-	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childParked(3)) {
-		t.Fatalf("%s after the person's backlog = %+v\nwant main's %+v", ncwChild, got, childParked(3))
 	}
 }

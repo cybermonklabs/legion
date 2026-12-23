@@ -16,7 +16,7 @@ const deploymentRolesVersion = 20261130141605
 func runWayBack(t *testing.T, store *Store, sql string) error {
 	t.Helper()
 	ctx := context.Background()
-	conn, release, err := store.Pool().acquire(ctx)
+	conn, release, err := store.PG().Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the way back: %v", err)
 	}
@@ -31,7 +31,7 @@ func runWayBack(t *testing.T, store *Store, sql string) error {
 	return err
 }
 
-// 20261130141605 lets the store hold a role a deployment defines: a claim, a phases row and an
+// 20261130141605 lets the store hold a role an issue's plan defines: a claim, a phases row and an
 // idle release of a name claim.IsRole takes, one of the role grammar `^[a-z][a-z0-9-]{0,31}$` but
 // controller and sub-owner, and an issue that stands at the phase step, where such a role works,
 // or is held from it. A name outside the grammar is still refused by the same checks, and so are
@@ -168,7 +168,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		mustExec("clear "+stand.named, stand.then)
 	}
 	if err := runWayBack(t, store, wayBack); err != nil {
-		t.Fatalf("the way back with no row of a role of the deployment: %v", err)
+		t.Fatalf("the way back with no row of a role of the issue's plan: %v", err)
 	}
 
 	var controllers, unowned, waiting, recorded int

@@ -1,14 +1,5 @@
 package main
 
-// During the move from the shared wake subject to each project's own, a daemon reads either the
-// shared subject alone or its project's subject, and each wake must reach both kinds of reader once:
-// one copy on the shared subject and one on the project's, whichever listeners judge the message.
-//
-// The driver below uses only what the listener package and its tests had before a wake was keyed
-// on its message and copied to its project's subject, and names each later log line, metric and
-// label by its text, so the same file builds against a listener from before that change, runs both
-// of its durables through both messages there, and fails there on its counts of stored wakes.
-
 import (
 	"context"
 	"encoding/json"
@@ -34,55 +25,20 @@ import (
 )
 
 const (
-	// dualSenderMachine is the listener both sends go through, and dualOtherMachine the other
-	// one. Each judges both stored messages from its own durable.
-	dualSenderMachine = "dual-sender"
-	dualOtherMachine  = "dual-other"
-	// dualProjectA is the project the first target's Legion agent registry entry names, and
-	// dualProjectB a project nothing in the test names, whose subject a daemon of B reads.
-	dualProjectA = "acme"
-	dualProjectB = "other"
-	// dualProjectSession is the first target: a known-session record, and a registry entry naming
-	// dualProjectA, a project that holds no answering record, so no daemon takes its message and
-	// its wake's project is A. dualUnknownSession is the second target: a known-session record and
-	// no registry entry, so no project is known for its wake. Neither has a session record or an
-	// interest row, so the send route and both durables judge each message.
-	dualProjectSession = "ses_dual_project"
-	dualUnknownSession = "ses_dual_unknown"
-	// dualRetryWindow is the one wait a listener's durable takes before it judges a message for a
-	// session with no record: it sends the first delivery back for that long.
-	dualRetryWindow = "ENVOY_UNPLACEABLE_RETRY_WINDOW=2s"
-	// dualReceivedLine is the line the durable's handler writes for each delivery it takes, and
-	// dualWakeReportedLine the durable's line that the stream holds the wake of a message it
-	// judged.
+	dualSenderMachine    = "dual-sender"
+	dualOtherMachine     = "dual-other"
+	dualProjectA         = "acme"
+	dualProjectB         = "other"
+	dualProjectSession   = "ses_dual_project"
+	dualUnknownSession   = "ses_dual_unknown"
+	dualRetryWindow      = "ENVOY_UNPLACEABLE_RETRY_WINDOW=2s"
 	dualReceivedLine     = "listener received"
 	dualWakeReportedLine = "listener agent wake reported"
-	// dualNoEntrySeries begins the /metrics sample of the count of agent wakes of a session the
-	// Legion agent registry holds no entry for, which a listener stores on the shared subject alone.
-	dualNoEntrySeries = `envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"} `
+	dualNoEntrySeries    = `envoy_listener_wakes_without_project_total{kind="agent_message",cause="no_entry"} `
 )
 
-// dualReportStoredLines are the lines a listener writes once the stream holds a wake report it
-// raised: a report the stream stored at this attempt, and one it already held under its key.
 var dualReportStoredLines = []string{"legion wake report published", "legion wake report was already stored"}
 
-// TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject runs two listener processes built from
-// this tree on a NATS server of the test's own, with the retry wait dualRetryWindow, and three
-// daemons' consumers: one on project A's wake subject, one on project B's and one on the shared
-// subject alone. Before either listener starts it writes a known-session record of each target
-// and the first target's registry entry (dualRecordTargets), so each send through the sender's
-// POST /v1/messages/send stores its message, and each listener's durable then judges it too.
-//
-// It reads the wakes once each listener has written that it stored the wake of each message at a
-// delivery after the one it sent back for the retry wait (awaitJudged), and each durable's
-// acknowledgement floor has passed each message. The first message must have one wake on A's
-// subject and one on the shared subject, each keyed on the stored message's dedupe key, and
-// the second one wake, on the shared subject alone; B's consumer and every other project's
-// subject hold none. A listener that keys each wake anew and stores no project copy stores one
-// wake on the shared subject for each judgement of the message, the send route's and each
-// durable's, and none on A's, and fails there. The test then waits for the send route's own
-// reports, reads the wakes again, and requires each listener to count each decision it made for
-// the second message (dualNoEntrySeries).
 func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -136,9 +92,6 @@ func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 	}
 
 	readers.requireOneWakeEach(t, ctx, js, "once both durables judged both messages", first, second)
-	// The counts are read first. What follows reads what a listener that keys each wake anew does
-	// not write, its durable's report lines, which the wait for the send route's report counts
-	// against, and the counter, so such a listener ends the test here, on its counts.
 	if t.Failed() {
 		t.FailNow()
 	}
@@ -148,11 +101,6 @@ func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 	}
 	readers.requireOneWakeEach(t, ctx, js, "once the send route's reports were stored too", first, second)
 
-	// Each listener counts each decision it made for the second message, whose project is not
-	// known: the sender its send route's and its durable's, the other its durable's. A durable
-	// whose report the stream did not store sends the message back and decides it again, so each
-	// count is at least the decisions its lines record, the route's report line and each
-	// dualWakeReportedLine, each written after its decision counted.
 	for _, listener := range listeners {
 		decided := listener.wakesStored(second)
 		if listener.machineID == sender.machineID {
@@ -166,10 +114,6 @@ func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 	}
 }
 
-// dualRecordTargets writes what makes each target a stopped session that a send stores a message
-// for, before any listener starts: a known-session record of each, and no session record or
-// interest row. The first target also gets a Legion agent registry entry naming dualProjectA, and
-// the test writes no project record, so A does not answer and no daemon takes the message.
 func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 	t.Helper()
 	known, err := session.OpenKnownSessions(ctx, bustest.Fixture(conn), session.WithKnownSessionReplicas(1))
@@ -182,11 +126,9 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}); err != nil {
+		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}, nil); err != nil {
 			t.Fatalf("record %s as a known session: %v", sessionID, err)
 		}
-		// RecordWithin answers nil for a write it skipped too, so the record is read back from the
-		// store's copy of the bucket.
 		testwait.Until(t, "the known-session store to hold the record of "+sessionID, func() (bool, bool) {
 			_, recorded := known.Get(sessionID)
 			return recorded, recorded
@@ -205,16 +147,12 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 	}
 }
 
-// dualListener is one listener process of the test, its machine id, which failures name it by,
-// and the durable it judges stored messages from.
 type dualListener struct {
 	*listenerProcess
 	machineID string
 	durable   string
 }
 
-// startDualListener starts binary as machineID on the NATS server at uri, with the retry wait
-// dualRetryWindow. The caller waits until it is healthy.
 func startDualListener(t *testing.T, binary, uri, machineID string) dualListener {
 	t.Helper()
 	return dualListener{
@@ -224,9 +162,6 @@ func startDualListener(t *testing.T, binary, uri, machineID string) dualListener
 	}
 }
 
-// awaitRegistryRead waits until l's Legion agent registry is open, and then fails the test unless
-// it answers the first target's entry as naming dualProjectA, which does not answer, and holds no
-// entry for the second: the reads the send route's hand-off and l's durable make of each target.
 func (l dualListener) awaitRegistryRead(t *testing.T) {
 	t.Helper()
 	path := "/v1/legion/agents/sessions/" + dualProjectSession
@@ -250,9 +185,6 @@ func (l dualListener) awaitRegistryRead(t *testing.T) {
 	}
 }
 
-// awaitKnown waits until l answers sessionID as a stopped session it holds a known-session record
-// of (GET /v1/registry/<id>?include=stopped), so a send through l stores its message for the
-// session rather than answering 404 for a session it does not know.
 func (l dualListener) awaitKnown(t *testing.T, sessionID string) {
 	t.Helper()
 	testwait.Until(t, "listener "+l.machineID+" to answer "+sessionID+" as a stopped session it holds a record of", func() (string, bool) {
@@ -264,23 +196,16 @@ func (l dualListener) awaitKnown(t *testing.T, sessionID string) {
 	})
 }
 
-// dualMessage is one message a send stored: the session it is for, the envelope the stream holds
-// on the session's agent subject, and its stream sequence.
 type dualMessage struct {
 	session string
 	item    contracts.Envelope
 	seq     uint64
 }
 
-// key is what the wake of m is stored under, its shared copy's message id and its dedupe key:
-// legion.wake.agent.<session>.<the stored message's dedupe key>, the same whichever of the send
-// route and the listeners' durables stores it.
 func (m dualMessage) key() string {
 	return "legion.wake.agent." + m.session + "." + m.item.DedupeKey
 }
 
-// send sends a message to sessionID through l's POST /v1/messages/send, requires the answer for a
-// stopped session, and returns the message the stream holds on the session's agent subject.
 func (l dualListener) send(t *testing.T, ctx context.Context, js natsgo.JetStreamContext, sessionID string) dualMessage {
 	t.Helper()
 	status, body := callListener(t, l.port, http.MethodPost, "/v1/messages/send",
@@ -304,8 +229,6 @@ func (l dualListener) send(t *testing.T, ctx context.Context, js natsgo.JetStrea
 	return dualMessage{session: sessionID, item: item, seq: stored.Sequence}
 }
 
-// dualEventLines is the msg name of each JSON line in output that names the event eventID, in the
-// order the lines were written.
 func dualEventLines(output, eventID string) []string {
 	var names []string
 	for line := range strings.SplitSeq(output, "\n") {
@@ -320,11 +243,6 @@ func dualEventLines(output, eventID string) []string {
 	return names
 }
 
-// awaitJudged waits for l's line that the stream holds the wake of m its durable judged
-// (dualWakeReportedLine), and fails the test unless l's handler took m at least twice before that
-// line: the first delivery, which l sent back for the retry wait, and the later one it judged. A
-// listener writes its lines down one pipe in the order it writes them, so their order in its
-// output is its own record of the order.
 func (l dualListener) awaitJudged(t *testing.T, m dualMessage) {
 	t.Helper()
 	lines := testwait.Until(t, fmt.Sprintf("listener %s's line that it stored the wake of the message %s to %s", l.machineID, m.item.EventID, m.session), func() ([]string, bool) {
@@ -343,8 +261,6 @@ func (l dualListener) awaitJudged(t *testing.T, m dualMessage) {
 	}
 }
 
-// awaitAcknowledged waits until l's durable's acknowledgement floor has passed m's stream
-// sequence: l acknowledged m, and the server delivers it to l no more.
 func (l dualListener) awaitAcknowledged(t *testing.T, ctx context.Context, js natsgo.JetStreamContext, m dualMessage) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the durable %s's acknowledgement floor to pass stream sequence %d, the message to %s", l.durable, m.seq, m.session), func() (string, bool) {
@@ -356,18 +272,12 @@ func (l dualListener) awaitAcknowledged(t *testing.T, ctx context.Context, js na
 	})
 }
 
-// wakesStored counts l's lines that the stream holds the wake of m its durable judged.
 func (l dualListener) wakesStored(m dualMessage) int {
 	return countRecords(l.listenerProcess, dualWakeReportedLine, func(record map[string]any) bool {
 		return record["event_id"] == m.item.EventID && record["session_id"] == m.session
 	})
 }
 
-// awaitRouteReport waits for l's line that the stream holds the report its send route raised for
-// m. Each report the listener raised writes one of dualReportStoredLines once the stream holds it:
-// the route's, and each its durable stored beside a dualWakeReportedLine. The caller has waited for
-// l's durable to judge m and acknowledge it, so l writes no further durable line for m, and a
-// report line more than its durable lines is the route's.
 func (l dualListener) awaitRouteReport(t *testing.T, m dualMessage) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("listener %s's line that the report its send route raised for %s is stored", l.machineID, m.session), func() (string, bool) {
@@ -382,8 +292,6 @@ func (l dualListener) awaitRouteReport(t *testing.T, m dualMessage) {
 	})
 }
 
-// noEntryCount reads l's /metrics for the sample dualNoEntrySeries begins, and reports whether
-// l shows it.
 func (l dualListener) noEntryCount(t *testing.T) (int64, bool) {
 	t.Helper()
 	status, body := callListener(t, l.port, http.MethodGet, "/metrics", "")
@@ -402,8 +310,6 @@ func (l dualListener) noEntryCount(t *testing.T) (int64, bool) {
 	return 0, false
 }
 
-// dualWake is one message a daemon's consumer read on a wake subject: its stream sequence, its
-// stream message id (Nats-Msg-Id), its envelope, and the kind and session its report names.
 type dualWake struct {
 	seq     uint64
 	msgID   string
@@ -412,19 +318,14 @@ type dualWake struct {
 	session string
 }
 
-// dualWakeReader is a daemon's consumer of one wake subject: an ordered consumer, from the stream's
-// first message, that keeps every message it reads.
 type dualWakeReader struct {
 	subject string
 
-	mu sync.Mutex
-	// through is the stream sequence of the last message read, and wakes every message read, in
-	// stream order.
+	mu      sync.Mutex
 	through uint64
 	wakes   []dualWake
 }
 
-// dualReadWakes starts the reader of subject, on js.
 func dualReadWakes(t *testing.T, js natsgo.JetStreamContext, subject string) *dualWakeReader {
 	t.Helper()
 	reader := &dualWakeReader{subject: subject}
@@ -453,8 +354,6 @@ func dualReadWakes(t *testing.T, js natsgo.JetStreamContext, subject string) *du
 	return reader
 }
 
-// stored is every message r has read, once r has read the stream through the last message it
-// holds on r's subject, which it reads in stream order.
 func (r *dualWakeReader) stored(t *testing.T, ctx context.Context, js natsgo.JetStreamContext) []dualWake {
 	t.Helper()
 	var last uint64
@@ -474,7 +373,6 @@ func (r *dualWakeReader) stored(t *testing.T, ctx context.Context, js natsgo.Jet
 	return slices.Clone(r.wakes)
 }
 
-// dualAgentWakes is the agent wakes of sessionID among wakes.
 func dualAgentWakes(wakes []dualWake, sessionID string) []dualWake {
 	var found []dualWake
 	for _, wake := range wakes {
@@ -485,16 +383,10 @@ func dualAgentWakes(wakes []dualWake, sessionID string) []dualWake {
 	return found
 }
 
-// dualReaders are the three daemons' consumers: of the shared subject alone, of project A's
-// subject and of project B's.
 type dualReaders struct {
 	shared, projectA, projectB *dualWakeReader
 }
 
-// requireOneWakeEach fails the test, naming when it read the stream, unless the first message has
-// one wake on project A's subject and one on the shared subject, the second one wake on the shared
-// subject alone, B's consumer read nothing, and no project's subject but A's holds a wake. It reads
-// the counts before the keys, so a listener that keys each wake anew fails on its counts.
 func (r dualReaders) requireOneWakeEach(t *testing.T, ctx context.Context, js natsgo.JetStreamContext, when string, first, second dualMessage) {
 	t.Helper()
 	shared, projectA, projectB := r.shared.stored(t, ctx, js), r.projectA.stored(t, ctx, js), r.projectB.stored(t, ctx, js)
@@ -530,9 +422,6 @@ func (r dualReaders) requireOneWakeEach(t *testing.T, ctx context.Context, js na
 	}
 }
 
-// dualRequireKeyed fails the test unless wake, a wake of m read on subject, is stored under the
-// message id msgID with m's key as its dedupe key and subject as its topic: keyed on the dedupe
-// key the stored message carries.
 func dualRequireKeyed(t *testing.T, when string, m dualMessage, wake dualWake, subject, msgID string) {
 	t.Helper()
 	if wake.msgID != msgID || wake.item.DedupeKey != m.key() || wake.item.Topic != subject {

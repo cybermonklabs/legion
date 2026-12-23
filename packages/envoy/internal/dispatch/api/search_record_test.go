@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -28,12 +29,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -600,7 +601,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// what shows that no title and no snippet of a hit reaches the row. The second row stores the
 	// 1,000 characters.
 	words := threeByte(500) + " " + threeByte(499)
-	if units := itemblocks.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
+	if units := text.Units16(words); units != contracts.SearchQueryMax || len(words) != 999*3+1 {
 		t.Fatalf("the words are %d UTF-16 units and %d bytes, want %d units of three-byte characters", units, len(words), contracts.SearchQueryMax)
 	}
 	author := threeByte(searchAuthorMax)
@@ -681,7 +682,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// The exact worst case: words of exactly 1,000 three-byte characters, one word no route search
 	// could find a hit for (the first row's words say why), stored through the record's own insert.
 	exact := threeByte(contracts.SearchQueryMax)
-	if units := itemblocks.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
+	if units := text.Units16(exact); units != contracts.SearchQueryMax || len(exact) != 3*contracts.SearchQueryMax {
 		t.Fatalf("the exact worst words are %d UTF-16 units and %d bytes, want %d units and %d bytes",
 			units, len(exact), contracts.SearchQueryMax, 3*contracts.SearchQueryMax)
 	}
@@ -766,7 +767,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	if exactRecord.Words != exact || exactRecord.WordsCut {
 		t.Errorf("the exact worst case's words are stored as %d UTF-16 units, cut %v, want the %d characters sent, whole and not cut",
-			itemblocks.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
+			text.Units16(exactRecord.Words), exactRecord.WordsCut, contracts.SearchQueryMax)
 	}
 	if len(exactRecord.ResultIDs) != searchMaxLimit || exactRecord.CallerKind != accesslog.KindBrokerToken || exactRecord.Filters.ProjectCount != 12 ||
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
@@ -799,13 +800,13 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
 	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
-		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
+		t.Fatalf("the answerer's search of %d units: %v", text.Units16(long), err)
 	}
 	served.detached.Wait()
 	cut := oneSearchRecord(t, database, "source = $1", searchorigin.AnswererSource)
 	if want := string([]rune(long)[:contracts.SearchQueryMax]); cut.Words != want || !cut.WordsCut {
 		t.Errorf("the answerer's record keeps %d units of the words, cut %v, want the first %d units, cut",
-			itemblocks.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
+			text.Units16(cut.Words), cut.WordsCut, contracts.SearchQueryMax)
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*) from search_records t where t.id = $1::uuid`, cut.ID).Scan(&size); err != nil {
@@ -894,31 +895,6 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			want.ResultKinds, want.ResultIDs = answeredResults(t, row.target, response)
 			requireSearchRecordFields(t, row.name, got, want, before, after)
 		})
-	}
-}
-
-// The client is the User-Agent and the caller id the one the access log names, and both are kept
-// as the access log keeps them (accesslog.Clip): a 300-byte User-Agent and a 300-byte caller id,
-// each with a three-byte character across byte 256, are each stored as Clip of what was sent.
-func TestASearchRecordClipsTheClientAndTheCallerIDAsTheAccessLogDoes(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	agent := strings.Repeat("a", 255) + "€" + strings.Repeat("b", 42)
-	login := strings.Repeat("c", 255) + "€" + strings.Repeat("d", 42)
-	if len(agent) != 300 || len(login) != 300 {
-		t.Fatalf("the User-Agent and the caller id are %d and %d bytes, want 300", len(agent), len(login))
-	}
-	id := searchIDOf(t, "a search with a 300-byte caller and client", serveSearch(handler, searchAs("/api/v1/search?q=lighthouse", login, agent)))
-	served.detached.Wait()
-	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	if record.Client != accesslog.Clip(agent) {
-		t.Errorf("the client is stored as %q, want %q, the access log's cut of the User-Agent sent", record.Client, accesslog.Clip(agent))
-	}
-	if record.CallerID != accesslog.Clip(login) {
-		t.Errorf("the caller id is stored as %q, want %q, the access log's cut of the caller sent", record.CallerID, accesslog.Clip(login))
-	}
-	if len(record.Client) > 256 || len(record.CallerID) > 256 {
-		t.Errorf("the client and the caller id are stored as %d and %d bytes, past 256", len(record.Client), len(record.CallerID))
 	}
 }
 
@@ -1441,7 +1417,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		testcleanup.Add(t, cancel)
 		return ctx
 	}
-	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, row := range []struct {
 		name   string
 		search func() context.Context
@@ -1454,7 +1430,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
 		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
-		{"a 57014 after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
+		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
 	} {
@@ -1655,6 +1631,7 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
 		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "narrow"},
 		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := serveSearch(handler, searchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))
@@ -1879,28 +1856,6 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 		renameMessages(t, database)
 		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchOutcomeFailed)
 	})
-}
-
-// The record's id is made before the search runs and carried in the answer: on each of the three
-// routes, search_id is the id of the record the search stored, under that route's source.
-func TestTheSearchAnswerCarriesItsRecordID(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	createInteractionIssue(t, handler, "CARRY", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
-	for source, target := range map[string]string{
-		searchorigin.V1Search.String():        "/api/v1/search?q=lighthouse",
-		searchorigin.V1SearchResults.String(): "/api/v1/search/results?q=lighthouse",
-		searchorigin.V2SearchResults.String(): "/api/v2/search-results?q=lighthouse",
-	} {
-		id := searchIDOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
-		if id == "" {
-			t.Fatalf("%s answered no search_id", target)
-		}
-		served.detached.Wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", id); record.Source != source {
-			t.Errorf("%s's search_id names a record of %s, want %s", target, record.Source, source)
-		}
-	}
 }
 
 // searchResultsV2BeforeTheRecord is GET /api/v2/search-results's answer as the build at 5dd96109

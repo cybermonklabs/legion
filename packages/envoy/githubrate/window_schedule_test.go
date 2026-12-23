@@ -17,7 +17,7 @@ func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 			now := start.Add(10 * time.Second)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport("", nil)}
 			server.set(real, 10)
 			call(t, client, path, "Bearer ghs_first", "api")
 			if anomaly {
@@ -31,7 +31,6 @@ func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 			if err != nil || !held.Reset.Equal(real) {
 				t.Errorf("the reading's reset = %s (err %v), want the real %s", held.Reset.Format(time.TimeOnly), err, real.Format(time.TimeOnly))
 			}
-			// The next hour still conflicts at the real hour's last-minute reading.
 			now = held.Reset.Add(-BeforeReset)
 			_, err = counter.Observe("101", Core, Bucket{Used: 3, Limit: 15000, Reset: real.Add(time.Hour)})
 			if err == nil {

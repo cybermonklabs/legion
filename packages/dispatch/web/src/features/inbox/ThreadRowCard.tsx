@@ -1,6 +1,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
@@ -17,11 +17,11 @@ import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
 import { rowApprovalGate, rowPriority, rowType } from "./list-row";
 import { RowApprovalMark, RowKindIcon, RowPriorityTag } from "./RowMarks";
+import { RowsLeftContext } from "./rows-left";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadTitle } from "./ThreadTitle";
+import { dismissThreadRow } from "./useInboxDismiss";
 
-/** A card's **Open**: the page its row names, which `o` follows on the card
- *  (`data-inbox-owner`). */
 export function CardOpenLink({ to }: { to: string }): ReactNode {
   return (
     <WorkspaceLink
@@ -34,25 +34,12 @@ export function CardOpenLink({ to }: { to: string }): ReactNode {
   );
 }
 
-/**
- * The three controls a thread row's card offers under its thread: **Open**, **Mark read**, and
- * the **Dismiss** that takes the row out of the Inbox - **Move to Inbox** in Done - which the
- * list it is drawn in provides (`DismissControl`). Mark read is held while its write is out
- * (`heldPress`). A thread's card draws them (`ThreadRowCard`), and so does Done's card of an
- * answered ask whose thread the reader dismissed (`AnsweredCard`).
- */
 export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
-  // The press carries the row as it stood when Mark read was pressed: its newest reply and its
-  // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
-  // that press marked.
+  const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
     label: () => "Thread marked read",
-    // Either mark is a `PUT`.
     method: "PUT",
-    // An Agent row is read by id, as every read of one is: its session's own read mark covers
-    // replies in the live conversation and in its other threads, which this press has not
-    // shown. Every other row carries a thread mark, which this moves to its newest write.
     write: async (pressed, bounds) => {
       const read = inboxThreadRow(pressed);
       if (read.kind === "agent") {
@@ -72,22 +59,22 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
   return (
     <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
-        {/* The server's `ref` names the thread's root, never the reply: an anchored root
-            redirects to its document, and a comment's thread opens as it lands. */}
+        {}
         <CardOpenLink to={thread.ref} />
-        <button
-          className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
-          {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
-          type="button"
-        >
-          {markRead.isPending ? "Marking read…" : "Mark read"}
-        </button>
+        {left ? null : (
+          <button
+            className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
+            {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
+            type="button"
+          >
+            {markRead.isPending ? "Marking read…" : "Mark read"}
+          </button>
+        )}
         <DismissControl shown thread={thread} />
       </div>
       {markRead.isError ? (
         <div className="mt-2">
-          {/* A mark the reader stopped may have been saved, and Retry makes it again (`retry`):
-              the error's own words are a composer's, of a message. */}
+          {}
           <QueryError
             message={
               stoppedNote(markRead, "this thread's read mark", "saved") ?? markRead.error.message
@@ -100,16 +87,6 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
   );
 }
 
-/**
- * A Reply or an Agent row as a card: the layout below the reading pane's width, and the one the
- * drawer shows at every width.
- *
- * It draws the head - the kind icon, the title and the time of the last write, then the priority
- * tag and the whole issue key and title - then the thread itself, exactly as the reading pane
- * draws it and collapsed the same way (`ThreadBody`), and the three controls a thread row offers
- * (`ThreadCardControls`). A thread anchored in a document shows the text it is anchored to rather
- * than the document: a card is no place to open one.
- */
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const row = { kind: "thread", thread } as const;
   return (
