@@ -27,32 +27,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// The variables a listener takes broker access tokens on, beside ENVOY_API_TOKEN and the
-// ENVOY_OIDC_* pair. They are one group: a listener that names any of them must name the broker,
-// an origin and exactly one account identity, since a half-configured credential would otherwise
-// be a listener that quietly takes none (resolveListenerBrokerConfig).
 const (
-	// EnvBrokerURL is the secrets broker's base URL, the origin the RFC 7662 introspection route
-	// is asked on. Setting it is what turns the credential on; unset, the listener takes no
-	// broker token at all.
-	EnvBrokerURL = "ENVOY_AGENT_SECRETS_URL"
-	// EnvBrokerAccountTokenFile is the file holding this listener's own projected Kubernetes
-	// ServiceAccount token, the bearer each introspection presents. A listener in a pod sets it.
+	EnvBrokerURL              = "ENVOY_AGENT_SECRETS_URL"
 	EnvBrokerAccountTokenFile = "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
-	// EnvBrokerGoogleAudience is the audience this listener's own Google identity token is
-	// minted for, read from the Compute Engine metadata server at call time
-	// (internal/googleidentity). A listener on a VM, which holds no Kubernetes token, sets this
-	// instead.
-	EnvBrokerGoogleAudience = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
-	// EnvPublicURL is this listener's own public origin: the absolute http(s) URL, with no path,
-	// that a caller reaches /v1 at. A proof's 'htu' is checked against it, or against an origin
-	// EnvProofOrigins adds, plus the request's path and never against a forwarded header, so a
-	// caller behind a proxy cannot choose the URL its proof names.
-	EnvPublicURL = "ENVOY_PUBLIC_URL"
-	// EnvProofOrigins is the other origins a caller reaches /v1 at, comma-separated
-	// (proofOriginEntries): a client signs the URL it calls, so a listener reached at two names,
-	// as while its callers move from one to the other, takes a proof naming either.
-	EnvProofOrigins = "ENVOY_PROOF_ORIGINS"
+	EnvBrokerGoogleAudience   = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
+	EnvPublicURL              = "ENVOY_PUBLIC_URL"
+	EnvProofOrigins           = "ENVOY_PROOF_ORIGINS"
 )
 
 type listenerBrokerConfig struct {
@@ -291,35 +271,6 @@ func (s spentProofs) clk() clock.Timeouts {
 	return s.clock
 }
 
-// CheckAndSetDPoPProofUsed records a proof as spent and reports whether it already was, which the
-// bucket answers by itself: a create of a key that is there is a lost compare-and-swap
-// (bus.IsCASConflict), and the key is gone once the bucket's TTL has outlived the proof's window.
-// Two listeners creating one key at the same moment therefore see one success and one conflict,
-// as two Dispatch pods see one insert and one conflict. A key whose last record is the delete
-// marker a release leaves (proofSpend.release), which an edge listener and a listener behind a
-// trusted proxy make, is created again over that marker. Both read the bucket from its stream's
-// leader, the edge through its client (bus.WithStreamMessageReads) and the other through its
-// handle (spentProofHandle), so the create reads the marker from the leader, never from a copy
-// that has not applied the release, and writes against the marker's revision. Of two such
-// creates the one that loses gets the server's wrong-last-sequence error, the second write's own
-// answer, 10071 on a bucket of one copy and 10164 on a replicated one; it is the same answer, that
-// another presentation holds the proof (bus.IsCASConflict reads both codes).
-//
-// The key is the proof's 'jti' and normalized target URI hashed together, for the reason
-// Dispatch's store keys on the same two: jkt, nonce and htm only ever widen the key, and this
-// store serves one resource server whose proofs all carry an 'ath' the library has already
-// checked. It is hashed because a KV key is a NATS subject token, which a 'jti' a caller chose
-// and a URI are not (bus.KeyValue refuses the dots and spaces either can hold), and the hash of
-// the pair is the same length whatever they were.
-//
-// exp is not read: it dates the end of one proof's window on the clock of the listener that
-// checked it, and every key here lives spentProofRetention, which is that window's longest.
-//
-// A create this request's own presentation made is written into the request's proofSpend, when
-// apiAuth gave it one (withProofSpend), so a 503 the route answers before serving anything can
-// give the proof back. Only a create the bucket answered as made is: one that did not answer may
-// or may not have landed, and a record the request cannot prove it wrote may be the record of an
-// earlier presentation that was served.
 func (s spentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
 	sum := sha256.Sum256([]byte(jti + "\x00" + htu))
 	key := hex.EncodeToString(sum[:])

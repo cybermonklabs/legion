@@ -8444,7 +8444,7 @@ describe("envoy OMP extension", () => {
       );
       process.env.ENVOY_CONFIG_FILE = handed;
       process.env.LEGION_ROLE_PROFILE = "rebuilt";
-      process.env.LEGION_BOOT_TOKEN = "boot-token"; // fixture-secret: a pane's boot token, which the daemon hands every role it launches
+      process.env.LEGION_BOOT_TOKEN = "boot-token";
       process.env.LEGION_ROLE = "tester";
       const request = async (query: string): Promise<string> => {
         const { default: extension }: EnvoyModule = await import(`./envoy.ts?${query}`);

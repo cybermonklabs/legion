@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The replay of an incident, in a neutral repository: replayIssue is a root of acme/deploy on the
-// default plan, the plan of one task the step runs' upgrade gives a run with no plan rows (seedAt).
-// GitHub held acme/deploy#3654 from replayBranch onto main, then the draft acme/deploy#3955 from that
-// branch onto a scratch base.
 const (
 	replayIssue  = "LEGION-1276"
 	replayRepo   = "acme/deploy"
@@ -51,8 +47,6 @@ func replayLinks(seq int64, status string, numbers ...int) intake.DispatchIssue 
 		Links: links, LinksKnown: true}
 }
 
-// pullRequestSetOf is each pull request of key's set as the record reads it
-// (record.Store.PullRequestSetsOf), as owner/name#number, in its order.
 func pullRequestSetOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	var sets map[string][]record.PullRequest
@@ -67,8 +61,6 @@ func pullRequestSetOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return names
 }
 
-// storedPullRequest is pull request number of repo as the record reads it by its repository and
-// number, nil where it holds no row of it.
 func storedPullRequest(t *testing.T, pool *pgxpool.Pool, repo string, number int) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -79,7 +71,6 @@ func storedPullRequest(t *testing.T, pool *pgxpool.Pool, repo string, number int
 	return pr
 }
 
-// mergeOf is the pull request of key's merge (record.Store.MergePullRequest).
 func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	t.Helper()
 	var merge *record.PullRequest
@@ -90,8 +81,6 @@ func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	return merge
 }
 
-// A second pull request from an issue's branch replaces none (dispatch://INFRA-5910 D1), replaying
-// INFRA-1276 on 2026-11-16 in a neutral repository.
 func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	t.Parallel()
 	draft := fmt.Sprintf("%s#%d", replayRepo, 3955)
@@ -189,15 +178,6 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	})
 }
 
-// Replays OSSV-1034 (Verification v16 c-keyed 3rd test) in neutral names: pull request #4582 opens
-// on legion/LEGION-1034 onto main, #4585 opens from the same branch onto
-// scratch/LEGION-1034-c-mergebase and closes with no merge, and then the implementer completes
-// implementing at the head of #4582. The issue moves to the next step of its task (testing), and
-// the daemon sends no pull-request-missing notice.
-//
-// The fault it catches is keying pull_requests by (issue, branch), under which #4585 replaced
-// #4582 and its close left the issue holding only the closed row, stranding the implementer's
-// completion in implementing.
 func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.T) {
 	t.Parallel()
 	const (

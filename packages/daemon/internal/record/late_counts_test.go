@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// A late count is found by the launch it awaits, and only by it: its agent and a generation its
-// awaits name. Kept again under its record's id it replaces what it awaits. Dropped, it is gone. A
-// count kept more than LateCountKept ago is dropped by DropStaleLateCounts, which answers it, and a
-// younger count stays.
 func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()

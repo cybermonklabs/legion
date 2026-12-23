@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { pressOfWrite, pressWriteOut, type WritePress } from "./focus-place";
 import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
@@ -30,6 +31,8 @@ export function QueryError({
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
+  const retryPress = useRef<WritePress>(null);
+  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
@@ -40,7 +43,10 @@ export function QueryError({
       {onRetry === undefined ? null : (
         <button
           className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, onRetry)}
+          {...heldPress(retrying, () => {
+            retryPress.current = pressOfWrite();
+            onRetry();
+          })}
           type="button"
         >
           {retryLabel}

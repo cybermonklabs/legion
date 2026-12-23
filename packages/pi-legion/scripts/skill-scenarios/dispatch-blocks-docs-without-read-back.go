@@ -6,7 +6,6 @@ func skillScenariosReadBack(_ editBatch, outcome EditOutcome, _ pmdoc.ValidDocum
 	return outcome, nil
 }
 
-// SkillScenariosWritten answers false: this commit's edit route answers no `written` member.
 func SkillScenariosWritten(EditOutcome) (string, bool) {
 	return "", false
 }

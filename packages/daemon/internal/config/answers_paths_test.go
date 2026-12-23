@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// A legion.yaml named by a relative path, as `legion config check --config legion.yaml` names it,
-// still settles routes_file and each api_key_file as absolute paths, made so against the working
-// directory as the process reads it: Oh My Pi reads an answer's key in an empty directory of the
-// answer engine's own, where a relative path names no file. Load and LoadForValidation alike.
-//
-// Not parallel: it changes the whole process's working directory (t.Chdir).
 func TestAnswersPathsAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 	t.Chdir(t.TempDir())
 	wd, err := os.Getwd()
@@ -49,13 +43,6 @@ func TestAnswersPathsAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 	}
 }
 
-// The two DSN files settle as absolute paths too where legion.yaml is named by a relative path,
-// made so against the working directory as the process reads it: answers.conversation_store's
-// dsn_file under runtime.kubernetes.session_store postgres, and runtime.tmux.session_dsn_file,
-// which is also the conversation store's under runtime.tmux.session_store postgres. tmux.New
-// refuses a relative session_dsn_file. Load and LoadForValidation alike.
-//
-// Not parallel: it changes the whole process's working directory (t.Chdir).
 func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 	t.Chdir(t.TempDir())
 	wd, err := os.Getwd()
@@ -63,18 +50,14 @@ func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *tes
 		t.Fatal(err)
 	}
 	writeRoutesFile(t, "models.yml", routesYAML)
-	// Load resolves the GitHub Apps' keys, which kubernetesFile's commands refuse, so the
-	// Kubernetes file here carries the keys themselves, as minimalFile does.
 	kubernetes := kubernetesWith(
 		"  implement: { app_id: \"1\", private_key_command: \"exit 1\" }\n  review: { app_id: \"2\", private_key_command: \"exit 1\" }\n",
 		"  implement: { app_id: \"1\", private_key: implement-test-key }\n  review: { app_id: \"2\", private_key: review-test-key }\n")
 
 	for _, tc := range []struct {
 		name, body string
-		// fields are the settled paths cfg names the file by, each to be the relative name
-		// dsnFile under the working directory.
-		fields  func(cfg Config) map[string]string
-		dsnFile string
+		fields     func(cfg Config) map[string]string
+		dsnFile    string
 	}{
 		{
 			name: "kubernetes postgres, a relative dsn_file",
@@ -117,12 +100,6 @@ func TestAnswersAndTmuxDSNFilesAreAbsoluteWhenLegionYamlIsNamedRelatively(t *tes
 	}
 }
 
-// runtime.tmux.pi_config_files settles each overlay as an absolute path too where legion.yaml is
-// named by a relative path: a relative one made so against the working directory as the process
-// reads it, an absolute one kept as written, in file order, each once. tmux.New refuses a relative
-// overlay, which PI_CONFIG_FILES could not name. Load and LoadForValidation alike.
-//
-// Not parallel: it changes the whole process's working directory (t.Chdir).
 func TestTmuxOverlaysAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 	t.Chdir(t.TempDir())
 	wd, err := os.Getwd()
@@ -148,14 +125,6 @@ func TestTmuxOverlaysAreAbsoluteWhenLegionYamlIsNamedRelatively(t *testing.T) {
 	}
 }
 
-// runtime.tmux.pi_config_files refuses an overlay whose settled path holds `:` though its entry
-// does not: a relative one gains the working directory's `:` where legion.yaml is named by a
-// relative path, and PI_CONFIG_FILES, which separates its overlays with `:`, could not name it.
-// The refusal gives the entry's number and says it was resolved against the directories, printing
-// neither the entry nor the settled path. tmux.New refuses such an overlay at boot, so the load
-// refuses it too. Load and LoadForValidation alike.
-//
-// Not parallel: it changes the whole process's working directory (t.Chdir).
 func TestTmuxOverlayRefusedWhereTheWorkingDirectoryHoldsAColon(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "a:b")
 	if err := os.Mkdir(dir, 0o700); err != nil {

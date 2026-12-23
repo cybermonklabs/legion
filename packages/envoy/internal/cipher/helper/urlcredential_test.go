@@ -23,13 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// TestTheHelpersBrokerCallsFollowNoRedirect: every call the helper makes to the broker carries
-// something a host the deployment never named must not receive - the refresh a refresh token, the
-// device authorization a signed request object, a renew the session's proof - so a broker address
-// answering 3xx gets that answer back, and the host it names receives no request at all: not the
-// call again (307, 308), and not the bodiless GET net/http turns a POST into on a 301, 302 or 303
-// either. The broker receives each call itself, once, with the client the helper is given and
-// with net/http's default alike.
 func TestTheHelpersBrokerCallsFollowNoRedirect(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{
@@ -84,12 +77,6 @@ func TestTheHelpersBrokerCallsFollowNoRedirect(t *testing.T) {
 	}
 }
 
-// TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats: the broker, or whoever answers at its
-// address, refuses a machine login with a description that repeats the credential the configured
-// address carries. Beside that address the redactor prints the refusal as its status alone, and
-// the helper must not take the description back out from under it: no BrokerError, and no text
-// of the error, holds any part of the credential. Beside a clean address the broker's own words
-// are what a person acts on, and the refusal still carries its code and its description whole.
 func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int64
@@ -151,18 +138,6 @@ func TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats(t *testing.T) {
 	})
 }
 
-// TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat is the enrollment route's
-// TestALoginRefusalPrintsNoCredentialItsDescriptionRepeats: the broker, or whoever answers at its
-// address, refuses a session's enrolment with words (the answer's error) that repeat the
-// credential the configured address carries. The helper writes that refusal to its log and keeps
-// it as the session's last error, which `sessions`, a register reply and a sign answer report.
-// Beside that address none of them, and no error of the enrolment, the renew or the revoke, holds
-// the credential, the broker's words or its code - only the status - and each refusal is still a
-// BrokerError with the status and the code the helper acts on. Beside a clean address the broker's
-// words and code are what a person acts on, and print. Whether a refusal's text is withheld is
-// decided from the address where do builds the refusal, and never read back from what the refusal
-// says: a clean broker whose words are cipheraddr.WordsNotPrinted itself is a clean broker still,
-// and its refusal of the renew names its code.
 func TestAnEnrollRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int64

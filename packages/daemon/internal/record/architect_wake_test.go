@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The architect-stalled wake is a controller notice and no architect's. The architect is the
-// role a notice would otherwise go to, and every arm of the wake is a reading that it did not
-// take its work, is not there, or has not moved, so there is nobody inside the tree to tell. The
-// validation takes it in a ControllerNotice, whose table classes it a wake, and refuses it in a
-// Notice, which is what that split of the two notice-kind lists means.
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
@@ -37,9 +32,6 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 	}
 }
 
-// Each arm says its own words, and no two arms say the same ones: the reason of every wake
-// begins with them (admit's wakeStalledArchitects), so a controller holding two wakes of one root
-// reads two different facts rather than one sentence twice.
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
@@ -57,13 +49,6 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	}
 }
 
-// The mark tells once for one issue, one tree, one run and one arm, and tells again for a second
-// arm and for the run after it. It is what keeps the wake the admission pass raises to one
-// however many facts, ticks and sweeps read the same root (admit's architectStalls), and the
-// pass writes every mark of one pass in one call, so the call answers each stall at its own
-// index: a mark that stands answers false, and so does a second copy of one stall in the same
-// call. The read the entry sweep's gate makes before any of that (ArchitectStallsUntold) says
-// whether any stall would still be told, and it changes nothing.
 func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -110,12 +95,6 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 	})
 }
 
-// The batched read of the architects' phases rows carries the moment each entry was raised and
-// whether a resume raised it beside its number (ArchitectEntries): the admission pass weighs the
-// number, reads how long the architect has been owed its work from the moment, and reads whether a
-// resume raised it to tell which roots past admitted its architect reach keeps, in the one
-// statement it makes for the whole pass. A row no entry has been raised on reads as the zero entry
-// at the zero moment, no resume's.
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

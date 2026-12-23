@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout: two callers running
-// oauthstore.Store.Secret at the same moment, as a cold two-pod boot does, meet each other on the
-// insert ... on conflict do nothing against the one-row oauth_provider_secret table, where one
-// waits on the other's row lock. Each runs under oauthSecretTimeout, the bound the boot reads the
-// secret under, and both return the one stored secret: the contention resolves inside the bound
-// and neither pod boots with a secret of its own.
 func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) {
 	t.Parallel()
 	const pods = 2
@@ -57,8 +51,6 @@ func TestOAuthProviderSecretUnderATwoPodBootIsFarInsideItsTimeout(t *testing.T) 
 	}
 }
 
-// TestOAuthSecretReadTimeoutKeepsTenSecondsWhenUnset pins oauthSecretReadTimeout: unset it keeps
-// oauthSecretTimeout (10 s), at 50ms it returns 500ms (10 units), and at 1s it returns 10s.
 func TestOAuthSecretReadTimeoutKeepsTenSecondsWhenUnset(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

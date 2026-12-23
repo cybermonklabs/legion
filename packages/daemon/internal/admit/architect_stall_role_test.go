@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The first stall arm reads the architect's own task of the entry its row names, and a task of
-// another role on the architect's claim, the implementer's of the owner's retro, is none of it
-// however alike its entry reads: the arm answers nothing of it and reads nothing more.
 func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
@@ -37,7 +34,6 @@ func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
 	}
 }
 
-// architectStallRunReads counts the open-step reads while keeping every store read real.
 type architectStallRunReads struct {
 	record.Store
 	open int
@@ -49,8 +45,6 @@ func (s *architectStallRunReads) OpenRuns(ctx context.Context, tx pgx.Tx, issues
 }
 
 // If this test fails because it is brittle, delete it.
-// One root's stall arms read its architect, not the open steps that only the project-wide
-// selection uses. The project-wide reading still reads those steps and names the same arm.
 func TestOneRootsArchitectStallReadingReadsNoOpenStepRuns(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

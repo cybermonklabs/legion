@@ -1,12 +1,5 @@
 package stream_test
 
-// The shim–listener integration test: the real `legion worker-shim` binary — under Bazel the
-// cmd/legion Bazel built (builtLegionEnv), elsewhere built from cmd/legion by this test — dials the
-// real Listener — over a unix socket and over TCP — and bridges a fake Oh My Pi, which is this test
-// binary re-executed. Neither end is a stand-in: the hello, its ack, the spawn that waits for the
-// ack, the prompt and its turn, the shim's dedupe of a repeated delivery, and the reconnect across a
-// daemon restart all run through the code that ships.
-
 import (
 	"bufio"
 	"bytes"
@@ -41,22 +34,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fakeOMPEnv makes this test binary the fake OMP: the shim passes its own environment to the
-// process it wraps, so the variable set on the shim reaches the child.
 const fakeOMPEnv = "LEGION_STREAM_FAKE_OMP"
 
 const (
 	integrationClaim      claim.Token = "legion-integration-legion-1-implementer"
 	integrationToken                  = "integration-boot-token"
 	integrationGeneration uint64      = 4
-	// gapTurns is how many turns the fake OMP reports while no daemon is listening.
-	gapTurns = 25
-	// integrationRPCTimeout is the listener's worker_rpc_timeout_seconds, 200 s as in the
-	// deployment the comment on the listener's defaultLauncherWait names: the hello's read
-	// deadline on the socket, which a slow real shim's hello must never miss. Main's listener
-	// takes no clock of its own, so this bound, and every request's, runs on real time: it is the
-	// deployment's value, not a wait of this test's.
-	integrationRPCTimeout = 200 * time.Second
+	gapTurns                          = 25
+	integrationRPCTimeout             = 200 * time.Second
 )
 
 var (
@@ -65,20 +50,10 @@ var (
 	legionErr  error
 )
 
-// TestMain runs this binary as the fake OMP where fakeOMPEnv is set, and runs the tests otherwise.
-// Only TestMain makes the fake of a copy the shim starts: in a build of these tests without it,
-// such a copy runs the tests, each of which starts shims whose copies run them again.
-// fakeOMPCopy refuses to start a shim in such a process (fakeOMPCopyRefusal), and so does
-// buildLegion, before it builds anything; TestACopyStartedAsTheFakeOMPRunsAsTheFake fails in such a
-// build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
 	}
-	// The shim this package starts inherits this process's environment: in a Legion issue pod that
-	// names the pod's own live workspace, its git configuration and its credential, so the guard
-	// takes them out first, after the branch above where this binary runs as the shim's child
-	// (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 	if err := fixtureenv.Guard(); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
@@ -86,8 +61,6 @@ func TestMain(m *testing.M) {
 	os.Exit(runRemovingTheBuiltLegion(m))
 }
 
-// fakeOMPCopy is the path of this test binary, which the shim a test starts runs as the fake OMP,
-// with fakeOMPEnv=1 in its environment. It fails t where fakeOMPCopyRefusal refuses.
 func fakeOMPCopy(t *testing.T) string {
 	t.Helper()
 	if err := fakeOMPCopyRefusal(); err != nil {
@@ -100,10 +73,6 @@ func fakeOMPCopy(t *testing.T) string {
 	return self
 }
 
-// fakeOMPCopyRefusal is why this process may start no copy of this test binary, nil when it may. A
-// process that has fakeOMPEnv=1 was started as the fake OMP, and TestMain runs such a process as
-// the fake, so one that runs the tests runs in a build without TestMain, and a copy started there
-// would run the tests again.
 func fakeOMPCopyRefusal() error {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		return fmt.Errorf("this process has %s=1, so a shim started it as the fake OMP, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeOMPEnv)
@@ -111,11 +80,6 @@ func fakeOMPCopyRefusal() error {
 	return nil
 }
 
-// runRemovingTheBuiltLegion runs the package's tests and removes the directory the built
-// `legion` sits in afterwards. The build happens during a test, not here, so the deferred call
-// reads legionDir when it runs rather than taking its value now, when it is still empty. Being
-// deferred, the removal also runs when setup here panics. A run killed by a signal still keeps
-// the directory, which nothing here can help.
 func runRemovingTheBuiltLegion(m *testing.M) int {
 	defer func() {
 		if legionDir != "" {
@@ -125,14 +89,7 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 	return testwait.Run(m)
 }
 
-// fakeOMP speaks the RPC frames the listener sends as Oh My Pi does — the negotiation answered, a
-// prompt acknowledged and then its turn reported — records every line it reads, and on SIGUSR1
-// reports gapTurns turns of its own. Those turns carry `deliveryId` markers, which OMP's own
-// agent_start never does, so the order in which they reach the listener is observable.
 func fakeOMP() int {
-	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
-	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
-	// nothing with it; the fake, like Oh My Pi, ends on it, from before it publishes its pid.
 	signal.Reset(syscall.SIGTERM)
 	var mu sync.Mutex
 	emit := func(line string) {
@@ -185,16 +142,8 @@ func fakeOMP() int {
 	return 0
 }
 
-// builtLegionEnv names, under Bazel, the runfile of the cmd/legion Bazel built ($(rlocationpath)
-// of //packages/daemon/cmd/legion, which the target holds in its data): the tests run that binary
-// and build none, so they read no source and run no go. fixtureenv.Guard keeps it, as every
-// LEGION_TEST_* variable.
 const builtLegionEnv = "LEGION_TEST_BUILT_LEGION"
 
-// buildLegion is the real `legion` the tests run, the shim under test being the real command:
-// under Bazel the one builtLegionEnv names, and elsewhere cmd/legion built once per test binary. A
-// copy started as the fake OMP builds nothing (fakeOMPCopyRefusal): it runs no shim, and in a build
-// without TestMain no TestMain would remove what it built.
 func buildLegion(t *testing.T) string {
 	t.Helper()
 	if err := fakeOMPCopyRefusal(); err != nil {
@@ -211,7 +160,6 @@ func buildLegion(t *testing.T) string {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		// A build of cmd/legion from a cold cache takes minutes.
 		build := exec.CommandContext(testwait.Context(t, testwait.Span(15*time.Minute)), "go", "build", "-o", filepath.Join(legionDir, "legion"),
 			"github.com/sjawhar/legion/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
@@ -227,8 +175,6 @@ func buildLegion(t *testing.T) string {
 	return filepath.Join(legionDir, "legion")
 }
 
-// builtLegion is the executable runfile, a path from the runfiles root that TEST_SRCDIR names, as
-// builtLegionEnv gives it. It fails t where that is no executable file, rather than build one.
 func builtLegion(t *testing.T, runfile string) string {
 	t.Helper()
 	binary := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(runfile))
@@ -242,12 +188,10 @@ func builtLegion(t *testing.T, runfile string) string {
 	return binary
 }
 
-// lockedBuffer collects one process's output or one listener's log while the test reads it.
 type lockedBuffer struct {
 	testlog.Buffer
 }
 
-// lines is every complete line written so far.
 func (b *lockedBuffer) lines() []string {
 	text := b.String()
 	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
@@ -256,8 +200,6 @@ func (b *lockedBuffer) lines() []string {
 	return nil
 }
 
-// gate is the hello resolver: it refuses the boot token until opened, and counts every hello
-// that named it.
 type gate struct {
 	mu     sync.Mutex
 	open   bool
@@ -286,7 +228,6 @@ func (g *gate) opened() {
 	g.open = true
 }
 
-// daemonEnd is one real listener and the log it writes.
 type daemonEnd struct {
 	listener *stream.Listener
 	cancel   context.CancelFunc
@@ -310,7 +251,6 @@ func listen(t *testing.T, addr string, resolve stream.HelloResolver) *daemonEnd 
 	return d
 }
 
-// next is the listener's next event.
 func (d *daemonEnd) next(t *testing.T) stream.Event {
 	t.Helper()
 	event := testwait.Receive(t, "the listener's next event", d.listener.Events())
@@ -329,9 +269,6 @@ func (d *daemonEnd) expect(t *testing.T, want ...stream.Event) {
 	}
 }
 
-// expectFinalTotals reads the last totals the real shim sends as its harness exits. The fake OMP
-// answers no call, so the totals hold the final read alone. FinalTotals holds a slice, so it is
-// compared by value, not with expect's !=.
 func (d *daemonEnd) expectFinalTotals(t *testing.T) {
 	t.Helper()
 	want := stream.FinalTotals{Claim: integrationClaim, Generation: integrationGeneration, Totals: shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}}
@@ -340,8 +277,6 @@ func (d *daemonEnd) expectFinalTotals(t *testing.T) {
 	}
 }
 
-// close ends the listener — the daemon going away — and returns every event it had not yet handed
-// out, through the channel's close.
 func (d *daemonEnd) close(t *testing.T) []stream.Event {
 	t.Helper()
 	d.cancel()
@@ -355,7 +290,6 @@ func (d *daemonEnd) close(t *testing.T) []stream.Event {
 	}
 }
 
-// warnings is every line the listener logged other than the rejected hellos this test causes.
 func (d *daemonEnd) warnings() []string {
 	var other []string
 	for _, line := range d.log.lines() {
@@ -376,8 +310,6 @@ func count(lines []string, want string) int {
 	return n
 }
 
-// childFrames is every line the fake OMP read on its stdin, as the frame type and the delivery id
-// a prompt carries.
 func childFrames(t *testing.T, path string) []string {
 	t.Helper()
 	body, err := os.ReadFile(path)
@@ -399,8 +331,6 @@ func childFrames(t *testing.T, path string) []string {
 	return frames
 }
 
-// fakeOMPShim is the real worker shim and its fake OMP child. It owns the process lifetime that
-// every real-shim integration test needs, but leaves each test's assertions about its exit to it.
 type fakeOMPShim struct {
 	output      *lockedBuffer
 	pidPath     string
@@ -410,7 +340,6 @@ type fakeOMPShim struct {
 	process     *exec.Cmd
 }
 
-// startFakeOMPShim starts the real shim against addr, with flags after its own.
 func startFakeOMPShim(t *testing.T, legion, addr string, flags ...string) *fakeOMPShim {
 	t.Helper()
 	work := t.TempDir()
@@ -431,8 +360,6 @@ func startFakeOMPShim(t *testing.T, legion, addr string, flags ...string) *fakeO
 		"FAKE_OMP_STDIN="+shim.stdinRecord, "FAKE_OMP_PID="+shim.pidPath)
 	shim.process.Stdout = shim.output
 	shim.process.Stderr = shim.output
-	// The fake OMP writes its stderr into the shim's, so a test that fails with the child alive
-	// would otherwise wait on that pipe after the shim is gone.
 	shim.process.WaitDelay = time.Second
 	if err := shim.process.Start(); err != nil {
 		t.Fatalf("start the shim: %v", err)
@@ -478,7 +405,6 @@ func (s *fakeOMPShim) childPID(t *testing.T) int {
 	return childPID
 }
 
-// The real shim against the real listener, over both address families the listener speaks.
 func TestTheRealShimBridgesAFakeOMPToTheRealListener(t *testing.T) {
 	legion := buildLegion(t)
 	for _, family := range []string{"unix", "tcp"} {
@@ -492,9 +418,6 @@ func TestTheRealShimBridgesAFakeOMPToTheRealListener(t *testing.T) {
 	}
 }
 
-// The real shim, started with an enrolled pod's flags, answers the real listener's token request
-// itself with the token its mount holds at the request — after the kubelet rewrote it since the
-// hello — and nothing of the request reaches Oh My Pi.
 func TestTheRealShimReadsItsProjectedTokenAgainForTheRealListener(t *testing.T) {
 	legion := buildLegion(t)
 	work := t.TempDir()
@@ -542,19 +465,14 @@ func TestTheRealShimReadsItsProjectedTokenAgainForTheRealListener(t *testing.T) 
 func bridge(t *testing.T, legion, addr string) {
 	g := &gate{}
 	first := listen(t, addr, g.resolve)
-	// The address the shim is told, and the one the restarted daemon binds again: under TCP it is
-	// the port the kernel chose for the first listener.
 	addr = first.listener.Addr()
 	shim := startFakeOMPShim(t, legion, addr)
 
-	// hello → refused while the token resolves to nothing: the shim redials with its hello, and
-	// never spawns OMP without an ack.
 	testwait.Eventually(t, "two hellos refused", func() bool { _, hellos := g.state(); return hellos >= 2 })
 	if shim.childStarted() {
 		t.Fatal("the shim spawned OMP before any hello was acked")
 	}
 
-	// hello → hello_ack → spawn.
 	g.opened()
 	first.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
 	testwait.Eventually(t, "the shim to spawn OMP after the ack", shim.childStarted)
@@ -565,14 +483,11 @@ func bridge(t *testing.T, legion, addr string) {
 		t.Fatalf("Await: %v", err)
 	}
 
-	// A prompt is acknowledged, and its turn is observed through Events().
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
 
-	// The same delivery again: the shim acknowledges it itself and replays the turn it already
-	// saw, naming the delivery; OMP is not prompted a second time.
 	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
@@ -581,7 +496,6 @@ func bridge(t *testing.T, legion, addr string) {
 		t.Fatalf("the fake OMP read %q, want %q: a repeated delivery reached it", got, want)
 	}
 
-	// The daemon goes away. The connection's Closed is the last thing the listener reports.
 	if rest := first.close(t); !reflect.DeepEqual(rest, []stream.Event{stream.Closed{Claim: integrationClaim}}) {
 		t.Fatalf("after the listener closed, its last events were %#v, want only Closed", rest)
 	}
@@ -592,7 +506,6 @@ func bridge(t *testing.T, legion, addr string) {
 		return strings.Contains(shim.output.String(), "daemon stream "+strings.SplitN(addr, "://", 2)[1]+" closed")
 	})
 
-	// OMP reports turns while no daemon is listening: the shim holds them.
 	childPID := shim.childPID(t)
 	startsBefore := count(shim.output.lines(), shimwire.TypeAgentStart)
 	endsBefore := count(shim.output.lines(), shimwire.TypeAgentEnd)
@@ -606,8 +519,6 @@ func bridge(t *testing.T, legion, addr string) {
 	})
 	_, hellosBefore := g.state()
 
-	// The daemon is back on the same address: the shim redials, says hello again, and the turns
-	// from the gap arrive in the order OMP reported them, ahead of anything newer.
 	second := listen(t, addr, g.resolve)
 	second.expect(t, stream.Hello{Claim: integrationClaim, Generation: integrationGeneration})
 	if _, hellos := g.state(); hellos <= hellosBefore {
@@ -619,7 +530,6 @@ func bridge(t *testing.T, legion, addr string) {
 			stream.TurnEnd{Claim: integrationClaim})
 	}
 
-	// The new connection carries a new delivery to OMP.
 	conn, err = second.listener.Await(await, integrationClaim)
 	if err != nil {
 		t.Fatalf("Await after the restart: %v", err)
@@ -633,7 +543,6 @@ func bridge(t *testing.T, legion, addr string) {
 		t.Fatalf("the fake OMP read %q, want %q", got, want)
 	}
 
-	// Shutdown ends OMP through the shim, which exits with OMP's status: SIGTERM, 128+15.
 	if err := conn.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
@@ -655,9 +564,6 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 }
 
-// A hello the daemon could not resolve — its store did not answer — is no refusal: the real shim,
-// whose hello closed unacked, redials with its backoff, and the redial is acked and spawns OMP. The
-// listener logs the failed read once and refuses nothing.
 func TestTheRealShimRedialsAHelloTheDaemonCouldNotResolve(t *testing.T) {
 	legion := buildLegion(t)
 	var mu sync.Mutex

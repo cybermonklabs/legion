@@ -19,11 +19,6 @@ import {
 
 const SOURCE = import.meta.dir;
 
-/** The bytes Go writes for a `check.state_changed` event: Go's
- *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
- *  from the payload's struct. So the schema is held to what the struct writes, in each of the
- *  payload's two forms: the state of one check at one head, and a head's set of checks with no
- *  check of its own. */
 describe("check.state_changed as Go writes it", () => {
   const fixture = JSON.parse(
     readFileSync(
@@ -64,9 +59,6 @@ describe("check.state_changed as Go writes it", () => {
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {
-  // `scope_artifact_id` is on every `ask.*` payload a build that has the field writes, and on none
-  // an earlier build wrote: each reader, the written schemas and the bus readers alike, reads a
-  // payload with it and keeps it, and reads one without it as it read it before.
   const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
   const opened = {
     id: "ask-1",
