@@ -6,11 +6,6 @@ import { decodeRoleReceiptAnswer, encodeRoleReceiptAnswer } from "./envoy-native
 import { textBytes } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// fixtures/envoy-native/receipts.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/receipts_vectors_test.go), so the two decoders of a role
-// receipt answer cannot drift apart. `context` names the receipt and the project's position the
-// answer was given at, which the decoder never reads: the answer alone decides. Each answer it
-// takes, it takes from its bytes too, and one that is not UTF-8 it refuses.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/receipts.json"), "utf8")
 ) as {
@@ -50,8 +45,6 @@ describe("decodeRoleReceiptAnswer", () => {
     });
   }
 
-  // A success names the project's current position, which a same-pair resend finds above its
-  // own receipt; a refusal stays a refusal although the receipt is below the position.
   test("a success keeps the project's position, never the receipt's sequence, and a refusal names none", () => {
     for (const vector of fixture.answers) {
       if (vector.context === undefined) continue;
@@ -67,9 +60,6 @@ describe("decodeRoleReceiptAnswer", () => {
   });
 });
 
-// readNativeJson reads JSON as the Go decoders of this package read it, and Go's encoding/json
-// refuses a value nested more than 10000 levels deep. So an answer or a catch-up gap whose unknown
-// member nests that deep is refused here, as TestJSONNestedPastTheDecoderDepth has Go refuse it.
 describe("JSON nested past encoding/json's 10000 levels", () => {
   const nest = (depth: number) => `${"[".repeat(depth)}${"]".repeat(depth)}`;
   const answer = (depth: number) =>
@@ -89,9 +79,6 @@ describe("JSON nested past encoding/json's 10000 levels", () => {
   });
 });
 
-// readNativeJson measures the depth before JSON.parse, in one loop with no stack, so a text nested
-// far past encoding/json's depth is refused rather than overflowing a stack; and the loop skips a
-// string's contents, an escaped quote among them, so a bracket in a string opens nothing, as in Go.
 describe("the depth readNativeJson measures", () => {
   const answer = (x: string) =>
     `{"protocol":1,"outcome":"success","receipt_seq":1,"position":1,"x":${x}}`;

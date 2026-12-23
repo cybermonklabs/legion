@@ -9,41 +9,22 @@ import (
 	"testing"
 )
 
-// gitCacheConfigPin is the lattice commit whose gitcache/image/gitconfig the fixture's copy
-// (gitcache.gitconfig) is held to: the head of INFRA-4651-git-cache (lattice#207) as the copy was
-// last read.
 const gitCacheConfigPin = "b6b70590c6c1a2c98db35389a707366326292b27"
 
-// gitCacheConfigBranch is the branch the cache's image is built from, read in the lattice clone as
-// its remote-tracking ref: the copy is held to its head too, so a cache that moves past the pin
-// reads FAIL, never PASS.
 const gitCacheConfigBranch = "origin/INFRA-4651-git-cache"
 
-// gitCacheConfigBeforeTree is the head of INFRA-4651-git-cache before tree:0 was allowed, whose
-// configuration allows no tree filter: the drift check's control.
 const gitCacheConfigBeforeTree = "d3808b235e9dec16ac20f3d9f51275d28f5fc562"
 
-// gitCacheConfigRefInWant is a head of INFRA-4651-git-cache whose configuration holds a reader
-// setting the copy does not, uploadpack.allowRefInWant, which 411cf676 then turned off: the
-// control of a cache that moves past the pin.
 const gitCacheConfigRefInWant = "125752c08e2f9a62edd38c4fb5572c6bb024132c"
 
-// gitCacheConfigGap is what the fixture's copy holds for the cache's allowing tree:0 alone, as
-// `git config --list` writes it: a source without it is short of the copy by exactly this.
 var gitCacheConfigGap = []string{"uploadpackfilter.tree.allow=true", "uploadpackfilter.tree.maxdepth=0"}
 
-// The drift check's verdicts: the copy is the source's (pass), short of it by the tree:0 gap
-// alone (unknown: the source does not allow tree:0 yet), or different in any other way (fail).
 const (
 	driftPass    = "PASS"
 	driftUnknown = "UNKNOWN"
 	driftFail    = "FAIL"
 )
 
-// readerSettings is every setting of the [uploadpack], [uploadpackfilter] and [transfer] sections
-// of the git configuration text, as `git config --list` writes each (`key=value`, its section and
-// name lower-cased, its subsection as written), sorted: what decides what upload-pack serves a
-// reader. The rest of the cache's configuration is its own maintenance.
 func readerSettings(tb testing.TB, text string) []string {
 	tb.Helper()
 	file := filepath.Join(tb.TempDir(), "gitconfig")
@@ -69,8 +50,6 @@ func readerSettings(tb testing.TB, text string) []string {
 	return settings
 }
 
-// configDrift is the drift check's verdict on copy's reader settings against source's, both from
-// readerSettings, and what differs: each setting one holds and the other does not.
 func configDrift(source, copied []string) (verdict string, onlySource, onlyCopy []string) {
 	onlySource, onlyCopy = without(source, copied), without(copied, source)
 	switch {
@@ -82,7 +61,6 @@ func configDrift(source, copied []string) (verdict string, onlySource, onlyCopy 
 	return driftFail, onlySource, onlyCopy
 }
 
-// without is each line of a, as often as a holds it, past the times b does.
 func without(a, b []string) []string {
 	rest := slices.Clone(b)
 	var out []string
@@ -96,9 +74,6 @@ func without(a, b []string) []string {
 	return out
 }
 
-// latticeConfig is gitcache/image/gitconfig at commit of the lattice clone LEGION_TEST_LATTICE_DIR
-// names, and why the test cannot read it where it cannot: no clone named, or one that lacks the
-// commit.
 func latticeConfig(t *testing.T, commit string) (string, string) {
 	t.Helper()
 	dir := os.Getenv("LEGION_TEST_LATTICE_DIR")
@@ -113,12 +88,6 @@ func latticeConfig(t *testing.T, commit string) (string, string) {
 	return string(out), ""
 }
 
-// The fixture's copy of the git cache's reader settings is the pinned lattice commit's, and the
-// branch head's: PASS where all three agree, and FAIL on any difference, so a cache that moves
-// past the pin is caught. Where a source allows no tree:0 and the copy differs by that alone, the
-// check says UNKNOWN, naming the missing settings and the commit it read, and skips: it never
-// passes. Where a source cannot be read, with no lattice clone (LEGION_TEST_LATTICE_DIR) among
-// them, it skips and says why.
 func TestTheGitCacheFixtureServesTheCachesUploadPackSettings(t *testing.T) {
 	t.Parallel()
 	copied := readerSettings(t, gitCacheConfig)
@@ -138,13 +107,6 @@ func TestTheGitCacheFixtureServesTheCachesUploadPackSettings(t *testing.T) {
 	}
 }
 
-// The drift check's controls: a source short of the copy by the tree:0 gap alone is UNKNOWN; a
-// source that holds a setting the copy does not, as the pin's own predecessor 125752c0 did with
-// allowRefInWant, is FAIL, so a cache that moves is caught; a source that differs both ways, the
-// head before tree:0 was allowed, is FAIL, not UNKNOWN; and the copy with a setting planted, or
-// with one taken out, is FAIL against each source. The lattice rows read the clone
-// (LEGION_TEST_LATTICE_DIR); every other row is made from the copy itself, so the check is seen
-// to fail where no clone is.
 func TestTheGitCacheConfigDriftCheckCanFail(t *testing.T) {
 	t.Parallel()
 	copied := readerSettings(t, gitCacheConfig)
@@ -187,11 +149,6 @@ func TestTheGitCacheConfigDriftCheckCanFail(t *testing.T) {
 	}
 }
 
-// The fixture cache serves the filters the cache serves and refuses the others, as the cache's
-// upload-pack does: tree:0 brings commits and no tree, and tree:1 is refused by name. The
-// controls are the two servers the fixture was and the cache was: with no upload-pack settings, a
-// tree:0 fetch passes silently and brings every tree; with lattice's settings before tree:0
-// (gitCacheConfigBeforeTree, made here from the copy), it fails with the cache's remote error.
 func TestTheGitCacheFixtureServesTheCachesFiltersAlone(t *testing.T) {
 	t.Parallel()
 	work := t.TempDir()

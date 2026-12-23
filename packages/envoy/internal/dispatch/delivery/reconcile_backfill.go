@@ -7,15 +7,8 @@ import (
 	"time"
 )
 
-// backfillWindowsPerPass bounds how many one-hour windows one pass's backfill walks. runOnce has
-// no pass deadline, and walking every remaining hour of 28 days in one pass would hold the regular
-// steps' five-minute catch-up for tens of minutes; at 24 windows a pass a backfill finishes in
-// about 28 passes.
 const backfillWindowsPerPass = 24
 
-// backfillWindow is the backfill's unit of work: fixed, not a listing page, because GitHub lists
-// a created=A..B window newest first, so progress taken from a page would sit near the window's
-// newest edge and skip its older runs after a rate limit. An hour holds about 30 PR-check runs.
 const backfillWindow = time.Hour
 
 const checksBackfillStep = "backfill/runs/pr_checks"

@@ -8,7 +8,6 @@ import { gitBinary } from "@legion/test-fixtures/version-control-tools"
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
 
-/** `command` run in `cwd`; its stdout, or an error naming the command and its stderr when it fails. */
 async function run(command: string[], cwd: string, env?: Record<string, string>): Promise<string> {
   const child = Bun.spawn(command, {
     cwd,
@@ -27,11 +26,6 @@ async function run(command: string[], cwd: string, env?: Record<string, string>)
   return stdout
 }
 
-/** Every file the build reads, repository-relative, by running it: both halves of the build report
- *  what they read, so a source either of them starts reading is covered here without this test
- *  listing any of them itself. The build runs in a process of its own because a second Bun.build in
- *  a test process that has already run other test files fails reading its sources with EISDIR
- *  (tests/dist-fresh.test.ts builds the same way). */
 async function filesTheBuildReads(scratch: string): Promise<string[]> {
   const build = JSON.stringify(join(packageRoot, "scripts", "build.ts"))
   const script = [
@@ -53,17 +47,9 @@ async function filesTheBuildReads(scratch: string): Promise<string[]> {
   )
   expect(outside).toEqual([])
 
-  // The node_modules and package-root probes below are about how Bun resolved and transpiled a
-  // bundled source, so only the bundles' inputs go through them. `buildLegionPlugin` reads the
-  // skills and agents as plain files, with no resolution or notices behind them, and probing their
-  // package roots would demand packages/pi-legion/package.json and the like from the list for
-  // files the build never reads. A community package's skills it copies are reported as the
-  // lockfile and the manifest that pin them, which the list names.
   const probes = new Set<string>(legionInputs)
   const local = bundleInputs.filter((input) => !input.split(sep).includes("node_modules"))
   for (const input of local) probes.add(input)
-  // A module under node_modules is whatever `bun install` put there, which the lockfile, the root
-  // manifest and the patches it applies decide.
   if (local.length < bundleInputs.length) {
     const manifest = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8")) as {
       patchedDependencies?: Record<string, string>
@@ -72,10 +58,6 @@ async function filesTheBuildReads(scratch: string): Promise<string[]> {
     probes.add("package.json")
     for (const patch of Object.values(manifest.patchedDependencies ?? {})) probes.add(patch)
   }
-  // The workspace package a source sits in: its manifest and tsconfig steer how Bun resolves and
-  // transpiles the source, and a license or notice file at its top puts the package in the bundle's
-  // notices. "LICENSE" and "NOTICE" are names scripts/third-party-notices.ts's unexported
-  // LICENSE_FILE and NOTICE_FILE patterns match; a file that does not exist yet is probed too.
   for (const input of local) {
     let directory = dirname(input)
     while (directory !== "." && !existsSync(join(repoRoot, directory, "package.json"))) {
@@ -93,17 +75,10 @@ async function buildInputPathspecs(): Promise<string[]> {
   const pathspecs = (await readFile(join(packageRoot, "scripts", "build-inputs.txt"), "utf8"))
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("#"))
-  // With no pathspec at all, git would list every file and a check over them would pass on nothing.
   expect(pathspecs.length).toBeGreaterThan(0)
   return pathspecs
 }
 
-// scripts/build-inputs.txt is the statement of what can change this plugin's build, and
-// release.yaml's $CLAUDE_ENVOY_VERSION_ARGS carries its package and content paths, so the list
-// must match every file the build reads or a release would publish a build from a source no
-// version was bumped for. Git does the matching, in a scratch repository holding an empty file at
-// each path, so the workspace's own git or jj state plays no part, and it is the git binary that
-// `git` on PATH runs (`gitBinary`), so no wrapper a machine puts first on PATH answers instead.
 test("scripts/build-inputs.txt matches every file the build reads", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-inputs-"))
   try {
