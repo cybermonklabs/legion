@@ -78,9 +78,9 @@ function takesTheDocument(path: string): boolean {
   return !basename(path).includes(".");
 }
 
-/** The routes a recording answers, which this server must never answer. A stub row installs
- *  `routeFromHAR` with `notFound: "abort"`, so a request its recording has none of is aborted
- *  in the browser and never reaches here - but a row whose fixture is not installed, or a
+/** The routes a recording answers, which this server must never answer. A stub row's replay
+ *  aborts every request on these routes that its recording has none of (e2e/stub/stub-test.ts),
+ *  so such a request never reaches here - but a row whose fixture is not installed, or a
  *  request made before it is, would otherwise be given `index.html` with a 200 and parse an
  *  HTML document as JSON somewhere far from this cause.
  *

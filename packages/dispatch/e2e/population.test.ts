@@ -173,6 +173,25 @@ test("the index holds targets and specs, so a count over it counts something", (
   ).toBeGreaterThan(0);
 });
 
+test("the three stub engine projects each have a group target", () => {
+  for (const [project, specs] of [
+    ["stub-firefox", ["e2e/stub-engines.stub.e2e.ts"]],
+    ["stub-webkit", ["e2e/stub-engines.stub.e2e.ts"]],
+    ["stub-webkit-iphone", ["e2e/nav.stub.e2e.ts", "e2e/stub-engines.stub.e2e.ts"]],
+  ] as const) {
+    const label = `//packages/dispatch:e2e_${project.replaceAll("-", "_")}`;
+    expect(
+      population.targets.find((target) => target.label === label),
+      label
+    ).toMatchObject({
+      projects: [project],
+      specs,
+      stack: "stub",
+      tags: [`e2e-project:${project}`],
+    });
+  }
+});
+
 test("every browser spec file of this package is in the index, with a target or a reason", () => {
   const onDisk = specFiles(join(packageDir, "e2e")).map((spec) => `e2e/${spec}`);
   expect(
