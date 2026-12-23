@@ -104,6 +104,7 @@ type Options struct {
 	AfterSignOffStatusWrite func(ctx context.Context, issue string)
 	AcceptanceRetryWait     time.Duration
 	Acceptance              AcceptanceJudge
+	ClaimTasks              ClaimTaskReader
 	Completions             workflowcore.CompletionRunner
 	IssueLocks              *issuelock.Locks
 	Pause                   PauseService
@@ -192,6 +193,7 @@ type server struct {
 	signOffWritten            func(ctx context.Context, issue string)
 	acceptanceRetryWait       time.Duration
 	acceptance                AcceptanceJudge
+	claimTasks                ClaimTaskReader
 	completions               workflowcore.CompletionRunner
 	issueLocks                *issuelock.Locks
 	reviewSubmissions         issuelock.Locks
@@ -282,6 +284,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		signOffWritten:           opts.AfterSignOffStatusWrite,
 		acceptanceRetryWait:      cmp.Or(opts.AcceptanceRetryWait, time.Second),
 		acceptance:               opts.Acceptance,
+		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,
 		issueLocks:               cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
 		pause:                    opts.Pause,
@@ -372,6 +375,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/turn-outcome", s.turnOutcome},
 		{"POST /legion/v1/claims/activity", s.activity},
 		{"POST /legion/v1/claims/owed", s.claimOwed},
+		{"POST /legion/v1/claims/task", s.claimTask},
 		{"POST /legion/v1/claims/wait", s.wait},
 		{"POST /legion/v1/claims/wait-news", s.waitNews},
 		{"POST /legion/v1/claims/release-records", s.releaseRecords},

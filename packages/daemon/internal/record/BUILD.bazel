@@ -422,11 +422,8 @@ go_test_part(
         "-test.run",
         anchored(CHECK_STATES_TESTS),
     ],
-    data = [
-        "//packages/contracts:check_state_contract",
-        "//packages/contracts:files_fixtures_dispatch_results_any",
-        "//packages/daemon/internal/store:testdata/claims-statements.txt",
-    ],
+    data = [],
+    package_test_files = False,
 )
 
 # keep
@@ -437,5 +434,7 @@ go_test_part(
         "-test.run",
         anchored(FENCE_READ_TESTS),
     ],
+    data = [],
+    package_test_files = False,
     services = ["postgres"],
 )

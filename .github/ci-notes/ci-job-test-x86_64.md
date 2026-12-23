@@ -20,6 +20,8 @@ Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_P
 `dispatch_twobuild_previous_test` reads the earlier release named by `TWO_BUILDS_PREVIOUS` on that route and the checked-in pin otherwise.
 Both it and `dispatch_twobuild_same_test` read their builds as Bazel outputs and run with their own PostgreSQL servers inside the sandbox.
 Bazel can reuse their test results while their inputs do not change.
+The browser comparison `e2e_cross_build_previous` uses the same declared earlier release.
+It checks the build's `COMMIT` before starting either process.
 The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
 
 ## Why the legs restore go-envoy-test after go-daemon
@@ -41,7 +43,7 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## The listener image
 
-The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
+The x86_64 class, `test-x86_64`, holds tests tagged `x86_64` without `browser`, including the release comparisons and the Dispatch browser tests that declare their own Chromium and PostgreSQL.
 Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
 Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
 A leg whose part is empty skips its setup, as on the arm64 legs.
