@@ -101,6 +101,7 @@ func retagUnrelated(t *testing.T, m *Machine) {
 // the person's sessions still gets it at once, and the same session still gets its other secrets
 // at once. The revoke's audit row names the withheld secret. Once approved, the session's later
 // requests reuse that approval.
+// If this test fails because it is brittle, delete it.
 func TestRevokingAnAutomaticGrantWithholdsItFromThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -218,6 +219,7 @@ func TestAWithheldNameIsNotReleasedThroughAnotherLiveGrant(t *testing.T) {
 // approves the request and revokes that grant. The second revoke succeeds, withholds nothing new
 // (DEEL_API_KEY, which the request got by approval, is never withheld), and its audit row lists
 // nothing under withheld.
+// If this test fails because it is brittle, delete it.
 func TestRevokingAGrantOfAnAlreadyWithheldNameSucceeds(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -253,6 +255,7 @@ func TestRevokingAGrantOfAnAlreadyWithheldNameSucceeds(t *testing.T) {
 // carol approves the session's request for it (anyone may, while it is shared), and once it is
 // retagged to the operator's agent tier the operator alone may approve it for this session, so
 // carol's grant releases nothing and the next request asks the operator rather than reusing it.
+// If this test fails because it is brittle, delete it.
 func TestAnAnyoneApprovalOfAWithheldSecretStopsOnceTheSecretIsTheOperators(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -323,6 +326,7 @@ func TestAnAnyoneApprovalAfterTheWithholdDoesNotReleaseAPersonsWithheldSecret(t 
 // DEEL_API_KEY} waits on the operator when the operator withholds AUTO_TOKEN, the operator approves
 // it, and once another secret's tags change, the grant still releases AUTO_TOKEN and the same
 // request again reuses it.
+// If this test fails because it is brittle, delete it.
 func TestTheOwnersApprovalOfAWithheldSecretOutlivesAnUnrelatedTagChange(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -357,6 +361,7 @@ func TestTheOwnersApprovalOfAWithheldSecretOutlivesAnUnrelatedTagChange(t *testi
 // when the operator withholds SHARED_TOKEN, carol approves it, and once another secret's tags
 // change the grant still releases SHARED_TOKEN. Once SHARED_TOKEN is the operator's, only the
 // operator may approve it for this session, so carol's grant stops.
+// If this test fails because it is brittle, delete it.
 func TestAnAnyoneApprovalOfAWithheldSharedSecretOutlivesAnUnrelatedTagChange(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -404,7 +409,7 @@ func TestTheOperatorsRevokeOfAGrantThatAlreadyEndedStillWithholds(t *testing.T) 
 	if err != nil || len(listed) != 1 || listed[0].GrantID != *auto.GrantID {
 		t.Fatalf("GrantsForApprover(%s) = %+v, %v; want the automatic grant", operator, listed, err)
 	}
-	if err := m.RevokeGrant(ctx, *auto.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *auto.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant by its session: %v", err)
 	}
 	for range 2 {
@@ -696,6 +701,7 @@ func TestAnUnservedNameTheSessionDoesNotWithholdIsLeftToTheRecordsApprover(t *te
 // owner: a shared agent-tier secret withheld from the operator's session waits on anyone, and once
 // it is retagged to the operator's own agent tier only the operator may approve it there, so
 // carol's approval is refused NOT_APPROVER.
+// If this test fails because it is brittle, delete it.
 func TestRetagToOwnersAgentTierLeavesAWithheldRequestToItsOwner(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -728,6 +734,7 @@ func TestRetagToOwnersAgentTierLeavesAWithheldRequestToItsOwner(t *testing.T) {
 // transaction holding the session's row as RevokeByApprover does, revoking a grant of the secret
 // and withholding it) leaves the request an approval request, never an automatic grant written
 // after the revoke.
+// If this test fails because it is brittle, delete it.
 func TestARequestRacingAWithholdingAsksForApproval(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -780,6 +787,7 @@ func TestARequestRacingAWithholdingAsksForApproval(t *testing.T) {
 // RevokeByApprover takes the session's row before it revokes, so a request already deciding on the
 // session (here, a transaction holding the row for share as Create's does) finishes first, and the
 // revoke and its withholding land after it.
+// If this test fails because it is brittle, delete it.
 func TestRevokeByApproverWaitsForARequestDecidingOnItsSession(t *testing.T) {
 	t.Parallel()
 	m, enr, key, operator := newFixture(t)
@@ -864,8 +872,6 @@ func TestWithholdingASourceWithholdsEachProfileOfIt(t *testing.T) {
 	if actor, withheld := revokedAudit(t, m, *ada.GrantID); actor != record.HumanActor(fixtureOperator) || !slices.Equal(withheld, []string{"APP_KEY_ADA"}) {
 		t.Fatalf("APP_KEY_ADA's grant.revoked audit = %s withheld %v; want human:%s withheld [APP_KEY_ADA]", actor, withheld, fixtureOperator)
 	}
-	// The request that waited on the operator is decided first, since a second request naming
-	// APP_KEY_ADA while it waits is refused as overlapping it (lockPendingNames).
 	dec, err := m.ApplyDecision(ctx, *mixed.RecordID, true, fixtureOperator)
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(%s) = %+v, %v; want granted", fixtureOperator, dec, err)

@@ -21,25 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// The merged head a next change's start carries comes from one of three places, one per rule of the
-// start's caller (the outbox's supervise and startMergedHead), and where none of them gives one the
-// start waits (noStartMergedHead, mergedHeadWait). These tests hold LEGION-208 at generation 2, a
-// root on acme/widgets, and read the head for a start of its branch.
 const startMergedBranch = "legion/LEGION-208"
 
-// startMergedRecordHead is the head the record's StartAt carries, startMergedGitHubHead the head
-// GitHub answers for the merged pull request, and startMergedSnapshotHead the head the merge
-// snapshot names; each is distinct so a test can tell which place a head came from.
 var (
 	startMergedRecordHead   = strings.Repeat("a", 40)
 	startMergedGitHubHead   = strings.Repeat("b", 40)
 	startMergedSnapshotHead = strings.Repeat("c", 40)
 )
 
-// startMergedRig is an outbox over a fresh database holding LEGION-208, with GitHub answering the
-// pull requests pulls names in acme/widgets, the issue's own repository, and deployPulls names in
-// acme/deploy, a repository the issue links a pull request of, and recording whether its pulls
-// endpoint was read (readPull) and each path of it that was read (pullPaths).
 type startMergedRig struct {
 	t           *testing.T
 	runner      *outbox
@@ -100,7 +89,6 @@ func atoiOrZero(s string) int {
 	return n
 }
 
-// told is the kind and the reason of every notice the runner queued for LEGION-208.
 func (r *startMergedRig) told() [][2]string {
 	r.t.Helper()
 	rows, err := r.runner.pool.Query(context.Background(), `select payload->>'kind', payload->>'reason' from outbox where issue = $1 and kind = $2 order by id`,
@@ -120,10 +108,6 @@ func (r *startMergedRig) told() [][2]string {
 	return notices
 }
 
-// Rule 1: the start takes the merged head the record's StartAt carries, the head the writer wrote
-// from the issue's merge where the start was written (workflow's nextChangeStartAt), and reads
-// GitHub for nothing. The record's head differs from the snapshot's and from GitHub's, so the
-// test can tell it is the record's that was taken.
 func TestANextChangeStartTakesTheMergedHeadFromItsRecord(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12, Head: startMergedSnapshotHead})
@@ -138,10 +122,6 @@ func TestANextChangeStartTakesTheMergedHeadFromItsRecord(t *testing.T) {
 	}
 }
 
-// Rule 2: where the start's record carries no merged head, the start takes the head of the merge
-// its branch starts from as the issue names it at this attempt (record.Issue.NextChangeStart.Head),
-// and reads GitHub for nothing. GitHub answers a head of its own for the pull request, so the test
-// can tell it is the record's that was taken.
 func TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12, Head: startMergedSnapshotHead})
@@ -156,14 +136,6 @@ func TestANextChangeStartWithNoHeadOnItsRowTakesTheStartMergesHead(t *testing.T)
 	}
 }
 
-// Rule 3: where neither the start's record nor the merge snapshot carries a merged head, the start
-// reads the head GitHub answers for the merged pull request the snapshot names
-// (issue.NextChangeStart.Number) and writes it onto that start merge
-// (record.Store.FillNextChangeStartHead), so the record names that head from then on and a later
-// start of the same change reads GitHub no more. It reads that pull request in the issue's own
-// repository, where the branch stands, whatever repository the merge snapshot names: with the
-// snapshot a linked merge of acme/deploy#7 and the start merge the issue's own #7, it reads
-// acme/widgets's #7, and not acme/deploy's, another repository's pull request.
 func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{Number: 12})
@@ -204,10 +176,6 @@ func TestANextChangeStartWithNoRecordedHeadReadsItFromGitHub(t *testing.T) {
 	})
 }
 
-// Where no place gives a merged head, the start reads none, so its caller's start waits: the owning
-// architect is told once per issue generation which head is missing, naming the branch and the
-// issue and saying that the start waits, and the wait is a routine one (mergedHeadWait) that names
-// the branch and what it waits for.
 func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	r := newStartMergedRig(t, record.Merge{})
@@ -232,13 +200,12 @@ func TestANextChangeStartWithNoHeadAnywhereWaitsAndTellsTheArchitectOnce(t *test
 		t.Fatalf("told %v, want one next-change-workspace notice naming the branch and the issue and saying the start waits, once per generation", told)
 	}
 	held := mergedHeadWait(r.issue, payload, startMergedBranch)
-	if !errors.Is(held, wait.ErrWaiting) || !routineWait(held) ||
+	if !errors.Is(held, wait.ErrWaiting) || !wait.OnlyRoutine(held) ||
 		!strings.Contains(held.Error(), startMergedBranch) || !strings.Contains(held.Error(), "head") {
 		t.Fatalf("mergedHeadWait = %v, want a routine wait naming %s and the head it waits for", held, startMergedBranch)
 	}
 }
 
-// nextChangeWorkspaceNotices is how many next-change-workspace notices the outbox holds for issue.
 func nextChangeWorkspaceNotices(t *testing.T, r *builderRig, issue string) int {
 	t.Helper()
 	var count int
@@ -249,8 +216,6 @@ func nextChangeWorkspaceNotices(t *testing.T, r *builderRig, issue string) int {
 	return count
 }
 
-// callerStartRow enqueues a next change's supervise start row for issue's implementer, carrying
-// StartAt at, as the outbox's supervise reads one (record.SuperviseRequest.StartAt).
 func callerStartRow(t *testing.T, r *builderRig, issue string, at *record.StartAt) {
 	t.Helper()
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue,
@@ -258,18 +223,12 @@ func callerStartRow(t *testing.T, r *builderRig, issue string, at *record.StartA
 		time.Now().UTC()))
 }
 
-// callerIssue is a root of its own tree in implementing, with the merge snapshot merge, as a next
-// change's start is driven against.
 func callerIssue(key string, merge record.Merge) record.Issue {
 	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: builderProject, Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1,
 		Status: "in_progress", Rank: "U", HandedOver: true, Merge: merge, NextChangeStart: record.Merge{Number: merge.Number, Base: merge.Base, Head: merge.Head}}
 }
 
-// callerAttempt is one attempt of issue's one start row as the supervise lane makes it: the row is
-// leased, run and settled (the outbox's settle), so a wait is kept and retried on its backoff and
-// anything else finishes the row, and every send a machine started is waited for. It returns the
-// run's own answer and the row as the attempt read it.
 func callerAttempt(t *testing.T, r *builderRig, issue string) (record.OutboxRow, error) {
 	t.Helper()
 	var row record.OutboxRow
@@ -285,19 +244,6 @@ func callerAttempt(t *testing.T, r *builderRig, issue string) (record.OutboxRow,
 	return row, err
 }
 
-// The caller holds a next change's start where it knows no merged head: the outbox's supervise
-// runs the implementer's start row carrying a StartAt with no merged head, for an issue whose
-// record names no merge its branch starts from, so neither the record nor GitHub gives one. Such a
-// row is one an earlier release queued: this release writes no StartAt for a change whose run
-// merged nothing in the issue's own repository (workflow's nextChangeStartAt). The start waits: its
-// run answers a routine wait that names what it waits for, the fake runtime is asked for no
-// resume and no spawn, the claim stays suspended holding no task and its agent
-// is sent nothing, the row stays in the outbox one attempt on with the wait as its last error,
-// and the owning architect is told in one next-change-workspace notice, which a second attempt
-// does not repeat. Then the merge the change starts from is recorded on the issue with its final
-// head (issues.next_change_start_number and _head, as record.Store.FillNextChangeStartHead writes
-// a head), and the next attempt of the same row starts the role: its run finishes the row, the
-// claim is resumed, and the task its agent is sent once ready names that head (sentTask).
 func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2611"
@@ -312,7 +258,7 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		row, err := callerAttempt(t, r, key)
-		if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !strings.Contains(err.Error(), branch) ||
+		if !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) || !strings.Contains(err.Error(), branch) ||
 			!strings.Contains(err.Error(), "waits for the head") {
 			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head of the merge the branch of %s's next change starts from", attempt, err, key)
 		}
@@ -367,8 +313,6 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 	}
 }
 
-// Rule 1, through the caller: the outbox's supervise runs a next change's start row whose record
-// carries a merged head, and the task its agent is sent names that head.
 func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-2610"
@@ -391,9 +335,6 @@ func TestTheStartCallerHandsTheMergedHeadToTheTask(t *testing.T) {
 	}
 }
 
-// sentTask is the text of the one task the agent of key's implementer was sent, which opens with
-// the line that starts the working copy at the branch, `legion working-copy`, composed from the
-// delivery's start at the branch (supervise.Delivery.StartAt).
 func sentTask(t *testing.T, r *builderRig, key string) string {
 	t.Helper()
 	conn, ok := r.workers[r.token(key, claim.RoleImplementer)]

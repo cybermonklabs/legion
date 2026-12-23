@@ -75,7 +75,6 @@ func TestTheSettlerGivesEachHeadOnlyTheChecksThatApplyToIt(t *testing.T) {
 		t.Fatalf("other-repository check with its own pass = %+v, held %v, want yes", row, held)
 	}
 
-	// An after-merge check still reserves its named branch from unnamed checks.
 	rig.upload(t, rig.issue, settlerApplicabilityChecks+"\n"+
 		checkStatesBlock("later", ciCheckOrdinary+` when="after_merge" branches="legion/ACME-1-later"`, "The release passes."))
 	writeSettlerBranchHead(t, rig, ciJobRepository, 4, "legion/ACME-1-later", "", formerC, formerSecond(0))
@@ -140,6 +139,26 @@ func TestTheSettlerUnionsTheChecksOfPullRequestsAtOneCommit(t *testing.T) {
 	settleOwed(t, rig)
 	requireSettlerCheckSet(t, rig, formerA, "p", "w")
 	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, formerA, formerC, formerSecond(20))
+	settleOwed(t, rig)
+	requireSettlerCheckSet(t, rig, formerA, "p", "w")
+}
+
+func TestTheSettlerUnionsChecksOfParentAndForkPullRequestsWithTheSameNumber(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	rig := newCheckStatesRig(t, settlerApplicabilityChecks)
+	writeSettlerBranchHead(t, rig, ciJobRepository, 70, settlerPartBranch, "", formerA, formerSecond(0))
+	writeSettlerBranchHead(t, rig, parent, 70, settlerWholeBranch, "", formerA, formerSecond(10))
+	rig.exec(t, `update pull_request_heads set read_via = $1 where repo = $2 and number = 70`, ciJobRepository, parent)
+
+	heads, err := rig.settler.heads.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(heads) != 2 || heads[0].RowRepo() != parent || heads[1].RowRepo() != ciJobRepository ||
+		heads[0].ApplicabilityBranch() != settlerWholeBranch || heads[1].ApplicabilityBranch() != settlerPartBranch {
+		t.Fatalf("attributed heads = %+v, want the newer parent row followed by the fork row, with different branches", heads)
+	}
 	settleOwed(t, rig)
 	requireSettlerCheckSet(t, rig, formerA, "p", "w")
 }

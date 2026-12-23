@@ -1,7 +1,5 @@
 //go:build e2e
 
-// The size driver's document and API helpers (plan_task_size_live_test.go): the plans it writes,
-// its writes and reads through Dispatch's API and store, and the checks of what those reads give.
 package daemon
 
 import (
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// sizeAttribute is one attribute of a typed block as GET /api/v1/schema/blocks declares it.
 type sizeAttribute struct {
 	Kind           string `json:"kind"`
 	Since          int    `json:"since"`
@@ -27,8 +24,6 @@ type sizeAttribute struct {
 	Default        any    `json:"default"`
 }
 
-// sizeSchema is the block schema GET /api/v1/schema/blocks serves: its version and each typed
-// block's attributes.
 type sizeSchema struct {
 	Version int `json:"version"`
 	Types   []struct {
@@ -37,7 +32,6 @@ type sizeSchema struct {
 	} `json:"types"`
 }
 
-// attribute is the attribute name of the typed block block, which the schema must declare.
 func (s sizeSchema) attribute(t *testing.T, block, name string) sizeAttribute {
 	t.Helper()
 	for _, typ := range s.Types {
@@ -51,7 +45,6 @@ func (s sizeSchema) attribute(t *testing.T, block, name string) sizeAttribute {
 	return sizeAttribute{}
 }
 
-// readSizeSchema is the block schema the running Dispatch serves.
 func readSizeSchema(r *ownerStepsRig) sizeSchema {
 	r.t.Helper()
 	var schema sizeSchema
@@ -61,9 +54,6 @@ func readSizeSchema(r *ownerStepsRig) sizeSchema {
 	return schema
 }
 
-// requireSizeSchema fails the test unless the running Dispatch serves block schema version
-// version: a candidate writer whose embedded manifest alone was raised serves the store's version,
-// since pmdoc.Install reads the store's schema.
 func requireSizeSchema(r *ownerStepsRig, version int) {
 	r.t.Helper()
 	if got := readSizeSchema(r).Version; got != version {
@@ -71,38 +61,19 @@ func requireSizeSchema(r *ownerStepsRig, version int) {
 	}
 }
 
-// raiseSizeStore raises every block type of the disposable store to version, as the migration of
-// that version's release does, with the update of packages/envoy/cmd/dispatch/older_build_test.go.
-func raiseSizeStore(t *testing.T, conn *pgx.Conn, version int) {
-	t.Helper()
-	result, err := conn.Exec(t.Context(), `update graph_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($1::int))
-		where kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false)`, version)
-	if err != nil || result.RowsAffected() == 0 {
-		t.Fatalf("raise the disposable store's block types to version %d: %v (%d rows)", version, err, result.RowsAffected())
-	}
-}
-
-// sizeTask is one plan_task block of a plan this driver writes: its id, its size as the block's
-// opening line spells it ("" for none), and its text.
 type sizeTask struct {
 	id, size, body string
 }
 
-// withSize is task holding size instead.
 func withSize(task sizeTask, size string) sizeTask {
 	task.size = size
 	return task
 }
 
-// sizeCount is the whole number of minutes size spells, as a JSON number and the daemon's plan
-// read write it: the digits before the one `m` of the form a version-16 build stored, or the
-// digits alone.
 func sizeCount(size string) string {
 	return strings.TrimSuffix(size, "m")
 }
 
-// sizeUnitForm is size as a build that cannot create size writes it: the count followed by one
-// `m`, the form a version-16 build stored, or none where size is "".
 func sizeUnitForm(size string) string {
 	if size == "" {
 		return ""
@@ -110,7 +81,6 @@ func sizeUnitForm(size string) string {
 	return sizeCount(size) + "m"
 }
 
-// sizeOpening is task's opening line as the plan document writes it, naming sizeSteps.
 func sizeOpening(task sizeTask) string {
 	attribute := ""
 	if task.size != "" {
@@ -119,7 +89,6 @@ func sizeOpening(task sizeTask) string {
 	return ":::plan_task{#" + task.id + ` steps="` + sizeSteps + `"` + attribute + "}"
 }
 
-// sizeMarkdown is the plan.md of tasks, in order, as the plan document writes them.
 func sizeMarkdown(tasks ...sizeTask) string {
 	blocks := make([]string, len(tasks))
 	for index, task := range tasks {
@@ -128,14 +97,10 @@ func sizeMarkdown(tasks ...sizeTask) string {
 	return strings.Join(blocks, "\n")
 }
 
-// sizePlan is a plan.md whose one task, a, holds size, or none where size is "".
 func sizePlan(size string) string {
 	return sizeMarkdown(sizeTask{"a", size, sizeBody})
 }
 
-// sizeOp is the edit that gives the task block id sizeSteps and size, as the edit route takes a
-// typed block's attributes: size as a JSON number where its text is one, and otherwise as the JSON
-// string of its text; an empty size gives none, which removes it.
 func sizeOp(id, size string) map[string]any {
 	attributes := map[string]any{"steps": sizeSteps}
 	if size != "" {
@@ -149,36 +114,26 @@ func sizeOp(id, size string) map[string]any {
 	return map[string]any{"op": "retype", "block": id, "type": "plan_task", "attributes": attributes}
 }
 
-// sizeEdit is a person's edit of the attributes of the task block id of the document artifact,
-// which gives it size (sizeOp).
 func sizeEdit(r *ownerStepsRig, artifact, id, size string) (int, []byte) {
 	r.t.Helper()
 	return sizeEdits(r, artifact, sizeOp(id, size))
 }
 
-// sizeQuoteEdit is a person's quote-anchored edit of the document artifact that replaces the text
-// find with with.
 func sizeQuoteEdit(r *ownerStepsRig, artifact, find, with string) (int, []byte) {
 	r.t.Helper()
 	return sizeEdits(r, artifact, map[string]any{"op": "replace", "find": find, "with": with})
 }
 
-// sizeRewrite is a person's quote-anchored edit of the document artifact that rewrites the task
-// whose text is task.body, under its own id, as task: a replace of that text whose with is the
-// task's whole block.
 func sizeRewrite(r *ownerStepsRig, artifact string, task sizeTask) (int, []byte) {
 	r.t.Helper()
 	return sizeQuoteEdit(r, artifact, task.body, strings.TrimSuffix(sizeMarkdown(task), "\n"))
 }
 
-// sizeInsert is a person's insert of task at the end of the document artifact.
 func sizeInsert(r *ownerStepsRig, artifact string, task sizeTask) (int, []byte) {
 	r.t.Helper()
 	return sizeEdits(r, artifact, map[string]any{"op": "insert", "after": "end", "markdown": sizeMarkdown(task)})
 }
 
-// sizeEdits is a person's edit of the document artifact through Dispatch's edit route, with the
-// one operation op.
 func sizeEdits(r *ownerStepsRig, artifact string, op map[string]any) (int, []byte) {
 	r.t.Helper()
 	return r.dispatchRequest(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
@@ -186,15 +141,12 @@ func sizeEdits(r *ownerStepsRig, artifact string, op map[string]any) (int, []byt
 	}, "X-Dispatch-User", "step-records")
 }
 
-// sizeCreate is a person's upload of markdown as a new document name on issue.
 func sizeCreate(r *ownerStepsRig, issue, name, markdown string) (int, []byte) {
 	r.t.Helper()
 	return r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
 		map[string]string{"name": name, "content": markdown}, "X-Dispatch-User", "step-records")
 }
 
-// sizeReplace is a person's upload of markdown over the document name of issue, replacing its text
-// from token, the document's token.
 func sizeReplace(r *ownerStepsRig, issue, name, token, markdown string) (int, []byte) {
 	r.t.Helper()
 	return r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
@@ -202,17 +154,12 @@ func sizeReplace(r *ownerStepsRig, issue, name, token, markdown string) (int, []
 	}, "X-Dispatch-User", "step-records")
 }
 
-// sizeRoundTrip is the parse an upload makes of markdown alone (POST /api/v2/markdown-round-trips),
-// which writes nothing and reads markdown as a replacement over a document that already holds what
-// markdown holds, so an element this build reads but cannot create yet is no refusal there.
 func sizeRoundTrip(r *ownerStepsRig, markdown string) (int, []byte) {
 	r.t.Helper()
 	return r.dispatchRequest(http.MethodPost, "/api/v2/markdown-round-trips", map[string]string{"markdown": markdown},
 		"X-Dispatch-User", "step-records")
 }
 
-// sizeWritten records Dispatch's answer to a write, what, and fails the test unless it is status
-// want, answering the number of the version the write stored.
 func sizeWritten(r *ownerStepsRig, what string, want, status int, body []byte) int {
 	r.t.Helper()
 	r.note("%s: HTTP %d %s", what, status, body)
@@ -227,8 +174,6 @@ func sizeWritten(r *ownerStepsRig, what string, want, status int, body []byte) i
 	return answer.Version.Number
 }
 
-// sizeBlock is a block as a read lists it, each typed attribute's value as its raw JSON: a JSON
-// number for a size, and a JSON string for every other kind.
 type sizeBlock struct {
 	ID         string `json:"id"`
 	Type       string `json:"type"`
@@ -239,8 +184,6 @@ type sizeBlock struct {
 	} `json:"attributes"`
 }
 
-// sizeText is a document's live text as GET /api/v1/artifacts/{id}/text?blocks=true, and /api/v2's
-// document read with include=text,blocks, answer it.
 type sizeText struct {
 	Markdown  string      `json:"markdown"`
 	Token     string      `json:"token"`
@@ -249,18 +192,12 @@ type sizeText struct {
 	Blocks    []sizeBlock `json:"blocks"`
 }
 
-// sizeStored is one stored version as GET /api/v1/artifacts/{id}/versions/{n}?blocks=true answers
-// it.
 type sizeStored struct {
 	Markdown string      `json:"markdown"`
 	Number   int         `json:"number"`
 	Blocks   []sizeBlock `json:"blocks"`
 }
 
-// sizeDocumentObservation is every read of a document and one version of it: the live text (Live),
-// /api/v2's document read (Current), GET /api/v1/artifacts/{id}/blocks (Listed), the stored version
-// (Stored), every stored version's row (StoredRows) and the daemon's plan read of the version
-// (Typed).
 type sizeDocumentObservation struct {
 	Live       sizeText
 	Current    sizeText
@@ -270,8 +207,6 @@ type sizeDocumentObservation struct {
 	Typed      dispatch.DocumentVersion
 }
 
-// readSizeDocument reads artifact, and its version, through every read sizeDocumentObservation
-// holds, and fails the test unless each read answers that version and the live text is settled.
 func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version int) sizeDocumentObservation {
 	r.t.Helper()
 	var got sizeDocumentObservation
@@ -299,8 +234,6 @@ func readSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version
 	return got
 }
 
-// readSizePlan is the daemon's plan read of version of artifact (dispatch.HTTPClient.PlanDocument,
-// which decodes Dispatch's answer as versionBlockAnswer), which must succeed; what names the read.
 func readSizePlan(r *ownerStepsRig, what, artifact string, version int) dispatch.DocumentVersion {
 	r.t.Helper()
 	typed, err := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(r.t.Context(), artifact, version)
@@ -310,12 +243,6 @@ func readSizePlan(r *ownerStepsRig, what, artifact string, version int) dispatch
 	return typed
 }
 
-// requireWrittenSizes reads artifact at version, its newest, which a build of this source wrote
-// (what names the write), and fails the test unless it is settled at that version, its live text,
-// /api/v2's read and the version are the plan sizeMarkdown writes for tasks, the live text,
-// /api/v2's read, the blocks read and the version list each task's size as the JSON number it
-// counts (requireTaskSizes), and the daemon's plan read holds the same (requireTypedSizes). It
-// records the reads and answers them.
 func requireWrittenSizes(r *ownerStepsRig, conn *pgx.Conn, what, artifact string, version int, tasks ...sizeTask) sizeDocumentObservation {
 	r.t.Helper()
 	got := readSizeDocument(r, conn, artifact, version)
@@ -342,17 +269,11 @@ func requireWrittenSizes(r *ownerStepsRig, conn *pgx.Conn, what, artifact string
 	return got
 }
 
-// requireSizeDocument is requireWrittenSizes of the plan sizePlan writes for size.
 func requireSizeDocument(r *ownerStepsRig, conn *pgx.Conn, artifact string, version int, size string) sizeDocumentObservation {
 	r.t.Helper()
 	return requireWrittenSizes(r, conn, fmt.Sprintf("version %d of %s", version, artifact), artifact, version, sizeTask{"a", size, sizeBody})
 }
 
-// requireStoredSizes reads document, which the version-16 build stored, through each API read that
-// lists a block's attributes: the live document's text read with blocks=true, its blocks read and
-// /api/v2's document read with include=text,blocks, and, for each version it stored, the version
-// reads and the daemon's plan read (requireVersionSizes). It fails the test unless each lists the
-// document's tasks with their sizes as the JSON numbers their stored spellings count.
 func requireStoredSizes(r *ownerStepsRig, document sizeStoredDocument) {
 	r.t.Helper()
 	what := fmt.Sprintf("the read of %s, which version 16 stored with size=%q", document.name, document.tasks[0].size)
@@ -380,11 +301,6 @@ func requireStoredSizes(r *ownerStepsRig, document sizeStoredDocument) {
 		what, document.versions, sizeCounts(document.tasks))
 }
 
-// requireVersionSizes reads version of artifact through GET
-// /api/v1/artifacts/{id}/versions/{n}?blocks=true, /api/v2's version read with include=blocks and
-// the daemon's plan read (readSizePlan), and fails the test unless each holds tasks with their
-// sizes as the JSON numbers, and the decimal text, they count; what names the read. It answers the
-// version as the first read gives it.
 func requireVersionSizes(r *ownerStepsRig, what, artifact string, version int, tasks ...sizeTask) sizeStored {
 	r.t.Helper()
 	var stored sizeStored
@@ -411,9 +327,6 @@ func requireVersionSizes(r *ownerStepsRig, what, artifact string, version int, t
 	return stored
 }
 
-// requireTaskSizes fails the test unless blocks list each of tasks once as a plan_task, its size
-// of kind minutes and given as the JSON number of minutes its spelling counts (sizeCount), or with
-// no size where it holds none.
 func requireTaskSizes(t *testing.T, what string, blocks []sizeBlock, tasks ...sizeTask) {
 	t.Helper()
 	for _, want := range tasks {
@@ -449,8 +362,6 @@ func requireTaskSizes(t *testing.T, what string, blocks []sizeBlock, tasks ...si
 	}
 }
 
-// requireTypedSizes fails the test unless the daemon's plan read typed holds tasks alone, each
-// with its size as the decimal text of the minutes its spelling counts, or with none.
 func requireTypedSizes(t *testing.T, what string, typed dispatch.DocumentVersion, tasks ...sizeTask) {
 	t.Helper()
 	if len(typed.Blocks) != len(tasks) {
@@ -468,7 +379,6 @@ func requireTypedSizes(t *testing.T, what string, typed dispatch.DocumentVersion
 	}
 }
 
-// sizeShown is size as a failure or a note names it: the JSON number it counts, or none.
 func sizeShown(size string) string {
 	if size == "" {
 		return "none"
@@ -476,7 +386,6 @@ func sizeShown(size string) string {
 	return "the JSON number " + sizeCount(size)
 }
 
-// sizeOpenings is each of tasks' opening lines, as a note names them.
 func sizeOpenings(tasks []sizeTask) string {
 	openings := make([]string, len(tasks))
 	for index, task := range tasks {
@@ -485,7 +394,6 @@ func sizeOpenings(tasks []sizeTask) string {
 	return strings.Join(openings, " and ")
 }
 
-// sizeCounts is each of tasks' sizes, as a note names them.
 func sizeCounts(tasks []sizeTask) string {
 	counts := make([]string, len(tasks))
 	for index, task := range tasks {
@@ -494,8 +402,6 @@ func sizeCounts(tasks []sizeTask) string {
 	return strings.Join(counts, " and ")
 }
 
-// requireSizeRefusal records Dispatch's answer to a write, what, and fails the test unless it is
-// 400 with a code, naming size and saying rule.
 func requireSizeRefusal(r *ownerStepsRig, what, rule string, status int, body []byte) {
 	r.t.Helper()
 	r.note("%s: HTTP %d %s", what, status, body)
@@ -511,9 +417,6 @@ func requireSizeRefusal(r *ownerStepsRig, what, rule string, status int, body []
 	}
 }
 
-// requireRefusedUnchanged is requireSizeRefusal of a write, what, of the document artifact, which
-// read as held before it, and fails the test unless the document still reads as held: its live
-// text, token and version, its stored versions, every read's attributes and the daemon's plan read.
 func requireRefusedUnchanged(r *ownerStepsRig, conn *pgx.Conn, what, rule, artifact string, held sizeDocumentObservation, status int, body []byte) {
 	r.t.Helper()
 	requireSizeRefusal(r, what, rule, status, body)
@@ -522,7 +425,6 @@ func requireRefusedUnchanged(r *ownerStepsRig, conn *pgx.Conn, what, rule, artif
 	}
 }
 
-// sizeArtifactCount is how many documents issue holds in Dispatch's store.
 func sizeArtifactCount(t *testing.T, conn *pgx.Conn, issue string) int {
 	t.Helper()
 	var count int

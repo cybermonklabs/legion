@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -27,39 +28,43 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// routeTour is the server the route tour (TestV2RouteTour) drives, and that other /api/v2
-// tests needing its fakes drive too (TestV2DeclaredAuthority, TestV2Retries and TestV2LogPositions
-// among them), on a database of its own, with the services Dispatch calls faked as the package's
-// other tests fake it. A step's setup makes what its request names through it (project, issue,
-// ask, comment), and tells a fake what to answer where its route calls one.
 type routeTour struct {
-	handler  http.Handler
-	database *store.Store
-	served   *server
-	// routes are the /api/v2 routes the rules of /api/v2 bind (apiRoute.v2Bound), by "<method>
-	// <pattern>": every route but the rows of the INFRA-979 tree and the test hooks.
-	routes map[string]apiRoute
-	// listener is the Envoy listener Dispatch asks about sessions (newFakeListener), behind the
-	// delivery routes tourDeliveryListener answers for tourRecipient.
-	listener    *fakeListener
-	agentStream *agentstream.Memory
-	// github is GitHub, behind an App key Dispatch holds.
-	github *tourGitHub
-	// secrets is the secrets broker the credential pages relay to.
-	secrets *tourSecretsBroker
-	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
-	brokerTokens *ciphertokentest.StubBroker
-	// serviceTokens signs the service-account tokens the server verifies, among them the
-	// projectRepositoryReader's, which the server lists as a project repository reader.
-	serviceTokens *serviceTokenIssuer
-	// personToken and scopelessToken are alice's personal tokens, one holding the person scope
-	// and one holding no scope: an agent of alice's acting with and without her authority.
+	handler                     http.Handler
+	database                    *store.Store
+	served                      *server
+	routes                      map[string]apiRoute
+	listener                    *fakeListener
+	agentStream                 *agentstream.Memory
+	github                      *tourGitHub
+	secrets                     *tourSecretsBroker
+	brokerTokens                *ciphertokentest.StubBroker
+	brokerAnswersMu             sync.Mutex
+	brokerAnswers               map[string]ciphertoken.Introspection
+	serviceTokens               *serviceTokenIssuer
 	personToken, scopelessToken string
-	// rewriteModel is the stand-in model of Rewrite and Define's group, which rewrites the tour's
-	// ask as it stands and defines `tour`.
-	rewriteModel *modeltest.Model
-	// keys numbers the projects the fixtures make, so each is a project of its own.
-	keys atomic.Int32
+	rewriteModel                *modeltest.Model
+	statements                  *statementCounter
+	keys                        atomic.Int32
+}
+
+func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
+	tour.brokerTokens.Says(token, answer)
+	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
+	if tour.brokerAnswers == nil {
+		tour.brokerAnswers = make(map[string]ciphertoken.Introspection)
+	}
+	tour.brokerAnswers[token] = answer
+}
+
+func (tour *routeTour) expectedTie(token string) string {
+	tour.brokerAnswersMu.Lock()
+	answer, told := tour.brokerAnswers[token]
+	tour.brokerAnswersMu.Unlock()
+	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+		return ""
+	}
+	return answer.Session + " " + answer.Person
 }
 
 const (
@@ -67,10 +72,6 @@ const (
 	tourExclusionService = "roster-reader"
 )
 
-// newRouteTour builds the tour's server: the package's own test server (newRegisteredTestServer)
-// on a database of its own, its test hooks in, with the listener, GitHub, the secrets broker, the
-// broker that decides a broker-issued token, Rewrite and Define's model and the store of the
-// dashboard builds' files faked.
 func newRouteTour(t *testing.T) *routeTour {
 	t.Helper()
 	fakeURL, listener := newFakeListener(t, nil, nil)
@@ -85,6 +86,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
 	agentStream := agentstream.NewMemory()
+	statements := &statementCounter{}
 	agentStream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
 	principals := &onePrincipalIdentity{login: tourPrincipalLogin, principal: tourPrincipal}
 	serviceTokens := newServiceTokenIssuer(t)
@@ -97,14 +99,16 @@ func newRouteTour(t *testing.T) *routeTour {
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
+		admins:                   []string{"alice"},
+		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
 	})
-	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}
 	for _, route := range served.routes() {
@@ -120,22 +124,16 @@ func newRouteTour(t *testing.T) *routeTour {
 		personToken:    personalTokenOwnedBy(t, database, "alice", model.ScopePerson),
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
+		statements:     statements,
 	}
 }
 
-// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
-// every head they ask for holds one verification stamp.
 type stampedCIStamps struct{}
 
 func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
 	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
-// requireMounted is the route /api/v2 serves at method and pattern (version-free), and fails t for
-// one it does not walk: a route the server does not mount, a row of the INFRA-979 tree, or a test
-// hook. The route tour and every test that sends through a route it looks up here fail for a
-// renamed route by its name; a test that sends to a literal /api/v2 path meets the route's 404
-// instead.
 func (tour *routeTour) requireMounted(t *testing.T, method, pattern string) apiRoute {
 	t.Helper()
 	name := method + " /api/v2" + pattern
@@ -147,7 +145,6 @@ func (tour *routeTour) requireMounted(t *testing.T, method, pattern string) apiR
 	return route
 }
 
-// project makes a project of the tour's own, answering its key.
 func (tour *routeTour) project(t *testing.T) string {
 	t.Helper()
 	key := fmt.Sprintf("TOUR%d", tour.keys.Add(1))
@@ -159,15 +156,11 @@ func (tour *routeTour) project(t *testing.T) string {
 	return key
 }
 
-// tourIssue is an issue a fixture made: its key and its spec's document.
 type tourIssue struct {
 	Key      string `json:"key"`
 	Document string `json:"primary_artifact_id"`
 }
 
-// issue makes an issue with a spec in a project of its own, answering it once the spec owes no
-// settlement: the settlement writes after the create answers, and a step's write that lands
-// between the two fingerprints of unknown-keys would read as the refused request's.
 func (tour *routeTour) issue(t *testing.T) tourIssue {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -181,15 +174,10 @@ func (tour *routeTour) issue(t *testing.T) tourIssue {
 	return issue
 }
 
-// tourSourceMap is the one source map the tour's store of the dashboard builds' files holds, under
-// source-maps/<it>, as a build that published the chunk /assets/index-tour.js stored it.
 const tourSourceMap = "index-tour.js.map"
 
-// tourSession is the session the fixtures' agent writes as.
 const tourSession = "session-tour-0123456789"
 
-// ask makes an open ask on issue, asked by tourSession under the shared agent token, answering its
-// id.
 func (tour *routeTour) ask(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := sessionRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
@@ -204,7 +192,6 @@ func (tour *routeTour) ask(t *testing.T, issue tourIssue) string {
 	}](t, created).ID
 }
 
-// comment makes a comment on issue by alice, answering its id.
 func (tour *routeTour) comment(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -218,9 +205,6 @@ func (tour *routeTour) comment(t *testing.T, issue tourIssue) string {
 	}](t, created).ID
 }
 
-// eventCount is how many events the issue's log holds of eventType, or of every type where
-// eventType is "". Where issue is "" it counts the whole event log: every issue's events, and those
-// of no issue, so a caller that compares two counts sees a write anywhere.
 func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 	t.Helper()
 	awaitBackgroundWrites(t, tour.served)
@@ -233,16 +217,20 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 	return count
 }
 
-// tourRecipient is the one session the tour's listener delivers to (tourDeliveryListener): live,
-// advertising every mode, so a message, a mention or a broadcast sent to it settles sent, and the
-// replies and the accept it writes as a bearer answer the attempts it was sent.
+func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
+	t.Helper()
+	awaitBackgroundWrites(t, tour.served)
+	var count int
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select count(*) from events where type not in ('comment.delivery', 'message.delivery')
+	`).Scan(&count); err != nil {
+		t.Fatalf("count the events that are no delivery receipt: %v", err)
+	}
+	return count
+}
+
 const tourRecipient = "session-tour-recipient"
 
-// tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
-// upstream (newFakeListener), which answers the interests and the session list, with the
-// routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
-// tourRecipient alone and answers every other session 404 "no live session", and POST
-// /v1/messages/send, which takes every send.
 func tourDeliveryListener(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -266,14 +254,11 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	return server.URL
 }
 
-// tourGitHub is GitHub as the tour fakes it: each method and path a step's setup tells it to
-// answer, and 404 for every other, as GitHub answers a repository it does not show the App.
 type tourGitHub struct {
 	mu      sync.Mutex
 	answers map[string]http.HandlerFunc
 }
 
-// answer tells GitHub to answer method and path with handler from now on.
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -292,9 +277,6 @@ func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	handler(w, r)
 }
 
-// tourSecretsBroker is the secrets broker the credential pages relay to: each method and path
-// answered as a step's setup tells it, 200 {"ok":true} otherwise, and every call counted by method
-// and path, so a test can tell one relay from two.
 type tourSecretsBroker struct {
 	server  *httptest.Server
 	mu      sync.Mutex
@@ -302,7 +284,6 @@ type tourSecretsBroker struct {
 	calls   map[string]int
 }
 
-// tourBrokerAnswer is a status and a JSON body the fake broker answers with.
 type tourBrokerAnswer struct {
 	Status int
 	Body   string
@@ -328,7 +309,6 @@ func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 	return broker
 }
 
-// answer tells the broker to answer method and path with status and body from now on.
 func (b *tourSecretsBroker) answer(method, path string, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -339,7 +319,6 @@ func (b *tourSecretsBroker) answer(method, path string, status int, body any) {
 	b.answers[method+" "+path] = tourBrokerAnswer{Status: status, Body: string(encoded)}
 }
 
-// callsTo is how many times Dispatch has called method and path.
 func (b *tourSecretsBroker) callsTo(method, path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
