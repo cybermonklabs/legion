@@ -1,13 +1,14 @@
--- Eligible recipients for each stored message, by subject family and recipient kind (κ_f).
+-- Eligible recipients by family and kind, and κ_f, the histogram of session recipients.
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
 -- read; consumers, the consumer-list reads (schemas.md).
--- Answers, for each family and recipient kind (`session`, `role`, `durable`), a `recipients` row:
--- the messages of the family that the stream stored in the window, and the sum over them of each
--- message's distinct recipients of that kind. Recipients for each message are recipients over
--- messages; a family with no recipient has no row, and stored_messages.sql counts its messages.
--- Then a `left_out` row for each consumer that matched a message and is no recipient of it, with
--- its reason and the number of messages it is left out for.
+-- The `recipients` part gives, for each family and recipient kind (`session`, `role`, `durable`),
+-- the family's stored messages and their distinct recipients of that kind, summed over messages.
+-- A family with no recipient has no `recipients` row; stored_messages.sql counts its messages.
+-- The `left_out` part gives each excluded consumer, its reason and its matched message count.
+-- Both parts keep every stored message, including dead letters to a sender, and every kind.
+-- The `histogram` part is κ_f: each family's message count at each number of session recipients,
+-- zero included. It excludes dead letters to a sender, keeps receipts and counts no role recipient.
 --
 -- A message's recipients are the distinct recipients of its `envoy.delivery` lines (a session or a
 -- role) and `envoy.durable_ack` lines (a durable, by its logical name), and each consumer whose
@@ -58,11 +59,11 @@ entries AS (
 ),
 
 stored AS (
-    SELECT DISTINCT ON (s.seq) s.seq, s.time, s.subject, s.family
+    SELECT DISTINCT ON (s.seq) s.seq, s.time, s.subject, s.family, s.sender_notice
     FROM read_json(
         getvariable('stream'),
         format = 'newline_delimited',
-        columns = {seq: 'UBIGINT', time: 'TIMESTAMPTZ', subject: 'VARCHAR', family: 'VARCHAR'}
+        columns = {seq: 'UBIGINT', time: 'TIMESTAMPTZ', subject: 'VARCHAR', family: 'VARCHAR', sender_notice: 'VARCHAR'}
     ) AS s, window_bounds
     WHERE s.time >= window_start AND s.time < window_end
 ),
@@ -158,6 +159,20 @@ family_messages AS (
     SELECT family, count(*) AS messages
     FROM stored
     GROUP BY family
+),
+
+message_sessions AS (
+    SELECT s.seq, s.family, count(r.recipient) AS recipients
+    FROM stored s
+    LEFT JOIN recipients r ON r.seq = s.seq AND r.recipient_kind = 'session'
+    WHERE coalesce(s.sender_notice, '') <> 'dead_letter'
+    GROUP BY s.seq, s.family
+),
+
+histogram AS (
+    SELECT family, recipients, count(*) AS messages
+    FROM message_sessions
+    GROUP BY family, recipients
 )
 
 SELECT
@@ -177,4 +192,7 @@ SELECT 'left_out', NULL, NULL, count(DISTINCT seq), NULL, name, left_out
 FROM judged
 WHERE left_out IS NOT NULL
 GROUP BY name, left_out
-ORDER BY part, family, recipient_kind, consumer, reason;
+UNION ALL
+SELECT 'histogram', family, NULL, messages, recipients, NULL, NULL
+FROM histogram
+ORDER BY part, family, recipient_kind, recipients, consumer, reason;

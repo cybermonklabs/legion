@@ -6,5 +6,5 @@ import "embed"
 
 // Files holds each query file under its name.
 //
-//go:embed *.sql
+//go:embed *.sql *.json
 var Files embed.FS

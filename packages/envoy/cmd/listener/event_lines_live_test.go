@@ -474,8 +474,21 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	stream := readStream(t, r.publisher)
 	var stored []linequery.StoredMessage
 	for _, m := range stream {
+		var envelope contracts.Envelope
+		if err := json.Unmarshal(m.Data, &envelope); err != nil {
+			t.Fatalf("decode stored envelope %d: %v", m.Sequence, err)
+		}
+		var notice string
+		if envelope.Source == "envoy" {
+			switch {
+			case strings.HasPrefix(envelope.DedupeKey, "envoy.dead-letter."):
+				notice = "dead_letter"
+			case strings.HasPrefix(envelope.DedupeKey, "envoy.receipt."):
+				notice = "receipt"
+			}
+		}
 		stored = append(stored, linequery.StoredMessage{Seq: m.Sequence, Time: m.Time.UTC(), Subject: m.Subject,
-			Family: eventline.SubjectFamily(m.Subject), DataBytes: uint64(len(m.Data))})
+			Family: eventline.SubjectFamily(m.Subject), DataBytes: uint64(len(m.Data)), SenderNotice: notice})
 	}
 	r.readsMu.Lock()
 	consumers := slices.Clone(r.reads)
@@ -509,6 +522,12 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	type recipientsKey struct{ family, kind string }
 	recipients := map[recipientsKey]int{}
 	messages := map[string]int{}
+	fanoutMessages := map[string]int{}
+	type histogramKey struct {
+		family     string
+		recipients int
+	}
+	histogram := map[histogramKey]int{}
 	sessionRecipients := map[string]int{}
 	bytesTimes := map[string]int{}
 	dataBytes := map[string]int{}
@@ -521,7 +540,10 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	var unmodeled []string
 	for _, m := range stored {
 		messages[m.Family]++
-		dataBytes[m.Family] += int(m.DataBytes)
+		if m.SenderNotice != "dead_letter" {
+			fanoutMessages[m.Family]++
+			dataBytes[m.Family] += int(m.DataBytes)
+		}
 		if !slices.Contains(linesOwnLanes, m.Family) {
 			recipients[recipientsKey{m.Family, "durable"}]++
 		}
@@ -529,10 +551,16 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		if len(caused) == 0 && (m.Family == "agent" || m.Family == "team") && !strings.HasPrefix(m.Subject, linesUnfollowed) {
 			unmodeled = append(unmodeled, fmt.Sprintf("%d %s", m.Seq, m.Subject))
 		}
+		messageSessions := 0
 		for _, recipient := range caused {
 			recipients[recipientsKey{m.Family, recipient.kind}]++
-			sessionRecipients[m.Family]++
-			bytesTimes[m.Family] += int(m.DataBytes)
+			if recipient.kind == "session" {
+				messageSessions++
+				if m.SenderNotice != "dead_letter" {
+					sessionRecipients[m.Family]++
+					bytesTimes[m.Family] += int(m.DataBytes)
+				}
+			}
 			// The holder's consumer is left out where a read of the minute shows it, as for any
 			// consumer: the forward is stored on the holder's agent subject.
 			if recipient.kind == "role" && m.Family == "agent" {
@@ -541,6 +569,9 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 					roleHolders[holder]++
 				}
 			}
+		}
+		if m.SenderNotice != "dead_letter" {
+			histogram[histogramKey{m.Family, messageSessions}]++
 		}
 		for _, name := range otherDurablesOf(m, consumers, durable) {
 			switch {
@@ -563,8 +594,13 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 
 	t.Run("recipients.sql", func(t *testing.T) {
 		got := run(t, "recipients.sql")
-		// The file orders its left_out rows, which name no family, before its recipients rows.
 		var want []map[string]any
+		for _, k := range slices.SortedFunc(maps.Keys(histogram), func(a, b histogramKey) int {
+			return cmp.Or(strings.Compare(a.family, b.family), cmp.Compare(a.recipients, b.recipients))
+		}) {
+			want = append(want, map[string]any{"part": "histogram", "family": k.family, "recipient_kind": nil,
+				"messages": float64(histogram[k]), "recipients": float64(k.recipients), "consumer": nil, "reason": nil})
+		}
 		for _, k := range slices.SortedFunc(maps.Keys(leftOut), func(a, b [2]string) int {
 			return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1]))
 		}) {
@@ -588,8 +624,8 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 	t.Run("fanout_bytes.sql", func(t *testing.T) {
 		got := run(t, "fanout_bytes.sql")
 		var want []map[string]any
-		for _, family := range slices.Sorted(maps.Keys(messages)) {
-			want = append(want, map[string]any{"family": family, "messages": float64(messages[family]), "data_bytes": float64(dataBytes[family]),
+		for _, family := range slices.Sorted(maps.Keys(fanoutMessages)) {
+			want = append(want, map[string]any{"family": family, "messages": float64(fanoutMessages[family]), "data_bytes": float64(dataBytes[family]),
 				"session_recipients": float64(sessionRecipients[family]), "bytes_times_recipients": float64(bytesTimes[family])})
 		}
 		requireRows(t, "fanout_bytes.sql", got, want)

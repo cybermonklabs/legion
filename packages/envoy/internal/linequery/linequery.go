@@ -40,11 +40,12 @@ type Entry struct {
 
 // StoredMessage is one row of the stream read.
 type StoredMessage struct {
-	Seq       uint64    `json:"seq"`
-	Time      time.Time `json:"time"`
-	Subject   string    `json:"subject"`
-	Family    string    `json:"family"`
-	DataBytes uint64    `json:"data_bytes"`
+	Seq          uint64    `json:"seq"`
+	Time         time.Time `json:"time"`
+	Subject      string    `json:"subject"`
+	Family       string    `json:"family"`
+	DataBytes    uint64    `json:"data_bytes"`
+	SenderNotice string    `json:"sender_notice"`
 }
 
 // Consumer is one consumer of one consumer-list read. A nil Filters or Metadata is written as an
@@ -69,6 +70,7 @@ type Input struct {
 	EntriesPerFile int
 	Stream         []StoredMessage
 	Consumers      []Consumer
+	Reads          map[string][]any
 }
 
 // Query is the text of the query file name, as the docs hold it.
@@ -127,6 +129,10 @@ func Rows(t testing.TB, sql string, in Input) ([]string, error) {
 		"SET VARIABLE stream = " + sqlList([]string{stream}),
 		"SET VARIABLE consumers = " + sqlList([]string{consumerFile}),
 	}, "; ") + ";"
+	for name, rows := range in.Reads {
+		file := writeRows(t, filepath.Join(dir, name+".json"), rows)
+		variables += " SET VARIABLE " + name + " = " + sqlList([]string{file}) + ";"
+	}
 	cmd := exec.CommandContext(testwait.Context(t), program, "-no-init", "-no-agent", "-bail", "-jsonlines", "-cmd", variables, "-f", query)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

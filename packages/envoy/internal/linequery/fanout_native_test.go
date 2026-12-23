@@ -1,0 +1,214 @@
+package linequery_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/linequery"
+)
+
+type nativeRead struct {
+	ReadID         string            `json:"read_id"`
+	Kind           string            `json:"kind"`
+	Day            string            `json:"day"`
+	StartedAt      time.Time         `json:"started_at"`
+	CompletedAt    time.Time         `json:"completed_at"`
+	Mode           string            `json:"mode"`
+	Account        string            `json:"account"`
+	StoreAccount   string            `json:"store_account"`
+	StoreAccounts  []string          `json:"store_accounts"`
+	ReaderAccounts map[string]string `json:"reader_accounts"`
+	BucketStore    string            `json:"bucket_store"`
+	Result         string            `json:"result"`
+	MatchedHeads   *int              `json:"matched_heads"`
+	Response       json.RawMessage   `json:"response"`
+}
+
+const nativeStream = "KV_envoy_context_records"
+
+func fanOutNativeDay(t *testing.T) {
+	t.Run("live account reads", fanOutNativeLive)
+	t.Run("recorded answer classes", fanOutNativeAnswers)
+	t.Run("seven candidate days", fanOutNativeBoundaries)
+	t.Run("terminal and gap rules", fanOutNativeTiming)
+}
+
+func nativeTime(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		panic(err)
+	}
+	return t
+}
+
+func nativeAnswer(leader string, heads bool) json.RawMessage {
+	subjects := "{}"
+	if heads {
+		subjects = `{"$KV.envoy_context_records.h.session.context":1}`
+	}
+	return json.RawMessage(fmt.Sprintf(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":%q},"state":{"subjects":%s}}`, leader, subjects))
+}
+
+func nativeRow(id, at string, response json.RawMessage) nativeRead {
+	n := 0
+	var body struct {
+		State struct {
+			Subjects map[string]uint64 `json:"subjects"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(response, &body); err != nil {
+		panic(err)
+	}
+	n = len(body.State.Subjects)
+	return nativeRead{
+		ReadID: id, Kind: "ordinary", StartedAt: nativeTime(at), CompletedAt: nativeTime(at),
+		Mode: "static", Account: "$G", StoreAccount: "$G", StoreAccounts: []string{"$G"},
+		ReaderAccounts: map[string]string{}, Result: "response", MatchedHeads: &n, Response: response,
+	}
+}
+
+func nativeInput(start, end string, rows []nativeRead) linequery.Input {
+	values := make([]any, len(rows))
+	for i := range rows {
+		values[i] = rows[i]
+	}
+	return linequery.Input{WindowStart: nativeTime(start), WindowEnd: nativeTime(end), Reads: map[string][]any{"native_reads": values}}
+}
+
+func nativeOneDay(rows []nativeRead) linequery.Input {
+	return nativeInput("2026-12-04T00:00:00Z", "2026-12-05T00:00:00Z", rows)
+}
+
+func nativeCleanRows() []nativeRead {
+	return []nativeRead{
+		nativeRow("lookback", "2026-12-01T00:00:00Z", nativeAnswer("fixture", false)),
+		nativeRow("middle", "2026-12-03T00:00:00Z", nativeAnswer("fixture", false)),
+		nativeRow("last ordinary", "2026-12-04T23:59:00Z", nativeAnswer("fixture", false)),
+	}
+}
+
+func nativeTerminal(rows []nativeRead) []nativeRead {
+	out := append([]nativeRead(nil), rows...)
+	for i := range out {
+		out[i].ReadID = "terminal"
+		out[i].Kind = "terminal"
+		out[i].Day = "2026-12-04"
+		out[i].StartedAt = nativeTime("2026-12-05T00:00:00Z")
+		out[i].CompletedAt = nativeTime("2026-12-05T00:00:01Z")
+	}
+	return out
+}
+
+func nativeFeed(answer []nativeRead, terminal bool) linequery.Input {
+	rows := nativeCleanRows()
+	if terminal {
+		rows = append(rows, nativeTerminal(answer)...)
+	} else {
+		for _, row := range answer {
+			row.ReadID, row.Kind, row.Day = "answer class", "ordinary", ""
+			row.StartedAt = nativeTime("2026-12-03T12:00:00Z")
+			row.CompletedAt = nativeTime("2026-12-03T12:00:01Z")
+			rows = append(rows, row)
+		}
+		rows = append(rows, nativeTerminal([]nativeRead{nativeRow("", "2026-12-05T00:00:00Z", nativeAnswer("fixture", false))})...)
+	}
+	return nativeOneDay(rows)
+}
+
+var (
+	nativeClear            = []string{`{"day":"2026-12-04","native":false}`}
+	nativeFlagged          = []string{`{"day":"2026-12-04","native":true}`}
+	nativeUnreadAsEmpty    = control{"treat unread requests as no head", []edit{{"result = 'response' AND response->>'$.config.name' = 'KV_envoy_context_records'", "(result <> 'response' OR response->>'$.config.name' = 'KV_envoy_context_records')"}, {"coalesce(response->>'$.cluster.leader', '') <> ''", "true"}, {"(response->'$.error') IS NULL", "(result <> 'response' OR (response->'$.error') IS NULL)"}}}
+	nativeEitherSuccess    = control{"accept either success as unique placement", []edit{{"successes = 1 AND not_found = 1", "successes >= 1"}}}
+	nativeStaticPair       = control{"treat static absence as an incomplete pair", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"NOT paired AND candidates = 1", "NOT paired AND mode <> 'static' AND candidates = 1"}}}
+	nativeLeaderlessEmpty  = control{"accept leaderless success as empty", []edit{{"coalesce(response->>'$.cluster.leader', '') <> ''", "true"}}}
+	native404Leader        = control{"require a leader on stream-not-found", []edit{{"result = 'response' AND try_cast(response->>'$.error.err_code' AS INTEGER) = 10059", "result = 'response' AND try_cast(response->>'$.error.err_code' AS INTEGER) = 10059 AND coalesce(response->>'$.cluster.leader', '') <> ''"}}}
+	nativeAnyStore404      = control{"accept single-connection absence in any store", []edit{{"single_store_reached OR bucket_store = store_account", "true"}}}
+	nativeNonStatic404     = control{"flag every non-static single-connection absence", []edit{{"SELECT read_id, kind, day,", "SELECT read_id, kind, day, min(mode) AS mode,"}, {"single_store_reached OR bucket_store = store_account", "mode = 'static' AND (single_store_reached OR bucket_store = store_account)"}}}
+	nativeRequirePlacement = control{"require declared placement for single-connection absence", []edit{{"single_store_reached OR bucket_store = store_account", "bucket_store = store_account"}}}
+	nativeFirstReaderPair  = control{"start paired mode when the first reader exists", []edit{{"coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)\n            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store')", "coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL, false)"}}}
+)
+
+func fanOutNativeAnswers(t *testing.T) {
+	missing := json.RawMessage(`{"error":{"code":404,"err_code":10059,"description":"stream not found"}}`)
+	static := nativeRow("answer", "2026-12-03T12:00:00Z", missing)
+	single := static
+	single.Mode, single.Account, single.StoreAccount = "single", "CLIENTS", "JETSTREAM"
+	single.StoreAccounts, single.BucketStore = []string{"JETSTREAM"}, "JETSTREAM"
+	noPlacement := single
+	noPlacement.BucketStore = ""
+	onlyReader := noPlacement
+	onlyReader.Account = "READER_JETSTREAM"
+	onlyReader.ReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM"}
+	wrongStore := single
+	wrongStore.StoreAccounts, wrongStore.BucketStore = []string{"JETSTREAM", "Store"}, "Store"
+	twoStoresNoPlacement := wrongStore
+	twoStoresNoPlacement.BucketStore = ""
+	leaderless := nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("", false))
+	omitted := nativeRow("answer", "2026-12-03T12:00:00Z", json.RawMessage(`{"config":{"name":"KV_envoy_context_records"},"cluster":{"leader":"fixture"},"state":{}}`))
+	unread := static
+	unread.Result, unread.Response, unread.MatchedHeads = "no_responders", nil, nil
+	pairMissing := static
+	pairMissing.Mode, pairMissing.Account, pairMissing.StoreAccount = "paired", "READER_JETSTREAM", "JETSTREAM"
+	pairMissing.StoreAccounts = []string{"JETSTREAM", "Store"}
+	pairMissing.ReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM", "Store": "READER_STORE"}
+	pairedAPIError := pairMissing
+	pairedAPIError.Response = json.RawMessage(`{"error":{"code":503,"err_code":10008,"description":"temporarily unavailable"}}`)
+	pairedOther := pairMissing
+	pairedOther.Account, pairedOther.StoreAccount = "READER_STORE", "Store"
+	alternateReader := pairedOther
+	alternateReader.Account = "STORE_DIAGNOSTICS"
+	alternateReader.ReaderAccounts = map[string]string{"JETSTREAM": "READER_JETSTREAM", "Store": "STORE_DIAGNOSTICS"}
+	alternateFirst := pairMissing
+	alternateFirst.ReaderAccounts = alternateReader.ReaderAccounts
+	cases := []struct {
+		name           string
+		rows           []nativeRead
+		terminalNative bool
+		ordinaryNative bool
+		controls       []control
+	}{
+		{"static 10059 without cluster", []nativeRead{static}, false, false, []control{nativeStaticPair, native404Leader}},
+		{"empty subjects with leader", []nativeRead{nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("fixture", false))}, false, false, nil},
+		{"omitted subjects with leader", []nativeRead{omitted}, false, false, nil},
+		{"head with leader", []nativeRead{nativeRow("answer", "2026-12-03T12:00:00Z", nativeAnswer("fixture", true))}, true, true, nil},
+		{"leaderless success", []nativeRead{leaderless}, true, false, []control{nativeLeaderlessEmpty}},
+		{"no import unread", []nativeRead{unread}, true, false, []control{nativeUnreadAsEmpty}},
+		{"CLIENTS correct declared store absent", []nativeRead{single}, false, false, []control{nativeNonStatic404}},
+		{"CLIENTS correct declared store empty", []nativeRead{func() nativeRead { r := single; r.Response = nativeAnswer("fixture", false); return r }()}, false, false, nil},
+		{"single store without placement", []nativeRead{noPlacement}, false, false, []control{nativeRequirePlacement}},
+		{"JETSTREAM-only reader declaration", []nativeRead{onlyReader}, false, false, []control{nativeFirstReaderPair}},
+		{"wrong reached store with head elsewhere", []nativeRead{wrongStore}, true, false, []control{nativeAnyStore404}},
+		{"two stores without placement", []nativeRead{twoStoresNoPlacement}, true, false, []control{nativeAnyStore404}},
+		{"paired candidate missing", []nativeRead{pairMissing}, true, false, nil},
+		{"paired API error", []nativeRead{pairedAPIError, pairedOther}, true, false, nil},
+		{"declared Store reader name", []nativeRead{alternateFirst, alternateReader}, false, false, nil},
+	}
+	for _, result := range []string{"timeout", "refused", "malformed"} {
+		r := unread
+		r.Result = result
+		cases = append(cases, struct {
+			name           string
+			rows           []nativeRead
+			terminalNative bool
+			ordinaryNative bool
+			controls       []control
+		}{result, []nativeRead{r}, true, false, nil})
+	}
+	for _, c := range cases {
+		for _, terminal := range []bool{true, false} {
+			kind, flagged := "ordinary", c.ordinaryNative
+			var controls []control
+			if terminal {
+				kind, flagged, controls = "terminal", c.terminalNative, c.controls
+			}
+			want := nativeClear
+			if flagged {
+				want = nativeFlagged
+			}
+			runCases(t, "native_day_flags.sql", []queryCase{{name: c.name + "/" + kind, in: nativeFeed(c.rows, terminal), want: want, controls: controls}})
+		}
+	}
+}

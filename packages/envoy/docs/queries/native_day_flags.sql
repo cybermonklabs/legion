@@ -1,0 +1,106 @@
+-- A gap can hide a context that registered and retired between reads: a head remains at least
+-- 72 hours after retirement, so a gap of that length cannot prove a candidate day non-native.
+-- The terminal read closes the interval after midnight; a last ordinary read cannot replace it.
+-- Parameters: window_start and window_end bound candidate UTC days; native_reads is schemas.md's
+-- recorded request/response rows, including the declaration's account mapping, not a live census.
+
+SET TimeZone = 'UTC';
+
+WITH
+window_bounds AS (
+    SELECT
+        coalesce(getvariable('window_start')::TIMESTAMPTZ, error('window_start is not set')) AS window_start,
+        coalesce(getvariable('window_end')::TIMESTAMPTZ, error('window_end is not set')) AS window_end
+),
+days AS (
+    SELECT d.day_start
+    FROM window_bounds,
+        generate_series(date_trunc('day', window_start), window_end - INTERVAL '1 microsecond', INTERVAL '1 day') AS d(day_start)
+),
+raw_reads AS (
+    SELECT *
+    FROM read_json(
+        getvariable('native_reads'),
+        format = 'newline_delimited',
+        columns = {
+            read_id: 'VARCHAR', kind: 'VARCHAR', day: 'VARCHAR',
+            started_at: 'TIMESTAMPTZ', completed_at: 'TIMESTAMPTZ',
+            mode: 'VARCHAR', account: 'VARCHAR', store_account: 'VARCHAR',
+            store_accounts: 'VARCHAR[]', reader_accounts: 'JSON', bucket_store: 'VARCHAR',
+            result: 'VARCHAR', matched_heads: 'UBIGINT', response: 'JSON'
+        }
+    )
+),
+answers AS (
+    SELECT *,
+        coalesce(result = 'response' AND response->>'$.config.name' = 'KV_envoy_context_records'
+            AND coalesce(response->>'$.cluster.leader', '') <> ''
+            AND (response->'$.error') IS NULL, false) AS success,
+        coalesce(result = 'response' AND try_cast(response->>'$.error.err_code' AS INTEGER) = 10059
+            AND (response->'$.cluster') IS NULL, false) AS missing,
+        coalesce(array_length(json_keys(response, '$.state.subjects')), 0) AS heads,
+        coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.Store', '') IS NOT NULL, false)
+            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'Store') AS paired,
+        array_length(store_accounts) = 1 AND list_contains(store_accounts, store_account) AS single_store_reached
+    FROM raw_reads
+),
+observations AS (
+    SELECT read_id, kind, day,
+        min(started_at) AS started_at, max(completed_at) AS completed_at,
+        min(store_account) AS store_account, min(bucket_store) AS bucket_store,
+        bool_and(paired) AS paired, bool_and(single_store_reached) AS single_store_reached,
+        count(*) AS candidates, count(DISTINCT account) AS accounts,
+        count(*) FILTER (WHERE success) AS successes,
+        count(*) FILTER (WHERE missing) AS not_found,
+        sum(CASE WHEN success THEN heads ELSE 0 END) AS heads,
+        bool_and(completed_at >= started_at AND list_contains(store_accounts, store_account)) AS valid_rows,
+        count(*) FILTER (WHERE account = reader_accounts->>'$.JETSTREAM' AND store_account = 'JETSTREAM') = 1
+            AND count(*) FILTER (WHERE account = reader_accounts->>'$.Store' AND store_account = 'Store') = 1 AS pair_accounts
+    FROM answers
+    GROUP BY read_id, kind, day
+),
+classified AS (
+    SELECT *, coalesce(valid_rows AND (
+        (paired AND candidates = 2 AND accounts = 2 AND pair_accounts
+            AND ((successes = 1 AND not_found = 1) OR not_found = 2))
+        OR (NOT paired AND candidates = 1 AND (
+            successes = 1 OR (not_found = 1 AND (single_store_reached OR bucket_store = store_account))
+        ))
+    ), false) AS accepted
+    FROM observations
+),
+selected AS (
+    SELECT d.day_start, r.*
+    FROM days d JOIN classified r ON (
+        (kind = 'ordinary' AND started_at >= day_start - INTERVAL '72 hours'
+            AND started_at < day_start + INTERVAL '24 hours')
+        OR (kind = 'terminal' AND day = strftime(day_start, '%Y-%m-%d')
+            AND started_at >= day_start + INTERVAL '24 hours'
+            AND completed_at <= day_start + INTERVAL '24 hours 60 seconds')
+    )
+),
+summary AS (
+    SELECT day_start,
+        count(*) FILTER (WHERE kind = 'terminal' AND accepted) AS terminal_reads,
+        bool_or(accepted AND heads > 0) AS has_head
+    FROM selected
+    GROUP BY day_start
+),
+accepted_reads AS (
+    SELECT *, coalesce(lag(started_at) OVER (PARTITION BY day_start ORDER BY started_at, completed_at, read_id),
+        day_start - INTERVAL '72 hours') AS earlier_start
+    FROM selected WHERE accepted
+),
+gaps AS (
+    SELECT day_start, bool_or(completed_at - earlier_start >= INTERVAL '72 hours') AS has_gap
+    FROM accepted_reads
+    GROUP BY day_start
+)
+SELECT strftime(d.day_start, '%Y-%m-%d') AS day,
+    coalesce(s.has_head, false)
+        OR coalesce(s.terminal_reads, 0) <> 1
+        OR coalesce(g.has_gap, false) AS native
+FROM days d
+LEFT JOIN summary s USING (day_start)
+LEFT JOIN gaps g USING (day_start)
+ORDER BY d.day_start;

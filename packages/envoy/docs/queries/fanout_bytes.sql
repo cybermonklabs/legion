@@ -3,15 +3,14 @@
 --
 -- Parameters: window_start and window_end, the window; entries, the copy; stream, the stream
 -- read; consumers, the consumer-list reads (schemas.md).
--- Answers one row for each family of the messages the stream stored in the window: their number,
--- their data bytes, their session recipients and the sum of data bytes times session recipients.
+-- Answers one row for each family of messages stored in the window, dead letters to a sender
+-- excluded: their number, data bytes, session recipients and bytes times session recipients.
+-- Receipts remain ordinary stored messages, including those with zero session recipients.
 --
 -- The recipients are recipients.sql's, worked out by the same rules over the same inputs, so β_f
--- and κ_f read one day and one set of recipients. A session recipient is a recipient of kind
--- `session` or `role`: a forward to a role is stored on its holder's agent subject and delivered to
--- that one session, so the role recipient counts once, as one session recipient of the forward's
--- bytes. A notice the listener stores for a sender, such as a dead letter, is a stored message of
--- its own, so its delivery counts under the notice's sequence, never the message that caused it.
+-- and κ_f read one day and one set of recipients. Only kind `session` counts: a role recipient
+-- belongs to the role-copy count, not the session copies measured here.
+-- A notice's delivery belongs to its own sequence, never the message that caused it.
 
 SET TimeZone = 'UTC';
 
@@ -49,9 +48,10 @@ stored AS (
     FROM read_json(
         getvariable('stream'),
         format = 'newline_delimited',
-        columns = {seq: 'UBIGINT', time: 'TIMESTAMPTZ', subject: 'VARCHAR', family: 'VARCHAR', data_bytes: 'UBIGINT'}
+        columns = {seq: 'UBIGINT', time: 'TIMESTAMPTZ', subject: 'VARCHAR', family: 'VARCHAR', data_bytes: 'UBIGINT', sender_notice: 'VARCHAR'}
     ) AS s, window_bounds
     WHERE s.time >= window_start AND s.time < window_end
+        AND coalesce(s.sender_notice, '') <> 'dead_letter'
 ),
 
 line_recipients AS (
@@ -144,7 +144,7 @@ recipients AS (
 session_recipients AS (
     SELECT seq, count(*) AS recipients
     FROM recipients
-    WHERE recipient_kind IN ('session', 'role')
+    WHERE recipient_kind = 'session'
     GROUP BY seq
 )
 

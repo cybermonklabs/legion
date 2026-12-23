@@ -16,6 +16,12 @@ go_library(
 go_test(
     name = "linequery_test",
     srcs = [
+        "fanout_absent_test.go",
+        "fanout_native_live_test.go",
+        "fanout_native_test.go",
+        "fanout_native_timing_test.go",
+        "fanout_numbers_test.go",
+        "fanout_recipients_test.go",
         "gaps_test.go",
         "queries_helpers_test.go",
         "queries_test.go",
@@ -25,5 +31,11 @@ go_test(
         "//bazel/tools:duckdb",  # keep
     ],
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
-    deps = [":linequery"],
+    deps = [
+        ":linequery",
+        "//packages/envoy/docs/queries",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
