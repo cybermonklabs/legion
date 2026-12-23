@@ -1,17 +1,3 @@
-/** A run's Postgres whose disk can be made to stop answering, for the rows that read what the
- *  suite does while a commit cannot reach the disk (e2e/read-marker-disk-stall.multiprocess.e2e.ts).
- *
- *  `DISPATCH_E2E_PG_STALL_DIR` names an absolute directory that holds `fsync-stall.so`, built from
- *  e2e/fsync-stall.c, and that the run's Postgres server sees at the same path, with that library
- *  preloaded (`LD_PRELOAD`) and `PG_STALL_FILE` naming `stalled` in the same directory. While that
- *  file exists, every `fsync` and `fdatasync` the server makes waits, as a disk that has stopped
- *  answering makes it wait; once it is gone, each call goes through. `stallDisk` and `endStall`
- *  make and remove it.
- *
- *  The harness starts its stacks' Postgres that way itself when the variable is set
- *  (e2e/harness-postgres.ts builds the library into the directory and gives it to the server). A
- *  run against a `DATABASE_URL` it was given starts no Postgres, so that server has to have been
- *  started so already; `stallServer` is how a row tells the two apart from one that was not. */
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -127,7 +113,7 @@ async function serverFlushProbe(call: keyof typeof flushProgram): Promise<string
   return sql(`SELECT trim(pg_read_file('${probeStatus}'))`);
 }
 
-/** Stops the disk answering, as `stallDisk` does, and returns what keeps that stall from holding
+/** Stops the disk answering and returns what keeps that stall from holding
  *  the server this run's SQL reaches, read on that server by the superuser the suite connects as;
  *  none once it holds, which is when every commit of that server that waits for the disk waits
  *  for as long as the stall file exists:
@@ -159,7 +145,7 @@ export async function stallServer(dir: string): Promise<string[]> {
   if (before === "124") {
     missing.push(`an ${call} made in its environment was still waiting after 1 s before the stall`);
   }
-  stallDisk(dir);
+  writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
   const during = await serverFlushProbe(call);
   if (during !== "124") {
     missing.push(
@@ -181,11 +167,6 @@ export async function stallServer(dir: string): Promise<string[]> {
     );
   }
   return missing;
-}
-
-/** The disk stops answering: from here every fsync and fdatasync of the server waits. */
-function stallDisk(dir: string): void {
-  writeFileSync(stallEnvironment(dir).PG_STALL_FILE, "");
 }
 
 /** The disk answers again, and every call that waited goes through. */
