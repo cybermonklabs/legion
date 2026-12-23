@@ -92,7 +92,7 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 					f.makePrivate(t, project)
 					var token string
 					if caller == "agent-token" {
-						token = mint(t, accessRestricted, project, model.ScopePerson)
+						token = mint(t, accessRestricted, project, model.ScopePerson, model.ScopeSettings)
 					}
 					before := projectSettingsSnapshot(t, f, project)
 					var response *httptest.ResponseRecorder
@@ -143,14 +143,14 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		{accessOwner, apicode.OAuthScopeRequired},
 		{accessRestricted, apicode.RestrictedMember},
 	} {
-		t.Run(row.login+" without person scope", func(t *testing.T) {
+		t.Run(row.login+" without settings scope", func(t *testing.T) {
 			token := mint(t, row.login, scopeProject, model.ScopeP0)
 			before := projectSettingsSnapshot(t, f, scopeProject)
 			response := agentRequest(t, f.handler, put, "/api/v1/projects/"+scopeProject+"/default-assignee",
 				map[string]any{"assignee": accessFull}, token)
-			wantAccess(t, "write without person scope", response, http.StatusForbidden, row.code)
+			wantAccess(t, "write without settings scope", response, http.StatusForbidden, row.code)
 			if after := projectSettingsSnapshot(t, f, scopeProject); after != before {
-				t.Error("the token without person scope changed the project")
+				t.Error("the token without settings scope changed the project")
 			}
 		})
 	}
