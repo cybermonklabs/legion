@@ -375,13 +375,52 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
-// block id ("" for none), and its non-empty credited block ids: each ask, decision and reading
-// visited by pmdoc.WalkCreditedBlocks (askIDsOf).
+// block id ("" for none), and what few blocks hold beside them (roomBlockRare), nil for a block
+// holding none of it. A room keeps two lists of its blocks (roomRendering.blocks and its
+// scratch's spare), so each word a roomBlock holds counts twice for each top-level block.
 type roomBlock struct {
-	node               crdt.SharedType
-	id                 string
+	node crdt.SharedType
+	id   string
+	rare *roomBlockRare
+}
+
+// roomBlockRare is what a block holds where it holds a credited block or one the transaction
+// reader refuses: its non-empty credited block ids, each ask, decision and reading visited by
+// pmdoc.WalkCreditedBlocks (askIDsOf), and the strict reader's refusal of it. A block that changes
+// either takes a new one (setAsks, setRefusal) and none is modified, since a copy of the block in
+// the room's other list can share it.
+type roomBlockRare struct {
 	asks               []string
 	refusesTransaction *transactionReaderRefusal
+}
+
+func (b roomBlock) asks() []string {
+	if b.rare == nil {
+		return nil
+	}
+	return b.rare.asks
+}
+
+func (b roomBlock) refusesTransaction() *transactionReaderRefusal {
+	if b.rare == nil {
+		return nil
+	}
+	return b.rare.refusesTransaction
+}
+
+func (b *roomBlock) setAsks(asks []string) {
+	b.rare = newRoomBlockRare(asks, b.refusesTransaction())
+}
+
+func (b *roomBlock) setRefusal(refusal *transactionReaderRefusal) {
+	b.rare = newRoomBlockRare(b.asks(), refusal)
+}
+
+func newRoomBlockRare(asks []string, refusal *transactionReaderRefusal) *roomBlockRare {
+	if len(asks) == 0 && refusal == nil {
+		return nil
+	}
+	return &roomBlockRare{asks: asks, refusesTransaction: refusal}
 }
 
 // takenRendering is a write's fork read (forkReadMark) and the commit position of the last commit
@@ -808,7 +847,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				hits++
 				edit = pmdoc.BlockChanged
 				old[index].id = blockIDOf(view, old[index].node)
-				old[index].refusesTransaction = transactionRefused(old[index].node)
+				old[index].setRefusal(transactionRefused(old[index].node))
 				note.touched = append(note.touched, touchedBlock{id: old[index].id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, index)
 			}
@@ -834,7 +873,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 		for ; taken < end; taken++ {
 			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
-			if len(old[taken].asks) > 0 {
+			if len(old[taken].asks()) > 0 {
 				// Its ask ids leave the room's set, which is made again (rereadAsks).
 				scratch.droppedAsks = true
 			}
@@ -855,7 +894,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			if _, hit := changed[node]; hit {
 				edit = pmdoc.BlockChanged
 				block.id = blockIDOf(view, node)
-				block.refusesTransaction = transactionRefused(node)
+				block.setRefusal(transactionRefused(node))
 				note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, len(next))
 			}
@@ -863,7 +902,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			next = append(next, block)
 			return true
 		}
-		block := roomBlock{node: node, id: blockIDOf(view, node), refusesTransaction: transactionRefused(node)}
+		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node))}
 		note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchInserted})
 		scratch.reread = append(scratch.reread, len(next))
 		scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockInserted, 1)
@@ -880,7 +919,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		node, _ := child.(crdt.SharedType)
-		block := roomBlock{node: node, id: blockIDOf(view, node), refusesTransaction: transactionRefused(node)}
+		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node))}
 		dst = append(dst, block)
 		return true
 	})
@@ -960,7 +999,7 @@ func askIDsOf(tree *pmdoc.Node) []string {
 func askUnion(blocks []roomBlock) map[string]struct{} {
 	union := make(map[string]struct{})
 	for _, block := range blocks {
-		for _, id := range block.asks {
+		for _, id := range block.asks() {
 			union[id] = struct{}{}
 		}
 	}
@@ -982,10 +1021,10 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 			return false
 		}
 		asks := askIDsOf(tree)
-		if len(asks) > 0 || len(blocks[index].asks) > 0 {
+		if len(asks) > 0 || len(blocks[index].asks()) > 0 {
 			again = true
 		}
-		blocks[index].asks = asks
+		blocks[index].setAsks(asks)
 		return true
 	}
 	if r.asks == nil {
@@ -1158,7 +1197,7 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 				asks = askIDsOf(block)
 			}
 		}
-		blocks[index].asks = asks
+		blocks[index].setAsks(asks)
 	}
 	return askUnion(blocks)
 }
@@ -1196,9 +1235,9 @@ func renderingWithReaderFlags(rendering *layoutRendering, blocks []roomBlock) *l
 	var refused []int
 	var failures []error
 	for index, block := range blocks {
-		if block.refusesTransaction != nil {
+		if refusal := block.refusesTransaction(); refusal != nil {
 			refused = append(refused, index)
-			failures = append(failures, block.refusesTransaction.err)
+			failures = append(failures, refusal.err)
 		}
 	}
 	layout := rendering.layout.WithTransactionReaderRefusals(refused, failures)
