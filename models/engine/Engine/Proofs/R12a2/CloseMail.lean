@@ -57,8 +57,9 @@ theorem exchange {rules : Rules} {s : RuleRunner.State} {before : SenderState} {
       (arrived before req) ∧
     ComposedStep rules s (arrived before req) (SenderOwner req) (.sender (.receive req)) (some (.receive req)) s
       (received before req reply) := by
-  have urgent (act : SenderAction) : NativeUrgency.permits rules s (.sender act) :=
-    .inr (.inl (by simp [Rules.allowsNormal, quiet]))
+  have urgent (act : SenderAction) : NativeUrgency.permits rules s (.sender act) := by
+    unfold NativeUrgency.permits
+    split <;> exact .inr (.inl (by simp [Rules.allowsNormal, quiet]))
   have present : DurableReply s req ≠ none := by rw [durable]; intro impossible; cases impossible
   have offered' : (offered before req).offered req = some () := by simp [offered, put]
   have arrived' : (arrived before req).arrived req = some () := by simp [arrived, put]

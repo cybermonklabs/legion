@@ -17,6 +17,7 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
   unbuffered : s.native.pendingInput = none
   unqueued : s.native.pendingRelease = none
   noReleaseActor : s.fleet.releaseActor = none
+  noSavedReady : ∀ id, s.native.savedReady id = none
   ready : ∃ episode, (fleet s).release = .ready episode
   attemptsEnded : ∀ id a, (world s).daemon.attempts id = some a → a.phase = .ended
   noCandidates : ∀ i x route, ¬ (fleet s).admission.candidate i x route
@@ -38,7 +39,7 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
     s.native.finalization.recorded key ≠ none
   finalizationPublished : ∀ key result, s.native.finalization.recorded key = some result →
     s.native.finalization.published key ≠ none
-  drainUp : ∀ i, (s.native.drain.ledger s.fleet i).process ≠ .crashed
+  drainControlEmpty : ∀ i, s.native.drain.control i = none
   grantAnswered : ∀ id res, (fleet s).grants id = some res → res.route = .needsGrant → (fleet s).grantReplies id ≠ none
   terminalAnswered : ∀ id req, (fleet s).finalRequests id = some req → (fleet s).finalReplies id ≠ none
   mailReceived : ∀ req, DurableReply s req ≠ none → mail.reply req ≠ none
@@ -268,6 +269,15 @@ def Profile.rules (profile : Profile) : Rules :=
 def UnreservedClosed (profile : Profile) (s : RuleRunner.State) : Prop :=
   profile = .unreservedTurn → ∀ i row, (world s).dispatch.issues i = some row → ¬ row.active
 
+private theorem defaultLedgerIsLive {sc : RuleRunner.State} {i : IssueId}
+    (empty : sc.native.drain.control i = none) :
+    let l := sc.native.drain.ledger sc.fleet i
+    l.process ≠ .crashed ∧ ∀ old target, l.phase ≠ .draining old target := by
+  unfold NativeDrain.State.ledger
+  rw [empty]
+  cases (NativeDrain.world sc.fleet).dispatch.issues i <;>
+    exact ⟨(by intro impossible; cases impossible), (by intro _ _ impossible; cases impossible)⟩
+
 private theorem observedIsTimed {s t : TimedFleet.State} {e}
     (observed : AdmissionControls.DispatchObservation s e t) :
     TimedFleet.Step s .dispatch e t ∨ e = .base (.admission .external) := by
@@ -316,6 +326,9 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
       · exact .inl actual
       · exact .inr (.inl external)
     | dropsOverdueChildDuty => contradiction
+  | dropChildFailureDuty =>
+    have fault := (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+    cases profile <;> cases fault
 
 private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
     (unreserved : UnreservedClosed profile s)
@@ -349,6 +362,12 @@ private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : N
   case duties =>
     cases ‹NativeDuties.Step _ _ _ .daemon _ _ _ _›
     assumption
+  case recoverReady =>
+    expose_names
+    exact impossibleValue (closed.noSavedReady id) saved
+  case retireReady =>
+    expose_names
+    exact impossibleValue (closed.noSavedReady id) saved
   case retireOlder =>
     expose_names
     exact live (closed.attemptsEnded id attempt found)
@@ -412,10 +431,16 @@ private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n :
       obtain ⟨issue, _, _, actual⟩ : ∃ issue next f, NativeDrain.Step s.native.drain (atClock s n).fleet
           .dispatch (.boot issue) next f := ⟨_, _, _, by assumption⟩
       cases actual
-      exact closed.drainUp issue (by assumption)
+      exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty issue)).1 (by assumption)
     case authorizeStartCancellation =>
       cases ‹NativeDrain.Step _ _ .dispatch (.authorizeStartCancellation _ _) _ _›
       exact noPending closed n _ _ (by assumption)
+    case finishSwitch =>
+      cases ‹NativeDrain.Step _ _ .dispatch (.finishSwitch _ _ _) _ _›
+      exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty _)).2 _ _ (by assumption)
+    case abortSwitch =>
+      cases ‹NativeDrain.Step _ _ .dispatch (.abortSwitch _ _) _ _›
+      exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty _)).2 _ _ (by assumption)
   case openChoice =>
     expose_names
     obtain ⟨_, id, _, found⟩ := ready
@@ -425,11 +450,23 @@ private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n :
     cases profile <;> simp [Profile.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization => cases profile <;> contradiction
 
+private theorem noScopedDispatch (closed : Settled s mail) (n : Nat) (e : RuleRunner.Event) :
+    ¬ scopedDispatchSelected (atClock s n) e := by
+  rintro (⟨i, _, _, _, ⟨old, target, phase⟩, _⟩ |
+    ⟨i, _, _, attached, _⟩ | ⟨i, _, _, _, _, due⟩ | ⟨obligation, _, guard, _⟩)
+  · exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty i)).2 old target phase
+  · change s.modeIssue = some i at attached
+    rw [closed.unattached] at attached
+    cases attached
+  · obtain ⟨_, _, _, _, target, phase, _⟩ := due
+    exact (defaultLedgerIsLive (sc := atClock s n) (closed.drainControlEmpty i)).2 .a2 target phase
+  · exact impossibleValue (closed.noWorkChoice obligation) guard.2.1
+
 theorem quietAt (closed : Settled s mail) (profile : Profile) (n : Nat)
     (unreserved : UnreservedClosed profile s := by intro impossible; cases impossible) :
     QuietAt profile.rules (atClock s n) mail :=
   ⟨fun _ _ step => daemonQuiet closed unreserved step, fun _ _ step => dispatchQuiet closed unreserved step,
-    fun _ _ _ step => closedSender closed step, noDuty closed n⟩
+    fun _ _ _ step => closedSender closed step, noDuty closed n, fun e _ _ => noScopedDispatch closed n e⟩
 
 def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rules where
   state n := atClock s (s.fleet.now + n)
@@ -439,11 +476,12 @@ def quietRun (closed : Settled s mail) (profile : Profile) : Runner profile.rule
   senderEvent _ := none
   valid n := by
     simp only [Nat.not_lt_zero, ite_false]
-    refine ⟨?_, rfl, Or.inr (Or.inl ?_)⟩
+    refine ⟨?_, rfl, ?_⟩
     · simpa only [Nat.add_assoc] using settledClockStep (rules := profile.rules) s (s.fleet.now + n)
         closed.unattached closed.ungapped closed.unbuffered closed.unqueued
         (fun id key => noRunning closed _ id key .worker)
-    · simp [atClock, RuleRunner.Rules.allowsNormal, closed.unbuffered]
+    · unfold NativeUrgency.permits
+      split <;> exact .inr (.inl (by simp [atClock, RuleRunner.Rules.allowsNormal, closed.unbuffered]))
 
 theorem quietRunTemporal (closed : Settled s mail) (profile : Profile)
     (unreserved : UnreservedClosed profile s := by intro impossible; cases impossible) :

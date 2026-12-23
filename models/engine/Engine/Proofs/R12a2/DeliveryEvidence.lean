@@ -768,7 +768,9 @@ private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bo
     noWorkerFailure := ?_, noWorkerDue := ?_
     finalizationRecorded := fun id => (deliveredTrainSettled merge outside wrong id).1
     finalizationPublished := fun id => (deliveredTrainSettled merge outside wrong id).2
-    drainUp := ?_, grantAnswered := ?_, terminalAnswered := ?_
+    noSavedReady := (by intro; cases outside <;> cases wrong <;> rfl)
+    drainControlEmpty := (by intro; cases outside <;> cases wrong <;> rfl)
+    grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := deliveredMailSettled merge outside wrong
     mailNotOffered := CloseReceiptTail.doneClearsOffers _
     mailNotExpired := CloseReceiptTail.doneClearsExpirations _ }
@@ -785,13 +787,6 @@ private theorem deliveredCleared (merge : OpaqueMerge.State) (outside wrong : Bo
         change put (put (put (fun _ : SessionId => none) 3 (some _)) 3 (some CloseCleanup.architect))
           3 (some { CloseCleanup.architect with phase := .ended }) id = some a at found <;>
         simp [put, same] at found
-  · intro i
-    have noneRecorded : (deliveredClean merge outside wrong).native.drain.control i = none := by
-      cases outside <;> cases wrong <;> rfl
-    unfold NativeDrain.State.ledger
-    rw [noneRecorded]
-    cases row : (NativeDrain.world (deliveredClean merge outside wrong).fleet).dispatch.issues i <;>
-      first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
   · intro id reservation read _ absent
     obtain ⟨requests, replies⟩ := deliveredGrantRows merge outside wrong id
     rw [requests] at read

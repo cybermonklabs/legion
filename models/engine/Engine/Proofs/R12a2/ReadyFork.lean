@@ -501,7 +501,9 @@ private theorem readySettled (merge : OpaqueMerge.State) (bad : Bool) :
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
-    drainUp := ?_, grantAnswered := ?_, terminalAnswered := ?_
+    noSavedReady := (by intro; cases bad <;> rfl)
+    drainControlEmpty := (by intro; cases bad <;> rfl)
+    grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := readyMailSettled merge bad, mailNotOffered := ?_, mailNotExpired := ?_ }
   all_goals try (cases bad <;> rfl)
   all_goals try (intro k; cases bad <;> rfl)
@@ -528,12 +530,6 @@ private theorem readySettled (merge : OpaqueMerge.State) (bad : Bool) :
       by_cases root : key.child.issue = 0 <;> simp [put, root] at found
   · intro _ _ h; cases bad <;> cases h
   · intro _ _ h; cases bad <;> cases h
-  · intro i
-    have missing : (cleared merge bad).native.drain.control i = none := by cases bad <;> rfl
-    unfold NativeDrain.State.ledger
-    rw [missing]
-    cases row : (NativeDrain.world (cleared merge bad).fleet).dispatch.issues i <;>
-      first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
   · intro id _ held _ missing
     rw [(readyReplyFrame merge bad id).1] at held
     rw [(readyReplyFrame merge bad id).2.1] at missing

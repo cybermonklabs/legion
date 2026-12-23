@@ -15,6 +15,7 @@ def daemonSelected (e : RuleRunner.Event) : Prop :=
   | .gap (.endObsolete _) | .gap (.reconnect _) | .request (.retry _) | .request (.receive _)
   | .queueExpired _ | .workerClock (.due ..) | .workerClock (.exhaust _)
   | .replaceSilent .. | .drain (.cancelStart ..) | .retireOlder _ => True
+  | .recoverReady _ | .retireReady _ => True
   | _ => False
 
 def dispatchSelected (e : RuleRunner.Event) : Prop :=
@@ -24,11 +25,18 @@ def dispatchSelected (e : RuleRunner.Event) : Prop :=
   | .duties (.session ..) | .workerDueSource (.commit ..) | .duties (.finalized ..)
   | .finalization (.publish ..) | .request (.publish _) | .drain (.boot _)
   | .openChoice .. | .drain (.authorizeStartCancellation ..) => True
+  | .drain (.finishSwitch ..) | .drain (.abortSwitch ..) => True
   | _ => False
 
 def senderSelected : SenderAction → Prop
   | .offer _ | .arrive _ | .receive _ | .retry _ => True
   | _ => False
+
+def scopedDispatchSelected (s : RuleRunner.State) (e : RuleRunner.Event) : Prop :=
+  (∃ issue epoch address source, NativeDispositionSelects issue epoch address source s e) ∨
+  (∃ issue epoch source, AttachedDispositionSelects issue epoch source s e) ∨
+  (∃ issue epoch duty, DutyDispositionSelects issue epoch duty s e) ∨
+  (∃ obligation decision, DecisionRejectionSelects obligation decision s e)
 
 structure QuietAt (rules : Rules) (s : RuleRunner.State) (sender : SenderState) : Prop where
   daemon : ∀ e t, RuleRunner.Step rules s .daemon e t → ¬ daemonSelected e
@@ -37,6 +45,7 @@ structure QuietAt (rules : Rules) (s : RuleRunner.State) (sender : SenderState) 
   duty : ∀ duty attempt next fleet finalization,
     ¬ NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon (.delivery duty attempt)
       next fleet finalization
+  scopedOffers : ∀ e t, RuleRunner.Step rules s .dispatch e t → ¬ scopedDispatchSelected s e
 
 private theorem servicesOfQuiet {rules : Rules} {r : Runner rules} {finish : Nat}
     {p : Part} {selects : RuleRunner.Event → Prop}
@@ -75,6 +84,16 @@ private theorem quietDispatch {rules : Rules} {r : Runner rules} {finish : Nat}
   servicesOfQuiet (finish := finish) (fun k later e t move chosen =>
     (quiet k later).dispatch e t move (selectedBy e chosen))
 
+private theorem quietScoped {rules : Rules} {r : Runner rules} {finish : Nat}
+    (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
+    {selects : RuleRunner.State → RuleRunner.Event → Prop}
+    (selectedBy : ∀ s e, selects s e → scopedDispatchSelected s e) :
+    ServicesAt r .dispatch selects := by
+  intro n enabled
+  obtain ⟨k, later, e, t, chosen, move, _⟩ := enabled (max n finish) (Nat.le_max_left ..)
+  exact ((quiet k (Nat.le_trans (Nat.le_max_right n finish) later)).scopedOffers e t move
+    (selectedBy _ _ chosen)).elim
+
 /-- After all selected obligations have settled, that suffix rules out the
 recurring-enabled antecedent, even for a handler enabled in the prefix. -/
 theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
@@ -82,7 +101,7 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
     (clock : ClockRuns r) (release : ReleaseOperatorService r)
     (unattached : (r.state 0).modeIssue = none) : Temporal r := by
   refine ⟨?_, ?_, ?_, clock, release⟩
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDaemon quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro key
@@ -113,7 +132,11 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
     · intro attempt
       exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro attempt
+      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+    · intro attempt
+      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDispatch quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro id
@@ -135,6 +158,23 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietDispatch quiet (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
     · intro issue attempt
       exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro issue epoch
+      apply quietDispatch quiet
+      intro e choice
+      rcases choice with ⟨_, rfl⟩ | rfl | ⟨attached, _⟩
+      · exact Or.inr (Or.inr trivial)
+      · exact Or.inr (Or.inr trivial)
+      · rw [unattached] at attached
+        cases attached
+    · refine ⟨?_, ?_, ?_⟩
+      · intro issue epoch address source
+        exact quietScoped quiet (fun _ _ h => Or.inl ⟨issue, epoch, address, source, h⟩)
+      · intro issue epoch source
+        exact quietScoped quiet (fun _ _ h => Or.inr (Or.inl ⟨issue, epoch, source, h⟩))
+      · intro issue epoch duty
+        exact quietScoped quiet (fun _ _ h => Or.inr (Or.inr (Or.inl ⟨issue, epoch, duty, h⟩)))
+    · intro obligation decision
+      exact quietScoped quiet (fun _ _ h => Or.inr (Or.inr (Or.inr ⟨obligation, decision, h⟩)))
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro id
       exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
@@ -197,7 +237,8 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
         RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, noQueuedRelease]
+        RuleRunner.NativeState.captureWorkerEndTick,
+        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, noQueuedRelease, Option.bind]
     all_goals
       change { s.native with pendingRelease := none } = s.native
       generalize s.native = ledger at noQueuedRelease ⊢
@@ -214,12 +255,15 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
     rw [unattached] at h
     cases h
   have move : RuleRunner.Step rules before .daemon (.fleet .tick) next :=
-    .fleet _ (.native (.tick _)) preserves
-      ungapped trivial (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) native drain
+    .fleet _ (.native (.tick _)) (RuleRunner.State.keepsModeAtOfKeepsMode preserves)
+      ungapped trivial (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) native drain
   have same : next = atClock s (n + 1) := by
     unfold next
     rw [nativeFrame] <;> rfl
   exact same ▸ move
+
+#print axioms scopedDispatchSelected
+#print axioms QuietAt
 
 #print axioms settledClockStep
 #print axioms temporalFromQuietTail

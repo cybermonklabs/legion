@@ -21,9 +21,8 @@ theorem releaseSampleStep {rules : Rules} {s : RuleRunner.State}
     cases kind <;> rfl
   have native : rules.permitsNativeFleet s releaseSample s.fleet := by
     unfold Rules.permitsNativeFleet
-    split
-    · trivial
-    · exact ⟨by simp [Rules.allowsNormal, quiet], trivial⟩
+    cases configured : s.native.limits <;>
+      simp [configured, releaseSample, Rules.allowsNormal, quiet]
   have drain : rules.permitsDrainFleet s releaseSample s.fleet := by
     unfold Rules.permitsDrainFleet
     split
@@ -44,13 +43,13 @@ theorem releaseSampleStep {rules : Rules} {s : RuleRunner.State}
   have nativeFrame : s.native.captureFleet s.fleet releaseSample s.fleet = s.native := by
     change s.native.drain.afterFleet s.fleet (.base .clock) s.fleet = s.native.drain at drainFrame
     generalize s.native = ledger at metering drainFrame ⊢
-    rcases ledger with ⟨ready, stop, limits, buffered, spent, workers, sources, drain, duties, finalization,
-      ends, pending, blockers, verdict, debt, choice, queued⟩
+    rcases ledger with ⟨ready, saved, stop, limits, buffered, spent, workers, sources, drain, duties, dutyDrain,
+      firstDeliveryAt, finalization, ends, pending, blockers, verdict, debt, choice, queued⟩
     cases limits <;> cases queued <;> cases phase : s.fleet.fleet.release <;>
       simp [releaseSample, NativeState.captureFleet, NativeState.afterFleet, NativeChoice.observesFleet,
         NativeDuties.State.captureFleet, metering, drainFrame, phase] <;>
       exact ⟨rfl, rfl⟩
-  have keep : s.keepsMode s.fleet := by
+  have keep : s.keepsModeAt (.fleet releaseSample) s.fleet := by
     intro i missing
     rw [attachment] at missing
     cases missing

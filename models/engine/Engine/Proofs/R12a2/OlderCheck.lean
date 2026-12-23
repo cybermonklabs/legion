@@ -748,7 +748,9 @@ private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wr
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
-    drainUp := ?_, grantAnswered := ?_, terminalAnswered := ?_
+    noSavedReady := (by intro; cases wrong <;> rfl)
+    drainControlEmpty := (by intro; cases wrong <;> rfl)
+    grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := closeMailIsSettled merge wrong, mailNotOffered := ?_, mailNotExpired := ?_ }
   · cases wrong <;> rfl
   · cases wrong <;> rfl
@@ -781,12 +783,6 @@ private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wr
   · intro _ _; cases wrong <;> rfl
   · intro key result found; cases wrong <;> cases found
   · intro key result found; cases wrong <;> cases found
-  · intro i
-    have absent : (cleaned merge wrong).native.drain.control i = none := by cases wrong <;> rfl
-    unfold NativeDrain.State.ledger
-    rw [absent]
-    cases row : (NativeDrain.world (cleaned merge wrong).fleet).dispatch.issues i <;>
-      first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
   · intro id res recorded _ none
     obtain ⟨requests, replies⟩ := cleanedGrant merge wrong id
     rw [requests] at recorded

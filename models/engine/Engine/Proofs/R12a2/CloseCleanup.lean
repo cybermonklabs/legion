@@ -29,7 +29,8 @@ theorem releaseOneReservation {rules : Rules} {s : RuleRunner.State} {row : Issu
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues res.key.issue = some row)
     (stale : row.key res.key.issue ≠ res.key) (held : (fleet s).occupied = [res])
-    (onlySlot : (world s).daemon.slots = [res.key.issue]) :
+    (onlySlot : (world s).daemon.slots = [res.key.issue])
+    (keepsRelease : rules.admission ≠ .dropsStoppedSlotRelease := by decide) :
     RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) (releasedFor s res) := by
   have edge : Admission.Step (fleet s).admission .daemon (.release res.id)
       { (fleet s).admission with world := world (releasedFor s res), occupied := [] } := by
@@ -41,7 +42,7 @@ theorem releaseOneReservation {rules : Rules} {s : RuleRunner.State} {row : Issu
     .base _ _ _ _ (.admission _ _ _ _ edge trivial trivial) trivial trivial
   refine .fleet _ (.native move) (by intro i attached; rw [unattached] at attached; cases attached)
     ungapped trivial (.inl parent) ?_ ?_
-  · rw [Rules.permitsNativeFleet, cfg]
+  · simp only [Rules.permitsNativeFleet, cfg, ite_eq_right keepsRelease]
     exact ⟨by simp [Rules.allowsNormal, unbuffered], trivial⟩
   · rw [Rules.permitsDrainFleet, cfg]
     refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
@@ -55,9 +56,10 @@ theorem releaseEdge {rules : Rules} {s : RuleRunner.State} {row : Issue}
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
     (stale : row.key 0 ≠ root) (held : (fleet s).occupied = [reservation])
-    (onlySlot : (world s).daemon.slots = [0]) :
+    (onlySlot : (world s).daemon.slots = [0])
+    (keepsRelease : rules.admission ≠ .dropsStoppedSlotRelease := by decide) :
     RuleRunner.Step rules s .daemon (.fleet releaseEvent) (released s) :=
-  releaseOneReservation parent cfg unattached ungapped unbuffered found stale held onlySlot
+  releaseOneReservation parent cfg unattached ungapped unbuffered found stale held onlySlot keepsRelease
 
 /-- Both terminal arms retire the same earlier architect through actual
 reconciliation, then hand back the old reservation. No stop-feed label or
@@ -67,15 +69,16 @@ theorem retireAndRelease {rules : Rules} {s : RuleRunner.State} {row : Issue}
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
     (newer : 0 < row.row.basis.epoch) (running : (world s).daemon.attempts 3 = some architect)
-    (held : (fleet s).occupied = [reservation]) (onlySlot : (world s).daemon.slots = [0]) :
+    (held : (fleet s).occupied = [reservation]) (onlySlot : (world s).daemon.slots = [0])
+    (keepsRelease : rules.admission ≠ .dropsStoppedSlotRelease := by decide) :
     RuleRunner.Step rules s .daemon (.retireOlder 3) (retired s) ∧
     RuleRunner.Step rules (retired s) .daemon (.fleet releaseEvent) (released (retired s)) := by
-  refine ⟨.retireOlder _ 3 architect row running found newer (by intro impossible; cases impossible), ?_⟩
+  refine ⟨.retireOlder _ 3 architect row running found (.inl newer) (by intro impossible; cases impossible), ?_⟩
   have stale : row.key 0 ≠ root := by
     intro same
     have epoch : row.row.basis.epoch = 0 := congrArg EscalationKey.epoch same
     omega
-  exact releaseEdge parent cfg unattached ungapped unbuffered found stale held onlySlot
+  exact releaseEdge parent cfg unattached ungapped unbuffered found stale held onlySlot keepsRelease
 
 #print axioms root
 #print axioms architect

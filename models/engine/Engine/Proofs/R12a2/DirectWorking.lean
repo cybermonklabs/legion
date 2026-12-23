@@ -105,7 +105,8 @@ private theorem unreservedIntent (merge : OpaqueMerge.State) :
     .startsWithoutReservation _ key 8 active rfl rfl rfl (Or.inl rfl) (fun _ impossible => by cases impossible)
       ⟨0, rfl⟩ rfl noWait (Nat.le_refl 0) noLive rfl rfl
   exact .admission _ stage (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl⟩
+    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, .inl ⟨active, rfl, rfl, rfl, rfl, rfl⟩,
+      by intro _ _ _ impossible; cases impossible⟩
     (NativeDrain.permitsBlankIntent (fun _ x found => ⟨x, found, rfl, rfl⟩))
 
 /-- The direct status change and the fresh Dispatch verdict occur before the
@@ -362,6 +363,8 @@ private theorem directStartAndSend (merge : OpaqueMerge.State) :
     unanswered := rfl
     noPriorEffect := rfl
     modeGuard := Rules.permitsEpochZero _ _ _ rfl
+    decider := ⟨active, rfl, rfl, rfl, rfl, rfl⟩
+    idFresh := by intro _ _ _ impossible; cases impossible
     openMode := ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
     notWorking := by rintro ⟨_, _, absent, _⟩; cases absent
     notWaiting := by rintro ⟨_, _, absent, _⟩; cases absent
@@ -455,7 +458,7 @@ private theorem commitTurnStop (merge : OpaqueMerge.State) (bad : Bool) :
 private theorem retireTurnEdge (merge : OpaqueMerge.State) (bad : Bool) :
     RuleRunner.Step (turnPolicy bad) (stoppedTurn merge bad) .daemon (.retireOlder 8) (retiredTurn merge bad) := by
   cases bad <;>
-    exact .retireOlder _ _ _ (active.withStop key (.person 0)) rfl rfl (Nat.zero_lt_succ 0)
+    exact .retireOlder _ _ _ (active.withStop key (.person 0)) rfl rfl (.inl (Nat.zero_lt_succ 0))
       (by intro impossible; cases impossible)
 
 private theorem releaseTurnEdge (merge : OpaqueMerge.State) (bad : Bool) :
@@ -504,6 +507,7 @@ private theorem sameDirectOrdinary {s t : RuleRunner.State} {p e}
     | _ => contradiction
   | parent step mode gap permit native drain =>
     exact .parent _ step mode gap permit native drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem sameDirectVerdict (merge : OpaqueMerge.State) :
     RuleRunner.Step mutant (working merge) .dispatch (.eligibility verdict) (offered merge) := by
@@ -513,7 +517,16 @@ private theorem sameDirectVerdict (merge : OpaqueMerge.State) :
 private theorem directEdge {rules : Rules} {s t : RuleRunner.State} {part label mail}
     (move : RuleRunner.Step rules s part label t) (quiet : s.native.pendingInput = none) :
     ComposedStep rules s mail part label none t mail :=
-  ⟨move, rfl, .inr (.inl (by simp [Rules.allowsNormal, quiet]))⟩
+  by
+    refine ⟨move, rfl, ?_⟩
+    have normal : rules.allowsNormal s.native := by simp [Rules.allowsNormal, quiet]
+    unfold NativeUrgency.permits
+    split
+    · cases label <;> try exact .inr (.inl normal)
+      case redeliverReady =>
+        cases move
+        simp_all
+    · exact .inr (.inl normal)
 
 private noncomputable def turnState (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
   | 0 => grantLaunchState merge 0
@@ -681,7 +694,9 @@ private theorem turnSettled (merge : OpaqueMerge.State) (bad : Bool) :
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
-    drainUp := ?_, grantAnswered := ?_, terminalAnswered := ?_
+    noSavedReady := (by intro; cases bad <;> rfl)
+    drainControlEmpty := (by intro; cases bad <;> rfl)
+    grantAnswered := ?_, terminalAnswered := ?_
     mailReceived := turnMailSettled merge bad, mailNotOffered := ?_, mailNotExpired := ?_ }
   all_goals try (cases bad <;> rfl)
   all_goals try (intro k; cases bad <;> rfl)
@@ -698,12 +713,6 @@ private theorem turnSettled (merge : OpaqueMerge.State) (bad : Bool) :
         simp [put, chosen] at found
   · intro _ _ h; cases bad <;> cases h
   · intro _ _ h; cases bad <;> cases h
-  · intro i
-    have missing : (clearedTurn merge bad).native.drain.control i = none := by cases bad <;> rfl
-    unfold NativeDrain.State.ledger
-    rw [missing]
-    cases row : (NativeDrain.world (clearedTurn merge bad).fleet).dispatch.issues i <;>
-      first | (intro impossible; cases impossible) | (rw [row]; intro impossible; cases impossible)
   · intro id res recorded need _
     cases bad
     · change put (fun _ : Nat => none) 9 (some directSlot) id = some res at recorded

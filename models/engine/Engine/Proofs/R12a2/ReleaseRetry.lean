@@ -34,6 +34,8 @@ structure RetryCut (s : RuleRunner.State) (key : EscalationKey) (id : SessionId)
   unanswered : (timed s).results id = none
   noPriorEffect : (s.native.drain.rows key.issue).effects (.start, id) = none
   modeGuard : Original.permitsEpoch s.fleet key
+  decider : nativeDeciderOwns s.native.drain s.fleet key
+  idFresh : (world s).workerIdUnclaimed id
   openMode : (s.native.drain.ledger s.fleet key.issue).activeAt row
     ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩
   notWorking : ¬ LiveOrReplacing (world s) key
@@ -80,8 +82,8 @@ theorem retry {s : RuleRunner.State} {key id row} (cut : RetryCut s key id row) 
       cut.due cut.notWorking cut.noPriorTicket cut.unanswered
   refine .fleet s (.native move) (by intro i absent; rw [cut.unattached] at absent; cases absent)
     cut.ungapped trivial (.inl rfl) ?_ ?_
-  · rw [Rules.permitsNativeFleet, cut.configured]
-    exact ⟨by simp [Rules.allowsNormal, cut.quiet], cut.queuePermit, cut.modeGuard⟩
+  · simp only [Rules.permitsNativeFleet, cut.configured]
+    exact ⟨by simp [Rules.allowsNormal, cut.quiet], cut.queuePermit, cut.modeGuard, .inl cut.decider, cut.idFresh⟩
   · rw [Rules.permitsDrainFleet, cut.configured]
     exact queueStart cut
 
@@ -101,6 +103,7 @@ structure TimeoutCut (s : RuleRunner.State) (id : SessionId) (ticket : StartCloc
   unattached : s.modeIssue = none
   pending : s.fleet.pending id ticket
   sent : s.fleet.sent id = some ()
+  noReady : ¬ s.protectedReady id
   due : ticket.dueAt ≤ s.fleet.now
 
 /-- A sent retry without a ready response takes the real timed failure. A
@@ -111,8 +114,8 @@ theorem timeout {s : RuleRunner.State} {id ticket} (cut : TimeoutCut s id ticket
   have move : TimedFleet.Step s.fleet .daemon (.timeout id) t := .timeout s.fleet id ticket cut.pending cut.due
   refine .fleet s (.native move) (by intro i absent; rw [cut.unattached] at absent; cases absent)
     cut.ungapped trivial (.inl rfl) ?_ ?_
-  · rw [Rules.permitsNativeFleet, cut.configured]
-    exact ⟨by simp [Rules.allowsNormal, cut.quiet], cut.sent⟩
+  · simp only [Rules.permitsNativeFleet, cut.configured]
+    exact ⟨by simp [Rules.allowsNormal, cut.quiet], cut.sent, cut.noReady⟩
   · rw [Rules.permitsDrainFleet, cut.configured]
     refine ⟨fun _ row present => ⟨row, present, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
@@ -171,7 +174,7 @@ theorem send {s : RuleRunner.State} {id ticket row} (cut : SendCut s id ticket r
       trivial cut.openRelease)
   refine .fleet s (.native move) (by intro i absent; rw [cut.unattached] at absent; cases absent)
     cut.ungapped (.inl rfl) (.inl rfl) ?_ ?_
-  · rw [Rules.permitsNativeFleet, cut.configured]
+  · simp only [Rules.permitsNativeFleet, cut.configured]
     refine ⟨by simp [Rules.allowsNormal, cut.quiet], trivial, ?_⟩
     intro a found
     rw [prior] at found
@@ -279,8 +282,8 @@ theorem canReenterAfterSend {s : RuleRunner.State} {key : EscalationKey} {id : S
     (timed (transmitted (allocated s key id) key id)).canPauseForRelease := by
   let t := transmitted (allocated s key id) key id
   right; right
-  rintro (⟨j, ticket, pending, unsent, _⟩ | ⟨k, wanted, without, _⟩ |
-    ⟨k, request, _, _, _, found, _, _⟩)
+  rintro (⟨j, ticket, pending, unsent, _⟩ | ⟨k, _, wanted, without, _⟩ |
+    ⟨k, request, _, _, _, _, found, _, _⟩)
   · exact (by
       have sent : t.fleet.sent j = some () := oldTicketsStaySettled (id := id) settled j ticket pending
       rw [sent] at unsent
