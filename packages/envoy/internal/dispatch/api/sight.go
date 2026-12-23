@@ -542,21 +542,20 @@ var (
 )
 
 var sightStatements = map[projectPath]sightRow{
-	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
-	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
-	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
-	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
-	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
-	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
-	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue"},
+	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project"},
+	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document"},
+	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask"},
+	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment"},
+	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message"},
+	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session"},
+	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result"},
 }
 
 type sightRow struct {
 	value, kind string
 	code        apicode.Code
 	noun        string
-	statement   string
 }
 
 func sightNotFound(route apiRoute) (apicode.Code, string) {
@@ -595,7 +594,27 @@ func readSightRow(ctx context.Context, q queryer, of projectPath, path pathValue
 	} else if of == projectPathIssue && hidesIssue(ctx, value) {
 		return false, false, nil
 	}
-	return scanSeen(q.QueryRow(ctx, read.statement, value, access.VisibilityArgument(viewer)), "the "+read.noun+" "+value)
+	visibility := access.VisibilityArgument(viewer)
+	what := "the " + read.noun + " " + value
+	switch of {
+	case projectPathIssue:
+		return scanSeen(q.QueryRow(ctx, sightIssueStatement, value, visibility), what)
+	case projectPathProject:
+		return scanSeen(q.QueryRow(ctx, sightProjectStatement, value, visibility), what)
+	case projectPathArtifact:
+		return scanSeen(q.QueryRow(ctx, sightArtifactStatement, value, visibility), what)
+	case projectPathAsk:
+		return scanSeen(q.QueryRow(ctx, sightAskStatement, value, visibility), what)
+	case projectPathComment:
+		return scanSeen(q.QueryRow(ctx, sightCommentStatement, value, visibility), what)
+	case projectPathMessage:
+		return scanSeen(q.QueryRow(ctx, sightMessageStatement, value, visibility), what)
+	case projectPathSession:
+		return scanSeen(q.QueryRow(ctx, sightSessionStatement, value, visibility), what)
+	case projectPathResult:
+		return scanSeen(q.QueryRow(ctx, sightResultStatement, value, visibility), what)
+	}
+	return false, false, fmt.Errorf("api: no sight rule for row kind %d", of)
 }
 
 func sightClassRefusals(routes []apiRoute) []string {
