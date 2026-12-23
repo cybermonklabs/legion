@@ -402,8 +402,9 @@ type mergesOfMainGate struct {
 	moved int
 }
 
-// signOff is the owner's acceptance of D as the engine's signOff makes it: the sign-off's mark,
-// then the move its trigger takes, on the reviewer's row the owner read.
+// signOff is the owner's acceptance of D made by hand, not through the engine's signOff (which
+// hands the sign-off to the core): the sign-off's mark, then a transition by TriggerSignOff on the
+// reviewer's row the owner read.
 func (f *mergesOfMainGate) signOff() {
 	f.t.Helper()
 	onTask(f.t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
