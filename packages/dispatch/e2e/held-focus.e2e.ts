@@ -816,6 +816,78 @@ for (const scope of [
   });
 }
 
+const mints = /\/api\/v1\/me\/agent-tokens$/;
+
+async function openNewToken(page: Page): Promise<Locator> {
+  await page.goto("/settings");
+  await button(page, "New token").click();
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  await dialog.getByLabel("Label", { exact: true }).fill("Replay reader");
+  return dialog;
+}
+
+test("New token expiry choice keeps keyboard focus while minting", async ({ page }) => {
+  const dialog = await openNewToken(page);
+  const choice = dialog.getByRole("radio", { exact: true, name: "90 days" });
+  await expect(choice, "Expiry choice: 90 days is the checked choice").toBeChecked();
+  await checkPress(choice, "Expiry choice", /Creating token/, "POST", mints, {
+    busyIn: button(dialog, "Creating token…"),
+    inspect: async () => {
+      for (const key of ["Space", "ArrowRight"]) {
+        await page.keyboard.press(key);
+        await afterPress(page);
+        await expect(
+          dialog.getByRole("radio", { checked: true }),
+          `Expiry choice: ${key} while minting changes no choice`
+        ).toHaveAccessibleName("90 days");
+      }
+    },
+  });
+});
+
+test("New token Expiry date box keeps keyboard focus while minting", async ({ page }) => {
+  const dialog = await openNewToken(page);
+  await dialog.getByText("A date…", { exact: true }).click();
+  const date = dialog.getByLabel("Expiry date", { exact: true });
+  const at = new Date(Date.now() + 10 * 24 * 3_600_000);
+  const picked = [
+    at.getFullYear(),
+    String(at.getMonth() + 1).padStart(2, "0"),
+    String(at.getDate()).padStart(2, "0"),
+  ].join("-");
+  await date.fill(picked);
+  await checkPress(date, "Expiry date", /Creating token/, "POST", mints, {
+    busyIn: button(dialog, "Creating token…"),
+    inspect: async () => {
+      await page.keyboard.type("01012030");
+      await afterPress(page);
+      await expect(date, "Expiry date: typing while minting leaves the date").toHaveValue(picked);
+      await expect(date, "Expiry date: read-only while minting").toHaveJSProperty("readOnly", true);
+    },
+  });
+});
+
+test("Edit token Save keeps keyboard focus and says it is busy while saving", async ({ page }) => {
+  const label = "Held reader";
+  await mintAgentToken(label, "alice");
+  await page.goto("/settings");
+  await button(page, `Edit ${label}`).click();
+  const edit = page.getByRole("dialog", { name: `Edit ${label}` });
+  const approve = edit.getByRole("checkbox", {
+    exact: true,
+    name: `Approve and control credentials (${label})`,
+  });
+  await expect(approve, "Edit token Save: the minted token holds Approve").toBeChecked();
+  await approve.uncheck();
+  await checkPress(
+    button(edit, "Save"),
+    "Edit token Save",
+    /Saving/,
+    "PATCH",
+    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+  );
+});
+
 for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
   // SLOW(>=2s): Write the decision into the spec, wait for its read, and draw the review card.
   test(`Decision ${label} keeps keyboard focus during its write`, async ({ page }) => {

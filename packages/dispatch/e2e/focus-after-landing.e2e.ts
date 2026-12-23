@@ -12,6 +12,7 @@ import {
   dismissInbox,
   getAsk,
   getIssue,
+  mintAgentToken,
   patchIssue,
   requestApproval,
   snoozeAsk,
@@ -163,6 +164,33 @@ test("Assign to me in the Unassigned view hands the focus on once its write land
   expect(await pressed.evaluate((node) => node.isConnected)).toBe(false);
   await expect(otherRow).toHaveAttribute("data-inbox-selected", "true");
   await expectHandoff(paneScroller(page), "the next item's reading pane scroller");
+});
+
+test("Edit token Save returns focus to its Edit opener once saving lands", async ({ page }) => {
+  const label = "Landing reader";
+  await mintAgentToken(label, "alice");
+  await page.goto("/settings");
+  const opener = page.getByRole("button", { exact: true, name: `Edit ${label}` });
+  await opener.press("Enter");
+  const edit = page.getByRole("dialog", { name: `Edit ${label}` });
+  await expect(edit).toBeVisible();
+  const approve = edit.getByRole("checkbox", {
+    exact: true,
+    name: `Approve and control credentials (${label})`,
+  });
+  await expect(approve, "the minted token holds Approve").toBeChecked();
+  await approve.uncheck();
+  await pressAndRelease(
+    edit.getByRole("button", { exact: true, name: "Save" }),
+    "PATCH",
+    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+  );
+
+  await expect(edit).toHaveCount(0);
+  await expect(
+    page.getByRole("list", { exact: true, name: `Scopes of ${label}` }).getByRole("listitem")
+  ).toHaveText(["Act as you"]);
+  await expectHandoff(opener, `Edit ${label}`);
 });
 
 const inboxWrites = [

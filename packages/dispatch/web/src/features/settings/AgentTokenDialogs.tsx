@@ -1,6 +1,7 @@
 import { type FormEvent, type ReactNode, useRef, useState } from "react";
 
 import type { AgentToken, DispatchTokenScope } from "../../api/types";
+import { heldChoice, heldField } from "../../components/held-press";
 import {
   hasFocusVisibleRing,
   primaryButton,
@@ -117,7 +118,7 @@ export function EditTokenDialog({
               Cancel
             </button>
             <button aria-disabled={saving || undefined} className={submitButton} type="submit">
-              Save
+              {saving ? "Saving…" : "Save"}
             </button>
           </>
         ) : (
@@ -201,7 +202,7 @@ export function NewTokenDialog({
         <div className="flex flex-wrap gap-2">
           {EXPIRY_CHOICES.map(({ id, label }) => (
             <label
-              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 ${hasFocusVisibleRing} ${
+              className={`inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 text-sm has-focus-visible:ring-2 has-refused:opacity-50 ${hasFocusVisibleRing} ${
                 choice === id
                   ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnSurface}`
                   : `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`
@@ -209,11 +210,10 @@ export function NewTokenDialog({
               key={id}
             >
               <input
+                {...heldChoice(minting, () => setChoice(id))}
                 checked={choice === id}
                 className="sr-only"
-                disabled={minting}
                 name="agent-token-expiry"
-                onChange={() => setChoice(id)}
                 type="radio"
                 value={id}
               />
@@ -223,10 +223,10 @@ export function NewTokenDialog({
         </div>
         {choice === "date" ? (
           <input
+            {...heldField(minting)}
             aria-invalid={date !== "" && expiry === undefined ? true : undefined}
             aria-label="Expiry date"
-            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
-            disabled={minting}
+            className={`block min-h-11 rounded-lg border px-3 py-2 text-sm outline-none refused:opacity-50 ${inputClasses(true)} ${textPrimaryOnSurface}`}
             max={range.max}
             min={range.min}
             onChange={(event) => setDate(event.target.value)}
