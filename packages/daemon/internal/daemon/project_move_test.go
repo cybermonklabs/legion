@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -202,7 +203,7 @@ func (m *projectMove) checkNoCharge(t *testing.T, before map[claim.Token]moveCla
 	}
 }
 
-func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease) (wakesHeld int) {
+func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease, observePacing bool) (wakesHeld int) {
 	t.Helper()
 	r := m.rig
 	stopBegan := time.Now()
@@ -221,12 +222,28 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 	}
 	r.aimAt(cluster)
 	rd.restarted = time.Now()
+	releaseWakes := make(chan struct{})
+	letWakesRun := sync.OnceFunc(func() { close(releaseWakes) })
+	defer letWakesRun()
+	if observePacing {
+		r.options.wakePaceClock = moveWakeClock{heldAt: rd.restarted, released: releaseWakes}
+	}
 	r.restart()
+	r.options.wakePaceClock = nil
 	t.Logf("restarted daemon health after %s", time.Since(rd.restarted))
+	if observePacing {
+		moveEventually(t, "at least two of the boot's starts waiting in the pacing", func() bool {
+			wakesHeld = 0
+			for _, wake := range r.api.state().WakesWaiting {
+				if slices.Contains(rd.stopped, wake.Claim) {
+					wakesHeld++
+				}
+			}
+			return wakesHeld >= 2
+		})
+	}
+	letWakesRun()
 	moveEventually(t, "each claim the "+rd.name+" release stopped running again in the cluster "+cluster.prefix, func() bool {
-		if waiting := len(r.api.state().WakesWaiting); waiting > wakesHeld {
-			wakesHeld = waiting
-		}
 		now := m.claimsNow()
 		for _, token := range rd.stopped {
 			c := now[token]
@@ -474,7 +491,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			// longer: the boot's start of its claim runs its first role process.
 			r.letStart(m.unstarted)
 			r.agents.setPlan(m.clean.key, string(m.clean.role), idleRigPlan{WithholdRole: true})
-			wakes := m.restartOn(t, second, rd)
+			wakes := m.restartOn(t, second, rd, true)
 			m.releaseRoleMessage(t)
 			m.checkStarts(t, second, rd, wakes)
 			m.checkStartedAgain(t, second, rd, m.unstarted)
@@ -490,7 +507,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.leaveWork(t, "back")
 			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
-			wakes := m.restartOn(t, first, rd)
+			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 			m.checkLeft(t, first)
 			if names := second.sandboxNames(); len(names) != 0 {
@@ -503,7 +520,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			if rd == nil {
 				t.Fatal("the recovery's step made no release for this restart to end")
 			}
-			m.restartOn(t, first, rd)
+			m.restartOn(t, first, rd, false)
 			ended, _ := r.readRelease()
 			if ended.ID != rd.release.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot {
 				t.Errorf("the recovery's release reads %+v after the restart, want it ended by a boot", ended)
@@ -520,7 +537,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			m.leaveWork(t, "again")
 			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
-			wakes := m.restartOn(t, first, rd)
+			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 		}},
 		{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},

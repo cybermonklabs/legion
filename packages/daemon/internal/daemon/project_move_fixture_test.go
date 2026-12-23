@@ -78,6 +78,28 @@ type projectMove struct {
 	resumes map[string]chan idleRigCommand
 }
 
+type moveWakeClock struct {
+	supervise.RealClock
+	heldAt   time.Time
+	released <-chan struct{}
+}
+
+func (c moveWakeClock) Now() time.Time {
+	select {
+	case <-c.released:
+		return c.RealClock.Now()
+	default:
+		return c.heldAt
+	}
+}
+
+func (c moveWakeClock) At(at time.Time, f func()) supervise.Cancel {
+	return c.RealClock.At(at, func() {
+		<-c.released
+		f()
+	})
+}
+
 func newProjectMove(t *testing.T) *projectMove {
 	t.Helper()
 	setupBegan := time.Now()

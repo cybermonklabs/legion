@@ -457,7 +457,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
-		wakePacer = supervise.NewPacer(limiter, plan.clock)
+		wakeClock := o.wakePaceClock
+		if wakeClock == nil {
+			wakeClock = plan.clock
+		}
+		wakePacer = supervise.NewPacer(limiter, wakeClock)
 	}
 	// The one gate of the stale-plugin refresh lane, built here because K is that same rate: the
 	// lane may hold one minute of the pacing at a time, and the sweep a minute later admits the

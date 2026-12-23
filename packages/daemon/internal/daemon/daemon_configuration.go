@@ -57,7 +57,8 @@ type overrides struct {
 	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
 	// limiter's random draw. It is a test seam for the booted tests that hold the daemon to a fixed
 	// rate.
-	noWakeJitter bool
+	noWakeJitter  bool
+	wakePaceClock supervise.Clock
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS

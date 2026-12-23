@@ -191,6 +191,12 @@ func holdEachWrite(t *testing.T, pool *store.Pool, done <-chan error, logs *sync
 		t.Logf("a statement of the daemon's waits on the lock on %s from %s: %s", w.lock.what, w.began.UTC().Format(time.RFC3339Nano), w.query)
 		requireBootTimers(t, clock, clock.Now().Add(bound))
 		clock.Advance(hold)
+		select {
+		case err := <-done:
+			t.Fatalf("run returned %v (a deadline: %t) while the test held the write that waits on the lock on %s; log:\n%s",
+				err, errors.Is(err, context.DeadlineExceeded), w.lock.what, logs)
+		default:
+		}
 		waits, err := w.stillWaits(ctx, pool)
 		if err != nil {
 			t.Fatalf("read whether the write still waits on the lock on %s: %v", w.lock.what, err)

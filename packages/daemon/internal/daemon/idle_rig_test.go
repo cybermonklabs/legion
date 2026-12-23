@@ -206,6 +206,7 @@ type idleRigOptions struct {
 	// settling delay for stand-in processes. Zero keeps the production delay.
 	podLoadSettle         time.Duration
 	noWakeJitter          bool
+	wakePaceClock         supervise.Clock
 	releaseTiming         projectReleaseTiming
 	parallelStarts        bool
 	projectSecretsOnWrite bool
@@ -914,6 +915,7 @@ func (r *idleWakeRig) boot() {
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
 		noWakeJitter:  r.options.noWakeJitter,
+		wakePaceClock: r.options.wakePaceClock,
 		releaseTiming: r.options.releaseTiming,
 	}
 	if r.options.outboxSweep > 0 {
