@@ -169,6 +169,8 @@ func (state *startupState) prepareServer() {
 		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 		cancel()
 		waitIntakes()
+		// exitBoot's os.Exit skips main's deferred stop of the rate publisher.
+		state.stopGitHubRate()
 		state.exitBoot()
 	}
 	postSystemMessage.Store(&background.PostSystemMessage)
@@ -255,14 +257,16 @@ func (state *startupState) prepareServer() {
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
 	// and its merge-group cancel worker and will not serve: it cancels ctx and waits for all four
-	// to stop, which releases the intakes' holds and the events the cancel worker left waiting.
-	// The deferred stop (stopIntakesOnExit) does not run on os.Exit.
+	// to stop, which releases the intakes' holds and the events the cancel worker left waiting,
+	// and stops the rate publisher, whose final flush the deferred stop would have sent. The
+	// deferred stops (stopIntakesOnExit, stopGitHubRate) do not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
 		waitCancel()
+		state.stopGitHubRate()
 		state.exitBoot()
 	}
 	state.announcer = announcer
@@ -431,6 +435,9 @@ func (state *startupState) serve() {
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
+		// os.Exit skips main's deferred stop of the rate publisher: stop it here, within the exit
+		// deadline, so the calls of the drain and the last minute reach their messages.
+		state.stopGitHubRate()
 		os.Exit(1)
 	}
 }
