@@ -163,3 +163,17 @@ func TestTheWaysBackAboveAVersionRunNewestFirst(t *testing.T) {
 			below.Version, missing.Name, chain, err)
 	}
 }
+
+func TestFlowRollbacksContainOnlyTheirTransaction(t *testing.T) {
+	t.Parallel()
+	for _, version := range []int{20261223181831, 20261223185352, 20261223192637} {
+		sql, err := WayBack(version)
+		if err != nil {
+			t.Errorf("flow migration %d: %v", version, err)
+			continue
+		}
+		if !strings.HasPrefix(sql, "begin;\n") || !strings.HasSuffix(sql, "\ncommit;") {
+			t.Errorf("flow migration %d: rollback must start at begin and end at commit, got %q", version, sql)
+		}
+	}
+}
