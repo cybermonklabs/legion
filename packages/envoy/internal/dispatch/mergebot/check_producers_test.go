@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -229,7 +230,7 @@ func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	records, err := cistore.Open(t.Context(), conn, logging.New("cutover"), cistore.WithVerificationApps([]string{first, second}))
+	records, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("cutover"), cistore.WithVerificationApps([]string{first, second}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +248,7 @@ func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
 		t.Fatalf("initial CI record: present=%v, err=%v", present, err)
 	}
 	base.Number = "1"
+	generation := base.Generation + 1
 	var evaluation mergewindow.Evaluation
 	onEvaluation := w.h.Evaluator.OnEvaluation
 	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
@@ -261,7 +263,7 @@ func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
 		}
 		base.Checks[name] = record.Checks[name]
 		base.ChecksByApp = record.ChecksByApp
-		base.Generation++
+		base.Generation = generation + record.Generation
 		body, err := json.Marshal(cistore.SummaryOf(base, true))
 		if err != nil {
 			t.Fatal(err)
