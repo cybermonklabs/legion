@@ -212,13 +212,15 @@ private theorem timedSendWrites {s t : TimedFleet.State} {p id}
     (step : TimedFleet.Step s p (.send id) t) :
     ∃ ticket, s.pending id ticket ∧ t.sent id = some () ∧
       t.fleet.engine.world.daemon.runtimeOutbox id = some ticket.key := by
-  cases step with
-  | send _ _ ticket next pending move =>
+  cases step
+  expose_names
+  have raw : Move s.fleet.engine.world .daemon (.sendStart id) next.engine.world := by
     cases move
-    cases ‹V7.Step _ _ _ _›
-    obtain ⟨a, exactAttempt, posted⟩ := outboxWritten (by assumption)
-    cases Option.some.inj (exactAttempt.symm.trans pending.2.2)
-    exact ⟨ticket, pending, by simp [put], posted⟩
+    exact V7.projectsWorldStep (by assumption)
+  have posted := outboxWritten raw
+  obtain ⟨a, exactAttempt, posted⟩ := posted
+  cases Option.some.inj (exactAttempt.symm.trans pending.2.2)
+  exact ⟨ticket, pending, by simp [put], posted⟩
 
 theorem sendWrites (r : Runner Original) (n : Nat) (id : SessionId)
     (seen : Seen r n (.send id)) :
