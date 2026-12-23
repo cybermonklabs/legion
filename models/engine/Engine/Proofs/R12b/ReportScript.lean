@@ -4,7 +4,7 @@ namespace Engine.V7.Proofs.R12b.ReportTrace
 
 open Engine.V6 Contracts TimedFleet FairContinuation
 
-private def rules (faulty : Bool) : Rules := if faulty then orphanReportRules else Original
+private abbrev rules (faulty : Bool) : Rules := if faulty then orphanReportRules else Original
 private def root : EscalationKey := ⟨0, 0⟩
 private def grant : RuleRunner.RequestRef := .grant 3
 private def terminal : RuleRunner.RequestRef := .terminal 4
