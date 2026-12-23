@@ -599,26 +599,41 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// A window write that fails changes neither of route's answers: it is logged, so a delivery
-// handler's own write, and the event freshness deliver records for it, stand, and the window's
-// reconcile repairs the facts. A review whose payload names no review id is answered not handled
-// with no error, and the intake's log names the window's failed write, the review and the error.
-// Negative control: a route that returned the error, or dropped it, fails one of the two checks.
-func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
+// A window event that names too little to record, a review whose payload names no review id, is
+// parked at once, since no delivery of it can apply it: its repository owes a cold start (a gap of
+// it), its delivery's merge_window claim is recorded with it, so a redelivery parks nothing more,
+// and route answers not handled with no error, so the envelope is acknowledged only once the park
+// has committed. The intake's log names the park, the repository and the missing review id.
+// Negative control: a route that logged the failure and recorded nothing, as the window did before
+// it kept its state from events, leaves no gap, which fails the first check.
+func TestAMalformedWindowEventIsParkedAsAGapOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}); err != nil || handled {
-		t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
+	for range 2 {
+		if handled, err := in.route(ctx, nil, envelope); err != nil || handled {
+			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+		}
+	}
+	var gaps int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps where repo = 'acme/widgets'`).Scan(&gaps); err != nil {
+		t.Fatal(err)
+	}
+	if gaps != 1 {
+		t.Fatalf("%d gaps of acme/widgets after the malformed review came twice, want one", gaps)
+	}
+	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 1 {
+		t.Fatalf("the malformed review's delivery claimed %v, want the window's effect once", effects)
 	}
 	var logged []map[string]any
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: record the merge window's facts; the window's reconcile repairs them" {
+		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
 			logged = append(logged, record)
 		}
 	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the window's failed write, want one error naming the review and its missing review id", logged)
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the park, want one error naming acme/widgets and the missing review id", logged)
 	}
 }

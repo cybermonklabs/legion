@@ -171,6 +171,12 @@ func (startup *startupState) startGitHubLoops() {
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+		// The repair pass stamps a repository's read time only while every message of the window's
+		// stream has been delivered to the delivery durable's holder (delivery.WindowEventFeed); with
+		// no NATS no event reaches the window, and only a cold start stamps it.
+		if natsClient != nil {
+			window = window.WithEventFeed(delivery.NewWindowEventFeed(natsClient))
+		}
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.

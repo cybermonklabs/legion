@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // windowRunClass is what a check's newest run came to, as the settlement that reported it
@@ -439,12 +438,13 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 // read. It answers whether the reduced view changed. A head with no row yet gets the observation
 // reduced into nothing; one with a row, an earlier observation's or one another writer has just
 // inserted, is locked, reduced into and written again. Where then is given, it runs in the same
-// transaction after the checks row is written, before the commit (commitWindowObservation).
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
+// transaction after the checks row is written, before the commit (commitWindowObservation). db is
+// the pool, or the transaction of an event's apply, in which this transaction is a savepoint.
+func recordWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}

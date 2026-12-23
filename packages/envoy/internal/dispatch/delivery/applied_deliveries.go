@@ -21,8 +21,8 @@ import (
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
 // attribution event it appends, its delivery row, a run, its jobs, each issue.deployed a delivery
-// writes, the production deploys it records, and the authority a GitHub authority event ends
-// (applyGitHubAuthority).
+// writes, the production deploys it records, the authority a GitHub authority event ends
+// (applyGitHubAuthority), and the merge window's state the event moves (applyWindowSource).
 const (
 	effectPullRequestHead = "pull_request_head"
 	effectAttribution     = "attribution_event"
@@ -32,6 +32,7 @@ const (
 	effectDeployedEvent   = "deployed_event"
 	effectDeployRecorded  = "deploy_recorded"
 	effectGitHubAuthority = "github_authority"
+	effectMergeWindow     = "merge_window"
 )
 
 // AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
@@ -111,12 +112,12 @@ func effectClaimed(ctx context.Context, q dbWriter, effect string) (bool, error)
 
 // appliedOnce runs write as effect of the delivery ctx carries, once: in one transaction with the
 // effect's claim, and not at all where the delivery applied the effect before. A ctx with no
-// delivery runs write on the pool.
-func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
+// delivery runs write on db. When db is the event's transaction, Begin opens a savepoint.
+func appliedOnce(ctx context.Context, db windowDB, effect string, write func(q dbWriter) error) error {
 	if deliveryIDOf(ctx) == "" {
-		return write(pool)
+		return write(db)
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
 	}
