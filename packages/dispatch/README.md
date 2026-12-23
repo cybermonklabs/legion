@@ -353,7 +353,6 @@ program you changed).
 Shared list marks import no issue-page vocabulary.
 Page-only forms receive the existing `PAGE_WORDS` object from `features/issue-page/NoTooltips.tsx` through typed props.
 The same object supplies the shared controls' context, so the vocabulary loads with the lazy issue page alone.
-`bun web/scripts/today-chunks.ts dist` checks that boundary on a build made with `bun run build:web -- --manifest`.
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), `e2e/preview/README.md` (a preview with copied production issues, on the tailnet), and the repository's `docs/testing/a-dispatch-browser-row.md` and `docs/testing/what-a-spec-costs-the-browser-lane.md`.
 
@@ -364,41 +363,6 @@ A person runs these tools by hand:
   Set `DISPATCH_SEARCH_QUERIES` to a local JSON file with 20 queries per class: `keys`, `rare`, `common`, `prefix`, and `multiword`.
   Set `DISPATCH_EXPECTED_COMMIT` to the build to measure and use `DISPATCH_TOKEN_FILE` or the session's Dispatch token.
   The command checks `/healthz` before it sends queries and reports separate keyword and whole-search timings.
-
-## Test census
-
-`bun run census:tests`, from this package, runs each rule of the test census
-(`e2e/tools/census/census.ts`, one module for each rule under `e2e/tools/census/rules/`) over the
-working tree. Each rule prints what it read and the items it found. A read that found no file
-prints UNKNOWN and fails, rather than a clean count: a rule's population with no file, a rule's
-own reading with no line, and the same two over the base's tree where a first baseline is held to
-it. Each rule prints its listing and items before the census reads the base, so a run that
-cannot reach the base (no network, or a commit origin does not hold) still shows every spec's
-choice, then fails naming `--base <rev>` and `CENSUS_BASE`.
-
-The one rule today is `spec-choices`: it prints every browser spec file with the `@stack` choice
-its opening JSDoc declares, and, for a real-stack choice, the server behaviour that choice names
-(`e2e/stub/stack-declaration.ts` is the one reader of that tag, and `e2e/stub/README.md` says what
-a declaration holds). A spec file with no declaration, a `@stack real` or `@stack stub` with no
-text, two tags, a choice that is neither, or a choice the file's name refuses, is an item, and the
-command names the file and what to write. So is a code file whose name holds `.e2e.` and does
-not end `.e2e.ts`: `e2e/playwright.config.ts` runs only that ending (`testMatch: /\.e2e\.ts$/`),
-so such a file would be a spec nobody runs.
-
-A rule's baseline is `e2e/census-baselines/<rule id>.txt`, one line for each item it still allows,
-as the item's file and its content separated by one tab. An empty file allows no item, and a blank
-line or a second tab is refused by its line number. `spec-choices` starts empty, and a baseline
-only shrinks: the command fails on an item the tree's baseline does not hold, and on a line that
-baseline, or the head's where `--head` or a `pull_request` run names a commit, holds more often
-than the same file at the base. The base is `--base <rev>`, `CENSUS_BASE`, or the merge base of
-the head with `main`. Where the base holds no baseline of a rule, each line is held to the rule's
-items over the base's tree instead, so a line for an item the base already held lands, and a line
-for an item this change added, or a line that allows nothing, does not.
-
-`bun run census:tests --update` drops the lines the tree no longer holds and adds none. It makes
-no comparison with a base, so it needs no network, and it fails naming each item the pruned
-baseline does not hold; the run without `--update` is what holds a baseline to its base. It writes
-nothing for a rule that read no file. Never add a line by hand.
 
 ## Local instance
 
@@ -565,8 +529,6 @@ The Delivery setup form and the machine login page's lookup error and looked-up 
 layout recordings do not draw, are held to the column rule, and to no column running past the
 room, in their own real-stack rows (`e2e/delivery.e2e.ts`, `e2e/machine-login.e2e.ts`) through
 `expectColumnFills`.
-`e2e/__tests__/resize-drawn.test.ts` holds `resizeDrawn` to returning only after a stand-in page's
-size observer has seen the new width and the frame it queued has drawn.
 Every row of `e2e/layout-rule.stub.e2e.ts` holds where a state is read: `checkLayout` counts the
 documents the page's main frame commits before each width's plain reading and before each state's
 act, and again after the act of a state that loads none, and the row ends at the first count its
@@ -588,8 +550,7 @@ that scrolls sideways, that of the deepest element past the viewport), on a grou
 mark and the page does not, on a page whose own region drew fewer than 100 elements (or the
 route's own `minElements`), and on a reading or a state's act after another count of document
 loads than its place makes. Nothing lets a breach through: a page that breaks the rule is fixed in
-the change that finds it. `e2e/__tests__/layout-routes.test.ts` holds the routes to every reviewed
-page.
+the change that finds it.
 
 Point 5 of the layout rule in `web/src/AGENTS.md` sends a header's other properties into Details,
 removes one the page already shows at every width outside a closed disclosure, and leaves a
@@ -1088,7 +1049,6 @@ DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCar
 
 It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
 It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short (it warns, or holds as many groups as the read's limit, 10,000, since RUM drops the rarest groups first), no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
-`e2e/__tests__/page-weight-rum.test.ts` runs it over the saved answers of `e2e/acceptance/page-weight-rum.fixture/`.
 
 ### Check browser timings before rollout
 
@@ -1136,10 +1096,9 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 )
 ```
 
-Run the fixtures and the same record validator that the reader uses:
+Run the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -

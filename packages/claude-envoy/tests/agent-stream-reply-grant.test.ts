@@ -1,19 +1,3 @@
-/**
- * The live view's replay answer on a Claude Code session (`startAgentStream`,
- * `../src/agent-stream-runner`) through a real nats-server, on a connection authenticated as a
- * session user holding the grant the NATS auth service gives a session (`sessionGrantConfig`,
- * `natsgrant.Session` itself): publish its replies under `_INBOX.*.<session id>.>` alone. The
- * scenario is the one pi-envoy's row runs too (`runReplayGrantScenario`): a replay asked on a
- * reply subject naming the session is answered; one asked on nats.go's own request inbox, the
- * subject Dispatch used before, is refused by the server and reaches nobody; the session then
- * answers on its own prefix again. This row keeps the plugin's own boot, connection and shutdown.
- *
- * The mod is a silent stand-in: the replay answer is taken from the stream's own ring, which a
- * session no mod has spoken to holds empty, and the subject it goes to is what this row is about.
- *
- * Docker-backed: //packages/claude-envoy:bun_test runs this suite with LEGION_E2E=1 under the
- * runner's Docker, in ci.yaml's test-arm64 leg.
- */
 import { afterAll, beforeAll, describe, test } from "bun:test"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import {
@@ -30,14 +14,12 @@ import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import type { ModLink } from "../src/mod-link"
 
-/** nats.js types its `nkeys` export `any`. */
 const testKeys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys
 
 const serverDirectory = useNatsServerDirectory()
 
 const SESSION = "0c3b6f6e-0000-4000-8000-0000000000aa"
 
-// Destructured: this package's typecheck forbids `process.env.X`.
 const { LEGION_E2E } = process.env
 
 function silentLink(): { readonly link: ModLink; readonly close: () => void } {

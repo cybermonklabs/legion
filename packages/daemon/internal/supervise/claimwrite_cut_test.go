@@ -115,3 +115,30 @@ func TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision(t *testing.
 		}
 	})
 }
+
+// A store call the daemon's own stop cut short is the stop's (cutByStop) only where it ended in the
+// stop's cancellation once the machine's context has ended: a call that ran out its own bound while
+// the daemon stops waited on the database, and a cancellation while the daemon runs is no stop's.
+// The level and the line each caller logs the stop's cut under are its own test's.
+func TestOnlyTheStopsCancellationIsAStoreCallTheStopCutShort(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stopping bool
+		err      error
+		want     bool
+	}{
+		{name: "cancelled by the stop", stopping: true, err: fmt.Errorf("put claim: %w", context.Canceled), want: true},
+		{name: "out of its bound while the daemon stops", stopping: true, err: cutAfterTheBegin},
+		{name: "cancelled while the daemon runs", err: fmt.Errorf("put claim: %w", context.Canceled)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			if tc.stopping {
+				h.shutdown()
+			}
+			if got := h.m.cutByStop(tc.err); got != tc.want {
+				t.Fatalf("cutByStop(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+		})
+	}
+}

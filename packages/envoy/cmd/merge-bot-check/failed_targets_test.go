@@ -69,7 +69,6 @@ ext.pin(file = "//:tool.pin")
 	write("leg/tools.txt", "//tools:x.go\n//tools:BUILD.bazel\n")
 	write("leg/ci-executed.json", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`)
 	write("leg/rules.jsonl", `{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}`+"\n")
-	// The out-of-memory killer's count before and after the run, unchanged, as ci-leg.sh writes it.
 	write("leg/oom-kills.json", `{"vmstat":{"before":3,"after":3},"cgroup":{"before":0,"after":0}}`+"\n")
 	leg := filepath.Join(dir, "leg")
 	return legWorkspace{dir: dir, in: failedTargetsInput{
@@ -215,8 +214,6 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 	}{
 		{"sandboxed", rule(`{"name":"tags","stringListValue":["block-network"]},{"name":"local","booleanValue":false}`), ""},
 		{"no-sandbox", rule(`{"name":"tags","stringListValue":["no-sandbox","external"]}`), "no-sandbox"},
-		// bazel/go/services.bzl's service_test_tags takes a service owner's sandbox exits away and
-		// keeps external: its tests still read the checkout and the host's tools, which no input holds.
 		{"external", rule(`{"name":"tags","stringListValue":["block-network","deadline:65","external"]},{"name":"local","booleanValue":false}`), "(external)"},
 		{"the local tag", rule(`{"name":"tags","stringListValue":["local"]}`), "(local)"},
 		{"local = True", rule(`{"name":"tags","stringListValue":[]},{"name":"local","booleanValue":true}`), "(local = True)"},
@@ -315,7 +312,6 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 			t.Parallel()
 			w := newLegWorkspace(t)
 			rewrite(t, w.in.verdict, passed, tc.b)
-			// //a:a_test failed to build on a compile error: its class and log line name the member.
 			rewrite(t, w.in.verdict, `"status":"FAILED"`, `"status":"FAILED_TO_BUILD","failure":{"class":"spawn.NON_ZERO_EXIT","log":"a/a_test.sh:1: syntax error"}`)
 			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -418,8 +414,6 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	t.Parallel()
 	w := newLegWorkspace(t)
-	// About 3.3 KB a path (13 directories of 250 bytes), 1,000 paths CI executes, each an input of
-	// every failed target: 3.3 MB a target, so 11 failed targets pass the 32 MiB limit.
 	dir := "long"
 	for range 13 {
 		dir = filepath.Join(dir, strings.Repeat("d", 250))
@@ -546,16 +540,16 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	const unchanged = `{"machine":0,"cgroup":0}`
 	paths := []struct {
 		name     string
-		failure  string // //a:a_test's verdict entry after its label, or "" to keep its failed test
-		exit     bool   // the run exited 36
-		omit     bool   // no query names //a:a_test's inputs
-		cut      bool   // cut until the file holds //b:b_test alone
-		oom      string // ci-leg.sh's oom-kills.json, or "" for counts that did not change
-		noOOM    bool   // the file --oom-kills names is missing
+		failure  string
+		exit     bool
+		omit     bool
+		cut      bool
+		oom      string
+		noOOM    bool
 		mark     string
 		kept     []string
-		oomKills string // the file's oom_kills
-		control  string // the file's oom_control
+		oomKills string
+		control  string
 	}{
 		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
@@ -605,7 +599,6 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newLegWorkspace(t)
-			// //b:b_test failed too, and its inputs read whole: #8 alone reaches it.
 			rewrite(t, w.in.verdict, `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`,
 				`{"label":"//b:b_test","outcome":"FAIL","complete":true,"reasons":["TestSummary reports FAILED"],"status":"FAILED"}`)
 			if err := os.WriteFile(filepath.Join(w.in.inputs, "2.txt"), []byte("//b:b_test\n//b:BUILD.bazel\n//b:real.txt\n"), 0o644); err != nil {
