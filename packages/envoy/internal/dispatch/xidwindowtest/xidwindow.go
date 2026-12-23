@@ -67,16 +67,15 @@
 //   - Go work of the transaction's own goroutine or of one it hands work to and waits for: document
 //     work, a sort, a diff, a JSON encode of a large value, a hash, or a wait on a lock or channel
 //     of this process, between two statements of the window;
-//   - a write whose command tag is SELECT and which xidRowsOfAWritingCTE does not read as a select
-//     of plain columns from one of the statement's own writing CTEs - a writing CTE whose main
-//     query selects anything else (refs/blocks.go's writeWindows), a writing function called
-//     through select - opens no window on the transaction's context (xidAssigned reads the tag),
-//     so poolguard.InXidWindow answers false after it, before the transaction's next tagged write
-//     or its COMMIT. Such a write is not always its transaction's last statement:
-//     api/ask_snooze.go's snooze, a writing CTE that ends in a select of subqueries, reads the ask
-//     and appends the snooze's event after it, and docs/conditional_edit_queue.go's admission, a
-//     deleting CTE that ends in a count, writes its own row after it. What runs in those spans
-//     today is their statements and the Go that builds them.
+//   - a write whose command tag is SELECT - a writing CTE that ends in a select (refs/blocks.go's
+//     writeWindows), a writing function called through select - opens no window on the
+//     transaction's context (xidAssigned reads the tag), so poolguard.InXidWindow answers false after
+//     it, before the transaction's next tagged write or its COMMIT. Such a write is not always
+//     its transaction's last statement: api/ask_snooze.go's snooze, a writing CTE that ends in a
+//     select, reads the ask and appends the snooze's event after it, and
+//     docs/conditional_edit_queue.go's admission, a deleting CTE that ends in a count, writes its
+//     own row after it. What runs in those spans today is their statements and the Go that builds
+//     them.
 //
 // Which transactions are judged is decided by context, not guessed from timing: the caller marks
 // the context its operation runs under (MarkXid) and the tracer marks every statement whose
@@ -750,9 +749,8 @@ var xidRowLockSQL = regexp.MustCompile(`(?is)\bfor\s+(no\s+key\s+update|update|k
 var xidForcedSQL = regexp.MustCompile(`(?i)pg_current_xact_id\(\)`)
 
 // xidAssigned reports whether a statement's own result says it took a transaction id: an insert,
-// update or delete that touched a row, a merge, a select that locked one or that read rows a
-// data-modifying CTE of its own wrote (xidRowsOfAWritingCTE), a copy that wrote one, or a call of
-// pg_current_xact_id(). Postgres assigns an xid when a statement first changes or
+// update or delete that touched a row, a merge, a select that locked one, a copy that wrote one,
+// or a call of pg_current_xact_id(). Postgres assigns an xid when a statement first changes or
 // locks a row, so a statement that touched none - an update whose where clause matched nothing -
 // took none, and the command tag's row count is what says so. The tag counts the statement's own
 // rows and not a trigger's, so a statement that wrote nothing itself and whose trigger wrote is
@@ -768,7 +766,7 @@ func xidAssigned(sql string, tag pgconn.CommandTag) bool {
 	case tag.Insert(), tag.Update(), tag.Delete(), strings.HasPrefix(tag.String(), "COPY"):
 		return tag.RowsAffected() > 0
 	case tag.Select():
-		return tag.RowsAffected() > 0 && (xidRowLockSQL.MatchString(sql) || xidRowsOfAWritingCTE(sql))
+		return tag.RowsAffected() > 0 && xidRowLockSQL.MatchString(sql)
 	}
 	return false
 }
