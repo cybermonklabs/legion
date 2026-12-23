@@ -338,7 +338,7 @@ A tree's own root carries its architect's handshake whatever phase it stands in,
 any other issue carries the handshake of the role of its current phase.
 Both are absent where no entry was queued to that claim in the issue's current generation, so a root re-admitted carries neither until its new architect entry is queued, and `entryConfirmedAt` alone is absent while no turn has confirmed a task of the entry.
 A caller from a pod whose claims record a contract below 146 is served the issues without either time and without `architectStalls` (`withoutEntryTimes` in `internal/api/shaping.go`).
-The daemon wakes the project's controller with `architect-stalled on <KEY>`, once for each arm in each run of the root:
+The daemon reads three arms for each root and lists them in `architectStalls`; it tells the controller of none, and it sends the root's architect one `design-gate-overdue` notice, once in each run of the root, for the slow-before-gate arm:
 
 - the architect took nothing: the task of the entry its `phases` row names stands queued to its claim with no turn confirming it, more than ten minutes after the later of its first queueing and the moment the claim's agent last said it was ready (`claims.last_ready`).
   The claim keeps one such moment, for the entry it was last queued a task of: when that entry's task was first queued (`claims.handshake_queued_at`), so a task the daemon sends again for that entry is counted from that first queueing and not from the send.
