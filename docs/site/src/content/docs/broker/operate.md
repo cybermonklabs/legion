@@ -821,10 +821,10 @@ its tmux panes' sessions at `POST /v1/oauth/exchange/pane-sessions`, whitespace-
 accounts, each as `BROKER_API_ACCOUNTS` names one: a Kubernetes ServiceAccount subject,
 `system:serviceaccount:<namespace>:<name>`, or a Google service account's address, for example
 `BROKER_PANE_REGISTRARS=system:serviceaccount:legion-system:legion-daemon-legion`. The broker
-refuses to start, naming the setting and the entry, on an account of no form it reads and on an
-account given twice, and logs one `pane-session registrars` line at boot with the number of
-`entries`. Unset, the broker starts and the route admits no registration: it refuses every one
-`403 PANE_REGISTRAR_NOT_LISTED`. A Legion daemon under `runtime: tmux` and
+refuses to start, naming the setting and the entry, on an account of no form it reads. An account
+given twice is listed once. The broker logs one `pane-session registrars` line at boot with the
+number of `entries`. Unset, the broker starts and the route admits no registration: it refuses
+every one `403 PANE_REGISTRAR_NOT_LISTED`. A Legion daemon under `runtime: tmux` and
 `dispatch_token_broker: true` fails the start of each Oh My Pi pane whose registration the broker
 refuses, so a deployment lists a box's machine identity here before that box's daemon runs a
 release that registers its panes.
@@ -834,11 +834,12 @@ for the daemon's own fixed session. The box's daemon registers each Oh My Pi pan
 before the pane opens. It presents the box's machine subject token, the token its own trade
 presents, as its bearer, with that token's `subject_token_type` in `X-Subject-Token-Type` and no
 DPoP proof, and the broker verifies it exactly as the token exchange verifies a subject token. The
-body is exactly `{"session", "thumbprint", "generation"}`: the Oh My Pi session the pane runs, the
-RFC 7638 thumbprint of the pane's own key (required, 43 base64url characters), and the daemon's
-order of its writes for that session, the pane's launch generation (0 or more). The answer is the
-registration as it stands after the write, `{"machine", "session", "thumbprint", "generation",
-"expires_at"}`. `machine` is the principal the exchange spells for the identity the token proved
+body is exactly `{"session", "thumbprint", "generation"}`: the Oh My Pi session the pane runs
+(required, a name a trade could carry), the RFC 7638 thumbprint of the pane's own key (required,
+43 base64url characters), and the daemon's order of its writes for that session, the pane's
+launch generation (0 or more, 0 when absent). The answer is the registration as it stands after
+the write, `{"machine", "session", "thumbprint", "generation", "expires_at"}`. `machine` is the
+principal the exchange spells for the identity the token proved
 (`account:<subject>` for a ServiceAccount, `google:<address>` for a Google service account): the
 registrar, which keys the registration, and what the setting's entries are compared by.
 
@@ -847,13 +848,14 @@ The route refuses, in this order: a source address over its request rate `429 RA
 one, and every other token that does not verify, a missing or unknown `X-Subject-Token-Type`
 included, `401 MACHINE_TOKEN_INVALID`; a token whose issuer's discovery document or key set cannot
 be read `503 ISSUER_UNAVAILABLE` with `Retry-After`; an identity no exchange entry lists
-`403 MACHINE_REFUSED`; a body of any other shape `400 INVALID_REQUEST`; a machine the list does not
-name `403 PANE_REGISTRAR_NOT_LISTED`, naming it, the one `403` of the route that the Legion
-daemon's renewal tries again; a missing or malformed thumbprint `400 THUMBPRINT_INVALID`; a
-negative generation `400 GENERATION_INVALID`; a machine whose exchange entry names no person or
-gives a job list `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a
-session no trade could name, a `legion-daemon:` name, a person's pod's name or the session the
-machine's own entry fixes `400 SESSION_INVALID`.
+`403 MACHINE_REFUSED`; a body of any other shape `400 INVALID_REQUEST`, a missing or malformed
+session or thumbprint and a negative generation among them; a machine the list does not name
+`403 PANE_REGISTRAR_NOT_LISTED`, naming it, the one `403` of the route that the Legion daemon's
+renewal tries again; a machine whose exchange entry names no person or gives a job list
+`403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
+another caller's own, a `legion-daemon:` name, a person's pod's name or the session the
+machine's own entry fixes, `400 SESSION_INVALID`, since a pane that traded under it would act as
+that caller.
 
 A session name belongs, for good, to the machine that first registered it (the table
 `pane_session_registrars`, migration 0069). Another machine's registration of it is refused
@@ -883,14 +885,14 @@ a caller cannot tell an unregistered session from a released one, a registration
 key, an entry that no longer qualifies, the entry's own fixed session or a `legion-daemon:` name.
 A trade proved with a key other than the registration's also logs `broker: the token exchange
 refused a pane's trade proved with a key other than the one its registration is bound to` at
-WARN, naming the machine, the session and both thumbprints. A pane trade that carries an actor
-token, or asks for `read`, is refused `400 invalid_request`, and one that asks for projects the
-entry does not give is refused as the entry's own trade refuses it.
+WARN, naming the machine, the session and both thumbprints. A pane trade that asks for `read`
+narrows as every other trade does, and one that asks for projects the entry does not give is
+refused as the entry's own trade refuses it.
 
 The daemon releases a pane's registration as the pane ends, at
 `POST /v1/oauth/exchange/pane-sessions/release`, authenticated as at the registration. The body is
-exactly `{"session", "generation"}`, `400 INVALID_REQUEST` otherwise, and a negative generation is
-`400 GENERATION_INVALID`. The broker marks released the caller machine's live registration of the
+exactly `{"session", "generation"}`, the generation 0 or more, and `400 INVALID_REQUEST`
+otherwise. The broker marks released the caller machine's live registration of the
 name when its generation is at most the one named, and answers `200 {"session", "released"}`:
 `released` is 1 for a registration released after the call, by this call or an earlier one, and 0
 otherwise. A registration of a higher generation, which a later launch wrote, stays live and

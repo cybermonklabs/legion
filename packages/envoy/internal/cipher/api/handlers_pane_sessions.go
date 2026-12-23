@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,18 +20,59 @@ import (
 // pane route's caller presents as its bearer, the subject_token_type its trades name.
 const subjectTokenTypeHeader = "X-Subject-Token-Type"
 
-// paneSessionBody is POST /v1/oauth/exchange/pane-sessions's exact shape.
+// paneSessionBody is POST /v1/oauth/exchange/pane-sessions's exact shape, which its decode holds
+// it to (UnmarshalJSON).
 type paneSessionBody struct {
-	// The session name the pane may trade under: the role's session.
+	// The session name the pane may trade under: the role's session. Required, and a name a trade
+	// could carry (exchange.SessionRule).
 	Session string `json:"session"`
 	// The RFC 7638 SHA-256 thumbprint of the key the pane proves (the key agent-secrets made in
-	// the pane's own key directory): the exchange admits a trade under the session only with a
-	// DPoP proof of that key. Required.
+	// the pane's own key directory), 43 base64url characters: the exchange admits a trade under
+	// the session only with a DPoP proof of that key. Required.
 	Thumbprint string `json:"thumbprint"`
 	// The registrar's own order of its writes for this session, which the Legion daemon sets to
-	// the role's launch generation: a write of a lower generation than the live row's changes
-	// nothing.
+	// the role's launch generation: 0 or more, 0 when absent. A write of a lower generation than
+	// the live row's changes nothing.
 	Generation int64 `json:"generation"`
+}
+
+// UnmarshalJSON reads a registration's body as readJSON reads every body, with no field the body
+// does not declare, and refuses a body outside the route's shape: no session, or one no trade could
+// carry; no thumbprint, or one that is not 43 base64url characters; or a negative generation. The
+// refusal is a decode error, so readJSON answers it 400 INVALID_REQUEST, as it answers any
+// malformed body. readJSON's own DisallowUnknownFields does not reach a method of this kind, which
+// decodes the bytes it is handed itself, so the decoder here sets its own.
+func (b *paneSessionBody) UnmarshalJSON(data []byte) error {
+	// It shadows the package type: encoding/json names this type in a refusal a client reads.
+	type paneSessionBody struct {
+		Session    *string `json:"session"`
+		Thumbprint *string `json:"thumbprint"`
+		Generation int64   `json:"generation"`
+	}
+	var sent paneSessionBody
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&sent); err != nil {
+		return err
+	}
+	switch {
+	case sent.Session == nil || !paneSessionNamed(*sent.Session):
+		return errors.New("session is required, and " + exchange.SessionRule)
+	case sent.Thumbprint == nil || !thumbprintShape.MatchString(*sent.Thumbprint):
+		return errors.New("thumbprint is required, and is a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded")
+	case sent.Generation < 0:
+		return fmt.Errorf("generation is 0 or more, not %d", sent.Generation)
+	}
+	b.Session, b.Thumbprint, b.Generation = *sent.Session, *sent.Thumbprint, sent.Generation
+	return nil
+}
+
+// paneSessionNamed reports whether name has the shape of a session name a trade could carry
+// (exchange.SessionRule). A person's pod's name has that shape too: it is the registration, not
+// the decode, that refuses it, with the other names that are another caller's own (400
+// SESSION_INVALID).
+func paneSessionNamed(name string) bool {
+	return exchange.ValidSession(name) || exchange.ValidPersonPodSession(name)
 }
 
 // paneSessionResponse is POST /v1/oauth/exchange/pane-sessions's answer: the registration as it
@@ -96,17 +139,15 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (exchange.C
 // as its role's own session, the shape a sandbox session's trade gets (oauth.Provider's
 // paneDecision).
 //
-// The refusals come in this order: the caller (paneMachine); the body (400 INVALID_REQUEST); the
-// list (403 PANE_REGISTRAR_NOT_LISTED); the thumbprint (400 THUMBPRINT_INVALID); the generation
-// (400 GENERATION_INVALID); the machine's entry (403 MACHINE_REFUSED); the session (400
-// SESSION_INVALID); and then the store's (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). The list
-// is BROKER_PANE_REGISTRARS (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a
-// machine it does not list is refused, naming the machine, the one 403 a registrar retries, and
-// with the setting unset every registration is. The thumbprint is required and must be a key's
-// RFC 7638 SHA-256 thumbprint, 43 base64url characters. The machine's exchange entry must name a
-// person and give no job list, since a pane's token acts for that person. The session is held to
-// the rule the pod-session registration holds it to, a name a trade could name and not a Legion
-// daemon's or a person's pod's, and must not be the session the machine's entry fixes.
+// The refusals come in this order: the caller (paneMachine); the body (400 INVALID_REQUEST, for
+// any body outside paneSessionBody's shape); the list (403 PANE_REGISTRAR_NOT_LISTED); the
+// machine's entry (403 MACHINE_REFUSED); the session (400 SESSION_INVALID); and then the store's
+// (409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR). The list is BROKER_PANE_REGISTRARS
+// (oauth.ExchangeConfig.PaneRegistrars), the registration's authority: a machine it does not list
+// is refused, naming the machine, the one 403 a registrar retries, and with the setting unset
+// every registration is. The machine's exchange entry must name a person and give no job list,
+// since a pane's token acts for that person. The session must not be another caller's own: a
+// Legion daemon's, a person's pod's, or the one the machine's entry fixes.
 //
 // A session name belongs, for good, to the machine that first registered it
 // (oauthstore.Store.RegisterPaneSession), and another machine's write of it is 409
@@ -129,16 +170,6 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	if !s.deps.OAuth.PaneRegistrar(machine.Principal) {
 		writeError(w, http.StatusForbidden, "PANE_REGISTRAR_NOT_LISTED",
 			fmt.Sprintf("%s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", machine.Principal))
-		return
-	}
-	if !thumbprintShape.MatchString(body.Thumbprint) {
-		writeError(w, http.StatusBadRequest, "THUMBPRINT_INVALID",
-			"the thumbprint is required and must be a key's RFC 7638 SHA-256 thumbprint: 43 base64url characters, unpadded")
-		return
-	}
-	if body.Generation < 0 {
-		writeError(w, http.StatusBadRequest, "GENERATION_INVALID",
-			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
 	stored, err := s.deps.OAuth.RegisterPaneSession(r.Context(), machine.Principal, body.Session, body.Thumbprint, body.Generation)
@@ -172,13 +203,37 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// paneSessionReleaseBody is POST /v1/oauth/exchange/pane-sessions/release's exact shape.
+// paneSessionReleaseBody is POST /v1/oauth/exchange/pane-sessions/release's exact shape, which its
+// decode holds it to (UnmarshalJSON).
 type paneSessionReleaseBody struct {
 	// The session name whose registration by the caller's machine the call releases.
 	Session string `json:"session"`
-	// The generation of the incarnation that ends: a registration of a higher generation, which
-	// a later incarnation wrote, stays live.
+	// The generation of the incarnation that ends: 0 or more, 0 when absent. A registration of a
+	// higher generation, which a later incarnation wrote, stays live.
 	Generation int64 `json:"generation"`
+}
+
+// UnmarshalJSON reads a release's body as readJSON reads every body, with no field the body does
+// not declare, and refuses a negative generation. The refusal is a decode error, so readJSON
+// answers it 400 INVALID_REQUEST, as it answers any malformed body. The decoder sets its own
+// DisallowUnknownFields, as paneSessionBody's does.
+func (b *paneSessionReleaseBody) UnmarshalJSON(data []byte) error {
+	// It shadows the package type: encoding/json names this type in a refusal a client reads.
+	type paneSessionReleaseBody struct {
+		Session    string `json:"session"`
+		Generation int64  `json:"generation"`
+	}
+	var sent paneSessionReleaseBody
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&sent); err != nil {
+		return err
+	}
+	if sent.Generation < 0 {
+		return fmt.Errorf("generation is 0 or more, not %d", sent.Generation)
+	}
+	b.Session, b.Generation = sent.Session, sent.Generation
+	return nil
 }
 
 // paneSessionReleaseResponse is POST /v1/oauth/exchange/pane-sessions/release's answer.
@@ -204,12 +259,11 @@ type paneSessionReleaseResponse struct {
 //
 // The caller is refused as at the registration (paneMachine). BROKER_PANE_REGISTRARS does not gate
 // a release, as BROKER_POD_REGISTRARS gates no pod-session release, so a machine taken off the
-// list still releases what it registered. The body is exactly {"session", "generation"}, 400
-// INVALID_REQUEST otherwise, and a negative generation is 400 GENERATION_INVALID. Any string is a
-// name: one no registration could have taken matches nothing and is released with nothing to
-// release. It revokes no access token: one minted before the release commits lives to its own
-// expiry. Each release is logged at Info naming the machine, the session, the generation and the
-// count.
+// list still releases what it registered. A body outside paneSessionReleaseBody's shape is 400
+// INVALID_REQUEST. Any string is a name: one no registration could have taken matches nothing and
+// is released with nothing to release. It revokes no access token: one minted before the release
+// commits lives to its own expiry. Each release is logged at Info naming the machine, the session,
+// the generation and the count.
 func (s *server) releasePaneSession(w http.ResponseWriter, r *http.Request) {
 	machine, ok := s.paneMachine(w, r)
 	if !ok {
@@ -217,11 +271,6 @@ func (s *server) releasePaneSession(w http.ResponseWriter, r *http.Request) {
 	}
 	var body paneSessionReleaseBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
-		return
-	}
-	if body.Generation < 0 {
-		writeError(w, http.StatusBadRequest, "GENERATION_INVALID",
-			fmt.Sprintf("the generation must be 0 or more, not %d", body.Generation))
 		return
 	}
 	released, err := s.deps.OAuth.ReleasePaneSession(r.Context(), machine.Principal, body.Session, body.Generation)

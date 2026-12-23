@@ -834,12 +834,12 @@ type Config struct {
 	// registration only from an identity this lists, compared by the principal the exchange
 	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
 	// registration lets the pane proving one key trade under one session name, the role's, with
-	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting and
-	// the entry: an account of no form this build reads and an account given twice. Unset, the
-	// broker starts and the route admits no registration. The token exchange does not read it: a
-	// registration written while its entry stood is honoured until it lapses or its machine
-	// releases it, so taking an entry out stops that machine's new registrations at once and its
-	// old ones within 24 hours.
+	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting
+	// and the entry: an account of no form this build reads. An account given twice is listed
+	// once. Unset, the broker starts and the route admits no registration. The token exchange
+	// does not read it: a registration written while its entry stood is honoured until it lapses
+	// or its machine releases it, so taking an entry out stops that machine's new registrations
+	// at once and its old ones within 24 hours.
 	PaneRegistrars []identity.Account
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
@@ -1641,19 +1641,21 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 
 // parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
 // as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
-// account of no form this build reads and an account given twice. No entries answer nil, as an
-// unset setting does.
+// account of no form this build reads. An account given twice is listed once, in the place it was
+// first given. No entries answer nil, as an unset setting does.
 func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 	var registrars []identity.Account
 	for _, text := range strings.Fields(value) {
 		account, err := boot.ParseAccount(setting, text, text)
+		if errors.Is(err, boot.ErrAccountForm) {
+			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
+		}
 		if err != nil {
 			return nil, err
 		}
-		if slices.Contains(registrars, account) {
-			return nil, fmt.Errorf("%s names the account %q twice; name each account once", setting, text)
+		if !slices.Contains(registrars, account) {
+			registrars = append(registrars, account)
 		}
-		registrars = append(registrars, account)
 	}
 	return registrars, nil
 }
