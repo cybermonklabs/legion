@@ -171,6 +171,7 @@ const validCalls = {
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
   dispatch_project_update: { project: "CORE", proven_sessions: "off" },
+  dispatch_engine_events: { project: "CORE", after: 3 },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
   dispatch_architecture_source: specFor("dispatch_architecture_source").example,
@@ -322,6 +323,7 @@ describe("dispatchToolSpecs", () => {
       "dispatch_project",
       "dispatch_projects",
       "dispatch_project_update",
+      "dispatch_engine_events",
       "dispatch_priorities",
       "dispatch_architecture_sync",
       "dispatch_architecture_source",
@@ -458,7 +460,7 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [{ project: "infra" }, { project: "" }]);
   });
 
-  test("dispatch_project_update takes a project key and on or off, and nothing else", () => {
+  test("dispatch_project_update accepts either project setting or both", () => {
     const schema = schemaFor("dispatch_project_update");
 
     for (const proven_sessions of ["on", "off"]) {
@@ -466,18 +468,22 @@ describe("dispatchToolSpecs", () => {
         true
       );
     }
+    expect(schema.safeParse({ project: "CORE", default_mode: "a2" }).success).toBe(true);
+    expect(
+      schema.safeParse({ project: "CORE", default_mode: "a2", proven_sessions: "on" }).success
+    ).toBe(true);
     expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", proven_sessions: true }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", proven_sessions: "yes" }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", proven_sessions: "on", name: "Core" }).success).toBe(
       false
     );
-    // An empty key would send `PUT /api/v1/projects//proven-sessions`, so it is refused like any
-    // other.
-    expectNotAProjectKey(schema, [
-      { project: "core", proven_sessions: "on" },
-      { project: "", proven_sessions: "off" },
-    ]);
+    for (const project of ["core", ""]) {
+      const refused = schema.safeParse({ project, default_mode: "a2" });
+      expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
+        `Name a valid project (${PROJECT_KEY_RULE}) and at least one of proven_sessions or default_mode.`,
+      ]);
+    }
   });
 
   test("dispatch_search rejects a one-character query and a limit above 50", () => {
