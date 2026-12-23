@@ -1538,6 +1538,7 @@ bun_script_test(
         "$(rlocationpath //packages/envoy:dispatch_e2e_verified_github_binaries)",
         "--",
         "e2e/github-bodies-run.sh",
+        "--project=chromium",
     ],
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         _RUN_IDENTITY_DATA,
