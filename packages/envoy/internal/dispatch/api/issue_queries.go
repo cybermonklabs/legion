@@ -2543,7 +2543,11 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		if parts.progress {
 			statement = issueRowWithProgressStoredCountStatement
 		}
-		refs.QueueStoredBacklinkCountRow(first, statement, key, definition.ID, who, &stored, func(row pgx.Row, count **int) error {
+		reader := who
+		if parts.countForm == backlinkCountDefault {
+			reader = model.Actor{}
+		}
+		refs.QueueStoredBacklinkCountRow(first, statement, key, definition.ID, reader, &stored, func(row pgx.Row, count **int) error {
 			return scanRow(row, count)
 		})
 	} else {
