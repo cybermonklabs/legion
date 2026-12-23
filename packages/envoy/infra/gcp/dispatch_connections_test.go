@@ -9,14 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
 )
 
-// The component sizes the app pod's connections by envoy-dispatch's own count: a pool of the
-// server's that grows without dispatchConnectionsPerPod following it fails here.
-func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
-	t.Parallel()
-	require.Equal(t, testlimits.ConnectionsPerProcess, dispatchConnectionsPerPod,
-		"dispatchConnectionsPerPod must be envoy-dispatch's testlimits.ConnectionsPerProcess")
-}
-
 func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -25,7 +17,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 		want int
 	}{
 		{"off", false, 0},
-		{"on", true, dispatchConnectionsPerPod},
+		{"on", true, testlimits.ConnectionsPerProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

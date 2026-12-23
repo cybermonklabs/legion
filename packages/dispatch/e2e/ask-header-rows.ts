@@ -1,8 +1,7 @@
-// What the rows of `ask-header-sweep.e2e.ts` and `ask-header-at-width.e2e.ts` share:
-// the session every ask is asked by and the start every row takes
-// from it, the widths `web/src/styles.css` names a header's layouts by, what a card's header and
-// a closed issue's answered block draw (`Drawn`), and the answered decision block both files
-// seed. A helper one of those files needs stays in that file.
+// What the rows of `ask-header-sweep.e2e.ts` share: the session every ask is asked by and the
+// start every row takes from it, the widths `web/src/styles.css` names a header's layouts by, what
+// a card's header and a closed issue's answered block draw (`Drawn`), and the answered decision
+// block the rows seed.
 import { readFileSync } from "node:fs";
 
 import { type FakeSession, setLiveSessions } from "./agents";

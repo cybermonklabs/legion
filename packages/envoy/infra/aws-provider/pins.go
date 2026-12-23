@@ -13,12 +13,8 @@ var pinsJSON []byte
 
 // Pins are the fields of pins.json that Go code reads.
 type Pins struct {
-	// Package is the plugin's package, aws.
-	Package string `json:"package"`
-	// Version is the corrected plugin's version: the pulumi-aws release it is built from, then
-	// infra8591 and its build number, a pre-release part no upstream release has.
-	Version string `json:"version"`
-	// PulumiAWS is the pulumi-aws release the build starts from.
+	Package   string `json:"package"`
+	Version   string `json:"version"`
 	PulumiAWS struct {
 		Tag string `json:"tag"`
 	} `json:"pulumiAWS"`
