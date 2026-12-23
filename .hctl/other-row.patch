@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+index 9ac6660..ec79671 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -837,7 +837,7 @@ function wholeOf({ atMark, kind, row }: PressRecord, texts: JudgedSeed["texts"])
+         holder.whole === false ? [`${quoted(holder)} changed after it went into the page`] : [];
+       // The Other row is the form's own word, which no seed writes (`AskBody`'s `OTHER_OPTION`).
+       const formsOwn = holder.part === "option" && holder.words === ASK_FORM_WORDS.other;
+-      const key = formsOwn ? null : keyOf(holder);
++      const key = keyOf(holder);
+       if (key === null || holder.words === "") return changed;
+       const held = textOf(key);
+       return held === undefined || held.includes(holder.words)
