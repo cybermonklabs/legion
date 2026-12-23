@@ -455,17 +455,8 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 		if set.MaxGrant == 0 {
 			return usageErr{fmt.Errorf("%s releases a credential whose grant is reviewed while it is live, so it bounds its grants to an hour: name one with --max-grant 1h or less, or the broker refuses it as %s", demands, policy.ReasonMaxGrantRequired)}
 		}
-		// The cap too long is quoted as the tag holds it, which is how whoever named it wrote
-		// it ("90m"), and not as the duration it parsed to ("1h30m0s"), which is the one thing
-		// the set says less plainly than the map.
 		return usageErr{fmt.Errorf("%s releases a credential whose grant is reviewed while it is live, so it bounds its grants to an hour, not %s: write --max-grant 1h or less, or the broker refuses it as %s", demands, tags[policy.TagMaxGrant], policy.ReasonMaxGrantRequired)}
 	case policy.ReasonRequestersNotOwner:
-		// Which of the requesters conditions refused the write is policy.RequesterRule's
-		// answer, weighed there in the policy's own order, most fundamental first, so the flag
-		// each arm names fixes the condition that refused it and not another that happens to be
-		// true beside it: a secret owned by shared is answered for its owner however its list
-		// and tier read, and a list naming a service at agent tier is answered for the tier and
-		// not for the person it leaves out.
 		switch fault := policy.RequesterRule(set); fault {
 		case policy.RequesterFaultOwnerNotPerson:
 			return usageErr{fmt.Errorf("%s secret mints a token acting as that account, so it is served to the one person who owns it, or to the members of the one group that does, and %q is neither a person nor a group: own it with --owner me or --owner group:EMAIL, or the broker refuses it as %s", withArticle(set.Type), set.Owner, policy.ReasonRequestersNotOwner)}
@@ -473,12 +464,6 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 			_, services, _ := policy.SplitRequesters(set.Requesters)
 			return usageErr{fmt.Errorf("%s secret lists a registered service, here %q, only at %s tier, where a person approves each pod that asks: write --tier %s, or leave the service out of --requesters, or the broker refuses it as %s", withArticle(set.Type), services[0], policy.TierHuman, policy.TierHuman, policy.ReasonRequestersNotOwner)}
 		case policy.RequesterFaultNotTheOwnerOnce, policy.RequesterFaultNotTheOwnerGroupOnce:
-			// One message for every way a list fails to name the owner exactly once — no list
-			// at all, a list of services alone, a list naming another person or a group, and
-			// for a group owner a list naming a person or another group — because one write
-			// fixes them all: the owner, beside the registered services the list already
-			// names, which a human-tier secret of this type may keep. A list the secret holds
-			// is quoted too, so the reader sees what the suggestion replaces.
 			_, services, _ := policy.SplitRequesters(set.Requesters)
 			wanted := strings.Join(append([]string{set.Owner}, services...), " ")
 			held := ""
@@ -489,15 +474,15 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 				return usageErr{fmt.Errorf("%s secret owned by a group is served to the group's members, beside the registered services a %s-tier one may list, so its requesters name %s once and no person%s: write --requesters %q, or the broker refuses it as %s", withArticle(set.Type), policy.TierHuman, set.Owner, held, wanted, policy.ReasonRequestersNotOwner)}
 			}
 			return usageErr{fmt.Errorf("%s secret is served to the one person who owns it, beside the registered services a %s-tier one may list, so its requesters name %s once%s: write --requesters %q, or the broker refuses it as %s", withArticle(set.Type), policy.TierHuman, set.Owner, held, wanted, policy.ReasonRequestersNotOwner)}
+		case policy.RequesterFaultUserDataUnlisted:
+			return usageErr{fmt.Errorf("a %s secret's token is a person's own prefix of its bucket, so the secret names who may hold a prefix: write --requesters with those people and groups, or the broker refuses it as %s", policy.TypeUserData, policy.ReasonRequestersNotOwner)}
+		case policy.RequesterFaultUserDataService:
+			_, services, _ := policy.SplitRequesters(set.Requesters)
+			return usageErr{fmt.Errorf("a %s secret's token is a person's own prefix of its bucket, and a registered service's pod, here %q, acts for no person and has no prefix: leave the service out of --requesters, or the broker refuses it as %s", policy.TypeUserData, services[0], policy.ReasonRequestersNotOwner)}
 		}
 	case policy.ReasonGuidanceTooLong:
 		return guidanceTooLong(set.Guidance)
 	}
-	// Two things reach here: a reason no case above names, and a policy.RequesterFault no case of
-	// the inner switch names, policy.RequesterFaultServiceOnDevAccount among them. That fault
-	// turns on the deployment's binding of the secret to an account, which checkTagsFor never
-	// holds and always passes as an empty BoundAccount, so no run of this CLI reaches it that
-	// way, while a caller handing tagRefusal a set of its own can.
 	return usageErr{fmt.Errorf("the broker refuses a secret carrying these tags as %s, and this agent-secrets has no message naming the flag that fixes it: write tags the broker accepts", reason)}
 }
 

@@ -54,30 +54,14 @@ type OwedResponse struct {
 // to the one the claim records; activity reads the session no further than its field. A session
 // the claim does not record gets claim.InvalidSecret too: the answer names the claim's work, and
 // the route tells it to no process but the one whose turn it is for, nor to a caller that cannot
-// prove it holds the claim. A claim the daemon holds no machine for is read from the store first,
-// so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
-// where it answered 403; the plugins treat the two alike.
+// prove it holds the claim. A caller whose secret fails makes the route read the store's claim,
+// whether or not the daemon holds a machine for it, and the held machine's state is used where
+// there is one; so a live, retired or unknown claim gets the same claim.InvalidSecret, and a store
+// read that fails answers 500 for all of them alike.
 //
-// A retired claim answers its recorded session that it owes nothing without checking the secret,
-// even when the daemon has dropped its machine. An unregistered retired claim answers no such
-// request. A failed claim in memory gives the same answer to its recorded session, or to any
-// session when it records none.
-//
-// The failed claim's answer ends reminders that can no longer reach a running worker.
-// The failure is the daemon's own word that the claim's work is its architect's to decide, and a
-// reminder written into its session reaches nobody who can act on it. A failed claim holds no
-// secret any more (supervise.NormalizeClaim drops the capability of every state that holds none),
-// so its session cannot prove it holds the claim, and a refusal would read to the reminder as a
-// read that failed. A failed read reminds no one (dispatch://INFRA-2746 R7), but it is no answer:
-// the reminder reads it as a daemon that could not say what the claim owes (UNREAD_CHECK in
-// packages/pi-shared/src/phase-reminder.ts), where this daemon can. So a claim this daemon holds
-// failed, asked from the session it records, is answered that nothing is owed without the secret:
-// the answer names no work or architect. That is the answer that ends the reminding of a session
-// whose provider refuses its turns with a status that cannot clear: the daemon fails the claim on
-// the first such turn, a reminder's own included, which it judges from the turn-outcome report
-// (`POST /legion/v1/claims/turn-outcome`, dispatch://INFRA-4508), and the one delayed reminder
-// each refused turn arms asks this route before it goes. A run of refusals that can clear fails
-// no claim, so its reminders keep their pace.
+// A retired claim needs its recorded session and the secret of the last launch before it answers
+// that nothing is owed, even after eviction. A failed claim answers only while it is in memory.
+// It needs the same proof of the secret and must match the recorded session if it has one.
 //
 // A daemon that reads no issue record (Options.Pool) answers a phase worker 500 rather than
 // "nothing owed": the answer says only what the record says, and an empty answer would give a
@@ -95,22 +79,23 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request")
+		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request", true)
 		if !read {
 			return
 		}
 		failed := held && c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))
 		retired := found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)
-		if failed || retired {
+		if (failed || retired) && provesTerminalClaim(c, req.Secret) {
 			s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 			return
 		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
-	// The claim is read once: the session it is held to, the stale check and the answer all come
-	// from the claim the secret was checked against (authenticated). The claim holds its session as
-	// the store keeps it, so the request's is compared as the store would keep it (HoldsSession).
+	// The session the claim is held to, the stale check and the answer all come from the claim the
+	// secret was checked against (authenticated). The claim holds its session as the store keeps it,
+	// so the request's is compared as the store would keep it (HoldsSession). The position below reads
+	// the stored claim again, in its own snapshot, only to find the run of the entry it serves.
 	if c.Session != "" && !c.HoldsSession(req.SessionID) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
@@ -135,7 +120,10 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, nil, true)
+	// The position is read with the stored claim, so it is of the run whose start raised the entry
+	// that claim serves, as the completion route reads it (handoffPosition).
+	var held supervise.Claim
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt, &held, true)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -310,7 +298,7 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 	nothing := OwedResponse{Architect: owner}
 	if look := c.ServingCheck(); look.Look > 0 {
 		if check := position.check; check != nil && check.Open() && check.LookOpen && check.Looks == look.Look &&
-			check.NamedBy(look.OpenedAt) && check.Role == c.Role {
+			check.NamedBy(look.OpenedAt) && check.IsReportRole(c.Role) {
 			return OwedResponse{Owes: true, Work: "the production check of " + issue.Key, Architect: owner}
 		}
 	}

@@ -22,10 +22,12 @@ import (
 
 // leakguardtestPath is the import path of leakguardtest, whose NoNetworkLinked a test's build of
 // legion links. testcheckoutPath is the import path of testcheckout, whose Dir and Find resolve
-// the running package's own checkout directory under Bazel.
+// the running package's own checkout directory under Bazel. testgoPath is the import path of
+// testgo, whose Output runs the command it is given and leaves its Dir as it is.
 const (
 	leakguardtestPath = "github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	testcheckoutPath  = "github.com/sjawhar/envoy/testcheckout"
+	testgoPath        = "github.com/sjawhar/envoy/testgo"
 )
 
 // These predicates keep the verb and package comparisons in separate declarations, so the walk
@@ -53,11 +55,6 @@ func legionBuildCandidate(src []byte) bool {
 // the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
 // it. The shim only reads the check's install (internal/shim, leakguard.Installed).
 var legionBuildsReachingNoGuardRead = map[string]string{
-	"cmd/legion/cli_test.go#legionBuildCommand": "it links the ldflags its caller names: legionBuild and " +
-		"startLegionBuild name legionLinkFlags, which composes leakguardtest.LegionLinkFlags and which the " +
-		"built-legion cases of TestNoGuardOfTheseTestsReachesTheNetwork hold, and goBuildLegion's callers, " +
-		"releaseBuild and TestVersionContractsPrintsTheBuildsEntriesAndItsOrder, name a release's stamps and run " +
-		"the legion they build as `legion version` alone",
 	"internal/runtime/sandbox/boundary_test.go#buildLegion": "it runs an issue pod's one init container alone, `legion " +
 		"workspace-init provision` (initRig.initialize), and the rig's PATH holds no `legion` for the clone's `!legion " +
 		"git-credential` helper to start",
@@ -85,10 +82,9 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 }
 
 // Every place a test of this module builds `legion` from ./cmd/legion either links
-// leakguardtest.NoNetworkLinked, alone or through leakguardtest.LegionLinkFlags, in the declaration
-// that makes the build, or says in legionBuildsReachingNoGuardRead why the legion it builds needs
-// no link there. A legion a test builds has no other way to learn of an origin a test names
-// (NoGitHub), so a build that runs `legion gh` without the link asks github.com from the test
+// leakguardtest.NoNetworkLinked in the declaration that makes the build or says in
+// legionBuildsReachingNoGuardRead why it needs no link. A legion a test builds has no other
+// way to learn of NoGitHub, so a build that runs `legion gh` without the link asks github.com
 // whenever its guard reads with ls-remote, and the network decides the test. The module's test
 // files are walked, the e2e build's included (legionBuildSites), and the check fails for a build
 // that does neither, for a listed build that links, and for a listed build the walk no longer
@@ -129,7 +125,8 @@ func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) 
 // hides a build of legion, also one that a function literal the go/types check never reached, as a
 // map value after a key it cannot resolve, declares for itself, while a name such a literal does
 // not declare is still the enclosing function's. A "." that the walk cannot tie to one receiver
-// keeps the build in: a receiver passed to a call or returned is one, as an alias is. A variable
+// keeps the build in: a receiver passed to a call or returned is one, as an alias is, but for the
+// command testgo.Output takes, since it runs that command and leaves its Dir as it is. A variable
 // that a var declaration binds to the package's own checkout, in a function or the file, names
 // that checkout as one an assignment binds does. A CommandContext build of another directory is left
 // out as a Command build is, its context argument read as no argument of the command.
@@ -319,6 +316,42 @@ func mapForeign(src string) {
 	build.Run()
 }
 `,
+		"cmd/legion/testgo_test.go": "package main\n\nimport \"" + testgoPath + "\"\n" + `
+func testgoForeign(src string) error {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	_, err := testgo.Output(build)
+	return err
+}
+func testgoNoDir() error {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	_, err := testgo.Output(build)
+	return err
+}
+func Output(cmd *exec.Cmd) ([]byte, error) { return nil, cmd.Run() }
+func localOutput(src string) error {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	_, err := Output(build)
+	return err
+}
+`,
+		"cmd/legion/testgofake_test.go": "package main\n\nimport \"example.com/other/testgo\"\n" + `
+func fakeTestgo(src string) error {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	_, err := testgo.Output(build)
+	return err
+}
+`,
+		"cmd/legion/testgorenamed_test.go": "package main\n\nimport tg \"" + testgoPath + "\"\n" + `
+func renamedTestgo(src string) error {
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+	_, err := tg.Output(build)
+	return err
+}
+`,
 		"internal/rig/rig_test.go": "package rig\n\n" +
 			"func standins() {\n\targs := []string{\"build\", \"-o\", \"legion\"}\n" +
 			"\tfor _, source := range []string{\"github.com/sjawhar/legion/daemon/cmd/legion\"} {\n\t\texec.Command(\"go\", append(args, source)...).Run()\n\t}\n}\n\n" +
@@ -396,6 +429,9 @@ func cyclicConst() { const (a = b; b = a); exec.Command("go", a, "./cmd/legion")
 	}
 	want = append(want, []legionBuildSite{
 		{at: "cmd/legion/skipped_test.go#mapShadow"},
+		{at: "cmd/legion/testgo_test.go#testgoNoDir"},
+		{at: "cmd/legion/testgo_test.go#localOutput"},
+		{at: "cmd/legion/testgofake_test.go#fakeTestgo"},
 		{at: "internal/rig/encoded_test.go#encoded"},
 		{at: "internal/rig/encoded_test.go#constant"},
 		{at: "internal/rig/live_test.go#buildProofLegion"},
@@ -432,8 +468,7 @@ func malformed() { exec.Command("go", "bu\ild", "./cmd/legion") }`},
 
 // legionBuildSite is a declaration of a test file that builds legion from ./cmd/legion: at is the
 // file's path from the module root, "#", and the declaration's name (a method's as
-// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked or
-// leakguardtest.LegionLinkFlags, which composes it.
+// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked.
 type legionBuildSite struct {
 	at    string
 	links bool
@@ -734,7 +769,7 @@ func legionBuildsIn(file *ast.File, objectOf func(*ast.Ident) types.Object, rel 
 				}
 			}
 			if n, ok := node.(*ast.SelectorExpr); ok {
-				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && (n.Sel.Name == "NoNetworkLinked" || n.Sel.Name == "LegionLinkFlags") {
+				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && n.Sel.Name == "NoNetworkLinked" {
 					links = true
 				}
 			}
@@ -790,8 +825,9 @@ type legionReceiver struct {
 // command, a selector receiver, an alias, a reassigned receiver or a command or Dir that a branch
 // assigns leaves the build's directory unknown. An alias is a receiver bound to another name, put
 // in a composite literal, taken by &, passed to a call or returned, since the code it reaches can
-// set its Dir. A branch is the body of an if, else, for, range, switch or select; a call of the
-// command in an if's condition is none.
+// set its Dir; the command argument of testgo.Output (testgoOutput) is none, since testgo.Output
+// leaves its Dir as it is. A branch is the body of an if, else, for, range, switch or select; a
+// call of the command in an if's condition is none.
 func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Object, stringValue func(ast.Expr) (string, bool), ownCheckout func(ast.Expr) bool) bool {
 	candidate := func(expr ast.Expr) (*ast.CallExpr, bool) {
 		for paren, ok := expr.(*ast.ParenExpr); ok; paren, ok = expr.(*ast.ParenExpr) {
@@ -839,6 +875,20 @@ func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Ob
 				receiver(obj).aliased = true
 			}
 		}
+	}
+	// testgoOutput reports whether call is testgo.Output, its package resolved by import path
+	// (testgoPath), so a local Output or another package named testgo is not it.
+	testgoOutput := func(call *ast.CallExpr) bool {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Output" {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		pkg, ok := objectOf(x).(*types.PkgName)
+		return ok && pkg.Imported().Path() == testgoPath
 	}
 	builds := map[*ast.CallExpr]types.Object{}
 	bind := func(lhs, rhs []ast.Expr, branch bool) {
@@ -919,8 +969,10 @@ func legionDotBuildsAreForeign(decl ast.Node, objectOf func(*ast.Ident) types.Ob
 							builds[call] = nil
 						}
 					}
-					for _, arg := range n.Args {
-						alias(arg)
+					if !testgoOutput(n) {
+						for _, arg := range n.Args {
+							alias(arg)
+						}
 					}
 				case *ast.ReturnStmt:
 					for _, result := range n.Results {

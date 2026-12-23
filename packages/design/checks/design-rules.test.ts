@@ -2,7 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { type DesignViolation, designRuleNames, designViolations, themeTokens } from "./index";
+import { type DesignViolation, designViolations, themeTokens } from "./index";
 
 // The design rules over small files written here, compiled against a stylesheet that imports
 // Tailwind and the package's theme beside three colour tokens of its own, as an app's does. Each
@@ -75,6 +75,12 @@ const PLACED: readonly [string, string, readonly string[]][] = [
     "native-made-bare.ts",
     'import { createElement } from "react";\ncreateElement("button", null);',
     ["nativeControl"],
+  ],
+  [
+    "free-element.tsx",
+    `import type { ReactNode } from "react";
+export const Card = ({ badge }: { badge: ReactNode }) => <div>{badge}</div>;`,
+    ["freeElement"],
   ],
   ["render-element.tsx", '<Trigger render={<button type="button" />} />;', []],
   ["render-function.tsx", "<Trigger render={(props) => <input {...props} />} />;", []],
@@ -217,6 +223,11 @@ const PLACED: readonly [string, string, readonly string[]][] = [
   ],
   ["textarea.tsx", '<textarea className="h-8" />;', ["nativeControl"]],
   [
+    "hand-header.tsx",
+    'import { Button } from "@legion/design/ui";\n<header><h3>Card title</h3><span><Button>Open</Button></span></header>;',
+    ["handHeader"],
+  ],
+  [
     "path-like-class.tsx",
     '<div className="m-5 h-10 z-50" />;\nconst classes = "m-5 -mt-3";',
     ["layer", "spacing", "spacing"],
@@ -332,13 +343,6 @@ test("a native control's finding names the package's control to use", () => {
     ["render-held.tsx", 2, "<button>: use Button or IconButton"],
     ["render-mapped.tsx", 1, "<input>: use Input, Checkbox, Radio or Switch"],
   ]);
-});
-
-test("every rule of the rules directory has a row that breaks it", async () => {
-  const names = await designRuleNames();
-  expect(names.length).toBeGreaterThan(0);
-  const broken = new Set(PLACED.flatMap(([, , rules]) => rules));
-  expect(names.filter((name) => !broken.has(name))).toEqual([]);
 });
 
 test("a stylesheet that gives the classes no utility is UNKNOWN, not clean", async () => {

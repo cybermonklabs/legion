@@ -34,6 +34,7 @@ import {
   AGENT_STREAM_WATCH_INTERVAL_MS,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   type AgentStreamInterruptAnswer,
   type AgentStreamReplay,
   type AgentStreamTurnFrame,
@@ -91,6 +92,7 @@ import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE, WITHOUT_CREDENTIAL_NOTICE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
+  handledMessages,
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
@@ -127,11 +129,17 @@ import envelopeWithoutRole from "../../contracts/fixtures/envelope-without-role.
 };
 import { version as packageVersion } from "../package.json" with { type: "json" };
 import { COMMAND_RECEIPT_ENTRY, readLateCommandReceipt } from "../src/dispatch-command-receipts";
-import { newestReplayState, REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
+import {
+  newestReplayState,
+  REPLAY_DELIVERED_ENTRY,
+  writtenCardIdentity,
+} from "../src/missed-messages";
 import { HOST_SHUTDOWN_HANDLER_MS, SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "../src/stop-withdrawn";
 import { RUNTIME_CONTEXT_ENTRY, transcriptEntryId } from "../src/transcript-messages";
 import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
+import { sessionTakes } from "../src/untaken-messages";
+import { IDENTITY_FIELDS, type Reads, readsSince, storedSession } from "../test/cold-session";
 import { contextTimeout } from "../test/context-timer";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -181,25 +189,17 @@ import {
   type TestPi,
 } from "../test/stand-in-host";
 
-// The NATS stand-in, the host mocks and the reset every row starts and ends with, which
-// `consumer-delivery.test.ts` shares.
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ASK_NUDGE"]);
 beforeEach(() => {
   delete process.env.ENVOY_ASK_NUDGE;
 });
 
-/** The Dispatch token a row hands the session in DISPATCH_TOKEN. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
-/** The Dispatch token a row hands the session in its envoy.json's `dispatch.token`. */
 const FILE_DISPATCH_TOKEN = fixtureSecret("dsp");
-/** The listener's bearer a row hands the session in ENVOY_TOKEN. */
 const LISTENER_TOKEN = fixtureSecret("listener");
-/** The listener's bearer a row hands the session in its envoy.json's `envoy.token`. */
 const FILE_LISTENER_TOKEN = fixtureSecret("listener");
-/** The listener's bearer a pane's ENVOY_TOKEN_FILE holds. */
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
-/** A pod's projected service-account token, which this machine trades at a stub broker. */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
 
 const targetedDispatchPayload = readFileSync(
@@ -207,14 +207,10 @@ const targetedDispatchPayload = readFileSync(
   "utf8"
 );
 
-// Reads the host package, so it loads only after the harness has mocked it: the static import of
-// `../test/extension-harness` above runs first.
 const { recordBootstrappedSession } = await import("@legion/pi-shared/subagent-session");
 
 function commandContext(notifications: string[]): CommandContext {
   return {
-    // A host command context always carries a session manager; an empty ID is
-    // how it reports a session that has not been created yet.
     sessionManager: { ...topLevelSession, getSessionId: () => "" },
     ui: { notify: (message) => notifications.push(message) },
   };
@@ -226,10 +222,6 @@ type DispatchCardActor = {
   readonly id: string;
 };
 
-/** A Dispatch comment delivery frame addressed to `sessionID` (ses_delivery unless given), on
- *  issue CORE-1, written by `actor` (a person by default). `bodyTruncated` says the event carries
- *  the body's first part alone, so the session reads the comment whole before it renders it
- *  (`wholeCarriedBody`). */
 function targetedCommentEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
@@ -284,7 +276,6 @@ function targetedCommentEnvelope(
 
 const DIRECT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
 const DIRECT_MESSAGE_BODY = "Where is the dashboard?";
-/** Another direct message from the same person: their next Send, not a retry of the first. */
 const NEXT_MESSAGE_ID = "55555555-5555-4555-8555-555555555555";
 
 const DIRECT_SEND_RELAY_HEADERS = { [RelayHeader.storedAt]: "2026-09-30T00:00:01.123456789Z" };
@@ -301,15 +292,6 @@ function expectedDirectSendTiming(body: unknown) {
   };
 }
 
-/**
- * A person's direct message to ses_delivery from Dispatch's Agents page, as the listener hands the
- * session its delivery frame: no issue unless `issueKey` names one, the person as the event's actor,
- * `attempt` (1 unless given) in `mode`. `actor` is who the frame claims sent it and `body` what it
- * claims the message says, which any publisher on the subject can write. `bodyTruncated` says the
- * event carries the body's first part alone, so the session reads the message whole before it
- * renders it (`wholeCarriedBody`); `topic` is the envelope's own topic, which is the session's agent
- * subject unless a row names the lane the listener forwarded the frame from.
- */
 function directDispatchEnvelope(
   mode: "aside" | "btw" | "steer",
   dedupeKey: string,
@@ -360,7 +342,6 @@ function directDispatchEnvelope(
   });
 }
 
-/** One delivery attempt of the direct message, as Dispatch stores it. */
 function storedAttempt(
   attempt: number,
   mode: "aside" | "btw" | "steer",
@@ -384,9 +365,6 @@ function storedAttempt(
   };
 }
 
-/** What Dispatch answers an accept with: 200 with the accepted attempt and the stored body (a
- *  Send of DIRECT_MESSAGE_BODY unless given; `body: null` answers none), a refusal, or a request
- *  that never arrives. */
 type AcceptAnswer =
   | {
       readonly accepted: true;
@@ -396,9 +374,6 @@ type AcceptAnswer =
   | { readonly status: number; readonly code?: string }
   | { readonly reject: string };
 
-/** Dispatch's own rule for one message (`message_delivery.go`): the first accept succeeds, with
- *  `body` as the stored body when given, and every later one is refused, since a message is taken
- *  at most once. */
 const acceptOnce =
   (body?: string) =>
   (count: number): AcceptAnswer =>
@@ -406,7 +381,6 @@ const acceptOnce =
       ? { accepted: true, ...(body !== undefined && { body }) }
       : { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
 
-/** The accept route's response for `answer` to an accept of `attempt`. */
 function acceptResponse(
   attempt: number,
   answer: AcceptAnswer,
@@ -433,16 +407,6 @@ function acceptResponse(
   });
 }
 
-/**
- * Boots ses_delivery against a Dispatch whose accept answers `accept` for the nth accept
- * (Dispatch's own once-only rule by default), recording every accept and every other Dispatch
- * message call. `entries` are what the session's file already holds, as a restarted session reads
- * them, and `branch` its active branch (the entries by default); every entry the session appends
- * is read back with them. `delivered(n)` resolves once the session has taken `n` deliveries, cards
- * and user turns together, `recordedWhenDelivered` says how many handled-attempt entries the
- * session had appended when each went out, and `sends` holds each of them, in the order the host
- * was handed them. `idle` is the host's `ctx.isIdle()`, which a context without it lacks.
- */
 async function bootDirectSession(
   query: string,
   options: {
@@ -451,46 +415,23 @@ async function bootDirectSession(
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     readonly appendEntry?: TestPi["appendEntry"];
-    /** Answers a Dispatch request the fixture has no answer of its own for: the pictures a
-     *  delivery reads, or the read of a message the event carried in part (`wholeCarriedBody`),
-     *  which the fixture otherwise refuses. A row whose host moves inside such a read answers it
-     *  from an async callback, as Dispatch's own answer takes time; undefined leaves the request
-     *  to the registration echo. It answers every other host too, which is how a row stands a
-     *  secrets broker in for this session's Dispatch credential; `init` carries what the request
-     *  was sent with, since a broker trade names its session in the form it posts. */
     readonly dispatch?: (
       url: URL,
       init?: RequestInit
     ) => Response | undefined | Promise<Response | undefined>;
-    /** Runs as the host is handed each delivery, before it takes it, with the text it is handed:
-     *  a throw is the host refusing the send. */
     readonly beforeSend?: (content: unknown) => void;
-    /** The host's `pi.sendUserInput`, which a host without it lacks; each call is recorded in
-     *  `inputs` and counts as a delivery. */
     readonly sendUserInput?: (text: string, options: unknown) => Promise<UserInputResult>;
-    /** The host's `pi.getCommands`. */
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
     readonly abort?: SessionContext["abort"];
     readonly mode?: "rpc" | "tui";
     readonly withdrawQueued?: SessionContext["withdrawQueued"];
     readonly sessionID?: string;
-    /** The host's `ctx.getContextUsage`, which a host that predates it lacks. */
     readonly contextUsage?: () => ContextUsage | undefined;
-    /** The host's own session id, read live: the fixture's fixed `ses_delivery` by default, and
-     *  a closure a row moves where the host leaves the session with no event for it. */
     readonly hostSessionID?: () => string;
-    /** The session's working directory, which a person's `!command` runs in; the fixture's own
-     *  `/tmp/envoy-omp-test`, which is no real directory, by default. */
     readonly cwd?: string;
     readonly ensureOnDisk?: () => Promise<void>;
-    /** The host's `ctx.runEphemeralTurn`, which answers a BTW; a context without it refuses one. */
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
-    /** What this session's Dispatch is written with: a token written for every session by
-     *  default, and the secrets broker where the row says so, which the row then stands in
-     *  (`AGENT_SECRETS_URL`) and which trades one token per session. No token is written there:
-     *  a written one is read before the broker route, and the trade that names the session
-     *  would never happen. */
     readonly dispatchCredential?: "broker";
   } = {}
 ) {
@@ -504,13 +445,10 @@ async function bootDirectSession(
     readonly body: unknown;
   }[] = [];
   const posts: string[] = [];
-  // The session's replies to the direct message's attempts, as Dispatch's reply route took them.
   const replies: { readonly path: string; readonly body: unknown }[] = [];
   const replyWaiters: { readonly count: number; readonly resolve: () => void }[] = [];
   globalThis.fetch = standInFetch(async (input, init) => {
     const url = new URL(input.toString());
-    // This Dispatch runs the keyed layer: its answers to a keyed write carry the key back, and a
-    // failed accept is asked again under its key.
     if (url.pathname.startsWith("/api/v1/messages/")) {
       const authorization = new Headers(init?.headers).get("Authorization");
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
@@ -521,8 +459,6 @@ async function bootDirectSession(
           path: url.pathname,
         });
         const answer = await (options.accept ?? acceptOnce())(accepts.length);
-        // The keyed layer judged each accept, its refusals too, so each names the request's key
-        // back, which is what lets the client ask again under it.
         return keyedLayer(
           (_input: string | URL | Request, _init?: RequestInit) =>
             acceptResponse(
@@ -534,12 +470,6 @@ async function bootDirectSession(
           { judged: () => true }
         )(input, init);
       }
-      // The session asks Dispatch nothing else about a direct message but its reply and, where
-      // the event carried the body in part, the read of the message whole: a row that expects
-      // that read answers it itself, and every other call is recorded and refused, so a
-      // read-back would keep the card. Such a call from a session whose row has ended
-      // (`fromEndedRow`), its reply to a command that ran on past the row, is answered as Dispatch
-      // answers a reply and recorded nowhere: it is that row's, not this one's.
       if (fromEndedRow()) return new Response(JSON.stringify({}), { status: 201 });
       posts.push(`${init?.method ?? "GET"} ${url.pathname}`);
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/reply")) {
@@ -548,10 +478,6 @@ async function bootDirectSession(
           if (replies.length >= waiter.count) waiter.resolve();
           else replyWaiters.push(waiter);
         }
-        // Typed JSON carrying the request's key back, as Dispatch answers a keyed write
-        // (`acceptResponse`). An untyped 2xx is something in Dispatch's place (`foreign-2xx`,
-        // dispatch-http.ts), so the reply would fail and the session would post its failure as a
-        // second reply after the row had read the first.
         const key = new Headers(init?.headers).get("Idempotency-Key");
         const refusal = options.replyRefusal?.(replies.length);
         if (refusal !== undefined) {
@@ -571,14 +497,10 @@ async function bootDirectSession(
     if (answered !== undefined) return answered;
     return responseWithRegistration(input, init, {});
   });
-  // Query-string isolation gives each caller its own instance of this stateful extension, and a
-  // restart its second one; the specifier is the caller's, so it cannot be a static import.
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
   const fixture = createPi();
   const waiters: { readonly count: number; readonly resolve: () => void }[] = [];
   const recordedWhenDelivered: number[] = [];
-  // The attempt records alone: the replay cursors and ledger the session also appends are not
-  // what a delivery has to follow.
   const handledRecords = () =>
     fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt").length;
   const inputs: { readonly text: string; readonly options: unknown }[] = [];
@@ -648,7 +570,6 @@ async function bootDirectSession(
     },
     options.abort
   );
-  // Inside the row's scope, so the session's work carries this row (`rowScope`).
   await rowScope.run(currentRow, async () => {
     await fixture.handlers.get("session_start")?.({}, context);
   });
@@ -756,17 +677,6 @@ describe("the live view's stop", () => {
       .filter((packet) => packet.subject === subject)
       .map((packet) => new TextDecoder().decode(packet.data));
 
-  /**
-   * Waits until Dispatch's stand-in has been asked to accept `count` Sends, which is when the
-   * session holds them as accepted: the stand-in answers each accept at once, and the session
-   * marks the Send accepted before any timer or I/O callback runs. The handled-attempt record
-   * cannot stand for that: `acceptUserTurn` writes it before it reads the session's Dispatch
-   * configuration from disk and asks for the accept, and Stop withdraws only an accepted Send
-   * (`withdrawForStop`), so a Stop between the two leaves that Send to its accept. A row whose
-   * stand-in holds or delays its answer to an accept must not use this wait: it would end while
-   * that Send still waits for its answer. The count is this row's own: the harness's `fetch`
-   * refuses every request from a session whose row has ended (`recordingFetch`).
-   */
   const accepted = (what: string, accepts: readonly unknown[], count: number) =>
     until(what, () => accepts.length === count);
 
@@ -812,12 +722,10 @@ describe("the live view's stop", () => {
           body: JSON.stringify({ actor: { id: session, kind: "session" } }),
         }
       );
-    // The work of a session booted in the row before this one.
     await expect(rowScope.run(currentRow - 1, accept)).rejects.toThrow(
       "stopped fetch from an ended row"
     );
     expect(accepts).toEqual([]);
-    // Control: the same accept from this row's own work reaches the stand-in and is counted.
     expect((await accept()).status).toBe(200);
     expect(accepts).toHaveLength(1);
   });
@@ -881,7 +789,6 @@ describe("the live view's stop", () => {
         data: expect.objectContaining({ event_id: `dispatch-${key}` }),
       });
     }
-    // A repeated relay frame is done, never released for redelivery as a card or run again.
     agent.push(steer, "stop-steer-repeat");
     agent.push(aside, "stop-aside-repeat");
     await settle();
@@ -1174,7 +1081,6 @@ describe("the live view's stop", () => {
     agent.push(directDispatchEnvelope("steer", "withdraw-throws-queued"));
     await delivered(1);
     await interrupt(running(), "withdraw-throws-stop");
-    // The withdrawal is added to the stop; its failure must not keep the turn running.
     expect(withdrawQueued).toHaveBeenCalledTimes(1);
     expect(host.calls).toEqual([{ kind: "abort" }]);
     await emit("agent_end");
@@ -1195,7 +1101,6 @@ describe("the live view's stop", () => {
     await delivered(1);
     expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
 
-    // appendEntry writes through this fixture's entries array.
     const push = fixture.entries.push;
     const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
       if (entries.some((entry) => entry.customType === STOP_WITHDRAWN_ENTRY))
@@ -1373,8 +1278,6 @@ describe("the live view's stop", () => {
     await emit("agent_start");
     const turnId = running();
     agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
-    // The request alone: Dispatch holds its answer, so the Send is not accepted (`accepted` would
-    // say it is).
     await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
     await interrupt(turnId, "open-accept-stop");
     expect(host.calls).toEqual([
@@ -1632,7 +1535,6 @@ describe("the live view's stop", () => {
       expect(inputs).toHaveLength(50);
       const refused = queuedMessageID(101);
       agent.push(directDispatchEnvelope("steer", `${slug}-refused`, { messageID: refused }));
-      // An erroneous accept is a completed disposition too: fail here, not on a missing reply.
       await until(
         "the 101st Send to be refused or incorrectly accepted",
         () => replies.length !== 0 || accepts.length > 100
@@ -1988,7 +1890,6 @@ describe("the live view's stop", () => {
         await watch("ses_other");
         expect(frames("ses_other")).toEqual([expect.objectContaining({ running: false })]);
       } else {
-        // Reloading the same conversation emits a switch without changing its id.
         await emit("session_switch", { reason: "resume" }, context);
       }
       expect(frames().map((frame) => frame.running)).toEqual([false, true, false]);
@@ -2046,7 +1947,6 @@ describe("the live view's stop", () => {
     await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
     expect(answers("held-stop")).toEqual([stopped]);
     expect(frames().at(-1)?.running).toBe(false);
-    // A queued Send can start the next turn before the abort promise resolves.
     await emit("agent_start");
     expect(running()).not.toBe(first);
     expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
@@ -2233,7 +2133,6 @@ describe("the live view's stop", () => {
     const before = frames();
     jest.useFakeTimers();
     try {
-      // Let the watch expire while keeping the turn id we read from it.
       jest.advanceTimersByTime(AGENT_STREAM_WATCH_TTL_MS);
       control().push(JSON.stringify({ type: "interrupt", turnId: turn, v: protocol }));
       control().push('{"type":"interrupt","v":1}', "malformed");
@@ -2271,7 +2170,9 @@ describe("the live view's stop", () => {
       await emit("agent_start");
       const next = running();
       await interrupt(next, "expires");
-      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS - 1);
+      jest.advanceTimersByTime(
+        AGENT_STREAM_INTERRUPT_ANSWER_MS + AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1
+      );
       await interrupt(next, "not-yet-expired");
       jest.advanceTimersByTime(1);
       expect(warn).toHaveBeenCalledWith("envoy: an agent stream stop reply expired", {
@@ -2287,8 +2188,27 @@ describe("the live view's stop", () => {
     }
   });
 
+  test("a Stop that withdrew nothing is still answered when the turn ends after the initial deadline", async () => {
+    const abort = mock(() => undefined);
+    const { emit } = await bootStop("late-plain-stop", { abort, idle: () => false });
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    jest.useFakeTimers();
+    try {
+      await interrupt(turn, "late-plain");
+      expect(abort).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_ANSWER_MS);
+      expect(answers("late-plain")).toEqual([]);
+      jest.advanceTimersByTime(AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS - 1);
+      await emit("agent_end");
+      expect(answers("late-plain")).toEqual([stopped]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a subagent instance publishes no turn frame and opens no stream control", async () => {
-    // Load after the harness installs its host mocks, as bootDirectSession does.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?stop-subagent");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -2304,7 +2224,6 @@ describe("the live view's stop", () => {
   });
 });
 
-/** Waits for the old handoff itself, since closing the relay sends its `nak` before a read ends. */
 function deliveryHandback(eventID: string): Promise<void> {
   const returned = Promise.withResolvers<void>();
   const stopSink = logger.registerLogSink((entry) => {
@@ -2318,12 +2237,6 @@ function deliveryHandback(eventID: string): Promise<void> {
   return settled(`the old handoff to return ${eventID}`, returned.promise).finally(stopSink);
 }
 
-/**
- * The session a stand-in broker minted the token an `Authorization` header presents for, read in
- * `minted` (each token the broker minted, to the session its trade wrote under). A header that
- * presents no token the broker minted, under the DPoP scheme, reads as `unminted: <header>`, so a
- * row that fails shows what was sent.
- */
 function sessionSignedAs(
   minted: ReadonlyMap<string, string>,
   authorization: string | null
@@ -2334,34 +2247,12 @@ function sessionSignedAs(
   return (token === undefined ? undefined : minted.get(token)) ?? `unminted: ${authorization}`;
 }
 
-/**
- * A stub secrets broker, for a row that reads which session a Dispatch request was signed as.
- *
- * Where no bearer is written, a session's Dispatch credential is this machine's own identity
- * traded at the secrets broker (`AGENT_SECRETS_URL`, stood in as
- * `packages/envoy-client/src/__tests__/broker-credential.test.ts` stands one in), and a trade
- * writes under one session: the broker records the minted token against it and Dispatch reads it
- * back there. That trade is the one place a session name reaches the wire, so this broker keeps
- * each random token it mints against the session its trade wrote under, and every Dispatch
- * request of the row says which session resolved it (`sessionSignedAs`). The listener keeps a
- * written token (ENVOY_TOKEN), so every trade here is Dispatch's own.
- *
- * `trade` answers the broker's token endpoint, which a row hands the boot as its `dispatch`;
- * `watch` records the session each Dispatch request was signed as, from the call on, so a row
- * calls it once the boot has installed its own fetch; `signedAs` reads the session of a header
- * the row recorded itself; `stop` puts the environment back and drops the tokens this process
- * traded, which are held under their session for the life of the process.
- */
 function stubBroker(label: string) {
   const secrets = mkdtempSync(join(tmpdir(), `envoy-${label}-broker-`));
-  // A pod's projected service-account token, which is the identity this machine trades.
   const identityFile = join(secrets, "projected-token");
   writeFileSync(identityFile, `${MACHINE_IDENTITY_TOKEN}\n`);
-  /** The session each trade the stub broker was asked wrote its token under. */
   const traded: string[] = [];
-  /** Each token the stub broker minted, to the session its trade wrote under. */
   const minted = new Map<string, string>();
-  /** The session each Dispatch request was signed as, by the route it was made to. */
   const presented: { readonly signedAs: string; readonly path: string }[] = [];
   const restore = captureEnvironment([
     "AGENT_SECRETS_URL",
@@ -2380,8 +2271,6 @@ function stubBroker(label: string) {
     signedAs: (authorization: string | null) => sessionSignedAs(minted, authorization),
     trade: async (url: URL, init?: RequestInit): Promise<Response | undefined> => {
       if (url.origin !== "http://broker.test") return undefined;
-      // The trade's form names the session its token is written under, and the broker keeps
-      // the token it mints against that session.
       const session =
         new URLSearchParams(await new Response(init?.body ?? null).text()).get("session") ?? "";
       traded.push(session);
@@ -2415,12 +2304,6 @@ function stubBroker(label: string) {
   };
 }
 
-/**
- * Delivers one Dispatch comment card written by `actor` (a person by default) over NATS, then
- * drives the agent-initiated run it starts through its stop, against a Dispatch with no open asks
- * and a host whose hidden self-check answers WAITING. Returns each open-asks query string, each
- * self-check prompt and the custom type of each delivery the host was handed.
- */
 async function stopAfterDispatchCard(query: string, actor?: DispatchCardActor) {
   const checks: string[] = [];
   const openAskQueries: string[] = [];
@@ -2467,8 +2350,6 @@ async function stopAfterDispatchCard(query: string, actor?: DispatchCardActor) {
   };
 }
 
-/** The transcript record a landed claim of `role` for `session` writes: the role, the session
- *  claimed for and the process that claimed it. */
 function roleClaimRecord(role: string, session: string): BranchEntry {
   return {
     type: "custom",
@@ -2477,8 +2358,6 @@ function roleClaimRecord(role: string, session: string): BranchEntry {
   };
 }
 
-/** The body a claim of `role` for `session` sends, `rest` carrying what that claim adds (`soft`,
- *  `previous_session_id`): every claim names the process making it. */
 function roleClaimBody(
   session: string,
   role: string,
@@ -2487,31 +2366,18 @@ function roleClaimBody(
   return { session_id: session, role, ...rest, client_instance_id: ANY_CLIENT_INSTANCE };
 }
 
-/** What a session pod's listener was sent: a registration of a session, or a role claim's body. */
 type SessionPodRequest =
   | { readonly registered: string }
   | { readonly claimed: { readonly session_id: string; readonly role: string } };
 
 interface SessionPodListener {
   readonly seen: readonly SessionPodRequest[];
-  /** Each role a session handed back, in the order sent: `<role>@<session>`. */
   readonly released: readonly string[];
-  /** How many registrations of `session` the listener was sent. */
   readonly registrations: (session: string) => number;
-  /** The bodies of the claims `seen` holds: of `session` when it is named, else of every one. */
   readonly claims: (session?: string) => unknown[];
-  /** Gives `session` interest rows the listener answers an interest read with. */
   readonly seedInterest: (session: string, topics: readonly string[]) => void;
 }
 
-/**
- * The listener a session pod's sessions register with, standing in `globalThis.fetch` for every
- * instance a row boots against it. Every registration and every role claim any of them sends
- * lands in `seen`, in the order sent, and every role lane a session takes out of its interests in
- * `released`. A role lookup names the session whose claim of that role landed last, until that
- * session hands the role back or is deregistered, and none before one has or after. An interest
- * read answers the rows `seedInterest` gave the session, and nothing for any other.
- */
 function sessionPodListener(): SessionPodListener {
   const seen: SessionPodRequest[] = [];
   const released: string[] = [];
@@ -2582,18 +2448,6 @@ function sessionPodListener(): SessionPodListener {
   };
 }
 
-/**
- * A session `sessionID` in a session pod, registering with `listener`, its transcript starting with
- * `transcript` (a fresh session has none). A `launch` names the role the pod's launch names in
- * `ENVOY_SESSION_ROLE` and, when it names one, the session it names for it in
- * `ENVOY_SESSION_ROLE_SESSION` (the deployment repository's sessions workload); with no `launch`
- * the environment is left as it is. The host has one session manager, as Oh My Pi's has: `move`
- * takes it to session `id` the way `reason` does (a `/fork` or a tree branch carries the branch on,
- * a `/new` starts an empty one, and a `/fork`, a `/new` or a resume opens the branch `opens` gives,
- * where given; a tree branch keeps its own). `heartbeat` runs one heartbeat pass and lets it
- * settle, `records` reads the role claim records the session's transcript holds, and `notices` is
- * every notice the extension showed on screen, as `<level>: <text>`.
- */
 async function bootSessionPod(
   query: string,
   sessionID: string,
@@ -2605,7 +2459,6 @@ async function bootSessionPod(
     process.env.ENVOY_SESSION_ROLE = launch.role;
     if (launch.session !== undefined) process.env.ENVOY_SESSION_ROLE_SESSION = launch.session;
   }
-  // Each caller's own query loads an instance of its own, so the specifier cannot be static.
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
   const fixture = createPi();
   const intervals: (() => void)[] = [];
@@ -2633,7 +2486,6 @@ async function bootSessionPod(
     context,
     notices,
     records: () => fixture.entries.filter((entry) => entry.customType === "envoy-role-claim"),
-    /** The branch the session open now has, as a resume of it later opens it. */
     branch: (): (() => readonly unknown[]) => {
       const end = fixture.entries.length;
       return () => fixture.entries.slice(0, end);
@@ -2677,19 +2529,8 @@ async function bootSessionPod(
 const UNASKED_WAIT_NUDGE =
   "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
 
-/** Custom-message type of the nudge itself, which a session hears amid other deliveries. */
 const ASK_REMINDER_TYPE = "dispatch-ask-reminder";
 
-/**
- * Boots one session against a Dispatch whose open-ask snapshot each call reads from
- * `snapshot(since)` — `since` being the window the extension queried with, so a test can answer
- * `opened_since` the way the server does — and hands back the lifecycle edges the run-end nudge
- * lives between: a user turn (`before_agent_start`, which arms a period, then `agent_start`),
- * a run nobody typed (`agent_start` alone — an Envoy delivery waking the session), a stop
- * (`agent_end`), a tool result, and a tick of every interval the session registered. The host
- * answers the hidden self-check WAITING unless `selfCheck` says otherwise, since that is the
- * only verdict that reaches the visible steer.
- */
 async function bootAskNudge(
   envoyExtension: (pi: TestPi) => Promise<void>,
   sessionID: string,
@@ -2700,39 +2541,21 @@ async function bootAskNudge(
     readonly asks?: readonly { readonly question: string; readonly age_seconds?: number }[];
   },
   options: {
-    /** Transcript this session resumes from, as `getBranch()` returns it. */
     readonly branch?: readonly unknown[];
-    /** False is a headless run (`omp -p`), where the host supplies no UI context. */
     readonly hasUI?: boolean;
-    /** Awaited before the stop-time query answers, to hold its round trip open. */
     readonly holdStopQuery?: () => Promise<void>;
-    /** How the host answers the hidden self-check. */
     readonly selfCheck?: (input: {
       readonly prompt: string;
       readonly signal?: AbortSignal;
     }) => Promise<{ readonly replyText: string }>;
-    /**
-     * Whether the host serves a side turn (the extension context's `runEphemeralTurn`; true by
-     * default). A host without one cannot serve a Dispatch BTW either.
-     */
     readonly sideTurn?: boolean;
-    /**
-     * A fresh TUI, whose session id the host mints only after `session_start`: the extension's
-     * own `sessionID` stays empty until the registration heartbeat heals the drift.
-     */
     readonly lazySessionID?: boolean;
-    /** `ENVOY_SELF_CHECK_TIMEOUT_MS` for this instance, so a hung host is bounded in ms. */
     readonly selfCheckTimeoutMs?: number;
-    /** Queue the managed timer's callbacks instead of running them, until `runHeldTimers()`. */
     readonly holdTimers?: boolean;
   } = {}
 ) {
   const branch = options.branch ?? [];
-  // A distinct server clock per query, so a period's window can only be the `as_of` of the
-  // snapshot it was taken from: a regression that pinned it to the arming turn, or that failed
-  // to move it, shows up in the `since=` of a later stop.
   let asOfCalls = 0;
-  // Set by `holdNextArming()`: the next arming read signals `out` and waits for `gate`.
   let armingHold:
     | { readonly out: PromiseWithResolvers<void>; readonly gate: PromiseWithResolvers<void> }
     | undefined;
@@ -2770,7 +2593,6 @@ async function bootAskNudge(
     const open = snapshot(url.searchParams.get("since") ?? undefined);
     asOfCalls += 1;
     lastAsOf = open.as_of ?? `2026-09-13T00:00:0${asOfCalls}Z`;
-    // DispatchClient parses a body only when the response says it is JSON.
     return new Response(
       JSON.stringify({
         session_id: sessionID,
@@ -2808,12 +2630,8 @@ async function bootAskNudge(
     return selfCheck === undefined ? Promise.resolve({ replyText: "WAITING" }) : selfCheck(input);
   };
   await envoyExtension(fixture.pi);
-  // A fresh TUI has no session yet at `session_start`; the host mints the id before the first
-  // turn, and the extension's own `sessionID` heals only on the next heartbeat.
   let live = options.lazySessionID === true ? "" : sessionID;
   const intervals: (() => void)[] = [];
-  // The stop-time check runs on the host's managed timer once `agent_end` returns; a stop is
-  // over when every timer it scheduled has run.
   const timers: Promise<void>[] = [];
   const runWithinHorizon = contextTimeout(TIMER_HORIZON_MS, timers);
   const held: (() => void | Promise<void>)[] = [];
@@ -2858,43 +2676,28 @@ async function bootAskNudge(
   }
   return {
     asked,
-    /** The server clock of the last open-asks snapshot this Dispatch served. */
     asOf: () => lastAsOf,
     context,
     fixture,
     notifications,
     queries,
     registrations,
-    /** Resolves the next time the extension registers this session with the listener. */
     nextRegistration: () => {
       registration = Promise.withResolvers<void>();
       return registration.promise;
     },
-    /**
-     * Runs every interval the session registered — the registration heartbeat, and the
-     * `session_start` retry loop when NATS was down. The tick re-establishes the session
-     * through the extension's own establishment queue, so its local-state restore lands in the
-     * microtasks this yields to; `awaiting` is the signal for work that goes further than that
-     * (`nextRegistration()`), never a wait on the clock.
-     */
     heartbeat: async (awaiting?: Promise<unknown>) => {
       for (const tick of intervals) tick();
       await Promise.resolve();
       await Promise.resolve();
       if (awaiting !== undefined) await awaiting;
     },
-    /** The host's order: `before_agent_start` is awaited, then the run starts. */
     userTurn: async (prompt = "finish the task") => {
       const injected = await beforeAgentStart({ prompt }, context);
       await agentStart({}, context);
       return injected;
     },
-    /** A run the user did not type: an Envoy delivery, or another extension's continuation. */
     runStart: () => agentStart({}, context),
-    /**
-     * Holds the next turn's arming read open: `out` resolves once that read is in flight, and
-     * the read answers when `release()` is called.
-     */
     holdNextArming: () => {
       const hold = {
         out: Promise.withResolvers<void>(),
@@ -2903,14 +2706,9 @@ async function bootAskNudge(
       armingHold = hold;
       return { out: hold.out.promise, release: () => hold.gate.resolve() };
     },
-    /** Runs, in order, every timer callback `holdTimers` queued, each to completion. */
     runHeldTimers: async () => {
       for (const callback of held.splice(0)) await callback();
     },
-    /**
-     * A stop defaults to a normal settle: the run's last reply ended `stopReason: "stop"`. It
-     * resolves once the check the stop scheduled has finished, or at once under `holdTimers`.
-     */
     stop: async (
       event: {
         readonly willContinue?: boolean;
@@ -2921,11 +2719,6 @@ async function bootAskNudge(
       await drainTimers();
     },
     toolResult: (event: Record<string, unknown>) => toolResult(event, context),
-    /**
-     * A `dispatch` command the agent ran through `via` (bash by default; an `eval` cell runs
-     * `command` as its code): the CLI's ledger line for `tool` with `details` under this session,
-     * then the shell tool's own result, in the order Oh My Pi reports them.
-     */
     dispatch: async (
       command: string,
       tool: string,
@@ -2948,10 +2741,6 @@ async function bootAskNudge(
   };
 }
 
-/**
- * The same session on a host with the run-end self-check available. Without a side turn the nudge
- * has no trigger at all, so neither lifecycle edge reads Dispatch.
- */
 function withSelfCheck(context: SessionContext): SessionContext {
   return { ...context, runEphemeralTurn: async () => ({ replyText: "PROCEEDING" }) };
 }
@@ -3139,7 +2928,6 @@ describe("envoy OMP extension", () => {
   });
 
   describe("the ask self-check switch", () => {
-    // Each row needs a fresh plugin instance because static imports would share startup settings.
     for (const [name, environment, enabled] of [
       ["environment off", "off", undefined],
       ["trimmed environment off", " \toff\n", undefined],
@@ -3372,8 +3160,6 @@ describe("envoy OMP extension", () => {
               ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
               : "the run-end self-check stays on"
           );
-          // A broken whole file also disables Dispatch. Repair its live configuration so the
-          // check can read asks, without re-reading the switch captured at plugin startup.
           if (unreadable) rmSync(file, { recursive: true });
           writeFileSync(file, JSON.stringify({ askNudge: { enabled: false } }));
           await session.userTurn();
@@ -3437,9 +3223,6 @@ describe("envoy OMP extension", () => {
       },
     ]);
 
-    // The host starts the nudge's agent-attributed custom continuation directly, without
-    // `before_agent_start`; it replies and stops, having called no tool, so it owes the period no
-    // check and cannot nudge itself. This is the whole loop safety of the design.
     await session.runStart();
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(1);
@@ -3447,25 +3230,17 @@ describe("envoy OMP extension", () => {
     await session.userTurn("now the next thing");
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(2);
-    // One query per user turn, one per stop, and each stop carries the baseline of the turn
-    // that armed its own period — the second stop queries from the second turn's `as_of`, not
-    // the first's.
     expect(session.queries).toEqual([
       "?author_session=ses_nudge_fires",
       "?author_session=ses_nudge_fires&since=2026-09-13T00%3A00%3A01Z",
       "?author_session=ses_nudge_fires",
       "?author_session=ses_nudge_fires&since=2026-09-13T00%3A00%3A03Z",
     ]);
-    // One self-check per checked stop — the continuation's stop ran none — each asking for the one
-    // word the steer hangs on, in the /btw wrapper (the host sends the prompt as given), with the
-    // extension's own abort signal.
     expect(session.asked.map((ask) => ask.prompt)).toEqual([
       expect.stringMatching(/^<btw>\n[\s\S]*WAITING or PROCEEDING[\s\S]*\n<\/btw>$/),
       expect.stringMatching(/^<btw>\n[\s\S]*WAITING or PROCEEDING[\s\S]*\n<\/btw>$/),
     ]);
     expect(session.asked[0]?.signal?.aborted).toBe(false);
-    // The arming period lives in memory only: nothing about it reaches the transcript, whose only
-    // entries are the replay cursors.
     expect(
       session.fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
     ).toEqual([]);
@@ -3482,7 +3257,6 @@ describe("envoy OMP extension", () => {
     expect(run.deliveries).toEqual(["envoy-message", ASK_REMINDER_TYPE]);
   });
 
-  /** An open-asks answer with no open asks, at a fixed server clock. */
   const noOpenAsks = (sessionID: string) =>
     response({
       session_id: sessionID,
@@ -3494,8 +3268,6 @@ describe("envoy OMP extension", () => {
       asks: [],
     });
 
-  /** A person's Dispatch event on the session's agent subject that is no delivery: a status
-   *  change, which follows the conversation the host has open (`cardSession`). */
   const personStatusEvent = (key: string): string =>
     JSON.stringify({
       event_id: `dispatch-${key}`,
@@ -3561,8 +3333,6 @@ describe("envoy OMP extension", () => {
         `${inbox}second`
       );
 
-      // If the card's read times out instead of letting the accepts through, the host handoff
-      // wins this race; the test cannot pass by waiting for the read's own timeout.
       expect(
         await settled(
           "the two accept requests or the first host handoff",
@@ -3588,7 +3358,7 @@ describe("envoy OMP extension", () => {
       secondBody,
     ]);
     expect(recordedWhenDelivered).toEqual([2, 2, 2]);
-    expect(posts).toEqual([]); // The accepted Send uses the stored body, not a separate GET.
+    expect(posts).toEqual([]);
     expect(repliesFor("done")).toEqual([]);
 
     const [card] = fixture.deliveries;
@@ -3639,7 +3409,6 @@ describe("envoy OMP extension", () => {
         await settled("the first card's Open Asks request", readingAsks.promise);
         agent.push(queued, "_INBOX.queued-card-move");
         agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
-        // The consumer can start this accept only after the second card queued its handoff.
         await settled("the accept behind the queued card", accepting.promise);
 
         host = "ses_after_card";
@@ -3748,7 +3517,6 @@ describe("envoy OMP extension", () => {
           agent.push(
             directDispatchEnvelope("steer", "accept-after-btw", { messageID: NEXT_MESSAGE_ID })
           );
-          // A later accept proves the live BTW reached the ordered handoff behind the held card.
           await settled("the accept behind the queued BTW", acceptingNext.promise);
         } else {
           await settled("the live BTW's full-body read", reading.promise);
@@ -3759,8 +3527,6 @@ describe("envoy OMP extension", () => {
         host = "ses_elsewhere";
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
         expect(agent.active()).toBe(false);
-        // The switch's close naks every frame of the relay, its refusal summary just before the
-        // first: behind a held card that is the card's frame, and the BTW's own otherwise.
         const summaries = natsState.published
           .map(({ data }) => new TextDecoder().decode(data))
           .filter((body) => body.startsWith("refusal:"));
@@ -3897,7 +3663,6 @@ describe("envoy OMP extension", () => {
       await settled("the card's Open Asks request", readingAsks.promise);
       agent.push(send, inbox);
       agent.push(aside, asideInbox);
-      // The next request proves Pi received the Send's answer while handoff is still held.
       await settled("the Aside's accept request", acceptingAside.promise);
       expect(shown(DIRECT_MESSAGE_BODY)).toBe(0);
 
@@ -3981,8 +3746,6 @@ describe("envoy OMP extension", () => {
       first.agent.push(targetedCommentEnvelope("aside", `${slug}-held-card`));
       await settled("the preceding card's Open Asks request", readingAsks.promise);
       first.agent.push(frame(), inbox);
-      // The accept callback alone signals that the request arrived, not that Pi got its
-      // answer. This is the receipt of that answer, while the prior card still holds handoff.
       const confirmedAt = await until("Pi to record the confirmed command as pending", () => {
         for (const { customType, data } of first.fixture.entries) {
           if (
@@ -4030,7 +3793,6 @@ describe("envoy OMP extension", () => {
         if (kind === "restart") {
           await original.fixture.handlers.get("session_shutdown")?.({}, original.context);
           release();
-          // Load serialized file entries, not the old extension instance or its active branch.
           const entries = JSON.parse(
             JSON.stringify(original.fixture.entries)
           ) as readonly unknown[];
@@ -4067,7 +3829,6 @@ describe("envoy OMP extension", () => {
         await until("the resumed shell frame to settle", () =>
           answers(`${inbox}.returned`).includes("done")
         );
-        // A different event identity cannot run the same accepted attempt again.
         agent.push(frame(forged, `${slug}-copy`), `${inbox}.copy`);
         await until("the repeated command attempt to settle", () =>
           answers(`${inbox}.copy`).includes("done")
@@ -4200,8 +3961,6 @@ describe("envoy OMP extension", () => {
         expect(answers(inbox)).toEqual(["received", "refused:switch", "nak"]);
         release();
         await turn();
-        // Let another registration finish after the original relay and its host work are gone.
-        // It must still keep the credential needed for the pending reply.
         await fixture.handlers.get("session_switch")?.(
           { reason: "new" },
           sessionContext("ses_after_unreturned_shell_again")
@@ -4300,7 +4059,6 @@ describe("envoy OMP extension", () => {
         sendUserInput: async () => ({ handled: "prompt" }),
       });
 
-      // The restored acceptance, not the frame's mode, determines the command's outcome.
       agent.push(directDispatchEnvelope("steer", slug, { body }));
       await replied(2);
 
@@ -4387,10 +4145,6 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  // Pi is killed (SIGKILL) while a person's confirmed `!` command runs. The transcript then holds
-  // the handled attempt and a shell-started receipt, but no reply.
-  // The resumed session must not run the command again. The person gets one reply that
-  // says the shell started but Pi could not confirm a result.
   test("answers once, and runs nothing, when Pi was killed while a confirmed shell Send ran", async () => {
     const cwd = makeCommandDirectory();
     const slug = "confirmed-shell-killed-running";
@@ -4405,7 +4159,6 @@ describe("envoy OMP extension", () => {
     } = await queueConfirmedCommand(slug, body, cwd);
     let resumed = original;
     try {
-      // The shell started, but the killed process recorded nothing after that.
       const entries = JSON.parse(JSON.stringify(original.fixture.entries)) as {
         readonly customType?: string;
         readonly data?: { readonly state?: string };
@@ -4447,7 +4200,6 @@ describe("envoy OMP extension", () => {
       expect(resumed.fixture.deliveries.filter(({ content }) => content.includes(body))).toEqual(
         []
       );
-      // One reply, and not one that says the command never ran: it started before the kill.
       expect(resumed.replies).toHaveLength(1);
       expect(JSON.stringify(resumed.replies[0]?.body)).not.toMatch(
         /was not run|was not sent|before the command ran/
@@ -4497,7 +4249,6 @@ describe("envoy OMP extension", () => {
         { reason: "new" },
         sessionContext("ses_after_live_reply")
       );
-      // The switch's close naks the frame, its refusal summary and its class just before.
       expect(answers(inbox)).toEqual([
         "received",
         "refusal:closed:0:0:1:switch",
@@ -4510,7 +4261,6 @@ describe("envoy OMP extension", () => {
 
       const returned = `${inbox}.returned`;
       resumed.push(frame, returned);
-      // An unrelated Send passes through the ordered handoff while the shell reply is held.
       resumed.push(directDispatchEnvelope("steer", `${slug}-next`, { messageID: NEXT_MESSAGE_ID }));
       await until("the next Send to reach the host", () => inputs.length === 1);
       expect(answers(returned)).toEqual(["received"]);
@@ -4611,7 +4361,6 @@ describe("envoy OMP extension", () => {
         expect(answers(first)).toEqual(["received", "refused:switch", "nak"]);
         expect(answers(duplicate)).toEqual(["received", "refused:switch", "nak"]);
       } else {
-        // The return was within the window. Waiting for a free shell does not age it out.
         now += 60_001;
       }
       writeFileSync(join(cwd, "go"), "");
@@ -4828,7 +4577,6 @@ describe("envoy OMP extension", () => {
         sessionContext("ses_after_slash_flush")
       );
       await settled("the slash refusal to start while the flush is held", posting.promise);
-      // The switch's close naks the frame, its refusal summary and its class just before.
       expect(answers(inbox)).toEqual([
         "received",
         "refusal:closed:0:0:1:switch",
@@ -4925,7 +4673,6 @@ describe("envoy OMP extension", () => {
         fixture.entries.filter(({ customType }) => customType === "envoy-dispatch-handled-attempt")
       ).toHaveLength(1);
 
-      // The host moved, but no switch event has updated the plugin or closed the relay yet.
       host = "ses_after_trade";
       releaseTrade.resolve();
       expect(await settled("the relay's disposition of the Send", answered.promise)).toBe("nak");
@@ -5059,7 +4806,6 @@ describe("envoy OMP extension", () => {
         dispatch: (url) => {
           if (url.pathname !== "/api/v1/asks/open") return undefined;
           queries.push(url.search);
-          // A `/new` lands while the first arming read is out.
           if (queries.length === 1) host = "ses_moved";
           return noOpenAsks(host);
         },
@@ -5106,7 +4852,6 @@ describe("envoy OMP extension", () => {
           if (url.pathname !== "/api/v1/asks/open") return undefined;
           queries.push(url.search);
           const armingReads = queries.filter((query) => !query.includes("since=")).length;
-          // The person's card makes the second arming read: hold it open.
           if (!url.search.includes("since=") && armingReads === 2) {
             holding.resolve();
             await gate.promise;
@@ -5128,14 +4873,11 @@ describe("envoy OMP extension", () => {
       await Promise.all(contextTimers.splice(0));
     };
 
-    // A typed turn arms a period and its run starts.
     await fixture.handlers.get("before_agent_start")?.({ prompt: "finish the task" }, context);
     await fixture.handlers.get("agent_start")?.({}, context);
-    // The person's card arrives while that run streams, and its arming read is held.
     const card = delivered(1);
     agent.push(targetedCommentEnvelope("aside", "human-card-supersedes-stop"));
     await holding.promise;
-    // The typed turn's run stops inside that read: the card supersedes it, so no check runs.
     await stop();
     expect(checks).toEqual([]);
     expect(fixture.deliveries).toEqual([]);
@@ -5162,7 +4904,6 @@ describe("envoy OMP extension", () => {
       dispatch: async (url) => {
         if (url.pathname !== "/api/v1/asks/open") return undefined;
         queries.push(url.search);
-        // The card's arming read for the session the host is about to leave: hold it open.
         if (queries.length === 1) {
           holding.resolve();
           await gate.promise;
@@ -5179,12 +4920,10 @@ describe("envoy OMP extension", () => {
 
     agent.push(targetedCommentEnvelope("aside", "human-card-left-session"));
     await holding.promise;
-    // The host switches to another session, whose typed turn arms it and runs.
     host = "ses_moved";
     await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
     await fixture.handlers.get("before_agent_start")?.({ prompt: "finish the task" }, context);
     await fixture.handlers.get("agent_start")?.({}, context);
-    // That run stops while the left session's arming read is still out: its check is owed.
     await fixture.handlers.get("agent_end")?.(
       { messages: [{ role: "assistant", stopReason: "stop" }] },
       context
@@ -5229,8 +4968,6 @@ describe("envoy OMP extension", () => {
 
     await session.userTurn();
     await session.stop();
-    // On Oh My Pi 18.3 a side turn started inside the handler would carry the handler's 30 s
-    // abort, so nothing about the check may have happened by the time it returns.
     expect(session.queries).toEqual(["?author_session=ses_nudge_after_handler"]);
     expect(session.asked).toEqual([]);
 
@@ -5249,8 +4986,6 @@ describe("envoy OMP extension", () => {
 
     await session.userTurn();
     await session.stop();
-    // The user types, and the timer fires while the turn's arming read is still out: no run has
-    // started, so only the turn's generation says the stop has been overtaken.
     const arming = session.holdNextArming();
     const typed = session.userTurn("the next thing");
     await arming.out;
@@ -5258,7 +4993,6 @@ describe("envoy OMP extension", () => {
     arming.release();
     await typed;
 
-    // Only the two arming reads: the stop's check never read Dispatch or asked the model.
     expect(session.queries).toEqual([
       "?author_session=ses_nudge_turn_before_timer",
       "?author_session=ses_nudge_turn_before_timer",
@@ -5280,7 +5014,6 @@ describe("envoy OMP extension", () => {
     await session.runStart();
     await session.runHeldTimers();
 
-    // The stop is about a run the session has moved past, so its check reads nothing.
     expect(session.queries).toEqual(["?author_session=ses_nudge_run_before_timer"]);
     expect(session.asked).toEqual([]);
   });
@@ -5295,8 +5028,6 @@ describe("envoy OMP extension", () => {
 
     await session.userTurn();
     await session.stop();
-    // The agent said it is not waiting on anyone: the whole check cost one hidden call and
-    // the user saw nothing.
     expect(session.asked).toHaveLength(1);
     expect(session.fixture.deliveries).toEqual([]);
   });
@@ -5311,12 +5042,9 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.asked).toHaveLength(1);
 
-    // Nothing happened between the two settles, so the second is not worth a second opinion.
     await session.stop();
     expect(session.asked).toHaveLength(1);
 
-    // A successful tool call that is not a Dispatch write is work: the agent has moved, so the
-    // settle after it is checked again without the user typing anything.
     await session.toolResult({
       toolName: "bash",
       toolCallId: "call-1",
@@ -5326,9 +5054,6 @@ describe("envoy OMP extension", () => {
     });
     await session.stop();
     expect(session.asked).toHaveLength(2);
-    // Each check moved the window it reads Dispatch through: the second asks what happened
-    // since the first one's snapshot, not since the turn that armed the period, so an ask the
-    // agent opened and a human has since answered stops counting against it.
     expect(session.queries).toEqual([
       "?author_session=ses_nudge_rearm",
       "?author_session=ses_nudge_rearm&since=2026-09-13T00%3A00%3A01Z",
@@ -5348,8 +5073,6 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.asked).toHaveLength(1);
 
-    // A Dispatch read or write is the agent talking to the humans this nudge is about, not the
-    // work it would be nudged for; a tool that failed moved nothing at all.
     await session.dispatch("dispatch read --issue DSP-1", "dispatch_read", { issue: "DSP-1" });
     await session.stop();
     await session.dispatch("dispatch search --query 'saved carts'", "dispatch_search", {
@@ -5386,8 +5109,6 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.asked).toHaveLength(1);
 
-    // Bash drops a comment where the command's line ends, so the call is still one `dispatch`
-    // command, the agent talking to the humans, and owes nothing.
     await session.dispatch(
       "dispatch comment --issue DSP-1 --body hi # the person asked for it",
       "dispatch_comment",
@@ -5424,14 +5145,12 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.asked).toHaveLength(2);
 
-    // A command that ran `dispatch` beside other work is work, even though the ledger grew.
     await session.dispatch("dispatch search --query x && make", "dispatch_search", {});
     await session.stop();
     expect(session.asked).toHaveLength(3);
   });
 
   test("a session starts reading the dispatch ledger at its end, so an earlier run's calls never count", async () => {
-    // The CLI's ledger from this session's previous life, a resume ago: an ask that run opened.
     appendResult(sessionDirectory(process.env, "ses_nudge_resumed_ledger"), {
       tool: "dispatch_ask",
       details: { ask: "ask-old" },
@@ -5473,7 +5192,6 @@ describe("envoy OMP extension", () => {
       await session.stop();
       expect(session.asked).toHaveLength(1);
 
-      // Two appends that interleaved into one line, then a dispatch ask that opened an ask.
       mkdirSync(dirname(ledger), { recursive: true });
       writeFileSync(ledger, '{"tool":"dispatch_se{"tool":"dispatch_ask"}\n', { flag: "a" });
       await session.dispatch("dispatch ask --issue DSP-1 --question x", "dispatch_ask", {
@@ -5481,10 +5199,8 @@ describe("envoy OMP extension", () => {
         ask: "ask-1",
       });
       await session.stop();
-      // The ask the agent opened still counts: it spent the check rather than owing another.
       expect(session.asked).toHaveLength(1);
 
-      // A later command reads on from past the bad line, which is named once.
       await session.dispatch("dispatch search --query x", "dispatch_search", {});
       await session.stop();
       expect(session.asked).toHaveLength(1);
@@ -5511,10 +5227,8 @@ describe("envoy OMP extension", () => {
         isError: false,
       });
     }
-    // Nine settles' worth of work, five hidden calls: the cap holds an unattended run's cost.
     expect(session.asked).toHaveLength(5);
 
-    // The budget belongs to the period, so the user's next turn starts a fresh one.
     await session.userTurn("now the next thing");
     await session.stop();
     expect(session.asked).toHaveLength(6);
@@ -5522,9 +5236,6 @@ describe("envoy OMP extension", () => {
 
   test("a host that never answers the self-check is bounded by the extension's own clock", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-hangs");
-    // A host that ignores the AbortSignal: the call it started never settles, ever. Without a
-    // bound of its own the handler would hold the in-flight latch — and every later check with
-    // it — for as long as that call hung.
     const hung = Promise.withResolvers<{ readonly replyText: string }>();
     const session = await bootAskNudge(envoyExtension, "ses_nudge_hangs", () => ({}), {
       selfCheck: () => hung.promise,
@@ -5536,7 +5247,6 @@ describe("envoy OMP extension", () => {
     expect(session.asked).toHaveLength(1);
     expect(session.fixture.deliveries).toEqual([]);
 
-    // The latch was released, so the next check the period owes still runs.
     await session.toolResult({
       toolName: "bash",
       toolCallId: "call-1",
@@ -5546,10 +5256,8 @@ describe("envoy OMP extension", () => {
     });
     await session.stop();
     expect(session.asked).toHaveLength(2);
-    // The first call was told to stop even though its host never listened.
     expect(session.asked[0]?.signal?.aborted).toBe(true);
 
-    // A late answer changes nothing: the check it belonged to was spent long ago.
     hung.resolve({ replyText: "WAITING" });
     await Promise.resolve();
     expect(session.fixture.deliveries).toEqual([]);
@@ -5557,9 +5265,6 @@ describe("envoy OMP extension", () => {
 
   test("checks a fresh TUI whose session id the extension has not healed to yet", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-lazy-id");
-    // `session_start` ran before the host minted an id, so the extension's own `sessionID` is
-    // empty until the registration heartbeat heals it — up to 90 seconds of a brand-new
-    // terminal. The period carries the id that armed it, which is the live one.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_lazy", () => ({}), {
       lazySessionID: true,
     });
@@ -5574,10 +5279,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-lazy-rearm"
     );
-    // The same drift window as above, now on the edge that re-arms: a `tool_result` that read
-    // the module's own `sessionID` would match nothing until the heartbeat healed it, so a
-    // brand-new terminal got one check for the whole window and none of the re-arming this
-    // period is built on.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_lazy_rearm", () => ({}), {
       lazySessionID: true,
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -5602,9 +5303,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-drift-heal"
     );
-    // The heal re-establishes the session the extension is already in — it is how a fresh TUI's
-    // id reaches the registry at all — so it must not count as a session change. It fires every
-    // `ENVOY_HEARTBEAT_MS` (90 s), and a first turn routinely runs longer than that.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_drift", () => ({}), {
       lazySessionID: true,
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -5612,7 +5310,6 @@ describe("envoy OMP extension", () => {
 
     await session.userTurn();
     await session.heartbeat(session.nextRegistration());
-    // The heal ran: the session the extension started with no id is now registered under one.
     expect(session.registrations).toHaveLength(1);
 
     await session.stop();
@@ -5623,14 +5320,10 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-drift-ledger"
     );
-    // The host minted the id after `session_start` (a fresh TUI's first, or one it moved the
-    // session file off to), with no session event after which it refreshes the shell's
-    // environment: the heal names the id and refreshes that environment itself.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_drift_ledger", () => ({}), {
       lazySessionID: true,
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
     });
-    // A session with no id names none: the variable is "", which every reader takes as unset.
     expect(process.env.DISPATCH_SESSION_ID).toBe("");
     procmgr.refreshShellConfigCache();
 
@@ -5639,7 +5332,6 @@ describe("envoy OMP extension", () => {
     expect(process.env.DISPATCH_SESSION_ID).toBe("ses_nudge_drift_ledger");
     expect(procmgr.getShellConfig().env.DISPATCH_SESSION_ID).toBe("ses_nudge_drift_ledger");
 
-    // The ask the CLI records under the live id spends the period's check.
     await session.dispatch(
       "dispatch ask --issue DSP-1 --question 'Rotate the token?'",
       "dispatch_ask",
@@ -5653,10 +5345,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-nats-retry"
     );
-    // NATS is down when the session starts, so the extension retries `establishSession` every
-    // `NATS_RETRY_INTERVAL_MS` for the whole outage, each attempt re-entering the restore path
-    // a `/fork` uses. The nudge is not an Envoy feature — it reads Dispatch — so an outage must
-    // not silently disable it.
     natsState.failConnects = 99;
     const session = await bootAskNudge(envoyExtension, "ses_nudge_outage", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -5683,19 +5371,14 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const stopped = session.stop();
     await started.promise;
-    // A `/fork`, `/handoff` or resume mints a different id: the conversation the pending verdict
-    // describes is not the one this session is in any more.
     await session.fixture.handlers.get("session_switch")?.(
       { reason: "fork" },
       sessionContext("ses_nudge_forked")
     );
-    // The superseded call is told to stop now, not once it answers: the abort is what spares the
-    // host a whole-context request nobody will read.
     expect(session.asked[0]?.signal?.aborted).toBe(true);
     release();
     await stopped;
 
-    // The fork's own stale-identity notice is the only thing the session hears.
     expect(
       session.fixture.deliveries.filter((delivery) => delivery.customType === ASK_REMINDER_TYPE)
     ).toEqual([]);
@@ -5704,9 +5387,6 @@ describe("envoy OMP extension", () => {
   test("never self-checks in a task subagent's own instance", async () => {
     const fixture = transcriptFixture();
     try {
-      // OMP's layout: the subagent's transcript sits inside the parent's directory. Its own
-      // extension instance arms no period — `before_agent_start` returns for a subagent — so
-      // the stop has nothing to check, with no session-id comparison doing the work.
       const parentFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent.jsonl");
       const childFile = fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl");
       process.env.DISPATCH_URL = "http://dispatch.test";
@@ -5775,14 +5455,10 @@ describe("envoy OMP extension", () => {
       selfCheck: async () => ({ replyText: verdict }),
     });
 
-    // A verdict that did not answer the question is not a verdict; silence is the safe reading.
     await session.userTurn();
     await session.stop();
     expect(session.fixture.deliveries).toEqual([]);
 
-    // A reply that names both words is the model echoing the choice back, not making it. The
-    // steer it would produce asserts "you just said you are waiting", which sends an agent that
-    // said no such thing to page a human with a question nobody had.
     for (const echo of ["WAITING or PROCEEDING", "WAITING/PROCEEDING", "WAITING or PROCEEDING?"]) {
       verdict = echo;
       await session.userTurn(`and now ${echo}`);
@@ -5790,7 +5466,6 @@ describe("envoy OMP extension", () => {
     }
     expect(session.fixture.deliveries).toEqual([]);
 
-    // Markdown emphasis and a trailing clause are still WAITING, as in the phase-stall reply.
     verdict = "**WAITING** — on your call about the schema.";
     await session.userTurn("and now this");
     await session.stop();
@@ -5802,8 +5477,6 @@ describe("envoy OMP extension", () => {
       "./envoy.ts?ask-nudge-selfcheck-fails"
     );
     const warnings: { readonly message: string; readonly context?: unknown }[] = [];
-    // The stand-in listener asks for no credential and the row names none, so the session's one
-    // credential-less line is left out: the row is about the self-check's.
     const stopSink = logger.registerLogSink((entry) => {
       if (entry.level === "warn" && !entry.message.includes(WITHOUT_CREDENTIAL_NOTICE)) {
         warnings.push({ message: entry.message, context: entry.context });
@@ -5812,7 +5485,6 @@ describe("envoy OMP extension", () => {
     try {
       const session = await bootAskNudge(envoyExtension, "ses_nudge_selfcheck_fails", () => ({}), {
         selfCheck: async ({ signal }) => {
-          // What a host reports when the bound below expires, and what a dead provider throws.
           signal?.throwIfAborted();
           throw new Error("provider unavailable");
         },
@@ -5822,7 +5494,6 @@ describe("envoy OMP extension", () => {
       await session.stop();
       expect(session.fixture.deliveries).toEqual([]);
 
-      // A second failing period says nothing new; the log is one line per session.
       await session.userTurn("try again");
       await session.stop();
       expect(session.fixture.deliveries).toEqual([]);
@@ -5844,8 +5515,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-no-ephemeral"
     );
-    // The same OMP builds that cannot serve a Dispatch BTW: with no self-check there is no
-    // trigger, so the session does not pay the arming round trip either.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_no_ephemeral", () => ({}), {
       sideTurn: false,
     });
@@ -5873,11 +5542,7 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const stopped = session.stop();
     await started.promise;
-    // The user typed again while the hidden call was open: the WAITING it is about to answer
-    // describes a run the user has already moved past, and steering it would talk over them.
     await session.userTurn("actually, do this instead");
-    // And the call the user superseded is told to stop while it is still running: it is a
-    // whole-context request, competing with the turn they are waiting on for the same provider.
     expect(session.asked[0]?.signal?.aborted).toBe(true);
     release();
     await stopped;
@@ -5901,15 +5566,11 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const stopped = session.stop();
     await started.promise;
-    // An Envoy delivery woke the session while the hidden call was open, and that turn opened
-    // the ask. Steering "you have no open ask" at an agent that has just opened one would send
-    // it to open a second.
     await session.dispatch(
       "dispatch ask --issue DSP-1 --question 'Rotate the token?'",
       "dispatch_ask",
       { ask: "ask-1" }
     );
-    // A verdict it can no longer use is not left running either.
     expect(session.asked[0]?.signal?.aborted).toBe(true);
     release();
     await stopped;
@@ -5933,8 +5594,6 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const stopped = session.stop();
     await started.promise;
-    // The user types again while the hidden call is open, and Dispatch is slow, so the arming
-    // query their turn makes has not answered when the verdict does.
     const arming = Promise.withResolvers<void>();
     const dispatch = rowFetch();
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -5976,15 +5635,11 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const stopped = session.stop();
     await started.promise;
-    // An Envoy delivery wakes the session while the hidden call is open — perhaps the very reply
-    // the agent was waiting for. The WAITING about to arrive describes the run before it.
     await session.runStart();
     release();
     await stopped;
     expect(session.fixture.deliveries).toEqual([]);
 
-    // The check still counted, but it did not spend what the period owes: the newer run's own
-    // settle is checked, and that verdict is about where the session is now.
     await session.stop();
     expect(session.asked).toHaveLength(2);
     expect(
@@ -6009,15 +5664,11 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const first = session.stop();
     await started.promise;
-    // The woken run is short: it starts and settles inside the check's window, so its stop
-    // arrives while the first check still holds the one-at-a-time slot.
     await session.runStart();
     const second = session.stop();
     release();
     await Promise.all([first, second]);
 
-    // Nothing else will settle, so the newer stop is checked as soon as the open check ends —
-    // once, with a verdict about the run the session actually finished.
     expect(session.asked).toHaveLength(2);
     expect(
       session.fixture.deliveries.filter((delivery) => delivery.customType === ASK_REMINDER_TYPE)
@@ -6041,7 +5692,6 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const first = session.stop();
     await started.promise;
-    // A woken run works and settles inside the check's window, so its stop is recorded…
     await session.runStart();
     await session.toolResult({
       toolName: "bash",
@@ -6051,18 +5701,14 @@ describe("envoy OMP extension", () => {
       isError: false,
     });
     const woken = session.stop();
-    // …and then the user types, before the check comes back. The recorded stop is about a run
-    // the user has already moved past: re-checking it would steer into the turn they just typed.
     await session.userTurn("actually, do this instead");
     release();
     await Promise.all([first, woken]);
     expect(
       session.fixture.deliveries.filter((delivery) => delivery.customType === ASK_REMINDER_TYPE)
     ).toEqual([]);
-    // Nor does it pay for a Dispatch read: two arming queries and the first stop's, nothing more.
     expect(session.queries).toHaveLength(3);
 
-    // The typed turn's own stop is where the check belongs.
     await session.stop();
     expect(
       session.fixture.deliveries.filter((delivery) => delivery.customType === ASK_REMINDER_TYPE)
@@ -6086,7 +5732,6 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     const first = session.stop();
     await started.promise;
-    // A woken run works and settles inside the check's window, so its stop is recorded…
     await session.runStart();
     await session.toolResult({
       toolName: "bash",
@@ -6096,9 +5741,6 @@ describe("envoy OMP extension", () => {
       isError: false,
     });
     const woken = session.stop();
-    // …then the user types, and the check comes back while that turn's arming read is still
-    // out. No run has started, so only the turn's generation marks the recorded stop as
-    // overtaken; re-checking it would steer into the turn just typed.
     const arming = session.holdNextArming();
     const typed = session.userTurn("actually, do this instead");
     await arming.out;
@@ -6129,13 +5771,10 @@ describe("envoy OMP extension", () => {
 
     await session.userTurn();
     const stopped = session.stop();
-    // The run starts only once the stop's query is out: a run before it is the pre-flight's case.
     await queryOut.promise;
     await session.runStart();
     query.resolve();
     await stopped;
-    // The conversation a check would read is already past this settle: no model call, and the
-    // check the period owes waits for the newer run's settle.
     expect(session.asked).toEqual([]);
     expect(session.fixture.deliveries).toEqual([]);
 
@@ -6148,7 +5787,6 @@ describe("envoy OMP extension", () => {
       "./envoy.ts?ask-nudge-abort-quiet"
     );
     const warnings: { readonly message: string; readonly context?: unknown }[] = [];
-    // The session's one credential-less line is left out, as in the row above.
     const stopSink = logger.registerLogSink((entry) => {
       if (entry.level === "warn" && !entry.message.includes(WITHOUT_CREDENTIAL_NOTICE)) {
         warnings.push({ message: entry.message, context: entry.context });
@@ -6161,7 +5799,6 @@ describe("envoy OMP extension", () => {
         selfCheck: ({ signal }) => {
           calls += 1;
           if (calls > 1) return Promise.reject(new Error("provider unavailable"));
-          // A host that honours the signal rejects with its reason, as the pin's does.
           started.resolve();
           return hang<{ readonly replyText: string }>(signal);
         },
@@ -6170,12 +5807,10 @@ describe("envoy OMP extension", () => {
       await session.userTurn();
       const stopped = session.stop();
       await started.promise;
-      // The user typing supersedes the check: an ordinary event, not a failure to report.
       await session.userTurn("actually, do this instead");
       await stopped;
       expect(warnings).toEqual([]);
 
-      // So the one warning a session gets is still there for the failure that matters.
       await session.stop();
       expect(warnings).toEqual([
         {
@@ -6254,7 +5889,6 @@ describe("envoy OMP extension", () => {
     const heldPrompt = held.asked[0]?.prompt ?? "";
     const askListStart = heldPrompt.indexOf("Your open asks in Dispatch:");
     const askListEnd = heldPrompt.indexOf("\n\nAre you right now waiting");
-    // Each line gives the ask's age, then the first line of its question.
     expect(heldPrompt.slice(askListStart, askListEnd).split("\n")).toEqual([
       "Your open asks in Dispatch:",
       "- 2h 15m · First held question",
@@ -6288,7 +5922,6 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.fixture.deliveries).toEqual([]);
 
-    // The next user turn arms a fresh period, and an approval request settles it the same way.
     await session.userTurn("write the spec");
     await session.dispatch(
       "dispatch request-approval --issue DSP-1 --summary 'A live sync replaces the nightly export.'",
@@ -6300,11 +5933,7 @@ describe("envoy OMP extension", () => {
     expect(session.asked).toEqual([]);
   });
 
-  // Whether a document edit opened an ask is the server's reading of the document it wrote
-  // (`advice.decision_blocks_added`), never a reading of the operations' markdown here: whether an
-  // opener is a block depends on where it lands, as code or inside a blockquote or a list item.
   test("a dispatch doc-edit spends the check exactly when the server reports an ask block it added", async () => {
-    // The query creates a fresh extension module with isolated module-level awareness state.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-document-block"
     );
@@ -6326,7 +5955,6 @@ describe("envoy OMP extension", () => {
       await session.stop();
     };
 
-    // A block in a blockquote, which the server reads as one: the agent asked, so no check runs.
     await editThenStop("> :::ask{#window}\n> Which deployment window?\n> :::", {
       issue_status: "in_progress",
       decision_blocks_added: 1,
@@ -6334,8 +5962,6 @@ describe("envoy OMP extension", () => {
     expect(session.asked).toEqual([]);
     expect(session.fixture.deliveries).toEqual([]);
 
-    // An example fenced four columns into a nested list item, which the server holds as code: the
-    // stop checks, and the agent waiting with nothing asked gets the reminder.
     await editThenStop(
       "- Format notes:\n  - Example:\n\n    ```md\n    :::ask{#example}\n    Which?\n    :::\n    ```",
       { issue_status: "in_progress", decision_blocks_added: 0 }
@@ -6345,15 +5971,12 @@ describe("envoy OMP extension", () => {
       expect.objectContaining({ content: UNASKED_WAIT_NUDGE }),
     ]);
 
-    // A Dispatch server predating the count reports none, so the stop still checks.
     await editThenStop(":::ask{#region}\nWhich region?\n:::", undefined);
     expect(session.asked).toHaveLength(2);
     expect(session.fixture.deliveries).toHaveLength(2);
   });
 
   test("an eval cell during which the ledger grew owes no check, and an ask it opened spends one", async () => {
-    // An eval cell reaches `dispatch` only through a shell its code starts, which no scan of the
-    // code can read, so the ledger growing during the cell is what says it ran one.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-eval");
     const session = await bootAskNudge(envoyExtension, "ses_nudge_eval", () => ({}), {
       selfCheck: async () => ({ replyText: "PROCEEDING" }),
@@ -6372,7 +5995,6 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.asked).toHaveLength(1);
 
-    // A cell that wrote nothing to the ledger is work.
     await session.toolResult({
       toolName: "eval",
       toolCallId: "call-eval-work",
@@ -6394,8 +6016,6 @@ describe("envoy OMP extension", () => {
     expect(session.asked).toHaveLength(2);
   });
 
-  // `--help` prints a command's flags and calls nothing, so the CLI's ledger gains no line and the
-  // call opens no ask: it must not spend the check the turn owes.
   test("dispatch ask --help or dispatch request-approval --help spends no check", async () => {
     for (const command of ["ask", "request-approval"]) {
       const { default: envoyExtension }: EnvoyModule = await import(
@@ -6418,13 +6038,11 @@ describe("envoy OMP extension", () => {
   });
 
   test("a document written through dispatch issue or dispatch artifact spends the check only when it holds an ask block", async () => {
-    // The query creates a fresh extension module with isolated module-level awareness state.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?ask-nudge-document-upload"
     );
     const session = await bootAskNudge(envoyExtension, "ses_nudge_document_upload", () => ({}));
 
-    // The server's count, which a `--path` upload carries too, not the command's text.
     await session.userTurn();
     await session.dispatch(
       "dispatch issue --project DSP --title 'Saved carts' --spec-file spec.md",
@@ -6504,11 +6122,8 @@ describe("envoy OMP extension", () => {
     await session.userTurn("complete the handoff");
     await session.stop();
     expect(session.fixture.deliveries).toEqual([]);
-    // Neither edge asks Dispatch anything, and no hidden model call is made: a session that
-    // cannot be nudged does not pay the arming round trip either.
     expect(session.queries).toEqual([]);
     expect(session.asked).toEqual([]);
-    // The claim is recorded in the transcript, which is the only thing a fresh process can read.
     expect(session.fixture.entries).toContainEqual({
       type: "custom",
       customType: "legion-managed-session",
@@ -6517,9 +6132,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a transcript that records Legion driving the session excludes it under any id", async () => {
-    // A fresh process has only the transcript; a `/fork` or `/handoff` then carries that
-    // transcript into a newly minted id while the session stays Legion-driven, so the entry is
-    // never matched against the id the guard runs under.
     for (const recordedID of ["ses_nudge_restored", "ses_nudge_before_the_fork"]) {
       const extension: EnvoyModule = await import(
         `./envoy.ts?ask-nudge-legion-resume-${recordedID}`
@@ -6567,8 +6179,6 @@ describe("envoy OMP extension", () => {
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(1);
 
-    // Whatever the host prepares without the user in it cannot re-arm the nudge — least of
-    // all the nudge's own steered turn, or the session would talk to itself forever.
     await session.userTurn("");
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(1);
@@ -6576,9 +6186,6 @@ describe("envoy OMP extension", () => {
 
   test("a session that starts cold cannot nudge until a user turn arms a period", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-resume");
-    // The arming period never reaches the transcript, so a resumed session restores none: it
-    // begins at period 0, which the stop guard refuses outright — it does not even ask
-    // Dispatch. A prior process's own nudge in the branch changes nothing.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_resume", () => ({}), {
       branch: [
         {
@@ -6593,7 +6200,6 @@ describe("envoy OMP extension", () => {
     expect(session.fixture.deliveries).toEqual([]);
     expect(session.queries).toEqual([]);
 
-    // The user's first turn after the resume arms the next period, which nudges as usual.
     await session.userTurn();
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(1);
@@ -6607,17 +6213,12 @@ describe("envoy OMP extension", () => {
     });
 
     await session.userTurn();
-    // The host does not await `agent_end`, so a second stop can arrive while the first one's
-    // query is still in flight — an inbound steer or a host continuation starts a turn that
-    // ends on a bare reply well inside the three-second window. Both nudging is what "one per
-    // stop" forbids; both querying is a Dispatch round trip whose answer can change nothing.
     const first = session.stop();
     const second = session.stop();
     release();
     await Promise.all([first, second]);
 
     expect(session.fixture.deliveries).toHaveLength(1);
-    // The second stop returned on the latch without asking Dispatch anything.
     expect(session.queries).toEqual([
       "?author_session=ses_nudge_race",
       "?author_session=ses_nudge_race&since=2026-09-13T00%3A00%3A01Z",
@@ -6626,8 +6227,6 @@ describe("envoy OMP extension", () => {
 
   test("never nudges a headless run the host gave no UI context", async () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?ask-nudge-headless");
-    // `omp -p`: the host disposes the session when its one run ends and has already printed its
-    // output, so a steered continuation is either aborted or billed for text nobody reads.
     const session = await bootAskNudge(envoyExtension, "ses_nudge_headless", () => ({}), {
       hasUI: false,
     });
@@ -6635,8 +6234,6 @@ describe("envoy OMP extension", () => {
     await session.userTurn();
     await session.stop();
     expect(session.fixture.deliveries).toEqual([]);
-    // Neither edge asks Dispatch anything and no hidden model call is made: a headless run does
-    // not pay the arming round trip.
     expect(session.queries).toEqual([]);
     expect(session.asked).toEqual([]);
   });
@@ -6646,8 +6243,6 @@ describe("envoy OMP extension", () => {
     const session = await bootAskNudge(envoyExtension, "ses_nudge_unsettled", () => ({}));
 
     await session.userTurn();
-    // An interrupt, a provider failure, a truncation, and a run with no reply of its own:
-    // steering any of them answers the user's cancel, or a failure, with a turn nobody asked for.
     for (const messages of [
       [{ role: "assistant", stopReason: "aborted" }],
       [
@@ -6660,8 +6255,6 @@ describe("envoy OMP extension", () => {
       await session.stop({ messages });
     }
     expect(session.fixture.deliveries).toEqual([]);
-    // Only the arming query ran: an unsettled stop asks Dispatch nothing, asks the model
-    // nothing, and latches nothing.
     expect(session.queries).toHaveLength(1);
     expect(session.asked).toEqual([]);
 
@@ -6735,7 +6328,6 @@ describe("envoy OMP extension", () => {
         expires_at: 1_788_956_000_000,
         idempotency_key: "0f6c1e3a-7d2b-4c8e-9a51-3b7e2d4f6a80",
       });
-    // The listener named no recipient_state, which reads as live.
     expect(sent?.content[0]?.text).toBe(
       "sent evt_1 to ses_target (live) (recipient unconfirmed by listener)"
     );
@@ -6754,7 +6346,6 @@ describe("envoy OMP extension", () => {
     await fixture.tools.find((tool) => tool.name === "envoy_sessions")?.execute("", {});
 
     expect(requests).toEqual([
-      // session_start registers the direct subject before tool calls.
       {
         path: "/v1/interests/subscribe",
         body: {
@@ -6765,10 +6356,8 @@ describe("envoy OMP extension", () => {
           title: "",
           driving: false,
           self_subscribed: true,
-          // Minted once per extension instance and sent on every registration.
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
           capabilities: ["aside", "steer"],
-          // The relay subject is open, so the registration asks for consumer delivery.
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
           plugin: "@sjawhar/pi-envoy",
@@ -6780,7 +6369,6 @@ describe("envoy OMP extension", () => {
         body: {
           session_id: "ses_omp",
           role: "controller",
-          // The process making the claim, the same id the registration carries.
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
         },
       },
@@ -6814,9 +6402,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // A claim can land and still hand over none of the messages of the session it replaces, and the
-  // listener says so in the answer's warnings. The agent that ran `envoy_role_set` reads each in
-  // the tool's result, and the log holds each at warn level with the role and the session.
   test("envoy_role_set logs each of the listener's warnings about the claim and returns them to the agent", async () => {
     const handover =
       "no message of ses_old is handed over to this session: the claim's credential and ses_old's last registration name different principals";
@@ -6874,16 +6459,10 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // No live session holds the role, so the listener kept the message for one hour and answered
-  // 202 with kept_until, the end of that hour. The tool must not read that as a failure, and it
-  // tells the sender until when the copy waits and what comes if no session takes it: a message
-  // to the publish's source session. A subagent whose parent this process cannot resolve
-  // publishes from no session, so no such message comes to it.
   test("a kept publish says until when it is kept", async () => {
     const keptUntil = Date.UTC(2026, 10, 15, 10, 30);
     const until = "2026-11-15T10:30:00.000Z";
     const lastSeen = Date.UTC(2026, 10, 15, 9, 20);
-    // What the listener answers for each role, read from the topic a publish names.
     const answers: Record<string, Record<string, unknown>> = {
       "notifications.role.legion-architect": { kept_reason: "unclaimed", kept_until: keptUntil },
       "notifications.role.reviewer": {
@@ -6893,7 +6472,6 @@ describe("envoy OMP extension", () => {
         holder_state: "unresponsive",
         last_seen: lastSeen,
       },
-      // A listener of an earlier release: kept, and no time named.
       "notifications.role.controller": { kept_reason: "unclaimed" },
     };
     const published: Record<string, unknown>[] = [];
@@ -6922,8 +6500,6 @@ describe("envoy OMP extension", () => {
     });
     const fixture = transcriptFixture();
     try {
-      // A process whose first top-level session has no id yet, a subagent of it, which therefore
-      // resolves no address, and a top-level session with an id of its own.
       const host = await subagentProcess("publish-kept", "", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -6958,8 +6534,6 @@ describe("envoy OMP extension", () => {
         kept_until: keptUntil,
       });
 
-      // A holder that is unresponsive: named with its state, with the warning that such a holder
-      // is not dead and that the sender starts no replacement for it.
       const unresponsive = await publish(named, "notifications.role.reviewer");
       expect(unresponsive?.content[0]?.text).toBe(
         `published evt_kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`
@@ -6976,14 +6550,12 @@ describe("envoy OMP extension", () => {
         kept_until: keptUntil,
       });
 
-      // A listener of an earlier release names no time, and the line says kept with no time.
       const earlier = await publish(named, "notifications.role.controller");
       expect(earlier?.content[0]?.text).toBe(
         "published evt_kept. Envoy kept it for the role: no live session holds the role now. Envoy did not say until when it keeps it."
       );
       expect(earlier?.details).not.toHaveProperty("kept_until");
 
-      // The subagent's publish names no session, so its line promises no message.
       const unnamed = await publish(child, "notifications.role.legion-architect");
       expect(published[3]).not.toHaveProperty("source_session");
       expect(unnamed?.content[0]?.text).toBe(
@@ -6996,10 +6568,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("builds every tool parameter schema through the injected pi.zod, never the bundled zod", async () => {
-    // OMP's converter reads internals only its own Zod produces; a field built from this
-    // package's zod import registers here but fails to load in a real session. The fixture
-    // normally hands the extension the same zod the contract imports, which cannot tell the
-    // two apart, so this pi.zod tracks every schema it (or a chained call on one) creates.
     const built = new WeakSet<object>();
     const track = <Schema extends object>(schema: Schema): Schema => {
       const proxy = new Proxy(schema, {
@@ -7159,8 +6727,6 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       }
       routes.push(path);
-      // The listener's 429 for a session past its sending limit (`listenerwire.SenderRateLimited`,
-      // built in packages/envoy/cmd/listener/sender_limit.go).
       return new Response(
         JSON.stringify({
           error: sentence,
@@ -7192,13 +6758,9 @@ describe("envoy OMP extension", () => {
       expect(result.isError).toBe(true);
       expect(result.content[0]?.text).toBe(`${sentence} (reason: sender_rate_limited)`);
     }
-    // One request to each route: neither tool sends a refused message again.
     expect(routes).toEqual(["/v1/messages/send", "/v1/messages/publish"]);
   });
 
-  // slack_post's broker and Slack, as the session's process meets them: the broker's client on
-  // PATH (a stand-in that runs the poster with the granted token, as the exec form does once the
-  // broker grants LEGION_SLACK_BOT_TOKEN), and a fake Slack Web API at SLACK_POST_API_URL.
   async function slackPostRig(answer: unknown) {
     const dir = mkdtempSync(join(tmpdir(), "pi-envoy-slack-"));
     const client = join(dir, "agent-secrets");
@@ -7315,7 +6877,6 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
-    // A fresh module sees this test's mocked environment, not a prior test's extension state.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?short-topic");
     const fixture = createPi();
     const context = sessionContext("ses_short_topic");
@@ -7403,7 +6964,6 @@ describe("envoy OMP extension", () => {
         },
       };
       const start = async (process: string) => {
-        // Each process needs a fresh module so it cannot reuse the previous process's state.
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?short-registry-${saved}-${firstRemoval}-${process}`
         );
@@ -7553,24 +7113,10 @@ describe("envoy OMP extension", () => {
     expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91.>")).toBe(true);
     expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(true);
 
-    // Role deliveries arrive on the agent subject; a role is never a NATS
-    // subscription of its own. It is a server-side claim re-asserted by the
-    // heartbeat, not an `envoy_unsubscribe` target.
     expect(natsState.controls.has("notifications.role.legion-controller")).toBe(false);
     expect(roleClaims).toEqual([{ session_id: "ses_omp", role: "legion-controller" }]);
   });
 
-  // A resumed controller keeps every topic it subscribed to itself, which its ledger remembers, and
-  // retires the stale GitHub topics of its stored row it did not subscribe to. An older daemon's
-  // watched-workflow topic is one that the controller's plugin subscribed to for as long as the
-  // session held its controller role, so the ledger does not remember it. The listener stores such
-  // a topic in the session's row all the same, and an edge listener judges every GitHub topic of
-  // that row at each registration: while it cannot read the project's repositories it refuses the
-  // whole registration 503, so a restored one would cost a relaunched controller its role claim
-  // and its notice lane. Every controller process sets `controllerProcess` (pi-legion's
-  // legion.ts). The stale Slack topics follow their own flag, which only the daemon's controller
-  // sets: the operator's controller restores its stored Slack topic. The rows after this one are
-  // the daemon's controller, with both flags, and the control, a session with neither.
   const watchedTopic = githubDefaultBranchWorkflowSubject(
     "acme",
     "widgets",
@@ -7580,9 +7126,6 @@ describe("envoy OMP extension", () => {
   );
   const storedSlackTopic = "notifications.slack.T00000000.C00000000.mention";
   const storedIssueTopic = "notifications.github.acme.widgets.issue.91.>";
-  /** Resumes `ses_omp`, whose stored row holds the three topics above and `extra`, and whose
-   * ledger remembers `own` as the topics it followed itself, with the bridge's two flags as given,
-   * and answers every listener request it made, in order. */
   const resumeController = async (
     label: string,
     owned: { readonly watched: boolean; readonly slack: boolean },
@@ -7613,12 +7156,9 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     };
-    // A fresh module per row, as every test here loads one: the entry keeps its state in module
-    // scope.
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
-    // As pi-legion's entry sets them at its load, before the Envoy entry's session_start.
     envoyPluginInterface().roleClaim.controllerProcess = owned.watched;
     envoyPluginInterface().roleClaim.slackRoleOwned = owned.slack;
     const ledger = [{ type: "custom", customType: "envoy-replay-state", data: { topics: own } }];
@@ -7633,13 +7173,10 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, resumed);
     const unregistered = requests.findIndex(({ path }) => path === "/v1/interests/unsubscribe");
     return {
-      /** What the session follows now, so what every registration from here carries. */
       followed: () => followedTopics(fixture.tools, resumed),
-      /** The topics of each removal from the listener's row. */
       unregistered: requests
         .filter(({ path }) => path === "/v1/interests/unsubscribe")
         .map(({ topics }) => topics),
-      /** The topics of each registration, and of those sent after the first removal. */
       registered: requests
         .filter(({ path }) => path === "/v1/interests/subscribe")
         .map(({ topics }) => topics),
@@ -7656,11 +7193,9 @@ describe("envoy OMP extension", () => {
       slack: false,
     });
 
-    // The stored issue topic's subject comes with its wildcard (`canonicalTopic`), and both go.
     expect(resumed.unregistered.map((topics) => [...topics].sort())).toEqual([
       [watchedTopic, "notifications.github.acme.widgets.issue.91", storedIssueTopic].sort(),
     ]);
-    // Nothing restored was registered before the removal, and no registration names a GitHub topic.
     for (const topics of resumed.registeredBeforeRemoval) {
       expect(topics).not.toContain(storedSlackTopic);
     }
@@ -7783,13 +7318,6 @@ describe("envoy OMP extension", () => {
     );
   });
 
-  // The listener's record keeps a claimed role's lane in the form it writes it,
-  // `notifications.role.<role>`, whichever form the claim named (packages/envoy/cmd/listener,
-  // `roleSetHandler`), and a resumed session reads the role it should hold off its record by
-  // cutting that lane's prefix (`desiredRole`). So the role it claims again is the role itself. The
-  // second row is the control the first leans on: a record rewritten to the new form,
-  // `notifications.role.INFRA.<role>`, reads to this very comparison as a role named
-  // `INFRA.<role>`, so a store that rewrote it would show here.
   for (const { name, rewrite, claimed } of [
     {
       name: "as the listener wrote it",
@@ -7833,8 +7361,6 @@ describe("envoy OMP extension", () => {
         }
         return responseWithRegistration(input, init, {});
       });
-      // A fresh module per row, as every test here loads one: the extension keeps its state in
-      // module scope, so a static import would carry one row's hold into the next.
       const { default: envoyExtension }: EnvoyModule = await import(
         `./envoy.ts?old-form-role-record-${rewrite ? "rewritten" : "kept"}`
       );
@@ -7863,7 +7389,6 @@ describe("envoy OMP extension", () => {
           topics: ["notifications.agent.ses_before", "notifications.role.release-captain"],
         });
       }
-      // The new id has no registry row yet — exactly the post-branch state.
       if (url.pathname === "/v1/interests/ses_after") return response({ error: "not found" });
       if (url.pathname === "/v1/roles/set") {
         const body = JSON.parse(init?.body?.toString() ?? "{}");
@@ -7892,8 +7417,6 @@ describe("envoy OMP extension", () => {
       { session_id: "ses_before", role: "release-captain" },
       { session_id: "ses_after", role: "release-captain" },
     ]);
-    // The id-change notice is the extension's own, not an inbound event: the Legion phase-stall
-    // check skips it.
     expect(fixture.deliveries.map((delivery) => delivery.details)).toContainEqual(
       LOCAL_ENVOY_NOTICE
     );
@@ -8011,10 +7534,6 @@ describe("envoy OMP extension", () => {
       }
     );
 
-    // The role held by ses_outgoing does not follow a `new` switch, and the
-    // `resume` switch claims what the loaded transcript itself recorded (sre),
-    // not what the outgoing process remembered (reviewer) or what a stale
-    // listener row for the loaded id says (reviewer).
     expect(roleClaims).toEqual([
       { session_id: "ses_outgoing", role: "release-captain" },
       { session_id: "ses_fresh", role: "reviewer" },
@@ -8023,8 +7542,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("resume after listener reaping re-claims the role from the transcript", async () => {
-    // Life 1: claim a role. The listener later reaps the dead session's rows,
-    // so life 2 finds no interest row at all — only the transcript remembers.
     const roleClaims: { readonly session_id: string; readonly role: string }[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
@@ -8068,9 +7585,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("automatic reclaim is a soft claim: a live holder's 409 is honoured, an explicit claim stays hard", async () => {
-    // The parent of a /fork: its transcript still records `release-captain`, but the
-    // fork moved the live claim to the child. The listener arbitrates: the
-    // extension sends soft:true and the listener answers 409 with the holder.
     const roleClaims: { readonly session_id: string; readonly soft: boolean | undefined }[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
@@ -8113,8 +7627,6 @@ describe("envoy OMP extension", () => {
     };
     await fixture.handlers.get("session_start")?.({}, resumedParent);
 
-    // One attempt, soft, refused — and the parent does not believe it holds
-    // the role afterwards.
     expect(roleClaims).toEqual([{ session_id: "ses_fork_parent", soft: true }]);
     const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
     const refused = await unsubscribe?.execute("", {
@@ -8122,7 +7634,6 @@ describe("envoy OMP extension", () => {
     });
     expect(refused?.content[0]?.text).toBe("Unsubscribed: (none)");
 
-    // The user's explicit envoy_role_set is a hard claim and takes it.
     const roleTool = fixture.tools.find((tool) => tool.name === "envoy_role_set");
     await roleTool?.execute("", { role: "release-captain" });
     expect(roleClaims).toEqual([
@@ -8131,11 +7642,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // A resumed session opens the topics the deployment names for the role its transcript records
-  // before its first registration, so the follow stamps it restored carry over. It opens them only
-  // where the listener names this session or nobody as the role's holder: where another session
-  // holds the role, the stream's backlog on its topics is that session's, and this one would be
-  // shown it before its soft claim was refused.
   test("a resumed session opens a recorded role's topics before its first registration only where no other session holds the role", async () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const role = "legion-controller";
@@ -8176,8 +7682,6 @@ describe("envoy OMP extension", () => {
           }
           return responseWithRegistration(input, init, {});
         };
-        // A fresh module instance for each case, as every row of this file takes one: the query
-        // keys the cache, and each instance reads the ENVOY_ROLE_TOPICS set above when created.
         const { default: envoyExtension }: EnvoyModule = await import(
           `./envoy.ts?resume-opens-${holder ?? "nobody"}`
         );
@@ -8204,10 +7708,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A resumed session opens its wanted role's topics before its claim, and an own-id refusal
-  // keeps them open for the next pass. A `/new` to another session must not leave that session
-  // following them: it holds no role and wants none, so the pass closes them and its registration
-  // carries none.
   test("a host move to a new session closes the topics a resumed session opened for a role no hold landed for", async () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const role = "legion-controller";
@@ -8219,11 +7719,9 @@ describe("envoy OMP extension", () => {
       const url = new URL(input.toString());
       const body = init?.body === undefined ? undefined : JSON.parse(init.body.toString());
       if (url.pathname === `/v1/roles/${role}` && (init?.method ?? "GET") === "GET") {
-        // Nobody holds it, so the resume opens its topics.
         return Response.json({ error: "no live holder" }, { status: 404 });
       }
       if (url.pathname === "/v1/roles/set") {
-        // The standing claim of another process under the resumed session's own id.
         return Response.json(
           { error: `role ${role} is held by ${resumed}`, role, holder: resumed },
           { status: 409 }
@@ -8244,8 +7742,6 @@ describe("envoy OMP extension", () => {
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
     try {
-      // A fresh module instance, as every row of this file takes one: the query keys the cache,
-      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-topics-move");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -8258,16 +7754,11 @@ describe("envoy OMP extension", () => {
       };
       await fixture.handlers.get("session_start")?.({}, resumedContext);
       expect(registrations.some((call) => call.topics.includes(alerts))).toBe(true);
-      // The resume opened them, and the own-id refusal kept them: still followed, and nothing
-      // was taken out of the row. A change that closed them on that refusal fails here.
       expect(await followedTopics(fixture.tools, resumedContext)).toContain(alerts);
       expect(unregistered).toEqual([]);
 
-      // `/new`: another session, which records no role and wants none.
       const moved = sessionContext(fresh);
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-      // The pass closes what the resume opened: the subjects leave the row, and the session
-      // follows them no longer, so no later registration of this session can carry them.
       expect(unregistered.flat()).toContain(alerts);
       expect(await followedTopics(fixture.tools, moved)).not.toContain(alerts);
       expect(registrations.some((call) => call.session === fresh)).toBe(true);
@@ -8278,21 +7769,14 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A resumed session whose role is named only by its own row's lane, with no claim record and no
-  // launch role. An own-id refusal leaves the role unsettled, so the pass keeps its topics and the
-  // next pass reads the rows again and claims afresh; settling it there would leave the role
-  // claimed by nobody in this process, since `desiredRole` reads no rows once a host is settled.
   test("a lane-only role keeps its topics through an own-id refusal, and the next pass claims it again", async () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const role = "legion-controller";
     const session = "ses_lane_only";
     const claims: string[] = [];
     const unregistered: string[][] = [];
-    // Set by the row to make the listener refuse the row read, as an outage does.
     let rowReadFails = false;
-    // Set by the row to make the listener answer 404: the registry holds no key for the session.
     let rowIs404 = false;
-    // How many times the listener was asked for this session's row.
     let rowReads = 0;
     globalThis.fetch = async (input, init) => {
       const url = new URL(input.toString());
@@ -8301,7 +7785,6 @@ describe("envoy OMP extension", () => {
         rowReads += 1;
         if (rowReadFails) return Response.json({ error: "listener unavailable" }, { status: 503 });
         if (rowIs404) return Response.json({ error: "no interests for session" }, { status: 404 });
-        // The row names the role on its lane alone: no claim record, no launch role.
         return response({
           session_id: session,
           machine_id: "test",
@@ -8314,7 +7797,6 @@ describe("envoy OMP extension", () => {
       }
       if (url.pathname === "/v1/roles/set") {
         claims.push(String(body?.role ?? ""));
-        // Another process's standing claim under this same session id.
         return Response.json(
           { error: `role ${role} is held by ${session}`, role, holder: session },
           { status: 409 }
@@ -8329,13 +7811,9 @@ describe("envoy OMP extension", () => {
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
     try {
-      // A fresh module instance, as every row of this file takes one: the query keys the cache,
-      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?lane-only-role");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
-      // A branch with no role record: the session is resumed, so the pass reads the rows, and
-      // its row's lane is the only thing that names the role.
       const context = {
         ...sessionContext(session),
         sessionManager: {
@@ -8345,14 +7823,10 @@ describe("envoy OMP extension", () => {
       };
       await fixture.handlers.get("session_start")?.({}, context);
 
-      // The pass claimed the lane's role and was refused by its own id: the topics stay followed,
-      // nothing left the row, and the role is unsettled.
       expect(claims).toEqual([role]);
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
       expect(unregistered).toEqual([]);
 
-      // The sentence `envoy_unsubscribe` answers while the claim is still refused: no role is
-      // held, so it names the role being claimed, which is the window this line runs in.
       const unsubscribe = fixture.tools.find((tool) => tool.name === "envoy_unsubscribe");
       if (unsubscribe === undefined) throw new Error("envoy_unsubscribe was not registered");
       const kept = await unsubscribe.execute("", { topics: [alerts] });
@@ -8360,15 +7834,10 @@ describe("envoy OMP extension", () => {
         `Kept (they last while this session claims role ${role})`
       );
 
-      // The next pass reads the rows again and claims the same role, rather than leaving it to
-      // nobody.
       await fixture.handlers.get("session_start")?.({}, context);
       expect(claims).toEqual([role, role]);
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
 
-      // A pass whose row read fails says nothing about the role: it must not read as "no role"
-      // and settle the session as wanting none, which would close the lane role's topics for
-      // good. They stay followed, and the pass after it reads the row again and claims.
       rowReadFails = true;
       await fixture.handlers.get("session_start")?.({}, context);
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
@@ -8377,21 +7846,13 @@ describe("envoy OMP extension", () => {
       expect(claims.length).toBeGreaterThan(2);
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
 
-      // The listener's 404 for a session its registry holds no key for (a fork's parent this
-      // process left, reaped after its grace) is a known answer, not a read that failed: the pass
-      // settles on it. Read as a failure, no pass would ever settle this session and each
-      // heartbeat would walk the lineage again.
       rowIs404 = true;
       await fixture.handlers.get("session_start")?.({}, context);
       const readsAfterSettling = rowReads;
       await fixture.handlers.get("session_start")?.({}, context);
-      // Settled on the 404, so the pass after it walks the lineage no more. Read as a failure,
-      // nothing would ever settle and every pass would read the row again.
       expect(rowReads).toBe(readsAfterSettling);
       rowIs404 = false;
 
-      // A pass for a session that holds no role and wants none closes what an earlier pass
-      // opened: the role each pass decided is that pass's alone, never the one before it.
       const other = sessionContext("ses_lane_other");
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, other);
       expect(await followedTopics(fixture.tools, other)).not.toContain(alerts);
@@ -8415,7 +7876,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("puts the plugin's dispatch command first on PATH and names Oh My Pi as its host", async () => {
-    // A PATH without the plugin's bin, so the load is what puts it first (afterEach restores it).
     process.env.PATH = "/usr/bin:/bin";
     await import("./envoy.ts?plugin-bin-path");
 
@@ -8428,8 +7888,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("adds nothing to PATH when another name for its bin directory is already on it", async () => {
-    // What Oh My Pi does for the manifest's `omp.bin`: the directory goes on PATH under the
-    // plugin's installed path, a name that this module's own location (its realpath) never shows.
     const installed = mkdtempSync(join(tmpdir(), "pi-envoy-installed-"));
     const installedBin = join(installed, "bin");
     symlinkSync(join(import.meta.dir, "..", "bin"), installedBin);
@@ -8461,14 +7919,6 @@ describe("envoy OMP extension", () => {
     expect(process.env.DISPATCH_SESSION_ID).toBe("ses_dispatch_env_new");
   });
 
-  // A session with no id yet (a fresh TUI's) names no session for the `dispatch` command, even in
-  // a process started from another session's shell, which inherits that session's id. A delete
-  // would reach `process.env` alone: the C environment the process started with keeps the value,
-  // and a child Oh My Pi starts in a PTY begins from it with the variables built from `Bun.env`
-  // laid over it, so the child would act as the other session. "" lies over the value there, and
-  // every reader takes "" as unset. The process here starts with the variable, loads the entry
-  // (with the host package stood in by the role takeover smoke's preload), runs its session_start
-  // for a session with no id, and starts `env` the PTY's way: `env K=V … env`.
   test("a session with no id hands a PTY child no inherited DISPATCH_SESSION_ID", () => {
     const marker = "dispatch-session-report ";
     const script = `
@@ -8525,7 +7975,52 @@ describe("envoy OMP extension", () => {
     expect(JSON.parse(report.slice(marker.length))).toEqual({ processEnv: "", pty: "" });
   });
 
-  /** A context for `ses_title` whose live session name is `name()`, as agent `kind` runs it. */
+  test.skipIf(process.platform !== "linux")(
+    "loading the entry names this process in OMP_SERVICE_REQUESTER over an inherited value",
+    () => {
+      const marker = "service-requester-report ";
+      const script = `
+        await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+        const overrides = Object.entries(process.env)
+          .filter(([, value]) => value !== undefined)
+          .map(([name, value]) => name + "=" + value);
+        const line = Bun.spawnSync(["env", ...overrides, "env"])
+          .stdout.toString()
+          .split("\\n")
+          .find((entry) => entry.startsWith("OMP_SERVICE_REQUESTER="));
+        const ticks = Bun.spawnSync(["sh", "-c", "cut -d' ' -f22 /proc/$PPID/stat"]).stdout.toString().trim();
+        console.log(${JSON.stringify(marker)} + JSON.stringify({
+          processEnv: process.env.OMP_SERVICE_REQUESTER ?? null,
+          bunEnv: Bun.env.OMP_SERVICE_REQUESTER ?? null,
+          pty: line === undefined ? null : line.slice("OMP_SERVICE_REQUESTER=".length),
+          self: process.pid + ":" + ticks,
+        }));
+        process.exit(0);
+      `;
+      const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+      const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
+      const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
+        cwd: import.meta.dir,
+        env: { ...rest, OMP_SERVICE_REQUESTER: "another-boot:1:1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      });
+      const report = run.stdout
+        .toString()
+        .split("\n")
+        .find((line) => line.startsWith(marker));
+      if (run.exitCode !== 0 || report === undefined) {
+        throw new Error(
+          `the process that loaded the entry reported nothing: ${run.stderr.toString()}`
+        );
+      }
+      const { self, ...named } = JSON.parse(report.slice(marker.length));
+      const value = `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${self}`;
+      expect(named).toEqual({ processEnv: value, bunEnv: value, pty: value });
+    }
+  );
+
   const titledContext = (kind: "main" | "sub", name: () => string | undefined): SessionContext => ({
     ...sessionContext("ses_title"),
     agent: { kind },
@@ -8546,10 +8041,6 @@ describe("envoy OMP extension", () => {
     if (toolCall === undefined) throw new Error("tool_call was not registered");
     const titleFile = () => readSessionTitle(sessionDirectory(process.env, "ses_title"));
 
-    // Any tool of the main agent writes it, not only one that runs a shell: the `dispatch`
-    // command reaches this file from every path a session writes Dispatch through, and a
-    // session whose writes never come from `bash` or `eval` would otherwise carry no name at
-    // all. This row is where that rule is recorded.
     await toolCall({ toolName: "read", toolCallId: "call-read", input: { path: "x" } }, context);
     expect(titleFile()).toBe("Saved carts");
     await toolCall(
@@ -8557,7 +8048,6 @@ describe("envoy OMP extension", () => {
       context
     );
     expect(titleFile()).toBe("Saved carts");
-    // The session is renamed after it started; the next shell command, an eval cell's too, sees it.
     title = "Saved carts, renamed";
     await toolCall(
       { toolName: "eval", toolCallId: "call-eval", input: { language: "py", code: "1" } },
@@ -8605,8 +8095,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     const beat = heartbeats[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
-    // The start itself writes nothing: the heartbeat is what carries the title for a session
-    // that calls no tool of its own, a pane waiting on a message among them.
     expect(titleFile()).toBeUndefined();
 
     beat();
@@ -8634,8 +8122,6 @@ describe("envoy OMP extension", () => {
     beat();
     expect(titleFile()).toBe("Saved carts");
 
-    // An empty title is never written over a title: `readSessionTitle` answers `undefined` for a
-    // file holding one, so a host that answers nothing would take the session's name away.
     name = undefined;
     beat();
 
@@ -8643,10 +8129,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("with Envoy off and no heartbeat, a main-agent tool call of any tool writes the title file", async () => {
-    // Dispatch on and Envoy off, as "envoy.json: without a profile, the file ENVOY_CONFIG_FILE
-    // names is read" sets it up: no ENVOY_URL and no ENVOY_NATS_URL, and a file with a Dispatch
-    // section alone. Such a session registers nothing and schedules no heartbeat, so its tool
-    // call is the only writer its title file has.
     delete process.env.ENVOY_URL;
     delete process.env.ENVOY_NATS_URL;
     writeFileSync(
@@ -8703,9 +8185,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     const beat = heartbeats[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
-    // `sessionDirectory` refuses a session id that is not one plain path segment, so the title
-    // write throws. The registration carries the session the extension bound, not this name, so
-    // the heartbeat it rides with still goes out.
     process.env.DISPATCH_SESSION_ID = "ses/title";
 
     beat();
@@ -8727,9 +8206,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     const toolCall = fixture.handlers.get("tool_call");
     if (toolCall === undefined) throw new Error("tool_call was not registered");
-    // `sessionDirectory` refuses a session id that is not one plain path segment, so the title
-    // write throws. It runs before every tool call of the main agent now, and the title is
-    // cosmetic, so the call goes on rather than failing with it.
     process.env.DISPATCH_SESSION_ID = "ses/title";
 
     expect(
@@ -8765,7 +8241,6 @@ describe("envoy OMP extension", () => {
   });
 
   describe("the session's envoy.json", () => {
-    /** A context for `sessionID` whose notifications land in `notifications`. */
     const notifying = (sessionID: string, notifications: string[]): SessionContext => ({
       ...sessionContext(sessionID),
       ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
@@ -8812,12 +8287,10 @@ describe("envoy OMP extension", () => {
         expect(process.env.ENVOY_CONFIG_FILE).toBe(file);
         expect(fixture.tools).toEqual([]);
         expect(fixture.commands.map((command) => command.name)).not.toContain("whoami");
-        // The profile's file is missing, so Dispatch is off: the start notice is the one line.
         expect(notifications).toEqual([
           `envoy: no envoy.json at ${file}: Dispatch and Envoy are off; ${old} is not read for this profile; copy or link it to ${file}, or write that file`,
         ]);
         expect(existsSync(marker)).toBe(false);
-        // A Legion claim reaches the listener through the one accessor, which refuses it.
         await expect(
           claimEnvoyRole("ses_profile", "legion-omp-repo-1-implementer", context)
         ).rejects.toThrow(
@@ -8871,8 +8344,6 @@ describe("envoy OMP extension", () => {
       expect(new Set(hosts)).toEqual(new Set(["envoy-from-file.test"]));
     });
 
-    // The listener's bearer and the NATS seed are resolved once and handed to the client and the
-    // connection: a plugin that dropped either would leave every pane unregistered or signed out.
     test("envoy.json: the listener gets the file's envoy.token, and NATS the file's servers and seed", async () => {
       delete process.env.ENVOY_URL;
       delete process.env.ENVOY_NATS_URL;
@@ -8963,10 +8434,6 @@ describe("envoy OMP extension", () => {
       );
     });
 
-    // A rebuilt role the daemon launched carries the daemon's boot token beside its role marker,
-    // and it gets the dispatch-first text as every session with Dispatch does: its own prompt
-    // points to the Dispatch skills and says nothing of how to use them. The controls are the
-    // same role with no profile and the same configuration without the role's markers.
     test("envoy.json: a rebuilt role the daemon launched carries the dispatch-first text", async () => {
       delete process.env.ENVOY_URL;
       delete process.env.ENVOY_NATS_URL;
@@ -9021,7 +8488,6 @@ describe("envoy OMP extension", () => {
       expect(process.env.ENVOY_CONFIG_FILE).toBeUndefined();
       expect(fixture.tools).toEqual([]);
       expect(fixture.handlers.has("context")).toBe(false);
-      // What needs no configuration still registers.
       expect(fixture.handlers.has("resources_discover")).toBe(true);
       expect(fixture.renderers.has("envoy-message")).toBe(true);
       expect(notifications).toEqual([
@@ -9030,10 +8496,6 @@ describe("envoy OMP extension", () => {
       expect(natsState.connectedNames).toEqual([]);
     });
 
-    // envoy.json keeps a loose top level, so a section no part of the plugin reads, left in a
-    // person's file, is read past without a word. The row puts the file where a session finds its
-    // user file, turns Dispatch on, and runs a Dispatch write through every `tool_call` handler the
-    // extension registers, since the stand-in host keeps only the last one per event.
     test("envoy.json: a leftover askgate section is ignored: no notice or warning, no tool_call gate on a Dispatch write, no askgate state", async () => {
       delete process.env.ENVOY_CONFIG_FILE;
       process.env.XDG_CONFIG_HOME = configDirectory;
@@ -9076,7 +8538,6 @@ describe("envoy OMP extension", () => {
         }
         expect(event.input.command).toBe(command);
         expect(notifications).toEqual([]);
-        // The session names no credential: its credential-less line aside, nothing warns.
         expect(
           warn.mock.calls.filter(
             ([message]) => !String(message).includes(WITHOUT_CREDENTIAL_NOTICE)
@@ -9096,8 +8557,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A command that changes HOME or XDG_STATE_HOME (a test harness with a temporary home) would
-  // resolve another state root and miss the session's ledger.
   test("the session's processes are told DISPATCH_STATE_DIR, the root its ledger is under, and a value already set stays", async () => {
     const preset = process.env.DISPATCH_STATE_DIR ?? "";
     const originalStateHome = process.env.XDG_STATE_HOME;
@@ -9111,7 +8570,6 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_start")?.({}, sessionContext("ses_state_dir"));
       const root = join(stateHome, "dispatch");
       expect<string | undefined>(process.env.DISPATCH_STATE_DIR).toBe(root);
-      // The host refreshes the shell's environment after session_start.
       procmgr.refreshShellConfigCache();
       const shell = procmgr.getShellConfig().env;
       expect(shell.DISPATCH_STATE_DIR).toBe(root);
@@ -9206,8 +8664,6 @@ describe("envoy OMP extension", () => {
       return listedSessions.map((session) => session.session_id);
     };
 
-    // The hub's id is the listener the session registered through, `gke-node-7` the machine its
-    // process runs on: a filter by either one finds it.
     expect(await listed("envoy-hub")).toEqual(["ses_on_hub"]);
     expect(await listed("gke-node-7")).toEqual(["ses_on_hub"]);
     expect(await listed("devbox")).toEqual(["ses_on_devbox"]);
@@ -9223,7 +8679,6 @@ describe("envoy OMP extension", () => {
       kind: "checks",
       number: 42,
     };
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?toon-structured-payload"
     );
@@ -9269,7 +8724,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("injects a non-JSON envelope payload as raw text without serializing its envelope", async () => {
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?toon-plain-text-payload"
     );
@@ -9315,7 +8769,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("names the sender and injects a reply instruction for a peer agent message", async () => {
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?sender-reply-hint");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
@@ -9402,7 +8855,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("renders a message this session sent to itself as an ordinary delivery", async () => {
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?self-echo");
     const fixture = createPi();
     const injected = Promise.withResolvers<void>();
@@ -9460,7 +8912,6 @@ describe("envoy OMP extension", () => {
     const agent = natsState.controls.get("notifications.agent.ses_omp");
     if (agent === undefined) throw new Error("agent subject was not subscribed");
 
-    // GitHub redelivers one delivery id under a new event id: the key names the delivery.
     for (const eventID of ["evt-webhook-echo", "evt-webhook-redelivery"]) {
       agent.push(
         JSON.stringify({
@@ -9524,7 +8975,6 @@ describe("envoy OMP extension", () => {
       ],
       ["identity malformed", { event_id: "evt-malformed", dedupe_key: "" }],
       ["identity missing", {}],
-      // The mirror case: an empty event id leaves the key, which names its event, to drop the copy.
       ["identity keyed", { event_id: "", source_event_id: "keyed", dedupe_key: "github.keyed" }],
     ] as const) {
       agent.push(frame(summary, identity));
@@ -9581,7 +9031,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("never exposes a malformed envelope frame", async () => {
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?toon-malformed-envelope"
     );
@@ -9670,7 +9119,6 @@ describe("envoy OMP extension", () => {
     expect(requests).not.toContain("/v1/sessions");
 
     const moved = await roleTool.execute("", { role: "legion-reviewer" });
-    // Moving to another role releases the held one, and the answer says which.
     expect(moved.isError).toBeFalsy();
     expect(moved.details).toEqual({ role: "legion-reviewer", released: "legion-controller" });
     expect(moved.content[0]?.text).toContain("legion-controller");
@@ -9728,36 +9176,29 @@ describe("envoy OMP extension", () => {
     const reason = refused.content[0]?.text ?? "";
     expect(reason).toContain(role);
     expect(reason).toContain(notice);
-    // Nothing was claimed for the refused role, and the held role and its topic stand.
     expect(roleClaims).toEqual([role]);
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
 
-    // Claiming the role it already holds is no move, and leaves the followed topics alone.
     const again = await tool("envoy_role_set").execute("", { role });
     expect(again.isError).toBeFalsy();
     expect(again.details).toEqual({ role });
     expect(roleClaims).toEqual([role, role]);
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
 
-    // The model's own subscriptions: an ordinary topic, and a wildcard over the bound subject.
     await tool("envoy_subscribe").execute("", { topics: [ordinary, `${notice}.>`] });
     expect(await followedTopics(fixture.tools, context)).toContain(`${notice}.>`);
 
-    // An explicit empty list closes nothing.
     const none = await tool("envoy_unsubscribe").execute("", { topics: [] });
     expect(none.details).toEqual({ removed: [] });
     expect(await followedTopics(fixture.tools, context)).toContain(ordinary);
     expect(unregistered).toEqual([]);
 
-    // Naming the bound subject keeps it, and says so.
     const named = await tool("envoy_unsubscribe").execute("", { topics: [notice] });
     expect(named.isError).toBeFalsy();
     expect(named.details).toEqual({ removed: [], kept: [notice] });
     expect(named.content[0]?.text).toContain(notice);
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
 
-    // Unsubscribing everything drops the model's own, its wildcard included, and keeps the
-    // bound subject.
     const all = await tool("envoy_unsubscribe").execute("", {});
     expect(all.isError).toBeFalsy();
     expect(all.details).toMatchObject({ kept: [notice] });
@@ -9766,22 +9207,14 @@ describe("envoy OMP extension", () => {
     expect(left).not.toContain(`${notice}.>`);
     expect(left).toContain(notice);
 
-    // The plugin that owns the role still moves it through its own claim, which ends the
-    // role's followed topics as the bridge documents.
     await claimEnvoyRole("ses_role_bound", "legion-reviewer", context);
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 
-  // A subject the deployment names for a role (`ENVOY_ROLE_TOPICS`) that the session also wants
-  // itself stays followed while either wants it: the session's unsubscribe leaves it to the held
-  // role, its subscribe makes a role's subject its own too, and the role's end closes only what
-  // the role alone wanted, each subject exactly, so the base of a `>` topic the session follows
-  // itself stays followed.
   test("a subject both the session's own and the held role's stays followed while either wants it", async () => {
     const alerts = "notifications.slack.*.C0ALERTS.message";
     const base = "notifications.github.acme.app";
     const unregistered: string[][] = [];
-    // A registration that carries the base after the role's end unregistered it with its `.>`.
     let closedBase = false;
     const baseBack = Promise.withResolvers<void>();
     globalThis.fetch = async (input, init) => {
@@ -9810,8 +9243,6 @@ describe("envoy OMP extension", () => {
     const previous = process.env.ENVOY_ROLE_TOPICS;
     process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ "legion-controller": [alerts, `${base}.>`] });
     try {
-      // A fresh module instance, as every row of this file takes one: the query keys the cache,
-      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?two-claims");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -9823,31 +9254,23 @@ describe("envoy OMP extension", () => {
         return found;
       };
 
-      // The session follows the alert topic and the `>` topic's base itself, then takes the role.
       await tool("envoy_subscribe").execute("", { topics: [alerts, base] });
       const claimed = await tool("envoy_role_set").execute("", { role: "legion-controller" });
       expect(claimed.details.following).toEqual([alerts, base, `${base}.>`]);
 
-      // Its unsubscribe of the alert topic leaves it to the role, so the holder still hears it.
       const dropped = await tool("envoy_unsubscribe").execute("", { topics: [alerts] });
       expect(dropped.details).toEqual({ removed: [], kept: [alerts] });
       expect(await followedTopics(fixture.tools, context)).toContain(alerts);
       expect(unregistered).toEqual([]);
 
-      // The role's end closes what the role alone wanted, the alert topic now among it, and
-      // leaves the base the session follows itself.
       await tool("envoy_role_set").execute("", { role: "legion-reviewer" });
       let left = await followedTopics(fixture.tools, context);
       expect(left).not.toContain(alerts);
       expect(left).not.toContain(`${base}.>`);
       expect(left).toContain(base);
       expect(unregistered.flat()).toEqual(expect.arrayContaining([alerts, `${base}.>`]));
-      // The client's unsubscribe expands the closed `.>` to its base too, so the session
-      // registers again and the base goes back into its row.
       await settled("the registration that puts the base back into the row", baseBack.promise);
 
-      // Back on the role, the session subscribes to the alert topic the role alone wanted: it is
-      // its own too now, so the role's end leaves it followed.
       await tool("envoy_role_set").execute("", { role: "legion-controller" });
       await tool("envoy_subscribe").execute("", { topics: [alerts] });
       await tool("envoy_role_set").execute("", { role: "legion-reviewer" });
@@ -9856,9 +9279,6 @@ describe("envoy OMP extension", () => {
       expect(left).toContain(base);
       expect(left).not.toContain(`${base}.>`);
 
-      // The session's own subscription of `base.>`, which the role's open follows for the role
-      // alone, is its own too: back on the role, the session subscribes to it, and the role's end
-      // leaves it followed.
       await tool("envoy_role_set").execute("", { role: "legion-controller" });
       await tool("envoy_subscribe").execute("", { topics: [`${base}.>`] });
       await tool("envoy_role_set").execute("", { role: "legion-reviewer" });
@@ -9870,10 +9290,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // Contract entry 20261125170509: a Legion claim names the session it replaces, as the daemon's registration
-  // names it, and the bridge sends that session as the claim's `previous_session_id` on a claim
-  // that stays hard (a Legion claim is last-claim-wins), so the listener hands that session's
-  // unread messages to this one. A claim naming none, or an empty one, sends no such key.
   test("a Legion role claim naming the session it replaces sends it as previous_session_id on a hard claim", async () => {
     const role = "legion-omp-repo-1-implementer";
     const roleClaims: Record<string, unknown>[] = [];
@@ -9890,8 +9306,6 @@ describe("envoy OMP extension", () => {
       }
       return responseWithRegistration(input, init, {});
     };
-    // A copy of the extension of this test's own, as every row here imports: its module state
-    // starts empty, which a static import shared by the file could not give.
     const { default: envoyExtension } = await import("./envoy.ts?role-claim-replaces");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -9915,15 +9329,10 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // A session takes its messages from its own consumer, whose filter is the topics it
-  // registered, so the controller's notice lane and its Slack mention topics have to be in the
-  // registration while it holds the role. Each test here imports its own copy of the extension,
-  // as every row does.
   test("a controller session registers its project's notice lane and its Slack mention topics, and takes a notice on the lane", async () => {
     const role = "legion-acme-controller";
     const lane = "notifications.legion.acme.controller";
     const mention = "notifications.slack.T01.C9.mention";
-    // The topics of every registration, in order, and of every removal from the registry.
     const registrations: string[][] = [];
     const unregistered: string[][] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -9964,12 +9373,10 @@ describe("envoy OMP extension", () => {
     await subscribeLegionNotice("ses_controller", lane, context, role);
     await subscribeLegionNotice("ses_controller", mention, context, role);
 
-    // The registration the listener stores, and so the session's consumer filter, names both.
     const registered = registrations.at(-1) ?? [];
     expect(registered).toContain(lane);
     expect(registered).toContain(mention);
 
-    // What the listener's relay of that consumer hands over on the lane reaches the session.
     const relayed = natsState.controls.get(lane);
     if (relayed === undefined) {
       throw new Error("the lane is in no registration, so nothing relays it");
@@ -9996,7 +9403,6 @@ describe("envoy OMP extension", () => {
       },
     });
 
-    // And so does a Slack mention of the channel the same role opened.
     shown = Promise.withResolvers<void>();
     const mentioned = natsState.controls.get(mention);
     if (mentioned === undefined) {
@@ -10019,9 +9425,6 @@ describe("envoy OMP extension", () => {
       envoy: { id: "evt-controller-mention", summary: "@controller look at this" },
     });
 
-    // The role ends: the lane and the mention topic are closed and taken out of the listener's
-    // registry, which only ever adds a registered topic, so the session's consumer stops
-    // carrying another holder's notices.
     await claimEnvoyRole("ses_controller", "legion-reviewer", context);
     expect(unregistered.flat()).toEqual(expect.arrayContaining([lane, mention]));
     const left = await followedTopics(fixture.tools, context);
@@ -10029,14 +9432,6 @@ describe("envoy OMP extension", () => {
     expect(left).not.toContain(mention);
   });
 
-  // A Legion controller is told every message Envoy delivers to it, as it came, a daemon message
-  // included. A peer's message sent to the controller's session, a GitHub event, the daemon's
-  // wake, a message marked as an alert and an agent's message on a topic not addressed to the
-  // controller, pushed in that order, are its first five cards in that order. An agent's message
-  // on its role topic is the next card. An agent's comment that mentions the controller is shown
-  // and refused to nobody, and a person's Dispatch message is shown too. A targeted frame the
-  // session cannot read is refused by name, as every session refuses it. The control is the first
-  // five frames to a session whose process is no controller, which is shown the same five cards.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -10075,10 +9470,6 @@ describe("envoy OMP extension", () => {
       ).trim(),
       trace_id: "trace-wake",
     }),
-    // A message marked as the daemon's alert
-    // (contracts/fixtures/daemon-notice/controller-alert.json). The daemon's outbox sends an alert
-    // to the alert route, not to the controller; one that Envoy delivers all the same is shown, as
-    // every message is.
     alert: JSON.stringify({
       event_id: "evt-alert",
       source: "agent",
@@ -10118,14 +9509,10 @@ describe("envoy OMP extension", () => {
       }),
       trace_id: "trace-person",
     }),
-    // An agent's comment that mentions the controller, as Dispatch delivers it to the controller's
-    // session: a targeted comment whose actor is the agent's session.
     mention: targetedCommentEnvelope("aside", "controller-agent-mention", {
       actor: { kind: "session", id: "ses_peer" },
       sessionID: "ses_controller",
     }),
-    // An agent's message on the controller's role topic, as the listener forwards it to the
-    // role's holder.
     rolePeer: JSON.stringify({
       event_id: "evt-role-peer",
       source: "agent",
@@ -10138,7 +9525,6 @@ describe("envoy OMP extension", () => {
       payload: "ACME-7 waits on your order",
       trace_id: "trace-role-peer",
     }),
-    // An agent's message on a topic that is not addressed to the controller.
     elsewhere: JSON.stringify({
       event_id: "evt-elsewhere",
       source: "agent",
@@ -10151,8 +9537,6 @@ describe("envoy OMP extension", () => {
       payload: "ACME-7 tests pass",
       trace_id: "trace-elsewhere",
     }),
-    // An agent's targeted Dispatch message to the controller that the renderer cannot read
-    // (`rejectedDelivery`): it names its attempt, which the session refuses by name.
     unreadable: JSON.stringify({
       event_id: "dispatch-controller-unreadable",
       source: "dispatch",
@@ -10182,7 +9566,6 @@ describe("envoy OMP extension", () => {
         process.env.DISPATCH_URL = "http://dispatch.test";
         process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
         const role = "legion-acme-controller";
-        // Every reply the session posts on a Dispatch delivery, a refusal among them.
         const replies: unknown[] = [];
         globalThis.fetch = standInFetch(async (input, init) => {
           const path = new URL(input.toString()).pathname;
@@ -10253,11 +9636,6 @@ describe("envoy OMP extension", () => {
     );
   }
 
-  // pi-legion's controller session follows no watched workflow, but a daemon of an earlier
-  // release, or a session's own subscription, can still put a watched workflow's default-branch
-  // subject on the held role. A run on that subject is a GitHub event like any other, and a
-  // controller process is shown it first, before the person's message pushed after it on the same
-  // subject, as a process that is no controller is.
   for (const controller of [true, false]) {
     test(
       controller
@@ -10333,15 +9711,6 @@ describe("envoy OMP extension", () => {
     );
   }
 
-  // Every frame the shared renderer skips for an ordinary session is a card for a controller
-  // process (`renderInbound`'s `skipNothing`): on an issue topic the session follows, an agent's
-  // comment with `notify: false` and no `quiet` (the form a Dispatch from before `quiet`
-  // publishes), an event Dispatch marks quiet, the session's own event, a thread follower change
-  // and a subscription removal that name another session, a targeted delivery whose event cannot
-  // be read and that names no reply address, whose card shows its summary and payload text, and a
-  // frame that is no JSON, whose card shows its text. A person's comment pushed last is the
-  // sentinel. The control is a process that is no controller, which is shown the unreadable frame
-  // and the sentinel alone.
   for (const controller of [true, false]) {
     test(
       controller
@@ -10515,22 +9884,11 @@ describe("envoy OMP extension", () => {
     if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
     await subscribe.execute("", { topics: [lane] });
 
-    // The listener stores no controller lane for a session that does not hold its role, so the
-    // session leaves it out of every registration itself, and nothing relays it.
     for (const topics of registrations) expect(topics).not.toContain(lane);
     expect(natsState.controls.get(lane)).toBeUndefined();
   });
 
   test("a session started while every round trip is rejected still registers over HTTP", async () => {
-    // The reconcile pass's own contract, stated above its `handle.subscribe` call in envoy.ts:
-    // "Only opening the session's agent subject needs NATS. The registration and the role go over
-    // HTTP, so a NATS outage stops neither … and the next pass opens the subject." A connection
-    // that is reconnecting rejects every pending round trip (`resetOutbound`) and is never closed
-    // (`maxReconnectAttempts: -1`), so an open that waits such a rejection out waits for the whole
-    // outage, and the pass that owns it never reaches its registration: the listener does not know
-    // this session, no role is claimed and nothing is delivered to it, for as long as NATS is
-    // away. Asking the server again is the point of the background confirmation; holding the HTTP
-    // half of the pass behind that asking is not.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
     const context = sessionContext("ses_outage");
     let stop: (() => Promise<unknown>) | undefined;
@@ -10553,16 +9911,11 @@ describe("envoy OMP extension", () => {
 
       const started = fixture.handlers.get("session_start")?.({}, context);
       started?.catch(() => undefined);
-      // A reconnecting connection, against a registration the pass sends over HTTP the moment
-      // its NATS half is settled or given up on.
       await until("the registration over HTTP", () => paths.includes("/v1/interests/subscribe"));
 
       natsState.heldFlush = undefined;
       await started;
     } finally {
-      // The session ends here because its background confirmation asks again every 10 ms: a
-      // session left open would ask once more inside the next row and add to the shared
-      // `natsState.flushes`.
       natsState.heldFlush = undefined;
       await stop?.();
       delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
@@ -10570,18 +9923,10 @@ describe("envoy OMP extension", () => {
   });
 
   test("the confirmation a connection could not answer runs on in the background, and stops when it answers", async () => {
-    // The caller is not held past one bound, but the server's answer is still asked for: a subject
-    // the connection could not confirm is confirmed once it can, without the open that wrote it
-    // waiting. The asking stops the moment an answer comes.
-    //
-    // The background confirmation sleeps this long before each ask. The row runs on Bun's fake
-    // clock and moves it one sleep at a time, so every ask is one the row let through and none
-    // comes while the clock is held: what the row counts does not turn on the machine's speed.
     const delay = 10;
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = String(delay);
     let live = sessionContext("ses_background");
     let stop: (() => Promise<unknown>) | undefined;
-    // One sleep of the background confirmation ends, and the ask it starts runs to its end.
     const oneSleep = async (): Promise<void> => {
       jest.advanceTimersByTime(delay);
       await settle();
@@ -10601,20 +9946,14 @@ describe("envoy OMP extension", () => {
       reconnecting.catch(() => undefined);
       natsState.heldFlush = reconnecting as unknown as Promise<void>;
       jest.useFakeTimers();
-      // The start's first open is rejected at once, which marks the connection and starts the
-      // background confirmation's first sleep.
       await fixture.handlers.get("session_start")?.({}, live);
 
-      // While the connection answers nothing, the confirmation keeps asking: one ask each time its
-      // sleep ends.
       for (let sleep = 1; sleep <= 3; sleep += 1) {
         const asked = natsState.flushes.length;
         await oneSleep();
         expect(natsState.flushes.length).toBe(asked + 1);
       }
 
-      // The connection answers: the asking stops rather than running for the session's life. The
-      // ask that is answered ends the loop, so no sleep after it brings another ask.
       natsState.heldFlush = undefined;
       const unanswered = natsState.flushes.length;
       await oneSleep();
@@ -10622,10 +9961,6 @@ describe("envoy OMP extension", () => {
       for (let sleep = 1; sleep <= 3; sleep += 1) await oneSleep();
       expect(natsState.flushes.length).toBe(unanswered + 1);
 
-      // The loop clears the connection's mark only as it ends, so the relay subject a session
-      // switch opens then takes a round trip of its own. The clock is held across the switch, so
-      // that round trip is the switch's: a loop still running would have kept the mark, and the
-      // switch would have asked nothing.
       natsState.flushes.length = 0;
       live = sessionContext("ses_background_b");
       await fixture.handlers.get("session_switch")?.({}, live);
@@ -10633,7 +9968,6 @@ describe("envoy OMP extension", () => {
       expect(natsState.flushes.length).toBeGreaterThan(0);
     } finally {
       natsState.heldFlush = undefined;
-      // The shutdown runs on the real clock, so nothing it waits for is held.
       jest.useRealTimers();
       await stop?.();
       delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
@@ -10641,18 +9975,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a pass that opens many subjects over a connection that answers none waits one bound", async () => {
-    // The bound belongs to the connection, not to the open. A reconcile pass opens the agent
-    // subject, the relay, the control subject and every recovered topic one after another before
-    // it registers, so a bound paid per open would hold the registration for the bound times the
-    // subjects it opened: on a resume with six recovered topics, ten seconds becomes ninety and
-    // the pass misses its own deadline, registering only through the heartbeat's stall backstop.
-    // The first open that goes unanswered marks the connection, and the rest go on at once.
     process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    // Long enough that the background confirmation takes no round trip while this row counts them.
-    // It is also why this row ends its session: the loop sleeps that long on a connection this
-    // suite's mock never closes, so a row that left the session open would have the loop take a
-    // round trip a minute later, inside whichever row was running then, and every row that counts
-    // `natsState.flushes` exactly would fail at random.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "60000";
     let stop: (() => Promise<unknown>) | undefined;
     try {
@@ -10678,8 +10001,6 @@ describe("envoy OMP extension", () => {
       const fixture = createPi();
       await envoyExtension(fixture.pi);
 
-      // A connection that answers no round trip at all, rather than rejecting one: every flush
-      // this pass takes waits its bound out.
       natsState.heldFlush = new Promise<void>(() => undefined);
       const base = sessionContext("ses_many_subjects");
       const resumed = {
@@ -10691,8 +10012,6 @@ describe("envoy OMP extension", () => {
       started?.catch(() => undefined);
       await until("the registration over HTTP", () => paths.includes("/v1/interests/subscribe"));
 
-      // Nine subjects are open - the agent subject, the relay, the control subject and the six
-      // recovered topics - and one round trip was asked for, for all of them.
       expect(natsState.flushes.length).toBe(1);
       expect(natsState.controls.get(recovered[5] ?? "")?.active()).toBe(true);
 
@@ -10707,14 +10026,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("an open after a reconnect takes a round trip of its own again", async () => {
-    // The mark is what lets an open go on unconfirmed, so it must not outlive the connection's
-    // silence: a reconnected connection answers again, and nats.js has sent every live
-    // subscription on it afresh, so the next open is confirmed rather than registered on trust.
-    // The open is a session switch's relay subject: a followed topic opens nothing, and the
-    // relay is one of the two subjects this connection still holds.
     process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    // Long enough that the background confirmation takes no round trip while this row counts
-    // them, and does not clear the mark for it: the reconnect is what clears it here.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "60000";
     let live = sessionContext("ses_reconnect_mark");
     let stop: (() => Promise<unknown>) | undefined;
@@ -10732,7 +10044,6 @@ describe("envoy OMP extension", () => {
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
       await fixture.handlers.get("session_start")?.({}, live);
 
-      // The connection is marked: the relay subject this switch opens pays nothing.
       natsState.flushes.length = 0;
       live = sessionContext("ses_reconnect_mark_b");
       await fixture.handlers.get("session_switch")?.({}, live);
@@ -10748,8 +10059,6 @@ describe("envoy OMP extension", () => {
       expect(natsState.controls.get(deliverSubject("ses_reconnect_mark_c"))?.active()).toBe(true);
       expect(natsState.flushes.length).toBeGreaterThan(0);
     } finally {
-      // As the row above: a session left open here would have its background confirmation flush
-      // the shared mock a minute later, inside another row.
       natsState.heldFlush = undefined;
       await stop?.();
       delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
@@ -10758,14 +10067,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("the background confirmation's answer puts the next open back on a round trip", async () => {
-    // This is what the background confirmation is for: nothing waits on its result, and what it
-    // does with it is clear the connection's mark, so an open after the server came back is
-    // confirmed again rather than going on unconfirmed for the life of the connection. The open
-    // is a session switch's relay subject, one of the two subjects the connection still holds.
     process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
-    // The background confirmation sleeps this long before each ask. The row runs on Bun's fake
-    // clock, so no ask comes while the clock is held, and the count across the switch below is the
-    // switch's own; the row moves the clock past the sleep once the server answers again.
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "500";
     let live = sessionContext("ses_background_mark");
     let stop: (() => Promise<unknown>) | undefined;
@@ -10781,11 +10083,7 @@ describe("envoy OMP extension", () => {
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, live);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // The wait ends at the row's deadline, read in real time.
       jest.useFakeTimers();
-      // The start's first open waits out its 50 ms bound for an answer the connection never
-      // gives, which marks the connection and starts the background confirmation's sleep. The
-      // clock moves 10 ms at a time until the start returns, well short of that sleep.
       let startReturned = false;
       const started = Promise.resolve(fixture.handlers.get("session_start")?.({}, live)).finally(
         () => {
@@ -10805,8 +10103,6 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_switch")?.({}, live);
       expect(natsState.flushes.length).toBe(0);
 
-      // The server answers again. The background confirmation, and nothing else, notices: its
-      // sleep ends on the clock, and its ask is answered.
       natsState.heldFlush = undefined;
       jest.advanceTimersByTime(500);
       await settle();
@@ -10818,7 +10114,6 @@ describe("envoy OMP extension", () => {
       expect(natsState.flushes.length).toBeGreaterThan(0);
     } finally {
       natsState.heldFlush = undefined;
-      // The shutdown runs on the real clock, so nothing it waits for is held.
       jest.useRealTimers();
       await stop?.();
       delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
@@ -10827,13 +10122,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a session's shutdown stops the background confirmation", async () => {
-    // The loop outliving its session is a defect of this suite and of the process: on a real
-    // connection it keeps asking a connection nobody is using, and here it would flush the shared
-    // mock inside whichever row ran when its sleep ended, so every row that counts
-    // `natsState.flushes` exactly would fail at random. The loop's sleep is a timer of its own, and
-    // the row runs on Bun's fake clock, as the row above does, so it moves the clock through the
-    // loop's delays itself: an ask the loop makes after the shutdown is in `natsState.flushes`
-    // within the ten delays the row moves through, however loaded the machine.
     const delayMs = 50;
     process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS = "50";
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = String(delayMs);
@@ -10851,11 +10139,7 @@ describe("envoy OMP extension", () => {
       stop = async () => fixture.handlers.get("session_shutdown")?.({}, context);
 
       natsState.heldFlush = new Promise<void>(() => undefined);
-      // Each wait ends at the row's deadline, read in real time.
       jest.useFakeTimers();
-      // The clock moves 10 ms at a time, with the turns of the real event loop the stand-ins
-      // answer on between, until the start returns: its first open waits out its 50 ms bound for
-      // an answer the connection never gives, which starts the background confirmation.
       let startReturned = false;
       const started = Promise.resolve(fixture.handlers.get("session_start")?.({}, context)).finally(
         () => {
@@ -10869,14 +10153,11 @@ describe("envoy OMP extension", () => {
       await turnsUntil("the start to return", () => startReturned, { turn: tenMs });
       await started;
 
-      // The loop is running: it asks again every delay while the connection answers nowhere.
       natsState.flushes.length = 0;
       await turnsUntil("the background confirmation's ask", () => natsState.flushes.length > 0, {
         turn: tenMs,
       });
 
-      // The shutdown runs on the same clock, moved as before, so the loop's sleep is still a
-      // timer this row moves once the shutdown is over.
       natsState.heldFlush = undefined;
       let stopped = false;
       const stopping = stop().finally(() => {
@@ -10888,8 +10169,6 @@ describe("envoy OMP extension", () => {
       await stopping;
       stop = undefined;
 
-      // Ten delays after the session ended, nothing of it has asked again: the clock moves one
-      // delay at a time, and each wake the loop's sleep had armed runs its turn before the next.
       natsState.flushes.length = 0;
       for (let delay = 0; delay < 10; delay += 1) {
         jest.advanceTimersByTime(delayMs);
@@ -10898,9 +10177,6 @@ describe("envoy OMP extension", () => {
       expect(natsState.flushes).toEqual([]);
     } finally {
       natsState.heldFlush = undefined;
-      // The shutdown is this row's subject, so it runs inside the row; the `finally` is here for
-      // the path where an assertion above it fails, which must leave no asking behind either, and
-      // it runs on the real clock, so nothing it waits for is held.
       jest.useRealTimers();
       await stop?.();
       delete process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS;
@@ -10908,9 +10184,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A fixture holding `legion-controller`. Once `gate(role)` is called, the listener holds the
-  // next claim of `role` until its `release` resolves. The model's envoy_role_set reaches the move
-  // queue in the call itself, so a second call made after `reached` is queued behind the first.
   const gatedRoleFixture = async (
     label: string,
     sessionID: string,
@@ -10920,85 +10193,49 @@ describe("envoy OMP extension", () => {
       holdStart = false,
     }: {
       claimAtStart?: boolean;
-      // A role an earlier process claimed under this session's id: the transcript records it and
-      // the listener still names this session, while this process holds nothing.
       transcriptRole?: string;
-      // Hold the start's registration, so `started` resolves only once `releaseStart` is called.
       holdStart?: boolean;
     } = {}
   ) => {
     const claims: string[] = [];
-    // Each claim as `<role>@<session it was sent for>`.
     const claimSessions: string[] = [];
-    // Each claim's `previous_session_id`, `undefined` for a claim that names none.
     const claimPredecessors: (string | undefined)[] = [];
     const handedBack: string[] = [];
     let gated: { role: string; reached: () => void; release: Promise<void> } | undefined;
     let registered: { session: string; seen: () => void } | undefined;
-    // Every registration, as the session id it registered.
     const registrations: string[] = [];
-    // While `refusing` is positive, each registration is refused, as by a listener outage (the
-    // client retries a refusal once), and `over` resolves once the last one is refused.
     let outage: { refusing: number; over: () => void } | undefined;
     const refuseRegistrations = (count: number) => {
       const over = Promise.withResolvers<void>();
       outage = { refusing: count, over: over.resolve };
       return over.promise;
     };
-    // The refusal a registration gets while the outage lasts, counted against it; none after.
     const refusedByOutage = (): Response | undefined => {
       if (outage === undefined || outage.refusing <= 0) return undefined;
       outage.refusing -= 1;
       if (outage.refusing === 0) outage.over();
       return new Response(JSON.stringify({ error: "listener unavailable" }), { status: 503 });
     };
-    // A listener read of `session`'s interest rows held until `release`, then answered `topics`.
     let interestGate:
       | { session: string; topics: readonly string[]; reached: () => void; release: Promise<void> }
       | undefined;
-    // The listener's interest rows per session, as every read of them answers.
     const rows = new Map<string, readonly string[]>();
-    // A listener read of `role`'s holder, held until `release`.
     let roleReadGate: { role: string; reached: () => void; release: Promise<void> } | undefined;
-    // A registration of `session`, held until `release`, and refused then if an outage began
-    // meanwhile (`refuseRegistrations`).
     let registrationHold:
       | { session: string; reached: () => void; release: Promise<void> }
       | undefined;
-    // While positive, each claim fails with a 500 (the client retries a failure once).
     let failingClaims = 0;
-    // While positive, each claim that names a previous session stands and is then answered 503,
-    // as a listener whose handover record did not store answers it (the client retries once).
     let unstoredHandovers = 0;
-    // While positive, each hand-back fails with a 500 before the listener acts on it.
     let failingHandBacks = 0;
-    // Runs as the listener takes a hand-back (an unsubscribe), before it answers.
     let handBackHook: (() => void) | undefined;
-    // A hand-back of `topic` under `session`, held at the listener until its `release`.
     let handBackGate:
       | { topic: string; session: string; reached: () => void; release: Promise<void> }
       | undefined;
-    // The listener's holder per role, and its rule for a soft claim: it takes the role only when
-    // the role is unheld, held by the session it names as its predecessor, or held by the
-    // claimant's own session id under a process `holderInstances` does not name as another one
-    // (every holder here is live).
     const holders = new Map<string, string>();
-    // The process each role's holder claimed under, which a role read answers and a claim under
-    // the holder's own session id is weighed against: a test names one where the holder is
-    // another process on the same session id, and a claim this fixture grants records its own.
     const holderInstances = new Map<string, string>();
-    // The roles whose standing claim nobody has renewed inside the live window, which a test
-    // names when the process that made the claim has stopped: the listener grants a claim under
-    // the holder's own session id then, whatever process that standing claim names.
     const unrenewedClaims = new Set<string>();
-    // The listener's `last_seen` per session, which every registration of that session moves, by
-    // this process or (set by a test) another one.
     const lastSeen = new Map<string, number>();
-    // While positive, each read of a role's holder fails with a 500 (the client retries once).
     let failingRoleReads = 0;
-    // The client instance this extension instance registers, claims and releases under, read off
-    // its first registration: one test writes transcript records as that process, another reads
-    // the one a claim recorded.
     let ownInstance: string | undefined;
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
@@ -11035,7 +10272,6 @@ describe("envoy OMP extension", () => {
             status: 409,
           });
         }
-        // The listener moves the role's interest row off the holder a claim replaces.
         const replaced = rows.get(holder ?? "");
         if (holder !== undefined && holder !== claimant && replaced !== undefined) {
           rows.set(
@@ -11044,7 +10280,6 @@ describe("envoy OMP extension", () => {
           );
         }
         holders.set(claimed, claimant);
-        // The claim this grant writes is renewed as it lands, whatever became of the one before.
         unrenewedClaims.delete(claimed);
         if (typeof body?.client_instance_id === "string") {
           holderInstances.set(claimed, body.client_instance_id);
@@ -11066,9 +10301,6 @@ describe("envoy OMP extension", () => {
       const roleRead = /^\/v1\/roles\/([^/]+)$/.exec(url.pathname);
       if (roleRead !== null && (init?.method ?? "GET") === "GET") {
         const role = decodeURIComponent(roleRead[1] ?? "");
-        // The listener settles its answer as it takes the read, so a gated read is one whose
-        // answer is already in flight: it names the holder of that moment, not the holder of the
-        // moment the caller finally hears it.
         let answer: Response;
         if (failingRoleReads > 0) {
           failingRoleReads -= 1;
@@ -11083,8 +10315,6 @@ describe("envoy OMP extension", () => {
                   role,
                   holder,
                   last_seen: lastSeen.get(holder) ?? 1,
-                  // The process the standing claim names, where this fixture knows it: a reader
-                  // tells a role held under its own session id by another process by this field.
                   ...(holdingProcess === undefined ? {} : { client_instance_id: holdingProcess }),
                 });
         }
@@ -11114,8 +10344,6 @@ describe("envoy OMP extension", () => {
         for (const topic of body?.topics ?? []) {
           handedBack.push(`${topic}@${body?.session_id}`);
           const role = String(topic).replace("notifications.role.", "");
-          // The listener frees a role claim only for the process that made it; a claim whose
-          // process this fixture never recorded is freed as it always was.
           const ours = holderInstances.get(role);
           if (
             (ours === undefined || ours === body?.client_instance_id) &&
@@ -11153,8 +10381,6 @@ describe("envoy OMP extension", () => {
         if (typeof body?.client_instance_id === "string") ownInstance = body.client_instance_id;
         const refused = refusedByOutage();
         if (refused !== undefined) return refused;
-        // The listener's registry entry for the session is written now, which moves its
-        // `last_seen` whoever registers it.
         lastSeen.set(body?.session_id, (lastSeen.get(body?.session_id) ?? 1) + 1);
         const seenFor = registered;
         if (seenFor !== undefined && seenFor.session === body?.session_id) {
@@ -11177,15 +10403,10 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${label}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
-    // The host's one session manager. Every context it hands out reads the manager as it stands:
-    // a session event moves its id first, and a `/new` its transcript too, so a reclaim reads the
-    // transcript as of its read. The first context to establish keeps the heartbeat the extension
-    // registers on it, which `tick` runs once.
     const manager: { id: string; branch: () => readonly unknown[] } = {
       id: sessionID,
       branch: () => [...fixture.entries],
     };
-    // Each message the extension sent, with the host's session it landed in.
     const landed: { session: string; content: string }[] = [];
     const send = fixture.pi.sendMessage;
     const sendInto: TestPi["sendMessage"] = (message, options) => {
@@ -11210,8 +10431,6 @@ describe("envoy OMP extension", () => {
         ui: { ...base.ui, notify: (message: string) => notifications.push(message) },
       };
     };
-    // The context a session event for `id` carries: the host has moved its manager to `id`, and a
-    // `/new` (`fresh`) to a transcript of its own, which holds what is appended from then on.
     const live = (id: string, { fresh = false }: { fresh?: boolean } = {}): SessionContext => {
       manager.id = id;
       if (fresh) {
@@ -11249,8 +10468,6 @@ describe("envoy OMP extension", () => {
       gated = { role, reached: reached.resolve, release: release.promise };
       return { reached: reached.promise, release: release.resolve };
     };
-    // Resolves once `session` next registers with the listener, which a re-establishment does
-    // just before it reclaims.
     const nextRegistration = (session: string) => {
       const seen = Promise.withResolvers<void>();
       registered = { session, seen: seen.resolve };
@@ -11304,7 +10521,6 @@ describe("envoy OMP extension", () => {
       holders,
       holderInstances,
       unrenewedClaims,
-      /** The client instance this extension instance makes every listener call under. */
       instanceID: (): string => {
         if (ownInstance === undefined) throw new Error("this extension has not registered yet");
         return ownInstance;
@@ -11324,8 +10540,6 @@ describe("envoy OMP extension", () => {
       failClaims,
       unstoreHandovers,
       failHandBacks,
-      /** How many hand-backs the listener still fails: 0 once it has failed every one
-       *  `failHandBacks` named, the client's retry 125–250 ms after a failure included. */
       handBacksStillFailing: (): number => failingHandBacks,
       failRoleReads,
       onHandBack: (hook: () => void) => {
@@ -11347,8 +10561,6 @@ describe("envoy OMP extension", () => {
     const held = gate("release-captain");
     const moved = roleTool.execute("", { role: "release-captain" });
     await held.reached;
-    // A tree navigation re-establishes the same session and reclaims its transcript's role; the
-    // transcript is read while the model's move is still at the listener.
     const registering = nextRegistration("ses_reclaim_tool");
     const rebound = fixture.handlers.get("session_tree")?.(
       { newLeafId: "leaf" },
@@ -11361,13 +10573,11 @@ describe("envoy OMP extension", () => {
       released: "legion-controller",
     });
     await rebound;
-    // The reclaim re-asserts the role the model just took instead of moving it back.
     expect(claims.at(-1)).toBe("release-captain");
     const next = await roleTool.execute("", { role: "reviewer" });
     expect(next.details).toEqual({ role: "reviewer", released: "release-captain" });
   });
 
-  // The roles the transcript's claim entries record, in order.
   const claimEntryRoles = (entries: readonly unknown[]): string[] =>
     entries.flatMap((entry) => {
       if (typeof entry !== "object" || entry === null) return [];
@@ -11383,7 +10593,6 @@ describe("envoy OMP extension", () => {
     const moved = roleTool.execute("", { role: "release-captain" });
     await held.reached;
     const claimed = claimEnvoyRole("ses_claim_old", "reviewer", context);
-    // A `/new` installs a transcript of its own, which records no role.
     const registering = nextRegistration("ses_claim_new");
     const switched = fixture.handlers.get("session_switch")?.(
       { reason: "new" },
@@ -11404,14 +10613,12 @@ describe("envoy OMP extension", () => {
     const held = gate("release-captain");
     const moved = roleTool.execute("", { role: "release-captain" });
     await held.reached;
-    // A tree navigation's reclaim for the old session waits behind the held move.
     const registering = nextRegistration("ses_rq_old");
     const rebound = fixture.handlers.get("session_tree")?.(
       { newLeafId: "leaf" },
       live("ses_rq_old")
     );
     await registering;
-    // A `/new` sets the new id at once; its own establishment waits behind the tree's.
     const switched = fixture.handlers.get("session_switch")?.(
       { reason: "new" },
       live("ses_rq_new", { fresh: true })
@@ -11439,14 +10646,12 @@ describe("envoy OMP extension", () => {
     await expect(claimed).rejects.toThrow("the session moved from ses_rh_parent");
     await forked;
     expect(handedBack).not.toContain("notifications.role.legion-controller@ses_rh_parent");
-    // The fork carries the role over to the child.
     expect(claimSessions.at(-1)).toBe("legion-controller@ses_rh_child");
   });
 
   test("a fork that overtakes another fork's waiting reclaim still carries the role", async () => {
     const { fixture, live, context, roleTool, claimSessions, gate, nextRegistration } =
       await gatedRoleFixture("fork-over-fork", "ses_ff");
-    // A re-claim of the held role holds the role-move queue, so the first fork's reclaim waits.
     const held = gate("legion-controller");
     const claimed = claimEnvoyRole("ses_ff", "legion-controller", context).catch(() => undefined);
     await held.reached;
@@ -11456,7 +10661,6 @@ describe("envoy OMP extension", () => {
       live("ses_ff_fork")
     );
     await registering;
-    // A second fork sets its id while the first fork's reclaim still waits.
     const forkedAgain = fixture.handlers.get("session_switch")?.(
       { reason: "fork" },
       live("ses_ff_fork2")
@@ -11465,7 +10669,6 @@ describe("envoy OMP extension", () => {
     await claimed;
     await forked;
     await forkedAgain;
-    // The hold is still under the parent's id, so the second fork names it as its predecessor.
     expect(claimSessions.at(-1)).toBe("legion-controller@ses_ff_fork2");
     const next = await roleTool.execute("", { role: "reviewer" });
     expect(next.details).toEqual({ role: "reviewer", released: "legion-controller" });
@@ -11496,7 +10699,6 @@ describe("envoy OMP extension", () => {
       { reason: "fork" },
       live("ses_hb_fork2")
     );
-    // A heartbeat tick lands in the gap, while the plugin's claim still holds the role moves.
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     await drain();
     tick();
@@ -11506,8 +10708,6 @@ describe("envoy OMP extension", () => {
     await forked;
     await forkedAgain;
     for (let step = 0; step < 10; step += 1) await drain();
-    // The tool's move runs after all of it, so its answer is the end state: the role is still
-    // held, under the second fork, whose hold the move hands back.
     const next = await roleTool.execute("", { role: "reviewer" });
     expect(next.details).toEqual({ role: "reviewer", released: "legion-controller" });
     expect(handedBack).toContain("notifications.role.legion-controller@ses_hb_fork2");
@@ -11519,18 +10719,11 @@ describe("envoy OMP extension", () => {
       "reclaim-queued-id",
       "ses_q"
     );
-    // The listener's rows for the session the `/new` leaves still list its role, so a reclaim
-    // that took the `/new` session for its own would carry the role into it from there.
     rows.set("ses_q", ["notifications.role.legion-controller"]);
-    // The host moves its manager only once a handler has run as far as it can: it awaits each
-    // handler (up to its 30 s budget). No real I/O runs on these paths, so draining the pending
-    // callbacks is that point.
     const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
     const held = gate("legion-controller");
     const claimed = claimEnvoyRole("ses_q", "legion-controller", context).catch(() => undefined);
     await held.reached;
-    // A tree navigation's reclaim waits behind the held claim; a fork queues behind that
-    // establishment; then a `/new` moves the manager to a fresh, empty transcript.
     const rebound = fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_q"));
     await settled();
     const forked = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_q_fork"));
@@ -11574,7 +10767,6 @@ describe("envoy OMP extension", () => {
     expect(claimSessions.at(-1)).toBe("reviewer@ses_flight_old");
     expect(handedBack).toContain("notifications.role.reviewer@ses_flight_old");
     expect(claimEntryRoles(fixture.entries)).not.toContain("reviewer");
-    // The `/new` was heard, so the plugin that claimed knows; nothing warns.
     expect(notifications.filter((message) => message.includes("ended:"))).toEqual([]);
   });
 
@@ -11584,8 +10776,6 @@ describe("envoy OMP extension", () => {
       "ses_ri",
       { claimAtStart: false }
     );
-    // The resumed session records no role, so its pass asks the listener which role its rows
-    // hold; that read is held while a `/new` lands.
     const read = gateInterest("ses_ri_r", ["notifications.role.release-captain"]);
     const resumed = fixture.handlers.get("session_switch")?.(
       { reason: "resume" },
@@ -11613,8 +10803,6 @@ describe("envoy OMP extension", () => {
     onEnvoyRoleRegained(async (role: string, reason: string) => {
       regained.push(`${role}:${reason}`);
     });
-    // The listener lost the session's claim, so a check of the role it is leaving would claim it
-    // again.
     holders.delete("legion-controller");
     const before = claims.length;
     const held = gate("release-captain");
@@ -11629,7 +10817,6 @@ describe("envoy OMP extension", () => {
       role: "release-captain",
       released: "legion-controller",
     });
-    // A re-claim of the held role queues behind the check, so the check has run when it returns.
     await roleTool.execute("", { role: "release-captain" });
     expect(claims.slice(before)).toEqual(["release-captain", "release-captain"]);
     expect(regained).toEqual([]);
@@ -11645,14 +10832,10 @@ describe("envoy OMP extension", () => {
       regained.push(`${role}:${reason}`);
     });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // A tick whose registration the listener refuses, retry included: the next pass that decides
-    // owes a regain.
     const refused = refuseRegistrations(2);
     tick();
     await refused;
     await drain();
-    // A re-claim of the held role holds the role moves; a tick's pass and a tree navigation's
-    // pass queue behind it.
     const held = gate("legion-controller");
     const reclaimed = roleTool.execute("", { role: "legion-controller" });
     await held.reached;
@@ -11664,7 +10847,6 @@ describe("envoy OMP extension", () => {
     await reclaimed;
     await rebound;
     for (let step = 0; step < 10; step += 1) await drain();
-    // Later ticks owe nothing more.
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
     await roleTool.execute("", { role: "legion-controller" });
@@ -11680,13 +10862,10 @@ describe("envoy OMP extension", () => {
       regained.push(`${role}:${reason}`);
     });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // An outage owes a regain to the next check that runs.
     const refused = refuseRegistrations(2);
     tick();
     await refused;
     await drain();
-    // That check's read of the role, which still names this session, is held while a `/new`
-    // lands.
     const read = gateRoleRead("legion-controller");
     tick();
     await read.reached;
@@ -11708,8 +10887,6 @@ describe("envoy OMP extension", () => {
       await gatedRoleFixture("new-ends-role-at-once", "ses_ne");
     await subscribeLegionNotice("ses_ne", notice, context, "legion-controller");
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
-    // A plugin's re-claim of the held role holds the role-move queue, and a tree navigation's
-    // establishment waits behind it.
     const held = gate("legion-controller");
     const claimed = claimEnvoyRole("ses_ne", "legion-controller", context).catch(() => undefined);
     await held.reached;
@@ -11721,7 +10898,6 @@ describe("envoy OMP extension", () => {
       live("ses_ne_new", { fresh: true })
     );
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // Nothing queued has run, and the new session already takes none of the old role's notices.
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
     held.release();
     await claimed;
@@ -11729,7 +10905,6 @@ describe("envoy OMP extension", () => {
     await switched;
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
     expect(claimSessions.filter((claim) => claim.endsWith("@ses_ne_new"))).toEqual([]);
-    // The switch's event ended the role, so pi-legion's handler for it can claim again: no warning.
     expect(notifications.filter((message) => message.includes("sent no event"))).toEqual([]);
   });
 
@@ -11739,20 +10914,15 @@ describe("envoy OMP extension", () => {
       await gatedRoleFixture("heartbeat-after-failed-fork", "ses_ft");
     await subscribeLegionNotice("ses_ft", notice, context, "legion-controller");
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
-    // The fork's reclaim fails, retry included, so the hold stays under the parent's id, which
-    // the listener still names as the live holder.
     failClaims(2);
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_ft_fork"));
     expect(holders.get("legion-controller")).toBe("ses_ft");
     const tickRegistered = nextRegistration("ses_ft_fork");
     tick();
     await tickRegistered;
-    // No real I/O runs on the check's path, so draining the pending callbacks lets it finish.
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // The check claimed for the fork over the parent's hold, rather than drop the role on a 409.
     expect(holders.get("legion-controller")).toBe("ses_ft_fork");
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
-    // The hold is under the fork now, so a later fork carries it from there.
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_ft_fork2"));
     expect(holders.get("legion-controller")).toBe("ses_ft_fork2");
     expect(await followedTopics(fixture.tools, context)).toContain(notice);
@@ -11765,8 +10935,6 @@ describe("envoy OMP extension", () => {
         transcriptRole: "legion-controller",
         holdStart: true,
       });
-    // `omp --resume` starts on a transcript recording the role, which the listener still names
-    // this session for; a fork lands while the start is still registering.
     await startReached;
     const forked = fixture.handlers.get("session_switch")?.(
       { reason: "fork" },
@@ -11776,15 +10944,10 @@ describe("envoy OMP extension", () => {
     releaseStart();
     await started;
     await forked;
-    // The start's reclaim was overtaken and continued no one, so the fork names the start itself.
     expect(claimSessions).toEqual(["legion-controller@ses_rs_fork"]);
     expect(holders.get("legion-controller")).toBe("ses_rs_fork");
   });
 
-  // A soft claim that names its predecessor and is answered 503 stood at the listener, which did
-  // not store its handover record. The next pass names that predecessor again, though the
-  // listener's holder read names this session by then: a claim that named none would leave the
-  // predecessor's unread messages where only it reads them.
   test("a soft claim answered 503 names the same predecessor again at the next pass", async () => {
     const {
       fixture,
@@ -11802,8 +10965,6 @@ describe("envoy OMP extension", () => {
       transcriptRole: "legion-controller",
       holdStart: true,
     });
-    // As above, the fork overtakes the resumed start and names it, read off the listener's
-    // holder; the claim stands, and both its sends are answered 503.
     await startReached;
     unstoreHandovers(2);
     const forked = fixture.handlers.get("session_switch")?.(
@@ -11826,9 +10987,6 @@ describe("envoy OMP extension", () => {
     expect(holders.get("legion-controller")).toBe("ses_p5_fork");
   });
 
-  // A session can be overtaken at any point of its establishment: before it begins, at its
-  // reclaim's turn, during the reclaim's listener reads, or once its claim returns. Each hands the
-  // session that overtook it what it continued, so a fork keeps the role.
   test("an establishment that begins in a later fork's window hands the fork its role, told once", async () => {
     const { fixture, live, context, claimSessions, holders, started, startReached, releaseStart } =
       await gatedRoleFixture("establishment-in-fork-window", "ses_ew", {
@@ -11836,8 +10994,6 @@ describe("envoy OMP extension", () => {
         transcriptRole: "legion-controller",
         holdStart: true,
       });
-    // A resumed start registers, held; a tree navigation queues an establishment behind it; then
-    // a fork is announced and the host moves to it, and only then does the start finish.
     await startReached;
     const navigated = fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, context);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -11849,7 +11005,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, moved);
     expect(claimSessions).toEqual(["legion-controller@ses_ew_fork"]);
     expect(holders.get("legion-controller")).toBe("ses_ew_fork");
-    // The fork's event still finds the id it changed from, and tells the agent once.
     const idNotices = fixture.deliveries.filter((delivery) =>
       String(delivery.content).includes("session id changed")
     );
@@ -11869,7 +11024,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
     const first = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_ef_f1"));
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // The second fork moves the host while the first fork's establishment still waits.
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
     const second = live("ses_ef_f2");
     releaseStart();
@@ -11889,7 +11043,6 @@ describe("envoy OMP extension", () => {
         await gatedRoleFixture(`reclaim-${slug}-overtaken`, `ses_${slug}`, {
           claimAtStart: false,
         });
-      // Only the listener's rows for the parent name the role: no transcript entry, no hold.
       rows.set(`ses_${slug}`, ["notifications.role.legion-controller"]);
       holders.set("legion-controller", `ses_${slug}`);
       const held =
@@ -11909,15 +11062,11 @@ describe("envoy OMP extension", () => {
       held.release();
       await forked;
       await forkedAgain;
-      // A claim at the listener when the second fork landed is handed back; either way the second
-      // fork claims the role the first one found.
       expect(claimSessions.at(-1)).toBe(`legion-controller@ses_${slug}_f2`);
       expect(holders.get("legion-controller")).toBe(`ses_${slug}_f2`);
     });
   }
 
-  // Two establishments can be queued from one previous session: a drift heal's and a switch's, or
-  // a plugin's subscribe and the switch's own handler. Each continues what that session did.
   for (const { name, phase, between } of [
     { name: "an unannounced move during its listener read", phase: "read", between: "drift" },
     { name: "an unannounced move during its claim", phase: "claim", between: "drift" },
@@ -11936,14 +11085,10 @@ describe("envoy OMP extension", () => {
       await held.reached;
       let second: Promise<unknown> | undefined;
       if (between === "drift") {
-        // The host moves off the first fork with no announcement; a tick queues a drift heal from
-        // it.
         live(`${id}_f2`);
         tick();
         await drain();
       } else {
-        // A second fork, whose plugin subscribes a notice before pi-envoy's handler runs: both
-        // queue an establishment from the first fork.
         await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
         const toSecond = live(`${id}_f2`);
         const subscribed = subscribeLegionNotice(
@@ -11958,7 +11103,6 @@ describe("envoy OMP extension", () => {
         ]);
         await drain();
       }
-      // A third fork lands before any of them runs.
       await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
       const third = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live(`${id}_f3`));
       await drain();
@@ -11975,11 +11119,8 @@ describe("envoy OMP extension", () => {
   test("a branch to before the last role move whose reclaim fails keeps no role its transcript does not record", async () => {
     const { fixture, live, manager, roleTool, claimSessions, failClaims, tick, nextRegistration } =
       await gatedRoleFixture("branch-before-move", "ses_bm");
-    // The transcript records legion-controller, then the model's move to release-captain.
     const beforeMove = fixture.entries.length;
     await roleTool.execute("", { role: "release-captain" });
-    // A branch to the point before the move: its transcript records legion-controller, and its
-    // reclaim of that role fails at the listener, retry included.
     failClaims(2);
     const branched = live("ses_bm_branch");
     manager.branch = () => fixture.entries.slice(0, beforeMove);
@@ -11991,7 +11132,6 @@ describe("envoy OMP extension", () => {
     tick();
     await tickRegistered;
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // Neither the reclaim nor the heartbeat's check took release-captain for the branch.
     expect(claimSessions.filter((claim) => claim === "release-captain@ses_bm_branch")).toEqual([]);
   });
 
@@ -12003,7 +11143,6 @@ describe("envoy OMP extension", () => {
     failClaims(2);
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_fa_fork"));
     expect(holders.get("legion-controller")).toBe("ses_fa");
-    // The second fork names the id the hold is under, not the first fork it continues.
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_fa_fork2"));
     expect(holders.get("legion-controller")).toBe("ses_fa_fork2");
   });
@@ -12019,9 +11158,6 @@ describe("envoy OMP extension", () => {
         if (entry.level === "warn") warnings.push(entry.message);
       });
       try {
-        // An earlier process claimed the role under this session's id, and the listener still
-        // names that id, while this process holds nothing. The claim is in the transcript, or,
-        // when that entry was lost, only in the listener's rows for this session.
         if (record === "transcript") {
           fixture.pi.appendEntry("envoy-role-claim", { role: "legion-controller" });
         } else {
@@ -12034,7 +11170,6 @@ describe("envoy OMP extension", () => {
           live("ses_tf_fork")
         );
         await held.reached;
-        // A second fork sets its id while the first fork's establishment is still registering.
         const forkedAgain = fixture.handlers.get("session_switch")?.(
           { reason: "fork" },
           live("ses_tf_fork2")
@@ -12043,8 +11178,6 @@ describe("envoy OMP extension", () => {
         held.release();
         await forked;
         await forkedAgain;
-        // The first fork's reclaim did nothing; the second names the id the first would have,
-        // and the listener lets it supersede that hold.
         expect(claimSessions).toEqual(["legion-controller@ses_tf_fork2"]);
         expect(holders.get("legion-controller")).toBe("ses_tf_fork2");
         expect(warnings).not.toContain("envoy: role reclaim failed");
@@ -12076,8 +11209,6 @@ describe("envoy OMP extension", () => {
       tick();
       await refused;
       await drain();
-      // The owed check is held at its read of the role, which still names the parent, or, once
-      // the listener has lost the claim, at the claim it sends; a `/fork` lands meanwhile.
       if (phase === "claim") holders.delete("legion-controller");
       const held = phase === "read" ? gateRoleRead("legion-controller") : gate("legion-controller");
       tick();
@@ -12090,10 +11221,8 @@ describe("envoy OMP extension", () => {
       held.release();
       await forked;
       for (let step = 0; step < 10; step += 1) await drain();
-      // Nothing fired for the parent, and the fork's pass carried the role.
       expect(regained).toEqual([]);
       expect(holders.get("legion-controller")).toBe(`ses_${phase}f_fork`);
-      // The next tick checks the fork and makes the regain it owes.
       const nextTick = nextRegistration(`ses_${phase}f_fork`);
       tick();
       await nextTick;
@@ -12108,7 +11237,6 @@ describe("envoy OMP extension", () => {
       "fork-over-new",
       "ses_fn"
     );
-    // The listener's rows for the session the `/new` left still list its role.
     rows.set("ses_fn", ["notifications.role.legion-controller"]);
     const held = holdRegistration("ses_fn_new");
     const switched = fixture.handlers.get("session_switch")?.(
@@ -12139,17 +11267,11 @@ describe("envoy OMP extension", () => {
       { reason: "new" },
       live("ses_io_new", { fresh: true })
     );
-    // A session with inbound off holds no relay subject, so its registration is refused here
-    // and never reaches the listener; the pass still runs, and must carry no role into the
-    // session the host opened.
     tick();
     for (let step = 0; step < 10; step += 1) await new Promise((r) => setImmediate(r));
     expect(claimSessions).toEqual(["release-captain@ses_io"]);
   });
 
-  // Oh My Pi announces a switch (`session_before_switch`), moves its one session manager, and
-  // only then dispatches the switch event. `hostMoves` stops in that window: the announcement
-  // has run and the manager names the new session, and the test fires the event itself later.
   const hostMoves = async (
     fixture: {
       readonly handlers: Map<string, (event: unknown, context: SessionContext) => unknown>;
@@ -12190,11 +11312,8 @@ describe("envoy OMP extension", () => {
         await subscribeLegionNotice("ses_se", notice, context, "legion-controller");
         expect(await followedTopics(fixture.tools, context)).toContain(notice);
         const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-        // The switch is announced and the manager moves; its event then never comes (the switch
-        // threw) or comes only after a tick.
         await fixture.handlers.get("session_before_switch")?.({ reason }, context);
         const moved = live("ses_se_next", { fresh: reason === "new" });
-        // The tick converges to the session the host is on, by the announced switch's rule.
         tick();
         for (let step = 0; step < 5; step += 1) await drain();
         if (event === "comes late") {
@@ -12207,8 +11326,6 @@ describe("envoy OMP extension", () => {
             String(delivery.content).includes("session id changed") &&
             String(delivery.content).includes("ses_se_next")
         );
-        // A role end no session event announced is one no plugin heard, so it is said; a role
-        // carried needs no word.
         const warned = notifications.filter((message) => message.includes("with no session event"));
         if (reason === "new") {
           expect(claimSessions.filter((claim) => claim.endsWith("@ses_se_next"))).toEqual([]);
@@ -12216,13 +11333,11 @@ describe("envoy OMP extension", () => {
           expect(idNotices).toHaveLength(0);
           expect(warned).toHaveLength(1);
           expect(warned[0]).toContain("legion-controller");
-          // The role's notices were a plugin's, which only that plugin's next claim reopens.
           expect(warned[0]).toContain("the plugin that opened its notices");
           expect(warned[0]).not.toContain("envoy_role_set");
         } else {
           expect(claimSessions.at(-1)).toBe("legion-controller@ses_se_next");
           expect(await followedTopics(fixture.tools, context)).toContain(notice);
-          // Told once, whether or not the event comes after.
           expect(idNotices).toHaveLength(1);
           expect(warned).toEqual([]);
         }
@@ -12269,13 +11384,10 @@ describe("envoy OMP extension", () => {
       await subscribeLegionNotice("ses_nf", notice, context, "legion-controller");
       expect(await followedTopics(fixture.tools, context)).toContain(notice);
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-      // The `/new` is announced; it moves the host and throws, or another extension cancels it.
-      // A tick runs a pass meanwhile.
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       if (newMoves) live("ses_nf_new", { fresh: true });
       tick();
       await drain();
-      // A fork is announced before the next tick, and lands or is cancelled.
       await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
       if (forkMoves) {
         await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_nf_fork"));
@@ -12283,7 +11395,6 @@ describe("envoy OMP extension", () => {
       for (let step = 0; step < 5; step += 1) await drain();
       const warned = notifications.filter((message) => message.includes("with no session event"));
       if (newMoves) {
-        // The `/new` ran first: the role ended, said so, and nothing carried it on.
         expect(claimSessions.filter((claim) => !claim.endsWith("@ses_nf"))).toEqual([]);
         expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
         expect(warned).toHaveLength(1);
@@ -12292,7 +11403,6 @@ describe("envoy OMP extension", () => {
           expect(process.env.DISPATCH_SESSION_ID).toBe("ses_nf_new");
         }
       } else {
-        // A cancelled `/new` changed nothing, so the fork carries the role.
         expect(claimSessions.at(-1)).toBe("legion-controller@ses_nf_fork");
         expect(await followedTopics(fixture.tools, context)).toContain(notice);
         expect(warned).toEqual([]);
@@ -12320,20 +11430,17 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
     const forked = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_rb_f1"));
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // A resume moves the host while the fork's establishment waits; the fork's turn comes then.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     live("ses_rb_x");
     releaseStart();
     await started;
     await forked;
     expect(natsState.controls.get("notifications.agent.ses_rb_f1")).toBeUndefined();
-    // The resume fails and the host restores the fork, with no event.
     live("ses_rb_f1");
     tick();
     for (let step = 0; step < 10; step += 1) await new Promise<void>((r) => setImmediate(r));
     expect(natsState.controls.get("notifications.agent.ses_rb_f1")?.active()).toBe(true);
     expect(holders.get("legion-controller")).toBe("ses_rb_f1");
-    // Settled once: the next tick only re-registers.
     const claimed = claimSessions.length;
     tick();
     for (let step = 0; step < 10; step += 1) await new Promise<void>((r) => setImmediate(r));
@@ -12345,7 +11452,6 @@ describe("envoy OMP extension", () => {
     const { fixture, live, context, holders, manager, tick, claimSessions, gate, onHandBack } =
       await gatedRoleFixture("rollback-during-hand-back", "ses_hb", { claimAtStart: false });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // A resume to a session whose transcript records the role; its reclaim's claim is held.
     const held = gate(role);
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const target = live("ses_hb_r", { fresh: true });
@@ -12353,7 +11459,6 @@ describe("envoy OMP extension", () => {
     holders.set(role, "ses_hb_r");
     const switched = fixture.handlers.get("session_switch")?.({ reason: "resume" }, target);
     await held.reached;
-    // A second resume moves the host on; it rolls back while the claim is handed back.
     const branch = manager.branch;
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     live("ses_hb_x", { fresh: true });
@@ -12365,8 +11470,6 @@ describe("envoy OMP extension", () => {
     await switched;
     for (let step = 0; step < 5; step += 1) await drain();
     expect(claimSessions).toEqual([`${role}@ses_hb_r`]);
-    // A pass for the second resume hands the claim back, during which the host rolls back; the
-    // pass after converges to the session the host is on again.
     for (let ticks = 0; ticks < 2; ticks += 1) {
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
@@ -12378,7 +11481,6 @@ describe("envoy OMP extension", () => {
   test("an undo back to an unsettled resume keeps the role a plugin claimed at the undone switch", async () => {
     const role = "legion-controller";
     const notice = "notifications.legion.ACME.controller";
-    // The session the first resume leaves holds no role; the resumed session records one.
     const { fixture, live, context, manager, tick, holders, holdRegistration } =
       await gatedRoleFixture("undo-keeps-unsettled", "ses_uk", { claimAtStart: false });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -12392,8 +11494,6 @@ describe("envoy OMP extension", () => {
       Promise.resolve(fixture.handlers.get("session_switch")?.({ reason: "resume" }, toS))
     );
     await held.reached;
-    // A second resume lands while the first one's establishment waits, and a plugin claims the
-    // role at its event.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const toX = live("ses_uk_x", { fresh: true });
     pending.push(
@@ -12405,7 +11505,6 @@ describe("envoy OMP extension", () => {
     await claimEnvoyRole("ses_uk_x", role, toX);
     await subscribeLegionNotice("ses_uk_x", notice, toX, role);
     expect(holders.get(role)).toBe("ses_uk_x");
-    // Oh My Pi rolls the second resume back to the first one's session.
     const returned = fixture.entries.length;
     manager.id = "ses_uk_s";
     manager.branch = () => [...ownS, ...fixture.entries.slice(returned)];
@@ -12413,15 +11512,12 @@ describe("envoy OMP extension", () => {
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
     }
-    // The returned session's records name the role, so it keeps it, its claim superseding the
-    // undone session's hold, and the plugin's notice topic stays followed.
     expect(holders.get(role)).toBe("ses_uk_s");
     expect(await followedTopics(fixture.tools, toX)).toContain(notice);
   });
 
   test("a resume rolled back before its reclaim ran carries none of its listener rows' role back", async () => {
     const other = "release-captain";
-    // The session the resume leaves records no role, so its return reads the listener's rows.
     const {
       fixture,
       live,
@@ -12435,7 +11531,6 @@ describe("envoy OMP extension", () => {
     } = await gatedRoleFixture("rollback-before-reclaim", "ses_rr0", { claimAtStart: false });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const own = manager.branch();
-    // The resumed session's role is only in the listener's rows from its earlier life.
     rows.set("ses_rr0_x", [`notifications.role.${other}`]);
     holders.set(other, "ses_rr0_x");
     const held = holdRegistration("ses_rr0_x");
@@ -12445,8 +11540,6 @@ describe("envoy OMP extension", () => {
       live("ses_rr0_x", { fresh: true })
     );
     await held.reached;
-    // Oh My Pi throws after the event and restores the session it left, while the resume's
-    // establishment still registers.
     const returned = fixture.entries.length;
     manager.id = "ses_rr0";
     manager.branch = () => [...own, ...fixture.entries.slice(returned)];
@@ -12457,7 +11550,6 @@ describe("envoy OMP extension", () => {
     held.release();
     await switched;
     for (let step = 0; step < 10; step += 1) await drain();
-    // A resume continues nothing, so its undo carries nothing back from it.
     expect(claimSessions.filter((claim) => claim.startsWith(`${other}@`))).toEqual([]);
     expect(holders.get(other)).toBe("ses_rr0_x");
   });
@@ -12480,9 +11572,7 @@ describe("envoy OMP extension", () => {
     } = await gatedRoleFixture("undo-hand-back-race", "ses_ur");
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const pending: Promise<unknown>[] = [];
-    // The parent's listener rows name its role, as the real listener's do.
     rows.set("ses_ur", [`notifications.role.${role}`]);
-    // A fork whose registration is held, then a resume that lands and takes a role of its own.
     const forkHeld = holdRegistration("ses_ur_f");
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
     pending.push(
@@ -12503,14 +11593,11 @@ describe("envoy OMP extension", () => {
     await Promise.all(pending);
     for (let step = 0; step < 10; step += 1) await drain();
     expect(holders.get(other)).toBe("ses_ur_x");
-    // Oh My Pi rolls the resume back to the fork; while the undo hands the resume's role back, a
-    // `/new` lands.
     const returned = fixture.entries.length;
     manager.id = "ses_ur_f";
     manager.branch = () => [...forkBranch, ...fixture.entries.slice(returned)];
     onHandBack(() => {
       onHandBack(() => {});
-      // Announced and moved before the hand-back answers; its event follows.
       void fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       const toNew = live("ses_ur_y", { fresh: true });
       pending.push(
@@ -12523,14 +11610,12 @@ describe("envoy OMP extension", () => {
     }
     await Promise.all(pending);
     for (let step = 0; step < 10; step += 1) await drain();
-    // The `/new` session takes no role, and the warning names the session the host came back to.
     expect(claimSessions.filter((claim) => claim.endsWith("@ses_ur_y"))).toEqual([]);
     const undone = notifications.filter((message) =>
       message.includes("role release-captain ended")
     );
     expect(undone).toHaveLength(1);
     expect(undone[0]).toContain("the host moved to session ses_ur_f");
-    // Only the session the host ends on keeps its agent subject open.
     expect(natsState.controls.get("notifications.agent.ses_ur_x")?.active() ?? false).toBe(false);
     expect(natsState.controls.get("notifications.agent.ses_ur_f")?.active() ?? false).toBe(false);
     expect(natsState.controls.get("notifications.agent.ses_ur_y")?.active()).toBe(true);
@@ -12563,8 +11648,6 @@ describe("envoy OMP extension", () => {
       customType: "envoy-role-claim",
       data: { role, session_id: "ses_cr", client_instance_id: instanceID() },
     });
-    // A record from a build before those fields names neither, and is read exactly as it was
-    // then: the session takes the role it records.
     fixture.pi.appendEntry("envoy-role-claim", { role: "sre" });
     await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_cr"));
     expect(holders.get("sre")).toBe("ses_cr");
@@ -12578,8 +11661,6 @@ describe("envoy OMP extension", () => {
       "ses_rp"
     );
     const before = handedBack.length;
-    // A continuation resumed this session's id in another process and recorded a release on the
-    // transcript both read. The role is this process's, and that record is not its to act on.
     fixture.pi.appendEntry("envoy-role-claim", {
       role: null,
       session_id: "ses_rp",
@@ -12588,7 +11669,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_rp"));
     expect(holders.get(role)).toBe("ses_rp");
     expect(handedBack.slice(before)).toEqual([]);
-    // This process's own release ends it, and the hold goes back to the listener.
     fixture.pi.appendEntry("envoy-role-claim", {
       role: null,
       session_id: "ses_rp",
@@ -12608,8 +11688,6 @@ describe("envoy OMP extension", () => {
     );
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const before = handedBack.length;
-    // A second process on this transcript records a claim of another role. This process holds
-    // one, so it neither gives that up nor presses a record it did not write.
     fixture.pi.appendEntry("envoy-role-claim", {
       role: other,
       session_id: "ses_fp",
@@ -12619,12 +11697,10 @@ describe("envoy OMP extension", () => {
     expect(holders.get(role)).toBe("ses_fp");
     expect(holders.has(other)).toBe(false);
     expect(handedBack.slice(before)).toEqual([]);
-    // Another session takes the role, so the next heartbeat's re-assertion ends it here.
     holders.set(role, "ses_rival");
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
     expect(holders.get(role)).toBe("ses_rival");
-    // Holding nothing now, this process presses that record, and the listener decides the claim.
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
     expect(holders.get(other)).toBe("ses_fp");
@@ -12649,8 +11725,6 @@ describe("envoy OMP extension", () => {
         for (let step = 0; step < 10; step += 1) await drain();
       }
     };
-    // Another process resumed this session's id, holds the role under it and still renews it:
-    // its record is on the transcript this process reads, and its claim refuses this one's.
     fixture.pi.appendEntry("envoy-role-claim", {
       role,
       session_id: "ses_rf",
@@ -12660,20 +11734,14 @@ describe("envoy OMP extension", () => {
     holderInstances.set(role, "another-process");
     await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_rf"));
     expect(holderInstances.get(role)).toBe("another-process");
-    // The refusal names this very session, so each heartbeat asks again rather than waiting for
-    // a session event.
     const refused = claimSessions.length;
     await ticks(1);
     expect(claimSessions.length).toBeGreaterThan(refused);
     expect(holderInstances.get(role)).toBe("another-process");
-    // That process ends: nobody renews its claim, and the listener grants the next ask. The
-    // session id it holds under is this one's own, which its registrations keep live.
     unrenewedClaims.add(role);
     await ticks(1);
     expect(holders.get(role)).toBe("ses_rf");
     expect(holderInstances.get(role)).toBe(instanceID());
-    // A genuinely different session takes it next: that refusal is the newer holder's, and it
-    // stands until a session event lands here, as it always did.
     holders.set(role, "ses_rival");
     holderInstances.set(role, "a-rival-process");
     await ticks(1);
@@ -12690,13 +11758,10 @@ describe("envoy OMP extension", () => {
       { claimAtStart: false }
     );
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // The transcript records the role, but another process took it over: the listener names a
-    // session this process never was.
     fixture.pi.appendEntry("envoy-role-claim", { role: "legion-controller" });
     holders.set("legion-controller", "ses_elsewhere");
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_fh_fork"));
     expect(holders.get("legion-controller")).toBe("ses_elsewhere");
-    // The listener's refusal stands: the heartbeat claims nothing, even once that holder is gone.
     const refused = claimSessions.length;
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
@@ -12705,7 +11770,6 @@ describe("envoy OMP extension", () => {
     for (let step = 0; step < 10; step += 1) await drain();
     expect(claimSessions.length).toBe(refused);
     expect(holders.has("legion-controller")).toBe(false);
-    // A session event on the fork decides afresh.
     await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_fh_fork"));
     expect(holders.get("legion-controller")).toBe("ses_fh_fork");
   });
@@ -12717,13 +11781,11 @@ describe("envoy OMP extension", () => {
     await subscribeLegionNotice("ses_nc", notice, context, "legion-controller");
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const own = manager.branch();
-    // A resume moves the host and sends no event; a tick ends the role, whose notices close.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     live("ses_nc_x", { fresh: true });
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
-    // The host rolls back to the session whose records name the role.
     const returned = fixture.entries.length;
     manager.id = "ses_nc";
     manager.branch = () => [...own, ...fixture.entries.slice(returned)];
@@ -12739,7 +11801,6 @@ describe("envoy OMP extension", () => {
       "nats-outage-heartbeat",
       "ses_no"
     );
-    // NATS drops and refuses to reconnect; meanwhile the listener lost the session's claim.
     natsState.connectionsClosed = true;
     natsState.failConnects = 99;
     holders.delete("legion-controller");
@@ -12777,12 +11838,9 @@ describe("envoy OMP extension", () => {
       );
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
       if (event === "reload") {
-        // Oh My Pi's reload switches to the session file it is on: announced, then its event
-        // lands on the same id.
         await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, live("ses_ae"));
       } else {
-        // A `/new` another extension cancels moves nothing; the session runs on.
         await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
         await fixture.handlers.get("agent_start")?.({}, context);
         await fixture.handlers.get("agent_end")?.(
@@ -12790,7 +11848,6 @@ describe("envoy OMP extension", () => {
           context
         );
       }
-      // The host later moves off its session file with no event.
       live("ses_ae_moved");
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
@@ -12806,10 +11863,8 @@ describe("envoy OMP extension", () => {
       "ses_ru"
     );
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // An Envoy delivery wakes the session while another extension's announcement handler awaits.
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
     await fixture.handlers.get("agent_start")?.({}, context);
-    // The switch goes ahead: it aborts that run and moves the host; a tick lands before its event.
     await fixture.handlers.get("agent_end")?.(
       { messages: [{ role: "assistant", stopReason: "aborted" }] },
       context
@@ -12852,10 +11907,8 @@ describe("envoy OMP extension", () => {
       if (meanwhile !== "nothing else") {
         expect((await roleTool.execute("", { role: "release-captain" })).isError).not.toBe(true);
       }
-      // The resume fails after its event and Oh My Pi restores the session it left.
       manager.id = "ses_rk";
       manager.branch = () => own;
-      // A hand-back of the role at the listener opens it to another live session's claim.
       onHandBack(() => {
         if (handedBack.at(-1) === `notifications.role.${role}@ses_rk`) {
           holders.set(role, "ses_rival");
@@ -12869,7 +11922,6 @@ describe("envoy OMP extension", () => {
       }
       expect(holders.get(role)).toBe("ses_rk");
       expect(holders.has("release-captain")).toBe(false);
-      // The resume's event closed the plugin's notices, and only that plugin reopens them.
       expect(notifications.some((message) => message.includes("stay closed"))).toBe(true);
     });
   }
@@ -12886,7 +11938,6 @@ describe("envoy OMP extension", () => {
       ),
     ];
     await held.reached;
-    // The resume's event ended legion-controller; the model claims another role meanwhile.
     expect((await roleTool.execute("", { role: "release-captain" })).isError).not.toBe(true);
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
     pending.push(
@@ -12912,7 +11963,6 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       await refused;
       expect(handedBack).toEqual([`notifications.role.${role}@ses_ho`]);
-      // Another process resumes the session this one left and claims the role under its id.
       holders.set(role, "ses_ho");
       tick();
       for (let step = 0; step < 20; step += 1) await drain();
@@ -12934,7 +11984,6 @@ describe("envoy OMP extension", () => {
       { reason: "resume" },
       live("ses_fo_k", { fresh: true })
     );
-    // Another process resumes the session this one left and claims the role under its id.
     holders.set(role, "ses_fo");
     tick();
     for (let step = 0; step < 20; step += 1) await drain();
@@ -12965,18 +12014,15 @@ describe("envoy OMP extension", () => {
       await gatedRoleFixture("two-refusals", "ses_tr2");
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const own = [...manager.branch()];
-    // A newer live session takes the role; the heartbeat's re-assertion is refused.
     holders.set(role, "ses_newer");
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
-    // A resume to a session whose records name a role a third session holds is refused too.
     holders.set("reviewer", "ses_third");
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const resumed = live("ses_tr2_b", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role: "reviewer" });
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
     expect(claimSessions.at(-1)).toBe("reviewer@ses_tr2_b");
-    // The resume rolls back with no event, and the newer holder leaves.
     manager.id = "ses_tr2";
     manager.branch = () => own;
     holders.delete(role);
@@ -13001,7 +12047,6 @@ describe("envoy OMP extension", () => {
       tick,
     } = await gatedRoleFixture("abandoned-hold", "ses_ab");
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // A /new lands during a listener outage: its registration and the hand-back both fail.
     const refused = refuseRegistrations(2);
     failHandBacks(2);
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -13011,22 +12056,16 @@ describe("envoy OMP extension", () => {
     );
     await refused;
     expect(holders.get(role)).toBe("ses_ab");
-    // The listener is back; a resume opens a session whose records name the role, and the
-    // listener still names the session this process left. Its first read of that holder fails,
-    // which decides nothing.
     failRoleReads(2);
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const resumed = live("ses_ab_c", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role });
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
     expect(holders.get(role)).toBe("ses_ab");
-    // The listener reaps the abandoned hold; the next tick claims the role.
     holders.delete(role);
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
     expect(holders.get(role)).toBe("ses_ab_c");
-    // From then on that id is no longer this process's to wait out: another process that resumes
-    // it and takes the role is the newer holder, refused to the next session once.
     holders.set(role, "ses_ab");
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const later = live("ses_ab_d", { fresh: true });
@@ -13059,7 +12098,6 @@ describe("envoy OMP extension", () => {
         for (let step = 0; step < 10; step += 1) await drain();
       }
     };
-    // A /new lands during a listener outage, so the hand-back of ses_ah is abandoned.
     const refused = refuseRegistrations(2);
     failHandBacks(2);
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -13068,7 +12106,6 @@ describe("envoy OMP extension", () => {
       live("ses_ah_n", { fresh: true })
     );
     await refused;
-    // A resume opens a session whose records name the role; its claims wait on the listener.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const resumed = live("ses_ah_c", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role });
@@ -13076,26 +12113,15 @@ describe("envoy OMP extension", () => {
     await ticks(1);
     const waiting = claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length;
     expect(waiting).toBe(2);
-    // Another process resumes ses_ah and heartbeats it: the next refusal sees it, and stands.
     lastSeen.set("ses_ah", (lastSeen.get("ses_ah") ?? 1) + 1);
     await ticks(3);
     expect(claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length).toBe(waiting + 1);
-    // That process ends; nothing here takes the role back.
     holders.delete(role);
     await ticks(2);
     expect(holders.has(role)).toBe(false);
   });
 
-  // A hold is its role and the session it was made under, so every hold of one role this process
-  // abandons to the listener's reaping is waited out while the listener names it, whichever
-  // session that is. One forgotten because another of the same role was abandoned after it reads
-  // as a newer live holder: the pane records a refusal for the session whose records name the
-  // role, never claims it once the listener reaps the hold, and the role sits unheld — for a
-  // controller pane, its work goes undispatched while the pane meant to hold it runs on.
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts,
-    // and the deadline is long enough for a hand-back to fail twice — the client retries a
-    // failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const topic = `notifications.role.${role}`;
@@ -13112,8 +12138,6 @@ describe("envoy OMP extension", () => {
       } = await gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw");
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-      // A /new gives up ses_tw's hold; its pass hands it back, and is abandoned at its deadline
-      // while the listener still holds that call.
       const handingBack = gateHandBack(topic, "ses_tw");
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       const switched = fixture.handlers.get("session_switch")?.(
@@ -13123,12 +12147,9 @@ describe("envoy OMP extension", () => {
       await handingBack.reached;
       await settled("the /new's pass, abandoned at its deadline", Promise.resolve(switched));
 
-      // The model claims the role in ses_tw_n, which the listener names from then on.
       expect((await roleTool.execute("", { role })).isError).not.toBe(true);
       expect(holders.get(role)).toBe("ses_tw_n");
 
-      // A /new gives up ses_tw_n's hold too, and the listener fails its hand-back: that hold is
-      // abandoned to the listener's reaping, under ses_tw_n.
       failHandBacks(2);
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       await fixture.handlers.get("session_switch")?.(
@@ -13137,7 +12158,6 @@ describe("envoy OMP extension", () => {
       );
       expect(holders.get(role)).toBe("ses_tw_n");
 
-      // The first hand-back fails at last: ses_tw's hold is abandoned too, after ses_tw_n's.
       failHandBacks(2);
       handingBack.release();
       await switched;
@@ -13147,15 +12167,12 @@ describe("envoy OMP extension", () => {
       );
       for (let step = 0; step < 10; step += 1) await drain();
 
-      // A resume opens a session whose records name the role. Its soft claim is refused with
-      // ses_tw_n as the holder: this process's own abandoned hold, so the claim waits on it.
       await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
       const resumed = live("ses_tw_c", { fresh: true });
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       expect(holders.get(role)).toBe("ses_tw_n");
 
-      // The listener reaps that hold; the next tick claims the role.
       holders.delete(role);
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
@@ -13163,18 +12180,7 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A refusal a soft claim records (`refusedRoles`) outlives every later pass for that session:
-  // `desiredRole` answers undefined for the role from then on, the next pass sees a role held
-  // that nothing wants, and `endRole` hands it back and closes every notice subscription a plugin
-  // opened `whileHolding` it. So a move abandoned at its deadline must record none of the refusal
-  // it read: by the time the read of the abandoned hold answers, the claim that replaced that move
-  // has taken the role for that same session and cleared the refusal this one would write over.
-  // Recorded late, it costs a live pane the role it holds — for a controller pane, the daemon then
-  // reads no live holder and takes the role from a process that is still running.
   test("a refusal an abandoned move read does not take the role from the claim that replaced it", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts,
-    // and the deadline is long enough for the hand-back below to fail twice — the client retries
-    // a failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const notice = "notifications.legion.ACME.controller";
@@ -13192,10 +12198,6 @@ describe("envoy OMP extension", () => {
         tick,
       } = await gatedRoleFixture("abandoned-refusal-not-recorded", "ses_nr");
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-      // A /new gives up ses_nr's hold and the listener fails the hand-back: the hold is abandoned
-      // to the listener's reaping (`abandonedHolds`), and the listener still names ses_nr for the
-      // role. That is the one state in which a refusal makes `observeAbandonedHold` read the
-      // listener rather than answer at once.
       failHandBacks(2);
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       await fixture.handlers.get("session_switch")?.(
@@ -13204,19 +12206,13 @@ describe("envoy OMP extension", () => {
       );
       expect(handedBack).toEqual([]);
       expect(holders.get(role)).toBe("ses_nr");
-      // A resume opens a session whose records name the role: its soft claim is refused with that
-      // abandoned hold as the holder, and the refusal records the hold's first `last_seen`.
       await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
       const resumed = live("ses_nr_c", { fresh: true });
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       expect(holders.get(role)).toBe("ses_nr");
-      // Another process heartbeats ses_nr, so the next read of the hold finds a `last_seen` that
-      // moved: from here the hold is a newer holder, and the refusal it carries would stand.
       lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
 
-      // The next move's claim is refused too, and the read of the hold inside it parks at the
-      // listener: the move is abandoned at its deadline with that read still in flight.
       const reading = gateRoleRead(role);
       tick();
       await reading.reached;
@@ -13224,19 +12220,14 @@ describe("envoy OMP extension", () => {
         notifications.some((message) => message.includes("has stalled"))
       );
 
-      // A newer claim of the same role, for the same session, wins, and a plugin opens the
-      // notices that last while it holds it.
       expect((await roleTool.execute("", { role })).isError).toBeFalsy();
       expect(holders.get(role)).toBe("ses_nr_c");
       await subscribeLegionNotice("ses_nr_c", notice, resumed, role);
       expect(await followedTopics(fixture.tools, resumed)).toContain(notice);
 
-      // The abandoned move's read answers at last.
       reading.release();
       for (let step = 0; step < 10; step += 1) await drain();
 
-      // It recorded no refusal, so the next pass still wants the role the newer claim won: it
-      // hands nothing back, the notice topic stays followed, and the transcript's claim stands.
       const settled = handedBack.length;
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
@@ -13262,7 +12253,6 @@ describe("envoy OMP extension", () => {
       holdRegistration,
     } = await gatedRoleFixture("abandoned-hold-registered-here", "ses_sr");
     const own = [...manager.branch()];
-    // A /new lands during a listener outage, so the hand-back of ses_sr is abandoned.
     const refused = refuseRegistrations(2);
     failHandBacks(2);
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -13271,15 +12261,12 @@ describe("envoy OMP extension", () => {
       live("ses_sr_n", { fresh: true })
     );
     await refused;
-    // A resume to a session whose records name the role waits on the abandoned hold.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     live("ses_sr_c", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role });
     const resumedBranch = manager.branch;
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, live("ses_sr_c"));
     expect(holders.get(role)).toBe("ses_sr");
-    // A resume back to ses_sr registers it, which moves its `last_seen`, and the host moves on to
-    // ses_sr_c again before that pass claims anything.
     const held = holdRegistration("ses_sr");
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     manager.id = "ses_sr";
@@ -13313,7 +12300,6 @@ describe("envoy OMP extension", () => {
         tick,
       } = await gatedRoleFixture(`taken-back-claimed-${meanwhile.length}`, "ses_tb");
       const own = [...manager.branch()];
-      // A /new lands during a listener outage, so the hand-back of ses_tb is abandoned.
       const refused = refuseRegistrations(2);
       failHandBacks(2);
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -13324,7 +12310,6 @@ describe("envoy OMP extension", () => {
       await refused;
       if (meanwhile === "a third session took the role") holders.set(role, "ses_third");
       else holders.delete(role);
-      // A resume back to ses_tb, whose records name the role.
       await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
       manager.id = "ses_tb";
       manager.branch = () => own;
@@ -13333,13 +12318,11 @@ describe("envoy OMP extension", () => {
       expect(claimSessions.slice(before)).toEqual([`${role}@ses_tb`]);
       if (meanwhile === "a third session took the role") {
         expect(holders.get(role)).toBe("ses_third");
-        // The session does not hold the role, so a plugin opens no notices bound to it.
         await expect(subscribeLegionNotice("ses_tb", notice, live("ses_tb"), role)).rejects.toThrow(
           "does not hold role"
         );
       } else {
         expect(holders.get(role)).toBe("ses_tb");
-        // The claim confirmed the hold, so later ticks only re-register.
         const confirmed = claimSessions.length;
         for (let ticks = 0; ticks < 2; ticks += 1) {
           tick();
@@ -13357,7 +12340,6 @@ describe("envoy OMP extension", () => {
     const own = [...manager.branch()];
     const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
     if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
-    // A /new during a listener outage abandons the hold of ses_op.
     const outage = refuseRegistrations(2);
     failHandBacks(2);
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -13366,14 +12348,11 @@ describe("envoy OMP extension", () => {
       live("ses_op_n", { fresh: true })
     );
     await outage;
-    // A resume to a session whose records name the role waits on the abandoned hold.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     live("ses_op_c", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role });
     const resumedBranch = manager.branch;
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, live("ses_op_c"));
-    // A resume back to ses_op meets another outage, so its pass registers nothing; the model's
-    // envoy_subscribe then registers ses_op outside any pass.
     const second = refuseRegistrations(2);
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     manager.id = "ses_op";
@@ -13381,7 +12360,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, live("ses_op"));
     await second;
     expect((await subscribeTool.execute("", { topics: ["team.standup"] })).isError).not.toBe(true);
-    // Back to the session whose records name the role: it takes the role.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     manager.id = "ses_op_c";
     manager.branch = resumedBranch;
@@ -13393,16 +12371,11 @@ describe("envoy OMP extension", () => {
     const { fixture, live, context } = await gatedRoleFixture("fork-run-ends-after-move", "ses_fe");
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
     await fixture.handlers.get("agent_start")?.({}, context);
-    // A fork aborts no run: the host moves, and the run ends on the fork.
     const forked = live("ses_fe_f");
     await fixture.handlers.get("agent_end")?.(
       { messages: [{ role: "assistant", stopReason: "stop" }] },
       forked
     );
-    // The parent's agent subject is in the registration the session made, so its consumer's
-    // relay carries the frame (`relayControls`). The host is on the fork and the switch's event
-    // has not run, so the session cannot take it: it is naked, for whoever takes the session
-    // next, and nothing is shown.
     const parent = natsState.controls.get("notifications.agent.ses_fe");
     if (parent === undefined) throw new Error("the parent's agent subject reaches no relay");
     const frame = forwardedRoleEnvelope("legion-controller", "frame for the parent", "fe-parent");
@@ -13412,8 +12385,6 @@ describe("envoy OMP extension", () => {
       false
     );
 
-    // Naked, not dropped: the listener sends it again, and the session the host is on now
-    // registers only its own agent subject, so no frame of the parent's lands in it.
     expect(
       natsState.published
         .filter((published) => published.subject === "_INBOX.fe")
@@ -13428,8 +12399,6 @@ describe("envoy OMP extension", () => {
     const beforeMove = fixture.entries.length;
     expect((await roleTool.execute("", { role: "reviewer" })).isError).not.toBe(true);
     expect(holders.get("reviewer")).toBe("ses_oi");
-    // A tree navigation back to before the move: its records name legion-controller, so its
-    // event ends reviewer, whose hand-back the listener fails.
     failHandBacks(2);
     manager.branch = () => fixture.entries.slice(0, beforeMove);
     await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_oi"));
@@ -13440,12 +12409,6 @@ describe("envoy OMP extension", () => {
     expect(holders.get("legion-controller")).toBe("ses_oi");
   });
 
-  // A release the listener refuses leaves the claim standing: its conditional delete is beaten
-  // by the holder's own renewal, re-sent at the new revision, and a claim renewed under each of
-  // the three deletes fails the route rather than reporting a release it did not make. Swallowed
-  // here, the role would stay held while this process's own registrations went on renewing its
-  // claim — what a release that names its process prevents, reached by another path — so the pass
-  // that follows sends the hand-back again and the role ends up free.
   test("a hand-back the listener's release could not make is sent again by the next heartbeat, and the role ends up free", async () => {
     const role = "legion-controller";
     const { fixture, holders, handedBack, failHandBacks, tick } = await gatedRoleFixture(
@@ -13457,37 +12420,23 @@ describe("envoy OMP extension", () => {
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
     };
-    // The client sends a failed listener call once more 125–250 ms later, on the real clock, so the
-    // pass that fails outlives the tick that started it and a tick fired meanwhile is swallowed
-    // by the heartbeat's `healing` latch. The heartbeat is therefore driven until the hand-back
-    // is seen at the listener rather than for a guessed wait.
     const tickUntilHandedBack = () =>
       until("the release sent again, at the listener", async () => {
         await pass();
         return handedBack.length > 0;
       });
     expect(holders.get(role)).toBe("ses_fr");
-    // The transcript records a release with no session event, so the heartbeat's pass hands the
-    // role back; the listener fails that release, both of the client's attempts at it.
     failHandBacks(2);
     fixture.pi.appendEntry("envoy-role-claim", { role: null });
     await pass();
     expect(handedBack).toEqual([]);
     expect(holders.get(role)).toBe("ses_fr");
-    // A heartbeat registers this very session, which takes the hold back, and the pass behind
-    // that registration sends the release again.
     await tickUntilHandedBack();
     expect(handedBack).toEqual([`notifications.role.${role}@ses_fr`]);
     expect(holders.has(role)).toBe(false);
   });
 
-  // An abandoned hand-back loop walks a live `Map`: a hold a session event inserts behind its
-  // iterator belongs to the move that replaced it, not to it. Taking it deletes a hold nothing
-  // then hands back, and — when it names the role the abandoned move wanted — makes this process
-  // believe it holds a role no live move ever claimed: the session would take that role's tasks
-  // while the listener names another session for it.
   test("a settle abandoned mid-hand-back leaves the hold a session event inserted behind it", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
       const {
         fixture,
@@ -13501,8 +12450,6 @@ describe("envoy OMP extension", () => {
         tick,
       } = await gatedRoleFixture("abandoned-settle-keeps-inserted", "ses_ak");
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-      // A `/new` gives up legion-controller; its pass waits at its registration, so nothing has
-      // handed that hold back yet.
       const registering = holdRegistration("ses_ak_b");
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       const switched = fixture.handlers.get("session_switch")?.(
@@ -13510,11 +12457,8 @@ describe("envoy OMP extension", () => {
         live("ses_ak_b", { fresh: true })
       );
       await registering.reached;
-      // The model claims another role in the new session, which is what the next pass wants.
       expect((await roleTool.execute("", { role: "release-captain" })).isError).not.toBe(true);
 
-      // That pass hands the old hold back, and is abandoned at its deadline while the listener
-      // still holds the call.
       const handingBack = gateHandBack("notifications.role.legion-controller", "ses_ak");
       tick();
       await handingBack.reached;
@@ -13522,9 +12466,6 @@ describe("envoy OMP extension", () => {
         notifications.some((message) => message.includes("has stalled"))
       );
 
-      // A second `/new` lands while that hand-back is still in flight: it ends release-captain
-      // and inserts its hold behind the abandoned loop's iterator, outside both queues. Its own
-      // pass waits at its registration, so only the abandoned loop could take it.
       const next = holdRegistration("ses_ak_c");
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
       const again = fixture.handlers.get("session_switch")?.(
@@ -13535,13 +12476,9 @@ describe("envoy OMP extension", () => {
       handingBack.release();
       for (let step = 0; step < 10; step += 1) await drain();
 
-      // The abandoned loop adopted none of it: this process holds no role, so the next claim
-      // releases none.
       expect((await roleTool.execute("", { role: "reviewer" })).details).toEqual({
         role: "reviewer",
       });
-      // And the hold that event inserted is still pending: the pass that replaced the abandoned
-      // one hands it back as it settles.
       const settledSoFar = handedBack.length;
       registering.release();
       next.release();
@@ -13554,15 +12491,7 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A settle abandoned at its deadline mid-hand-back still records the holds whose hand-back
-  // failed: while its loop runs they are in neither `pendingHandBacks` nor `abandonedHolds`, and
-  // the move that replaced it settles only what it finds there. Dropped, such a hold leaks: no
-  // pass ever hands it back, so the listener keeps naming this session for a role it gave up,
-  // routing that role's tasks to a session that no longer does that work.
   test("a settle abandoned mid-hand-back restores the hold whose hand-back failed, for a later pass to hand back", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts, and
-    // the deadline is long enough for the first hand-back below to fail twice — the client retries
-    // a failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const {
         fixture,
@@ -13579,17 +12508,12 @@ describe("envoy OMP extension", () => {
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
       const beforeMove = fixture.entries.length;
       expect((await roleTool.execute("", { role: "reviewer" })).isError).not.toBe(true);
-      // A tree navigation back to before the move ends reviewer, whose hand-back the listener
-      // fails: it is abandoned, and the pass claims legion-controller.
       failHandBacks(2);
       manager.branch = () => fixture.entries.slice(0, beforeMove);
       await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_rf_ab"));
       expect(holders.get("reviewer")).toBe("ses_rf_ab");
       expect(holders.get("legion-controller")).toBe("ses_rf_ab");
 
-      // A tree navigation to records naming release-captain ends legion-controller too. Its pass
-      // registers ses_rf_ab, which makes reviewer pending again behind legion-controller, and is
-      // abandoned at its deadline while the listener still holds legion-controller's hand-back.
       fixture.pi.appendEntry("envoy-role-claim", { role: "release-captain" });
       manager.branch = () => [...fixture.entries];
       failHandBacks(2);
@@ -13601,8 +12525,6 @@ describe("envoy OMP extension", () => {
       await handingBack.reached;
       await settled("the navigation's pass, abandoned at its deadline", Promise.resolve(navigated));
 
-      // The listener fails that hand-back (the client retries a failure once, 125–250 ms later),
-      // and the loop ends past its deadline with that failure in hand.
       const settledSoFar = handedBack.length;
       handingBack.release();
       await navigated;
@@ -13612,8 +12534,6 @@ describe("envoy OMP extension", () => {
       );
       for (let step = 0; step < 10; step += 1) await drain();
 
-      // Later passes hand both back: the abandoned loop left reviewer pending and recorded
-      // legion-controller's failure, so neither is lost.
       for (let each = 0; each < 3; each += 1) {
         tick();
         for (let step = 0; step < 10; step += 1) await drain();
@@ -13627,14 +12547,7 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A soft claim takes a live session's role only when it names that session as the one it
-  // continues, so this process may name only a hold it still has a right to: once another
-  // process has resumed a session this one left and holds a role under it, that session is the
-  // live holder, and no claim from this pane may take the role from it. Taken, a live pane loses
-  // its role to another pane without a word, and that role's tasks follow the wrong process.
   test("a role another process holds under a session this process left stays with that live session when this pane wants the role", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts,
-    // and the deadline is long enough that only the move this case wedges is ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const topic = `notifications.role.${role}`;
@@ -13652,8 +12565,6 @@ describe("envoy OMP extension", () => {
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
       expect(holders.get(role)).toBe("ses_lk");
 
-      // A tree navigation in ses_lk to records that release the role ends it; its pass hands it
-      // back, and is abandoned at its deadline while the listener still holds that call.
       fixture.pi.appendEntry("envoy-role-claim", { role: null });
       const handingBack = gateHandBack(topic, "ses_lk");
       const navigated = fixture.handlers.get("session_tree")?.(
@@ -13663,7 +12574,6 @@ describe("envoy OMP extension", () => {
       await handingBack.reached;
       await settled("the navigation's pass, abandoned at its deadline", Promise.resolve(navigated));
 
-      // The host resumes ses_lk_b, and the model claims the role there.
       await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
       await fixture.handlers.get("session_switch")?.(
         { reason: "resume" },
@@ -13672,11 +12582,8 @@ describe("envoy OMP extension", () => {
       expect((await roleTool.execute("", { role })).isError).not.toBe(true);
       expect(holders.get(role)).toBe("ses_lk_b");
 
-      // Another process resumes ses_lk and claims the role: ses_lk is its live holder now.
       holders.set(role, "ses_lk");
 
-      // The abandoned hand-back finally fails (the client retries a failure once, 125–250 ms
-      // later), and its loop ends past its deadline.
       failHandBacks(2);
       handingBack.release();
       await navigated;
@@ -13686,7 +12593,6 @@ describe("envoy OMP extension", () => {
       );
       for (let step = 0; step < 10; step += 1) await drain();
 
-      // The passes that follow in ses_lk_b leave the role with the live session that holds it.
       for (let each = 0; each < 3; each += 1) {
         tick();
         for (let step = 0; step < 10; step += 1) await drain();
@@ -13695,12 +12601,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A hand-back the listener fails is abandoned whatever session its hold is under, and the
-  // session this process still registers takes its holds back at its next registration, answered
-  // or not (`registerSession`), so a later pass hands that hold back. Lost on the way, the listener
-  // names this session for a role it gave up for as long as this process registers it — the
-  // listener never reaps a live session's hold — so that role's tasks keep reaching a pane that
-  // no longer does that work.
   test("a hand-back the listener fails under the session this process registers is taken back by its next registration and made by a later pass", async () => {
     const {
       fixture,
@@ -13718,14 +12618,11 @@ describe("envoy OMP extension", () => {
     const reviewer = "notifications.role.reviewer@ses_t2r";
     const beforeMove = fixture.entries.length;
     expect((await roleTool.execute("", { role: "reviewer" })).isError).not.toBe(true);
-    // A tree navigation back to before the move: its records name legion-controller, so its
-    // event ends reviewer, and the listener fails that hand-back.
     failHandBacks(2);
     manager.branch = () => fixture.entries.slice(0, beforeMove);
     await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_t2r"));
     expect(holders.get("reviewer")).toBe("ses_t2r");
     expect(handedBack).not.toContain(reviewer);
-    // The registrations made between that failure and the hand-back that follows it.
     const failedAt = registrations.length;
     let registeredBefore: readonly string[] | undefined;
     onHandBack(() => {
@@ -13735,20 +12632,12 @@ describe("envoy OMP extension", () => {
     });
     tick();
     for (let step = 0; step < 10; step += 1) await drain();
-    // Handed back once, after a registration of the session the hold is under took it back.
     expect(handedBack.filter((each) => each === reviewer)).toHaveLength(1);
     expect(registeredBefore).toContain("ses_t2r");
     expect(holders.has("reviewer")).toBe(false);
     expect(holders.get("legion-controller")).toBe("ses_t2r");
   });
 
-  // A hold under a session this process has left is the listener's to reap, whether its hand-back
-  // failed before or after the process left: nothing here heartbeats that session, and another
-  // process may resume it and hold the role under it. Tried again, the hand-back ends a role that
-  // live process holds; named in a claim, it hands that process's role to this pane. And a claim
-  // the listener refuses naming it must record no refusal (`refusedRoles`): recorded, the pane
-  // whose records name the role never claims it once the listener reaps the hold, and the role
-  // sits unheld.
   for (const when of ["after", "before"] as const) {
     test(`a hand-back the listener fails ${when} the process leaves its session is waited out: never tried again, and a claim refused naming it records no refusal`, async () => {
       const role = "legion-controller";
@@ -13763,51 +12652,34 @@ describe("envoy OMP extension", () => {
       };
       failHandBacks(2);
       if (when === "after") {
-        // A /new ends the role; its pass hands the hold back under ses_t3w, which it has left.
         await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
         await fixture.handlers.get("session_switch")?.(
           { reason: "new" },
           live("ses_t3w_n", { fresh: true })
         );
       } else {
-        // A tree navigation to records that release the role ends it; its pass hands the hold
-        // back under ses_t3w, the session it is still in.
         fixture.pi.appendEntry("envoy-role-claim", { role: null });
         await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf-t3w" }, live("ses_t3w"));
       }
       expect(handedBack).toEqual([]);
       expect(holders.get(role)).toBe("ses_t3w");
 
-      // A resume opens a session whose records name the role. Its soft claim, and the next
-      // pass's, are refused with ses_t3w as the holder.
       await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
       const resumed = live("ses_t3w_c", { fresh: true });
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       await ticks(1);
-      // The hold under ses_t3w was neither handed back again nor named by a claim: the listener
-      // still names ses_t3w. And each pass claimed again, so no refusal was recorded.
       expect(handedBack).toEqual([]);
       expect(holders.get(role)).toBe("ses_t3w");
       expect(claimSessions.filter((claim) => claim === `${role}@ses_t3w_c`)).toHaveLength(2);
 
-      // The listener reaps the hold; the next pass takes the role.
       holders.delete(role);
       await ticks(1);
       expect(holders.get(role)).toBe("ses_t3w_c");
     });
   }
 
-  // A hold is its topic and the session it was registered under, so one pass may meet two holds
-  // of one role: one under the session the host is on, which it adopts, and one under a session
-  // this process has left, whose hand-back the listener fails. That second hold is recorded for
-  // the listener to reap, however the role it holds was just adopted. Dropped, the claim the
-  // listener refuses naming it records a refusal, the pane whose records name the role never
-  // claims it again, and once the listener reaps the hold the role sits unheld.
   test("a pass that adopts a hold and fails the hand-back of the same role under another session records that hold for the listener to reap", async () => {
-    // The waits are real: the model's role move is abandoned on a real timer, read as the move
-    // starts, and the deadline is long enough for a hand-back to fail twice — the client retries
-    // a failure once, 125–250 ms later — so only the moves this case wedges are ever abandoned.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
       const role = "legion-controller";
       const {
@@ -13829,8 +12701,6 @@ describe("envoy OMP extension", () => {
         claimSessions.filter((claim) => claim === `${role}@ses_t7a`).length;
       const own = [...manager.branch()];
 
-      // A resume to a session that records no role ends the role: its hold under ses_t7a is a
-      // pending hand-back, and the resume's pass waits at its registration, so nothing settles it.
       const registering = holdRegistration("ses_t7a_l");
       await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
       const switched = fixture.handlers.get("session_switch")?.(
@@ -13839,8 +12709,6 @@ describe("envoy OMP extension", () => {
       );
       await registering.reached;
 
-      // The model claims the role there. The listener holds that claim past the move's deadline,
-      // then grants it, so its hold under ses_t7a_l is a pending hand-back too, behind ses_t7a's.
       const claiming = gate(role);
       const claimed = roleTool.execute("", { role });
       await claiming.reached;
@@ -13850,15 +12718,12 @@ describe("envoy OMP extension", () => {
       for (let step = 0; step < 10; step += 1) await drain();
       expect(holders.get(role)).toBe("ses_t7a_l");
 
-      // The host rolls back to ses_t7a, with no event; its records name the role.
       manager.id = "ses_t7a";
       manager.branch = () => own;
       registering.release();
       await switched;
       for (let step = 0; step < 10; step += 1) await drain();
 
-      // The next pass adopts the hold under ses_t7a, and the listener fails the hand-back of the
-      // one under ses_t7a_l. Its soft claim is refused with ses_t7a_l as the holder.
       failHandBacks(2);
       const claimedBefore = claimsForHost();
       tick();
@@ -13870,8 +12735,6 @@ describe("envoy OMP extension", () => {
       expect(holders.get(role)).toBe("ses_t7a_l");
       expect(claimsForHost()).toBe(claimedBefore + 1);
 
-      // That refusal named this process's own abandoned hold, so it recorded nothing: the next
-      // pass claims again, and once the listener reaps the hold, a pass takes the role.
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
       expect(claimsForHost()).toBe(claimedBefore + 2);
@@ -13897,7 +12760,6 @@ describe("envoy OMP extension", () => {
       ),
     ];
     await held.reached;
-    // The /new's event ended the role; the model claims it again in the new session.
     expect((await roleTool.execute("", { role })).isError).not.toBe(true);
     expect(holders.get(role)).toBe("ses_rf_n");
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
@@ -13913,7 +12775,6 @@ describe("envoy OMP extension", () => {
       "ses_rn"
     );
     const own = [...manager.branch()];
-    // NATS drops; a resume's pass closes the session's subject and cannot open the new one.
     natsState.connectionsClosed = true;
     natsState.failConnects = 99;
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
@@ -13922,7 +12783,6 @@ describe("envoy OMP extension", () => {
       live("ses_rn_x", { fresh: true })
     );
     expect(natsState.controls.get("notifications.agent.ses_rn")?.active()).toBe(false);
-    // The resume rolls back, and NATS comes back.
     manager.id = "ses_rn";
     manager.branch = () => own;
     natsState.connectionsClosed = false;
@@ -13940,9 +12800,6 @@ describe("envoy OMP extension", () => {
     live("ses_mn_moved");
     tick();
     for (let step = 0; step < 10; step += 1) await new Promise<void>((r) => setImmediate(r));
-    // With NATS down the session holds no relay subject, so the listener can give it no
-    // consumer: the registration is refused here and never goes out, and the listener rejects a
-    // claim from a session it does not know, so no role moves either.
     expect(registrations).not.toContain("ses_mn_moved");
     expect(claimSessions.filter((claim) => claim.endsWith("@ses_mn_moved"))).toEqual([]);
     expect(holders.get("legion-controller")).toBe("ses_mn");
@@ -13958,7 +12815,6 @@ describe("envoy OMP extension", () => {
     const role = "legion-controller";
     const { fixture, live, holders, roleTool, handedBack, holdRegistration } =
       await gatedRoleFixture("ended-then-reclaimed", "ses_er");
-    // A tree navigation to a point whose records release the role ends it at its event.
     fixture.pi.appendEntry("envoy-role-claim", { role: null });
     const held = holdRegistration("ses_er");
     const navigated = fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_er"));
@@ -13976,7 +12832,6 @@ describe("envoy OMP extension", () => {
       "move-off-parent-hold",
       "ses_mp"
     );
-    // The fork's carry fails at the listener, so the hold stays under the parent's id.
     failClaims(2);
     await fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_mp_fork"));
     expect(holders.get("legion-controller")).toBe("ses_mp");
@@ -13993,8 +12848,6 @@ describe("envoy OMP extension", () => {
       "ses_nd",
       { claimAtStart: false }
     );
-    // Nothing registered: a session with no relay subject can be given no consumer, and the
-    // listener refuses a registration that carries none.
     expect(registrations).toEqual([]);
     const forked = live("ses_nd_fork");
     await expect(claimEnvoyRole("ses_nd_fork", "legion-controller", forked)).rejects.toThrow(
@@ -14032,7 +12885,6 @@ describe("envoy OMP extension", () => {
     const role = "legion-controller";
     const { fixture, live, context, holders } = await gatedRoleFixture("foreign-same-id", "ses_e");
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    // A resume to a session that records nothing: the role is handed back.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     await fixture.handlers.get("session_switch")?.(
       { reason: "resume" },
@@ -14040,9 +12892,7 @@ describe("envoy OMP extension", () => {
     );
     for (let step = 0; step < 5; step += 1) await drain();
     expect(holders.has(role)).toBe(false);
-    // Another process resumes ses_e and holds the role under it.
     holders.set(role, "ses_e");
-    // This process resumes a session whose records name the role.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const resumed = live("ses_e_q", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role });
@@ -14064,8 +12914,6 @@ describe("envoy OMP extension", () => {
       live("ses_f_k", { fresh: true })
     );
     for (let step = 0; step < 5; step += 1) await drain();
-    // The listener names P for the role from an earlier life; this process resumes P, whose
-    // records name it, and a fork of P lands while P's registration is held.
     holders.set(role, "ses_f_p");
     const held = holdRegistration("ses_f_p");
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
@@ -14096,7 +12944,6 @@ describe("envoy OMP extension", () => {
     const notices = () =>
       landed.filter((message) => message.content.includes("session id changed"));
     expect(notices().map((message) => message.session)).toEqual(["ses_fr_b"]);
-    // The host returns to the parent with no event.
     const returned = fixture.entries.length;
     manager.id = "ses_fr";
     manager.branch = () => [...own, ...fixture.entries.slice(returned)];
@@ -14104,7 +12951,6 @@ describe("envoy OMP extension", () => {
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
     }
-    // No notice lands in the parent, and the role comes back with the session.
     expect(notices().map((message) => message.session)).toEqual(["ses_fr_b"]);
     expect(holders.get("legion-controller")).toBe("ses_fr");
   });
@@ -14114,22 +12960,18 @@ describe("envoy OMP extension", () => {
       await gatedRoleFixture("resume-rolled-back-after-claim", "ses_ra", { claimAtStart: false });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const own = [...manager.branch()];
-    // A resume to a session whose transcript records a role; its event runs and it claims it.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     const resumed = live("ses_ra_x", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role: "release-captain" });
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
     for (let step = 0; step < 5; step += 1) await drain();
     expect(claimSessions).toEqual(["release-captain@ses_ra_x"]);
-    // Oh My Pi throws after the event and restores the session it left, with no event.
     manager.id = "ses_ra";
     manager.branch = () => own;
     for (let ticks = 0; ticks < 2; ticks += 1) {
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
     }
-    // The session returned to records no role, so it claims none, and the resumed session's
-    // role it ended is warned of.
     expect(claimSessions).toEqual(["release-captain@ses_ra_x"]);
     expect(notifications.filter((message) => message.includes("release-captain"))).toHaveLength(1);
   });
@@ -14149,20 +12991,16 @@ describe("envoy OMP extension", () => {
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     rows.set("ses_hc", [`notifications.role.${role}`]);
     holders.set(role, "ses_hc");
-    // A fork's reclaim finds the role in the parent's rows while a second fork lands, so it gives
-    // way and hands the role on.
     const read = gateInterest("ses_hc", [`notifications.role.${role}`]);
     const first = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_hc_f1"));
     await read.reached;
     const second = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_hc_f2"));
     await drain();
-    // The second fork's establishment fails at its registration, before its reclaim.
     const refused = refuseRegistrations(2);
     read.release();
     await first;
     await second;
     await refused;
-    // The host resumes the first fork, which never held the role, and forks it.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     await fixture.handlers.get("session_switch")?.({ reason: "resume" }, live("ses_hc_f1"));
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
@@ -14179,13 +13017,11 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
     const forked = fixture.handlers.get("session_switch")?.({ reason: "fork" }, live("ses_q4_f"));
     await held.reached;
-    // A resume moves the host to a session whose transcript records a release of the role.
     await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
     live("ses_q4_y", { fresh: true });
     fixture.pi.appendEntry("envoy-role-claim", { role: null });
     held.release();
     await forked;
-    // The resume fails and the host restores the fork, whose transcript records the role.
     manager.id = "ses_q4_f";
     manager.branch = () =>
       forkTranscript().filter(
@@ -14196,14 +13032,6 @@ describe("envoy OMP extension", () => {
     expect(holders.get("legion-controller")).toBe("ses_q4_f");
   });
 
-  // The class every switch race above belongs to: pi-envoy's idea of the current session against
-  // the host's. Each row holds a first switch's establishment at one stage while the host does
-  // something else, with or without heartbeat ticks in that window, then lets everything run.
-  // Whatever the interleaving, the end is the one the host's switches decide: the last session
-  // holds the role only when every switch that took effect carried it, no session after a `/new`
-  // or resume claims it, only the last session's agent subject is open, registered and bound for
-  // Dispatch, the agent is told of each carried id change once, and a role a switch with no event
-  // ended is warned of once.
   describe("every host switch against every establishment stage", () => {
     type Step = "fork" | "new" | "resume";
     const stages = ["starting", "queued", "registering", "reading", "claiming", "settled"] as const;
@@ -14258,12 +13086,8 @@ describe("envoy OMP extension", () => {
     const role = "legion-controller";
     const roleTopic = `notifications.role.${role}`;
     const notice = "notifications.legion.ACME.controller";
-    // A role of the resumed session's own.
     const other = "release-captain";
     const ids = ["ses_c", "ses_c_a", "ses_c_b", "ses_c_c", "ses_c_x"] as const;
-    // A resume's target can record the role itself (a session that held it in an earlier life,
-    // the way pi-legion's controller resumes its own), while the listener still names the session
-    // the resume left, this process's own hold.
     for (const [first, firstRecords] of [
       ["fork", false],
       ["new", false],
@@ -14271,24 +13095,17 @@ describe("envoy OMP extension", () => {
       ["resume", true],
     ] as const) {
       for (const stage of stages) {
-        // Only a carried role is claimed, so only a fork's establishment reaches a claim.
         if (stage === "claiming" && first !== "fork") continue;
-        // A target recording the role reads no listener rows, and a resumed start holds nothing.
         if (firstRecords && (stage === "reading" || stage === "starting")) continue;
         for (const event of events) {
           for (const ticksInWindow of [0, 2] as const) {
-            // A start held at its registration has no heartbeat yet to tick.
             if (stage === "starting" && ticksInWindow > 0) continue;
-            // A plugin that claims at session events exists only where the role is held with one.
             const pluginEvent =
               event.kind === "plugin-rollback" || event.kind === "plugin-new-rollback";
             if (pluginEvent && (stage === "reading" || stage === "starting")) continue;
             const ticking = ticksInWindow === 0 ? "" : ", the heartbeat ticking meanwhile";
             const recording = firstRecords ? " recording the role" : "";
             test(`a ${first}${recording} held ${stage} when ${event.name}${ticking}`, async () => {
-              // Where the role is before the first switch: held by the session with a plugin's
-              // role-bound notice; only in the listener's rows (the one source a reclaim reads over
-              // the network); or, for a resumed start, in the transcript with nothing held yet.
               const rowsOnly = stage === "reading";
               const resumedStart = stage === "starting";
               const held = !rowsOnly && !resumedStart;
@@ -14310,10 +13127,6 @@ describe("envoy OMP extension", () => {
                 }
               };
               const pending: Promise<unknown>[] = [];
-              // Oh My Pi announces a switch, moves its manager, then sends the switch's event (left
-              // running here, since it can queue behind a held establishment).
-              // A resumed session (`ownRole`) records a role of its own, which the listener still
-              // names it for from its earlier life.
               const switchTo = async (
                 reason: Step,
                 id: string,
@@ -14334,7 +13147,6 @@ describe("envoy OMP extension", () => {
                 }
                 return moved;
               };
-              // The first switch, whose target may record the role while the listener names ses_c.
               const switchFirst = () =>
                 switchTo(first, "ses_c_a", true, firstRecords ? role : undefined, false);
               let release = () => {};
@@ -14345,7 +13157,6 @@ describe("envoy OMP extension", () => {
                 await switchTo(first, "ses_c_a");
                 await drain();
               } else if (stage === "queued") {
-                // A tree navigation's establishment holds the queue at its registration.
                 const gate = h.holdRegistration("ses_c");
                 pending.push(
                   Promise.resolve(
@@ -14395,8 +13206,6 @@ describe("envoy OMP extension", () => {
                 case "landed-rollback":
                 case "plugin-rollback":
                 case "plugin-new-rollback": {
-                  // The session the host returns to has its own records: those before the switch,
-                  // and whatever it writes after the return, never the switched-to session's.
                   const own = h.manager.branch();
                   const plugin =
                     event.kind === "plugin-rollback" || event.kind === "plugin-new-rollback";
@@ -14407,7 +13216,6 @@ describe("envoy OMP extension", () => {
                     plugin ? undefined : other
                   );
                   if (plugin) {
-                    // A plugin that claims at every session event (pi-legion's controller).
                     beforeRollback = async () => {
                       await claimEnvoyRole("ses_c_x", role, moved);
                       await subscribeLegionNotice("ses_c_x", notice, moved, role);
@@ -14467,9 +13275,6 @@ describe("envoy OMP extension", () => {
                   natsState.controls.get(`notifications.agent.${left}`)?.active() ?? false
                 ).toBe(false);
               }
-              // A step keeps the role when it carries it (a fork) or when its target records it
-              // (the first resume, in the rows where it does); the session the host returns to in
-              // a rollback records it after a fork or such a resume.
               const keeps = (step: Step, index: number) =>
                 step === "fork" || (index === 0 && firstRecords);
               const replacedAt = chain.findIndex((step, index) => !keeps(step, index));
@@ -14482,9 +13287,6 @@ describe("envoy OMP extension", () => {
               const followedNow = await followedTopics(h.fixture.tools, h.context);
               if (replacedAt === -1) {
                 expect(h.holders.get(role)).toBe(last);
-                // The plugin's notice topic is still followed, unless a role end dropped it on
-                // the way, which pi-envoy cannot undo: then a warning says the notices stay
-                // closed until the plugin claims again.
                 if (held && !followedNow.includes(notice)) {
                   expect(closedWarnings.length + roleWarnings.length).toBeGreaterThan(0);
                 }
@@ -14494,13 +13296,8 @@ describe("envoy OMP extension", () => {
                   h.claimSessions.filter((claim) => after.some((id) => claim === `${role}@${id}`))
                 ).toEqual([]);
                 if (held) expect(followedNow).not.toContain(notice);
-                // The hold this process had is handed back, a role a plugin claimed at a
-                // rolled-back switch's event included: the listener names no session for it.
                 if (held) expect(h.holders.has(role)).toBe(false);
               }
-              // A carried switch changes the id the agent knows: each notice lands in the session
-              // it names, once at most, and the last session's agent is told exactly when a
-              // carried switch opened it.
               const idNotices = h.landed.filter((message) =>
                 message.content.includes("session id changed")
               );
@@ -14515,21 +13312,15 @@ describe("envoy OMP extension", () => {
               expect(idNotices.some((message) => named(message.content) === last)).toBe(
                 chain.at(-1) === "fork"
               );
-              // A `/new` that sent no event, which no plugin heard, ends a role still held with a
-              // warning naming it as the plugin's to claim again: the plugin's notices are still
-              // open then, after a fork or a resume whose records name the role alike.
               const heldAtSecond = first === "fork" || (firstRecords && stage === "settled");
               if (held && event.kind === "new-no-event" && heldAtSecond) {
                 const named = roleWarnings.filter((message) => message.includes(role));
                 expect(named).toHaveLength(1);
                 expect(named[0]).toContain("the plugin that opened its notices");
               }
-              // Every such warning names a role and the session the host was on.
               for (const message of roleWarnings) {
                 expect(message).toMatch(/role \S+ ended: the host moved to session ses_c_\w+/);
               }
-              // The resumed session's own role is its own: a session the host lands on takes it, a
-              // session the host left hands it back, and no other session claims it.
               if (event.kind === "resume") expect(h.holders.get(other)).toBe("ses_c_b");
               const resumed = event.kind === "resume" ? "ses_c_b" : "ses_c_x";
               expect(
@@ -14564,7 +13355,6 @@ describe("envoy OMP extension", () => {
       expect(fixture.messages.some((message) => message.includes(`frame after ${reason}`))).toBe(
         true
       );
-      // It arrived on the session's relay, which answers `received` at decode.
       expect(
         natsState.published.map((published) => new TextDecoder().decode(published.data))
       ).toContain("received");
@@ -14605,16 +13395,13 @@ describe("envoy OMP extension", () => {
   test("a heartbeat tick after a switch another extension cancelled still checks the role", async () => {
     const { fixture, context, roleTool, claims, holders, tick, nextRegistration } =
       await gatedRoleFixture("cancelled-switch", "ses_cs");
-    // The switch was announced, then cancelled: the manager never moved and no event follows.
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-    // The listener lost the claim, so the check claims the role again.
     holders.delete("legion-controller");
     const before = claims.length;
     const tickRegistered = nextRegistration("ses_cs");
     tick();
     await tickRegistered;
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // A re-claim of the held role queues behind the check, so the check has run when it returns.
     await roleTool.execute("", { role: "legion-controller" });
     expect(claims.slice(before)).toEqual(["legion-controller", "legion-controller"]);
   });
@@ -14625,9 +13412,7 @@ describe("envoy OMP extension", () => {
       "",
       { claimAtStart: false }
     );
-    // A fresh terminal has no id yet; a switch is announced and cancelled before it gets one.
     await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-    // The host then mints the session's first id, with no session event.
     manager.id = "ses_minted";
     tick();
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -14644,8 +13429,6 @@ describe("envoy OMP extension", () => {
     await held.reached;
     const moved = await hostMoves(fixture, live, context, "ses_cw_new");
     held.release();
-    // The claim landed while the host moved, so the plugin is told what became of it rather than
-    // that nothing was claimed.
     await expect(claimed).rejects.toThrow(
       "the session moved from ses_cw to ses_cw_new while its claim of role reviewer was in flight; the next pass keeps the hold for the session the host is on, or hands it back"
     );
@@ -14659,7 +13442,6 @@ describe("envoy OMP extension", () => {
       "queued-claim-in-host-window",
       "ses_qw"
     );
-    // The model's move holds the role-move queue, and a plugin's claim waits behind it.
     const held = gate("release-captain");
     const moving = roleTool.execute("", { role: "release-captain" });
     await held.reached;
@@ -14706,7 +13488,6 @@ describe("envoy OMP extension", () => {
       if (entry.level === "warn") warnings.push(entry.message);
     });
     try {
-      // A tree navigation's reclaim waits behind the model's held move.
       const held = gate("release-captain");
       const moving = roleTool.execute("", { role: "release-captain" });
       await held.reached;
@@ -14719,7 +13500,6 @@ describe("envoy OMP extension", () => {
       held.release();
       await moving.catch(() => undefined);
       await rebound;
-      // Neither the reclaim nor anything else sent a claim or recorded one in the window.
       expect(claimSessions.slice(claimsBefore)).toEqual([]);
       expect(claimEntryRoles(fixture.entries)).toEqual(entriesBefore);
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
@@ -14729,9 +13509,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A relay frame is taken only while the host is still on the session it is for
-  // (`deliverRelayed`): a switch that moved the host leaves it naked, for whoever takes that
-  // session next, and one the host never moved for is shown at once.
   for (const { name, reason, moves } of [
     { name: "a /new replaces", reason: "new", moves: true },
     { name: "a resume replaces", reason: "resume", moves: true },
@@ -14754,7 +13531,6 @@ describe("envoy OMP extension", () => {
       const answered = natsState.published
         .filter((published) => published.subject === inbox)
         .map((published) => new TextDecoder().decode(published.data));
-      // `received` at decode; `done` follows only once the host writes the card.
       expect(answered).toContain(moves ? "nak" : "received");
     });
   }
@@ -14767,9 +13543,6 @@ describe("envoy OMP extension", () => {
     await claimEnvoyRole("ses_an_new", "legion-reviewer", moved);
     await subscribeLegionNotice("ses_an_new", notice, moved, "legion-reviewer");
 
-    // The notice topic reaches a private stream subject, so it is never registered with the
-    // listener and the session holds no subscription on it: what it follows is where the role's
-    // notices show.
     expect(await followedTopics(fixture.tools, moved)).toContain(notice);
   });
 
@@ -14818,8 +13591,6 @@ describe("envoy OMP extension", () => {
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
   });
 
-  // The refusal carries its own name, RoleNotHeldError, and message, which the subscribing plugin
-  // sees across the two plugins' bundles, and no topic is followed for it.
   test("a plugin's subscription while the session does not hold the role it names is refused with a RoleNotHeldError", async () => {
     const notice = "notifications.legion.ACME.release";
     const { fixture, context } = await gatedRoleFixture(
@@ -14866,8 +13637,6 @@ describe("envoy OMP extension", () => {
       "role-bound-subscribe-fails",
       "ses_role_fail"
     );
-    // The plugin opens no subscription of its own for a notice topic; the one call that can
-    // fail is the registration the subscription ends with, past the client's own retries.
     refuseRegistrations(3);
     await expect(
       subscribeLegionNotice("ses_role_fail", notice, context, "legion-controller")
@@ -14878,9 +13647,6 @@ describe("envoy OMP extension", () => {
     expect(moved.details).toEqual({ role: "reviewer", released: "legion-controller" });
   });
 
-  // The Legion controller subscribes its topics again at every claim, for a session that may
-  // follow them already. A renewal whose registration fails opened nothing and takes nothing back:
-  // the topic the session followed before it stays followed, and its role mark stays with it.
   test("a plugin's renewed role-bound subscription of a topic the session follows already, whose registration fails, leaves the topic followed and its role mark in place", async () => {
     const notice = "notifications.legion.ACME.controller";
     const { fixture, context, roleTool, refuseRegistrations } = await gatedRoleFixture(
@@ -14900,9 +13666,6 @@ describe("envoy OMP extension", () => {
     expect(moved.content[0]?.text ?? "").toContain(notice);
   });
 
-  // Subscriptions of one topic run one after the other, so what a failed one takes back is never
-  // what a later one has opened since: the later one follows the topic once the earlier has
-  // ended, and the topic stays followed once it lands.
   test("a plugin's second role-bound subscription of a topic waits for the first, and when the first's registration fails and the second's lands, the topic stays followed", async () => {
     const notice = "notifications.legion.ACME.controller";
     const { fixture, context, roleTool, registrations, holdRegistration, refuseRegistrations } =
@@ -14941,10 +13704,6 @@ describe("envoy OMP extension", () => {
     expect(moved.content[0]?.text ?? "").toContain(notice);
   });
 
-  // The model's envoy_subscribe of a topic takes that topic's turn as a plugin's subscription
-  // does: it follows the topic once the subscription of it already running has ended. So the
-  // plugin's subscription whose registration fails takes back no topic the model was told it
-  // follows: the model's call follows the topic again after that failure and registers it.
   test("the model's envoy_subscribe of a topic a plugin's subscription is registering waits for it, and when that registration fails, follows the topic again and keeps it followed", async () => {
     const topic = "notifications.github.acme.widgets.pr.7.checks";
     const { fixture, context, registrations, holdRegistration, refuseRegistrations } =
@@ -15156,13 +13915,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A session pod's launch names the Envoy role its session holds (`ENVOY_SESSION_ROLE`) and that
-  // session (`ENVOY_SESSION_ROLE_SESSION`, the id the pod starts the agent with). That session
-  // claims the role itself, under its own credential, at its first registration and at every one
-  // a heartbeat makes after it. Each claim is outright, so a role an evicted pod's session still
-  // holds comes to the live one at once. Only the first writes a transcript record: each later one
-  // is a claim the newest record already names. Without the variables a fresh session claims
-  // nothing.
   test("claims ENVOY_SESSION_ROLE at every registration of the session ENVOY_SESSION_ROLE_SESSION names", async () => {
     const listener = sessionPodListener();
     const pod = await bootSessionPod("session-role", "ses_pod", listener, {
@@ -15189,9 +13941,6 @@ describe("envoy OMP extension", () => {
     expect(unset.records()).toEqual([]);
   });
 
-  // A transcript that spells the launch's role another way (`_.fan-cloud` for `fan-cloud`, or the
-  // reverse) names the same claim. Each pass claims the role hard in the transcript's spelling,
-  // and only the first writes a record, as for the same spelling (the last row).
   for (const [launchRole, recordedRole] of [
     ["fan-cloud", "_.fan-cloud"],
     ["_.fan-cloud", "fan-cloud"],
@@ -15216,8 +13965,6 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  // The launch's role is the session's until the session records another: a move the model makes
-  // with envoy_role_set is the session's newest record, and no heartbeat undoes it.
   test("a session that moves off its ENVOY_SESSION_ROLE keeps the role it moved to", async () => {
     const listener = sessionPodListener();
     const pod = await bootSessionPod("session-role-moved", "ses_pod_moved", listener, {
@@ -15238,11 +13985,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // The role is that one session's alone. Any other session that runs with the pod's environment
-  // — an `omp -p` review the agent starts, an ACP host's other session, an id a `/new` mints — is
-  // another id, so it claims nothing while the named session is live, and nothing once that
-  // session has ended: no reading of who is live hands the role on. The process says so once,
-  // naming both sessions.
   test("a session ENVOY_SESSION_ROLE_SESSION does not name claims nothing, while the named one is live or after it ends", async () => {
     const { lines, stop } = sessionRoleLines();
     try {
@@ -15277,10 +14019,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // Another top-level session of an ACP host is a second extension instance of the same process.
-  // It reads the same variables, since nothing takes them out of the environment, and its session
-  // is another, so it claims nothing. (A `task` subagent's instance is no such case: it registers
-  // nothing at all, whatever the rule.)
   test("a second instance of the process claims nothing for its session, which ENVOY_SESSION_ROLE_SESSION does not name", async () => {
     const listener = sessionPodListener();
     const first = await bootSessionPod("session-role-first", "ses_pod_first", listener, {
@@ -15297,9 +14035,6 @@ describe("envoy OMP extension", () => {
     await second.shutdown();
   });
 
-  // A `/fork` or a tree branch of the named session carries its branch, and with it the record of
-  // the role's claim, to an id of its own. The role stays the named session's: the new session
-  // claims nothing for it, and the process hands back the hold it kept under the named one.
   for (const [reason, name] of [
     ["fork", "fork"],
     ["branch", "tree branch"],
@@ -15318,10 +14053,6 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  // A session continued from the named one at a point before the claim (a `/fork` taken from
-  // earlier in the transcript) carries no record of it, but this process still holds the role
-  // under the session it continues. That hold is no way round the rule either: the new session
-  // claims nothing and the process hands the hold back.
   test("a session continued from the named one before its claim takes no role from this process's hold", async () => {
     const listener = sessionPodListener();
     const pod = await bootSessionPod("session-role-early-fork", "ses_pod_parent", listener, {
@@ -15335,9 +14066,6 @@ describe("envoy OMP extension", () => {
     expect(listener.released).toEqual(["fan-cloud@ses_pod_parent"]);
   });
 
-  // A session whose transcript holds no record of a claim, but whose listener rows name the
-  // launch's role (it held the role in a process that has ended), reads those rows when a pass
-  // establishes it. They are no way round the rule: it claims nothing for that role.
   test("a session whose listener rows name the role claims nothing when ENVOY_SESSION_ROLE_SESSION names another", async () => {
     const listener = sessionPodListener();
     listener.seedInterest("ses_pod_rows", ["notifications.role.fan-cloud"]);
@@ -15353,10 +14081,6 @@ describe("envoy OMP extension", () => {
     expect(listener.claims()).toEqual([]);
   });
 
-  // The comparison is made at every pass, with the session open then, not once for the instance:
-  // within one process the named session claims, a `/new` it moves to claims nothing and hands
-  // the role back, and a resume of the named session claims it again. The person is told on
-  // screen, once for the session, where the role stays and how to take it back.
   test("one instance that leaves the named session and comes back claims, hands the role back, and claims again", async () => {
     const listener = sessionPodListener();
     const pod = await bootSessionPod("session-role-moves", "ses_pod_named", listener, {
@@ -15379,10 +14103,6 @@ describe("envoy OMP extension", () => {
     expect(listener.claims()).toEqual([claim, claim, claim]);
   });
 
-  // A fork's switch event ends at once a role the fork may not hold, before the fork's first pass
-  // registers it: otherwise the fork would follow the role's notice subjects (a controller's Slack
-  // mentions) while that registration waits, and take their messages. With no launch role a fork
-  // carries its parent's role and its notices, as it always has, which is this row's control.
   for (const launch of [true, false]) {
     test(`a fork's switch event ${launch ? "ends the launch role's notices before its registration lands" : "carries a role and its notices when no launch role is named"}`, async () => {
       const role = "legion-acme-controller";
@@ -15425,9 +14145,6 @@ describe("envoy OMP extension", () => {
     });
   }
 
-  // A claim the model or a plugin asks for is no way round the rule: envoy_role_set and the Legion
-  // plugin's claim refuse the launch's role to any session but the one the launch named, with the
-  // line the pass logs, and accept any other role.
   test("envoy_role_set and the Legion claim refuse ENVOY_SESSION_ROLE to a session ENVOY_SESSION_ROLE_SESSION does not name", async () => {
     const listener = sessionPodListener();
     const review = await bootSessionPod("session-role-asked", "ses_pod_asked", listener, {
@@ -15441,8 +14158,6 @@ describe("envoy OMP extension", () => {
       () => undefined,
       (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
-    // The listener trims a role's name before it decides (Go's `strings.TrimSpace`, which also
-    // takes U+0085), so a padded name is the same role there, and the gate reads it the same way.
     const padded = await roleTool.execute("", { role: " fan-cloud" });
     const nextLine = await roleTool.execute("", { role: "\u0085fan-cloud" });
     const qualified = await roleTool.execute("", { role: "_.fan-cloud" });
@@ -15486,10 +14201,6 @@ describe("envoy OMP extension", () => {
     await review.shutdown();
   });
 
-  // A launch that names the role and no session names no holder: no session claims the role. The
-  // process says so once in its log, however many of its sessions it decides for and however
-  // often, and each of those sessions is told once on screen. The variable unset and the variable
-  // set to blank both name no session.
   test("ENVOY_SESSION_ROLE with no ENVOY_SESSION_ROLE_SESSION claims nothing and says so once", async () => {
     const { lines, stop } = sessionRoleLines();
     try {
@@ -15521,8 +14232,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // The pod renders an empty `ENVOY_SESSION_ROLE` when it names no role, which names none, whether
-  // or not `ENVOY_SESSION_ROLE_SESSION` names the session open.
   test("an empty ENVOY_SESSION_ROLE claims nothing and says nothing", async () => {
     const { lines, stop } = sessionRoleLines();
     try {
@@ -15549,12 +14258,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // Nothing takes the variables out of the environment, so every process the session starts gets
-  // them: an `omp -p` review an agent runs, started from the live environment as Oh My Pi's shell
-  // is, or by a `Bun.spawn` that names no `env`, which hands it the environment the process
-  // started with. Its session is another, so it claims nothing either way. Each process here is
-  // `test/session-pod-process.ts`, with the host package stood in by the role takeover smoke's
-  // preload: the first is the pod's session, which claims, and it starts the two others.
   test("a process the session starts gets the variables and claims nothing, since its session is another", async () => {
     const report = await runSessionPod({
       session: "ses_pod_parent",
@@ -15565,8 +14268,6 @@ describe("envoy OMP extension", () => {
         ENVOY_SESSION_ROLE: "fan-cloud",
         ENVOY_SESSION_ROLE_SESSION: "ses_pod_parent",
       },
-      // No bound of the row's own: the wait for the process is the shared one, which kills it at
-      // the row's deadline, so a hung run leaves no process and names what it waited for.
     });
     const refusal = (session: string) =>
       `envoy: ENVOY_SESSION_ROLE fan-cloud belongs to session ses_pod_parent; this session ${session} claims nothing`;
@@ -15666,16 +14367,8 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // No topic is judged uncaptured here on the stream subjects this build was compiled with: the
-  // listener judges that on the deployed stream's, which during a roll hold a newer build's too,
-  // so every followed topic is registered (`registrationTopics`). The caller is shown the
-  // listener's uncaptured-topic warning only for a topic it named in this call: not for the base an
-  // `X.>` adds (`expandSubscriptionTopics`), nor for another topic the session follows
-  // (`warningsForNamedTopics`). `notifications.x.y` stands for a topic only a newer build's
-  // subject captures (`notifications.x.>`, which this build does not compile).
   test("registers a topic no compiled stream subject captures, however it was followed, and shows the listener's warning only for a topic the caller named", async () => {
     const session = "ses_uncaptured";
-    // What the listener, reading the deployed stream, finds nothing captures yet.
     const uncaptured = new Set([
       "notifications.team",
       "notifications.lxspec.probe",
@@ -15702,8 +14395,6 @@ describe("envoy OMP extension", () => {
         });
       }
       if (url.pathname === `/v1/interests/${session}`) {
-        // This stored row includes the bare base of `notifications.team.>` beside a child topic.
-        // No stream subject captures the bare base.
         return response({
           session_id: session,
           machine_id: "test",
@@ -15718,8 +14409,6 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
     await envoyExtension(fixture.pi);
-    // A resumed session, which is what reads its stored interest row again and follows what it
-    // holds (`recoverRegisteredInterests`).
     const base = sessionContext(session);
     const context = {
       ...base,
@@ -15729,8 +14418,6 @@ describe("envoy OMP extension", () => {
     const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
     if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
 
-    // A wildcard whose base no stream subject captures: the base is registered, and its warning,
-    // like the restored `notifications.team`'s, is not shown, since the caller named neither.
     const wildcard = await subscribeTool.execute("", { topics: ["notifications.y.z.>"] });
 
     expect(wildcard.isError).toBeFalsy();
@@ -15745,7 +14432,6 @@ describe("envoy OMP extension", () => {
       topics: ["notifications.x.y", "notifications.lxspec.probe"],
     });
 
-    // A topic the caller named itself still has its warning shown, and that one alone.
     expect(subscribed.isError).toBeFalsy();
     expect(subscribed.details).toMatchObject({
       added: ["notifications.x.y", "notifications.lxspec.probe"],
@@ -15762,8 +14448,6 @@ describe("envoy OMP extension", () => {
         "notifications.lxspec.probe",
       ])
     );
-    // Every registration carries the bare base the restore brought back, and the last one every
-    // topic the caller named.
     expect(registrations.length).toBeGreaterThan(0);
     for (const topics of registrations) expect(topics).toContain("notifications.team");
     expect(registrations.at(-1)).toEqual(
@@ -15776,9 +14460,6 @@ describe("envoy OMP extension", () => {
     );
   });
 
-  // The tool registers on every call, also one that adds no topic, so a caller that names again an
-  // uncaptured topic its session already follows is shown that topic's warning again, as
-  // claude-envoy's `follow` shows it: the warning goes with each topic the caller names.
   test("shows the listener's warning again for an uncaptured topic the caller names again", async () => {
     const session = "ses_uncaptured_again";
     const topic = "notifications.lxspec.probe";
@@ -15802,8 +14483,6 @@ describe("envoy OMP extension", () => {
         delivery: consumerDelivery(session, { streamID: TEST_STREAM_ID }),
       });
     };
-    // A module instance of its own, as every row here loads one: the extension keeps its
-    // session's state.
     const { default: envoyExtension } = await import("./envoy.ts?uncaptured-subscribe-again");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -15820,14 +14499,10 @@ describe("envoy OMP extension", () => {
     expect(again.isError).toBeFalsy();
     expect(again.details).toEqual({ added: [], already: [topic], warnings: [warning] });
     expect(again.content[0]?.text).toBe(`Subscribed: (none new)\nWarnings: ${warning}`);
-    // The listener answered the warning because the call registered again.
     expect(registrations).toHaveLength(registered + 1);
     expect(registrations.at(-1)).toContain(topic);
   });
 
-  // An edge listener refuses a whole registration that names a topic of no project of the
-  // session's token, naming each refused topic. The session drops exactly those, says which in
-  // the tool's answer, and its next heartbeat registers the rest rather than being refused again.
   test("a topic the edge refuses for the session's projects is dropped, named, and never registered again", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const registrations: string[][] = [];
@@ -15859,7 +14534,6 @@ describe("envoy OMP extension", () => {
     });
 
     expect(subscribed.isError).toBeFalsy();
-    // The tool reports each concrete subject it follows: a named `X.>` is `X` and `X.>`.
     expect(subscribed.details).toMatchObject({
       added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
       refused: [refusedRoot, `${refusedRoot}.>`],
@@ -15872,7 +14546,6 @@ describe("envoy OMP extension", () => {
       topics.some((topic) => topic.startsWith(refusedRoot))
     );
     expect(refusedAt).toBeGreaterThanOrEqual(0);
-    // The next heartbeat carries the rest, and no registration after the refusal names it again.
     intervals[0]?.();
     await until(
       "the registrations after the refusal, the heartbeat's among them",
@@ -15892,10 +14565,6 @@ describe("envoy OMP extension", () => {
     );
   });
 
-  // The edge can start refusing a topic it accepted before, as when the broker's answer for the
-  // token's projects stops naming a repository: the heartbeat's registration is refused, the topic
-  // is dropped, and the session is told once, in its transcript, naming the topic and the edge's
-  // reason, rather than going on believing it follows it.
   test("a topic the edge refuses at a heartbeat is told to the session once, naming it and the reason", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     let refusing = false;
@@ -15965,9 +14634,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // Registrations are not serialized: the tool's and a heartbeat's can both carry a topic the edge
-  // refuses, and both be refused. The topic stops being followed once, so the session is told of
-  // it once, and the tool still names it, from its own registration's answer.
   test("two registrations refused the same topic at once tell the session once, and the tool still names it", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const held: (() => void)[] = [];
@@ -15978,7 +14644,6 @@ describe("envoy OMP extension", () => {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
         if (refused.length > 0) {
-          // Answered only once both registrations are in flight.
           const { promise, resolve } = Promise.withResolvers<void>();
           held.push(resolve);
           await promise;
@@ -16033,9 +14698,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // The tool names as refused only what its own registration was refused: a topic the session
-  // stopped following meanwhile, by an unsubscribe or a session switch, was subscribed, not
-  // refused by the listener.
   test("a topic unsubscribed while the tool's registration is in flight is reported subscribed, not refused", async () => {
     const kept = "notifications.dispatch.issue.PRIV-1";
     const held: (() => void)[] = [];
@@ -16045,7 +14707,6 @@ describe("envoy OMP extension", () => {
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         if (topics.includes(`${kept}.>`) && held.length === 0) {
-          // The tool's registration, answered only once the unsubscribe has landed.
           const { promise, resolve } = Promise.withResolvers<void>();
           held.push(resolve);
           await promise;
@@ -16211,8 +14872,6 @@ describe("envoy OMP extension", () => {
     await roleTool.execute("", { role });
     expect(roleClaims).toEqual([roleClaimBody("ses_reassert", role)]);
 
-    // The listener drops the claim out from under the session (a reaped claim, NATS data
-    // loss, an older listener build). Nothing in this process notices until the heartbeat.
     listenerHoldsClaim = false;
     intervals[0]?.();
     await reasserted.promise;
@@ -16223,7 +14882,6 @@ describe("envoy OMP extension", () => {
       roleClaimBody("ses_reassert", role),
       roleClaimBody("ses_reassert", role, { soft: true }),
     ]);
-    // The held role did not change, so the durable record is not rewritten.
     expect(fixture.entries.filter((entry) => entry.customType === "envoy-role-claim")).toEqual([
       roleClaimRecord(role, "ses_reassert"),
     ]);
@@ -16231,17 +14889,12 @@ describe("envoy OMP extension", () => {
   });
 
   test("the role read's 404 still means no live holder: the kept lane changed only the publish route", async () => {
-    // A role publish has a kept lane, so POST /v1/messages/publish answers 202 when no live
-    // session holds the role. GET /v1/roles/<role> answers 404 then, with the role-holder body.
-    // The heartbeat's re-assertion reads that route, so this pins the body it must keep reading
-    // as an absence.
     const role = "legion-reviewer";
     const roleClaims: Record<string, unknown>[] = [];
     const reasserted = Promise.withResolvers<void>();
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
-        // The listener's own refusal body (writeRoleHolderError), not a bare error string.
         return Response.json(
           {
             error: `role ${role} holder ses_lapsed lapsed; claim released`,
@@ -16343,7 +14996,6 @@ describe("envoy OMP extension", () => {
         `heartbeat ${tick}'s registration and role read`,
         () => registrations === tick + 1 && roleReads === tick
       );
-      // The rest of the pass runs here against the stand-in listener, on no clock.
       await settle();
     }
 
@@ -16365,7 +15017,6 @@ describe("envoy OMP extension", () => {
         if (!newerHolderLive) {
           return Response.json({ error: "no live holder" }, { status: 404 });
         }
-        // A newer live session took the role (a fork child, a second controller).
         return response({ role, holder: "ses_newer", last_seen: 1 });
       }
       if (url.pathname === "/v1/roles/set") {
@@ -16399,7 +15050,6 @@ describe("envoy OMP extension", () => {
     const base = sessionContext("ses_refused");
     const context: SessionContext = {
       ...base,
-      // The host reads the session's transcript, which records the claim.
       sessionManager: { ...base.sessionManager, getBranch: () => fixture.entries },
       setInterval: (callback) => intervals.push(callback),
       ui: {
@@ -16420,8 +15070,6 @@ describe("envoy OMP extension", () => {
       for (let step = 0; step < 20; step += 1) await new Promise<void>((r) => setImmediate(r));
     };
     await settle();
-    // More ticks, the last two after the newer holder has gone: each re-registers, and none
-    // re-asserts this role.
     for (let tick = 0; tick < 4; tick += 1) {
       if (tick === 2) newerHolderLive = false;
       const before = registrations;
@@ -16436,17 +15084,12 @@ describe("envoy OMP extension", () => {
     ]);
     expect(notifications.filter((message) => message.includes("is now held by"))).toHaveLength(1);
     expect(regained).toEqual([]);
-    // A 409 clears only this process's transient claim. The durable record
-    // remains for a future session to arbitrate with the listener.
     expect(fixture.entries.filter((entry) => entry.customType === "envoy-role-claim")).toEqual([
       roleClaimRecord(role, "ses_refused"),
     ]);
   });
 
   test("the first healthy heartbeat after a registry outage fires the regain hook even though the claim survived", async () => {
-    // A listener restart that outlasts the envoy_sessions TTL: the durable claim is intact, but
-    // until this session re-registers the listener answers "no holder" for it, and the daemon's
-    // publishes in that window went undelivered. The re-registration itself is the regain.
     const role = "legion-controller";
     let registryDown = false;
     const roleClaims: unknown[] = [];
@@ -16500,7 +15143,6 @@ describe("envoy OMP extension", () => {
     registryDown = true;
     intervals[0]?.();
     await warned.promise;
-    // Let the failed tick's own `.finally` release the healing guard before the next tick.
     await settle();
     expect(regained).toEqual([]);
 
@@ -16508,11 +15150,8 @@ describe("envoy OMP extension", () => {
     intervals[0]?.();
     await hooked.promise;
     expect(regained).toEqual([{ role, reason: "reregistered" }]);
-    // The claim survived: only the explicit hard claim ever went out.
     expect(roleClaims).toEqual([roleClaimBody("ses_outage", role)]);
 
-    // The following healthy tick is quiet again. The hook fires detached, so the tick's own chain
-    // is let release the healing latch first.
     await settle();
     const beforeQuiet = registrations;
     intervals[0]?.();
@@ -16524,16 +15163,7 @@ describe("envoy OMP extension", () => {
     ).toHaveLength(1);
   });
 
-  // The backstop's clock is per session: a registration accepted for the session the host has
-  // left says nothing about the one running now. A `/new` during a wedged pass is exactly that —
-  // the new session's own pass is queued behind the wedge and cannot register it — so an age
-  // measured from the old session's acceptance leaves the new session out of `GET /v1/sessions`
-  // for a whole refresh interval while its pane runs, and every peer that asks for it is told
-  // there is no live session: the failure this test is here for.
   test("a session the host moves to during a stall is registered once its relay subject is open", async () => {
-    // The refresh is decided on a real-clock age, and the interval is long here on purpose, so
-    // the old session's registration is far younger than it when the host moves and only the
-    // session it was accepted for can decide the tick.
     await withEnvoyTimings({ heartbeatMs: 1000, passDeadlineMs: 5000 }, async () => {
       const registered: string[] = [];
       let wedgePass = false;
@@ -16566,14 +15196,10 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         expect(registered).toEqual(["ses_stall_moved"]);
 
-        // A tick's pass parks at its registration: the `healing` latch stays set, so the backstop
-        // is what registers from here.
         wedgePass = true;
         intervals[0]?.();
         await until("the registration the pass parks in", () => registered.length === 2);
 
-        // The host opens a new session; its own pass is queued behind the wedged one, so nothing
-        // in it registers the session the pane is now running.
         void fixture.handlers
           .get("session_switch")?.({ reason: "new" }, sessionContext("ses_stall_moved_b"))
           .then(
@@ -16583,15 +15209,10 @@ describe("envoy OMP extension", () => {
         await settle();
         const before = registered.length;
 
-        // The backstop cannot register it yet: the pass that opens the session's relay subject
-        // is queued behind the wedged one, and a registration carrying no relay would leave the
-        // session with no consumer, which the listener refuses.
         intervals[0]?.();
         await settle();
         expect(registered.slice(before)).toEqual([]);
 
-        // The wedge clears: the queued pass opens the relay and registers the session the pane
-        // runs now.
         answered.resolve();
         await switched.promise;
         for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
@@ -16605,13 +15226,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("the first healthy tick after a stall re-asserts the role once as a re-registration", async () => {
-    // The listener reaps a role claim whose holder left the session registry, so a stall that
-    // lasted long enough to risk that is an outage like a failed registration: the next healthy
-    // tick must fire the regain hook, which is what re-runs a Legion worker's daemon ready call.
-    // Once, not once per tick: each extra regain is another claims/ready round-trip.
-    // The wait is real: the queue abandons its task on a real timer, read at the task's start.
-    // The deadline is never shorter than the refresh interval, so the interval names 25 ms for
-    // a 200 ms deadline to stand; every tick here is hand-driven, so none of them fires on it.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
       const role = "legion-controller";
       let wedgeRegistration = false;
@@ -16661,8 +15275,6 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_start")?.({}, context);
       await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
-      // This tick's pass parks in its registration and is abandoned at its deadline, which the
-      // heartbeat says as a stall; that failure's own chain then releases the healing latch.
       wedgeRegistration = true;
       intervals[0]?.();
       await until("the pass abandoned at its deadline, said as a stall", () =>
@@ -16675,8 +15287,6 @@ describe("envoy OMP extension", () => {
       await hooked.promise;
       expect(regained).toEqual([{ role, reason: "reregistered" }]);
 
-      // The tick after it owes nothing, and the claim never needed re-sending. The hook fires
-      // detached, so the tick's own chain is let release the healing latch first.
       await settle();
       const beforeQuiet = registrations;
       intervals[0]?.();
@@ -16691,18 +15301,8 @@ describe("envoy OMP extension", () => {
   });
 
   test("a task that answers after its deadline writes nothing over what a newer one settled", async () => {
-    // An abandoned task cannot be cancelled, only fenced. When its call finally answers it must
-    // not record a role claim the listener has since given elsewhere, must not reopen a subject a
-    // newer pass closed, and must not take over the stream control of the session the host is on
-    // now — a viewer watching that session would go deaf, and the pane would believe it holds a
-    // role nothing recorded. The claim the listener did grant it is real all the same: nothing in
-    // this process names it, so a later pass must hand it back, or the role stays pinned at the
-    // listener to a live session that refuses its traffic for the life of the process.
-    // The wait is real: the queue abandons its task on a real timer, read at the task's start,
-    // and the deadline is never shorter than the refresh interval the heartbeat names.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
       const roleClaims: unknown[] = [];
-      /** Each hand-back the listener took, as `<topic>@<the session it was held under>`. */
       const handedBack: string[] = [];
       let wedgeClaim = false;
       const claimAnswered = Promise.withResolvers<void>();
@@ -16741,19 +15341,16 @@ describe("envoy OMP extension", () => {
       const fixture = createPi();
       const connected = Promise.withResolvers<void>();
       try {
-        // The first session's pass parks here, with its connection half made.
         natsState.heldConnect = connected.promise;
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, sessionContext("ses_fenced_a"));
         natsState.heldConnect = undefined;
 
-        // A newer pass, for the session the host is on now, settles in full.
         const moved = sessionContext("ses_fenced_b");
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
         expect(natsState.controls.get("notifications.agent.ses_fenced_b")?.active()).toBe(true);
         expect(natsState.controls.get("agentstream.ses_fenced_b.control")?.active()).toBe(true);
 
-        // The abandoned pass's connection is made at last.
         connected.resolve();
         for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
         expect(natsState.controls.has("notifications.agent.ses_fenced_a")).toBe(false);
@@ -16761,7 +15358,6 @@ describe("envoy OMP extension", () => {
         expect(natsState.controls.get("notifications.agent.ses_fenced_b")?.active()).toBe(true);
         expect(natsState.controls.get("agentstream.ses_fenced_b.control")?.active()).toBe(true);
 
-        // A role move abandoned while its claim is in flight, and a newer move that settles.
         const roleTool = fixture.tools.find((tool) => tool.name === "envoy_role_set");
         if (roleTool === undefined) throw new Error("envoy_role_set was not registered");
         wedgeClaim = true;
@@ -16770,8 +15366,6 @@ describe("envoy OMP extension", () => {
 
         claimAnswered.resolve();
         for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
-        // The listener did hear the abandoned claim, and granted it: this process recorded
-        // nothing of it in the transcript, and the live role is the one the newer move took.
         expect(roleClaims).toEqual([
           roleClaimBody("ses_fenced_b", "release-captain"),
           roleClaimBody("ses_fenced_b", "reviewer"),
@@ -16794,8 +15388,6 @@ describe("envoy OMP extension", () => {
           "reviewer"
         );
 
-        // The hold the listener granted the abandoned move is this process's to give back: a
-        // later pass hands it back under the session it was granted for, and nothing else.
         await fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, moved);
         for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
         expect(handedBack).toEqual(["notifications.role.release-captain@ses_fenced_b"]);
@@ -16807,13 +15399,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("an agent stream control subject whose connection closes under its round trip is closed, not left for no pass to reopen", async () => {
-    // `watchAgentStream` returns at once while `agentStreamControl` names a subscription, so an
-    // open that gave up and left the field set would have no pass reopen the control subject: a
-    // viewer's replay request and its watch pings would reach nothing. `pumpAgentStreamControl`'s
-    // own end path clears the field and reopens one resubscribe delay later once the subscription
-    // ends, and this row holds the open to clearing it itself rather than leaving the subject to
-    // that path. Only a connection closed for good makes the open give up; a rejection on a
-    // connection that is not closed leaves it to go on, confirmed in the background.
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -16827,11 +15412,9 @@ describe("envoy OMP extension", () => {
     natsState.failFlushOnSubject = control;
     await fixture.handlers.get("session_start")?.({}, context);
     try {
-      // The agent subject's own round trip answered, so the pass reached the control subject.
       expect(natsState.controls.get("notifications.agent.ses_control_flush")?.active()).toBe(true);
       expect(natsState.controls.get(control)?.active() ?? false).toBe(false);
 
-      // Nothing of it is held, so the next pass opens it.
       natsState.failFlushClosesConnection = false;
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       expect(natsState.controls.get(control)?.active()).toBe(true);
@@ -16840,42 +15423,31 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A pass abandoned while its NATS dial is in flight must not put that dial in the shared
-  // connection: the shutdown drains that field alone, and `maxReconnectAttempts: -1` keeps
-  // anything else reconnecting for the life of the process. The dial that loses the race is
-  // closed where it loses, never dropped on the floor.
   test("a dial abandoned mid-flight is closed, and the connection a newer pass made stands", async () => {
-    // The wait is real: the pass is abandoned on a real timer, read at the pass's start.
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
       );
-      // Each row loads its own instance of the extension, as every row in this file does.
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?abandoned-dial-closed"
       );
       const fixture = createPi();
       const connected = Promise.withResolvers<void>();
       try {
-        // The first session's pass parks in its dial and is abandoned at its deadline.
         natsState.heldConnect = connected.promise;
         await envoyExtension(fixture.pi);
         await fixture.handlers.get("session_start")?.({}, sessionContext("ses_dial_a"));
         natsState.heldConnect = undefined;
 
-        // A newer pass dials for the session the host is on now, and settles.
         const moved = sessionContext("ses_dial_b");
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
         expect(natsState.connectedNames).toEqual(["omp-ses_dial_a", "omp-ses_dial_b"]);
         expect(natsState.closedNames).toEqual([]);
 
-        // The abandoned pass's dial answers at last, and loses.
         connected.resolve();
         for (let step = 0; step < 20; step += 1) await new Promise((r) => setImmediate(r));
         expect(natsState.closedNames).toEqual(["omp-ses_dial_a"]);
 
-        // The shared connection is still the one the newer pass made: a subscription taken now
-        // opens on it, with no dial of its own.
         const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
         if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
         await subscribeTool.execute("", { topics: ["notifications.team.dialled"] });
@@ -16889,9 +15461,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a failed role read does not make the next healthy heartbeat report a regain", async () => {
-    // Only a lapsed registration can leave the listener answering "no holder" for a claim that
-    // survived; a role read that fails after a successful registration is a plain heartbeat
-    // error and must not trigger a redundant daemon ready call on the following tick.
     const role = "legion-controller";
     let roleReadBroken = false;
     const roleClaims: unknown[] = [];
@@ -16900,7 +15469,6 @@ describe("envoy OMP extension", () => {
       const url = new URL(input.toString());
       if (url.pathname === `/v1/roles/${role}`) {
         roleReads += 1;
-        // A body the client cannot parse fails immediately, without the transport's 5xx retry.
         if (roleReadBroken) return response({});
         return response({ role, holder: "ses_role_read", last_seen: 1 });
       }
@@ -16959,9 +15527,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a failed registration's regain survives a role-read failure on the recovery tick", async () => {
-    // Tick N: registration fails (the listener may now answer "no holder" for this session).
-    // Tick N+1: registration lands but the role read errors. Tick N+2: healthy. The regain owed
-    // since tick N must still fire exactly once at N+2, or the daemon's held work stays stranded.
     const role = "legion-controller";
     let registryDown = false;
     let roleReadBroken = false;
@@ -16974,7 +15539,6 @@ describe("envoy OMP extension", () => {
         registrations += 1;
       }
       if (url.pathname === `/v1/roles/${role}`) {
-        // A body the client cannot parse fails immediately, without the transport's 5xx retry.
         if (roleReadBroken) return response({});
         return response({ role, holder: "ses_late_regain", last_seen: 1 });
       }
@@ -17032,13 +15596,10 @@ describe("envoy OMP extension", () => {
     roleReadBroken = false;
     intervals[0]?.();
     await hooked.promise;
-    // The hook fires detached; let the tick's own chain release the healing latch.
     await settle();
     expect(regained).toEqual([{ role, reason: "reregistered" }]);
-    // The claim survived throughout: only the explicit hard claim ever went out.
     expect(roleClaims).toEqual([roleClaimBody("ses_late_regain", role)]);
 
-    // A further healthy tick adds nothing.
     intervals[0]?.();
     await until("the further tick's registration", () => registrations === 4);
     await settle();
@@ -17076,10 +15637,8 @@ describe("envoy OMP extension", () => {
         title: "",
         driving: false,
         self_subscribed: true,
-        // Minted once per extension instance and sent on every registration.
         client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
         capabilities: ["aside", "steer"],
-        // The relay subject is open, so the registration asks for consumer delivery.
         delivery: { consumer: true, epoch: expect.any(String) },
         host: machineID(),
         plugin: "@sjawhar/pi-envoy",
@@ -17126,7 +15685,6 @@ describe("envoy OMP extension", () => {
         topics: [],
       });
     });
-    // Query isolation gives this stateful extension its own module state, as every test here does.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-bounded");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -17145,8 +15703,6 @@ describe("envoy OMP extension", () => {
 
     await subscribeTool.execute("", { topics: [...refused, issue] });
 
-    // The session follows them all; the listener, which would refuse them, is never sent the
-    // ones that reach a private stream subject.
     const followed = await followedTopics(fixture.tools, context);
     for (const topic of [...refused, issue]) expect(followed).toContain(topic);
     const topics = registrations.at(-1)?.topics ?? [];
@@ -17221,10 +15777,6 @@ describe("envoy OMP extension", () => {
       "_INBOX.btw"
     );
     await settled("the BTW's ephemeral turn to start", asking.promise);
-    // Every session in this process publishes through the one NATS stand-in, so another frame's
-    // relay answer can land while the side turn runs: a frame another row's session still holds
-    // answers `progress` every 20 s. The listener's probe makes one such answer now, and `calls`
-    // reads only this frame's inbox.
     const relay = natsState.controls.get(deliverSubject("ses_target"));
     if (relay === undefined) throw new Error("relay subject was not subscribed");
     relay.push("", unrelatedInbox, { [RelayHeader.probe]: "1" });
@@ -17235,7 +15787,6 @@ describe("envoy OMP extension", () => {
     answer.resolve({ replyText: "Yes, ship it." });
     await replyPosted.promise;
 
-    // The host sends the prompt as given, so the question goes out in the /btw wrapper.
     expect(asked).toEqual([expect.stringMatching(/^<btw>\n[\s\S]*\nCan this ship\?\n<\/btw>$/)]);
     expect(fixture.deliveries).toEqual([]);
     expect(replies).toEqual([
@@ -17246,7 +15797,6 @@ describe("envoy OMP extension", () => {
       },
     ]);
     expect(registrations).toMatchObject([{ capabilities: ["aside", "btw", "steer"] }]);
-    // The relay's `done` follows the reply, once the take is recorded.
     expect(calls).toEqual([
       "publish _INBOX.btw received",
       "runEphemeralTurn",
@@ -17279,7 +15829,6 @@ describe("envoy OMP extension", () => {
       }
       return response({});
     });
-    // Query-string isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?targeted-comment-btw"
     );
@@ -17312,10 +15861,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // A reply Dispatch made and gave no copy of its answer for (`409 KEY_COMMITTED`) is a reply
-  // posted: the attempt is answered with it. Each row boots a session whose reply route answers
-  // that, relays it one comment BTW and answers with what the session posted, what its log said
-  // and what it printed as a failure.
   describe("a reply that landed with no answer", () => {
     const REPLY = "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply";
     const LANDED = "envoy: a reply landed on Dispatch, which gave no copy of its answer";
@@ -17327,8 +15872,6 @@ describe("envoy OMP extension", () => {
       process.env.DISPATCH_URL = "http://dispatch.test";
       process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
       const replies: unknown[] = [];
-      // Behind Dispatch's keyed layer, whose own refusal of a repeat that already ran names the
-      // reply's key back.
       globalThis.fetch = keyedLayer(
         async (input: string | URL | Request, init?: RequestInit) => {
           const path = new URL(input.toString()).pathname;
@@ -17365,7 +15908,6 @@ describe("envoy OMP extension", () => {
           .map((call) => String(call[0]))
           .filter((line) => line.includes("failed to deliver"));
       try {
-        // Query-string isolation gives this stateful extension its own NATS subscription.
         const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${name}`);
         const fixture = createPi();
         await envoyExtension(fixture.pi);
@@ -17379,8 +15921,6 @@ describe("envoy OMP extension", () => {
         const agent = natsState.controls.get("notifications.agent.ses_delivery");
         if (agent === undefined) throw new Error("agent subject was not subscribed");
         agent.push(targetedCommentEnvelope("btw", name));
-        // Settled either way: the line that says the reply landed, or a second reply on the
-        // attempt, or the failure the delivery prints.
         await until(
           "the reply's outcome",
           () => warnings.includes(LANDED) || replies.length > 1 || failures().length > 0
@@ -17411,7 +15951,6 @@ describe("envoy OMP extension", () => {
     });
 
     test("an error reply that landed is no failure to deliver the frame", async () => {
-      // A host with no side turn refuses the BTW, and that refusal is the reply that lands.
       const { replies, warnings, failures } = await btwLanded("btw-refusal-landed");
 
       expect(replies).toEqual([
@@ -17427,10 +15966,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // Where Dispatch holds a BTW's reply, it lands without this side and settles the attempt when it
-  // does: an error reply under a key of its own could settle the attempt first, with words the
-  // person would read in place of the answer. So the reply still running at its deadline is
-  // logged under its key, and nothing more is posted.
   test("a BTW reply still running on Dispatch gets no replacement error reply", async () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
@@ -17459,7 +15994,6 @@ describe("envoy OMP extension", () => {
       if (entry.level === "warn" && typeof key === "string") warnedKeys.push(key);
     });
     try {
-      // Query-string isolation gives this stateful extension its own NATS subscription.
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?btw-reply-running");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -17509,13 +16043,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // The wake for a card the host folds with no turn (`../src/card-wake.ts`, where its rules are
-  // tested) hears of runs and the session's end only through this extension's own handlers. Each
-  // row starts a run, sends one card while the host is busy, folds it (its `message_end` with the
-  // host idle) and fires the row's host events, the send and the fold each before or after them;
-  // an event the row marks "idle" finds the host idle, and any other finds it busy until the fold.
-  // The check the fold arms waits on the host's timer until all of that is through, and the row
-  // says whether a wake follows.
   describe("the wake for a folded card, through the extension's handlers", () => {
     const busyCard = { deliverAs: "aside", triggerTurn: true };
     const wake = { deliverAs: "nextTurn", triggerTurn: true };
@@ -17529,7 +16056,6 @@ describe("envoy OMP extension", () => {
     ];
     const rows: readonly FoldRow[] = [
       ["no host event", [], "before", "before", true],
-      // An interrupt holds nothing back: the folded card wakes the session at once.
       [
         "the run's reply ended by a user interrupt",
         [
@@ -17564,13 +16090,8 @@ describe("envoy OMP extension", () => {
       ],
       ["a session switch", [["session_switch", { reason: "resume" }]], "before", "before", false],
       ["shutdown", [["session_shutdown", {}]], "before", "before", false],
-      // The host's dispose flushes the asides it still holds after shutdown.
       ["shutdown", [["session_shutdown", {}]], "before", "after", false],
-      // The run is over, and a card sent while the host settles or sets the next prompt up gets
-      // none.
       ["the run's end", [["agent_end", { messages: [] }]], "after", "after", false],
-      // A switch to a new session and a manual compaction abort the run with the agent
-      // disconnected, so no agent_end comes; the abort leaves the host idle at the event.
       [
         "a switch to a new session",
         [["session_switch", { reason: "new" }, "idle"]],
@@ -17579,7 +16100,6 @@ describe("envoy OMP extension", () => {
         false,
       ],
       ["a manual compaction", [["session_compact", {}, "idle"]], "after", "after", false],
-      // A prompt sent from idle: whatever run the host dropped unseen is over.
       [
         "a typed input on an idle host",
         [["input", { text: "next", source: "rpc" }, "idle"]],
@@ -17587,8 +16107,6 @@ describe("envoy OMP extension", () => {
         "after",
         false,
       ],
-      // These find the host busy with the run, which goes on, in whatever order an automatic
-      // compaction's events arrive.
       ["a fork", [["session_switch", { reason: "fork" }]], "after", "after", true],
       [
         "an automatic compaction",
@@ -17668,10 +16186,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A person's Send or Aside from the Agents page is the user's own turn, as if typed at the
-  // terminal. The frame saying "a person wrote this" is not the proof - the listener takes its
-  // source from the caller - so the session takes it only once Dispatch records the one
-  // acceptance of that attempt, and injects what Dispatch's answer says was stored.
   describe("a person's direct message", () => {
     test("is accepted with Dispatch and arrives as the user's own turn, recorded first, with nothing posted", async () => {
       const { accepts, agent, delivered, fixture, posts, recordedWhenDelivered } =
@@ -17683,7 +16197,6 @@ describe("envoy OMP extension", () => {
       expect(accepts).toEqual([
         {
           authorization: `Bearer ${DISPATCH_TOKEN}`,
-          // The accept is a write, so it carries an Idempotency-Key of its own.
           key: expect.stringMatching(/^[A-Za-z0-9._:-]{1,128}$/),
           body: {
             actor: { id: "ses_delivery", kind: "session" },
@@ -17692,14 +16205,9 @@ describe("envoy OMP extension", () => {
           path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         },
       ]);
-      // A person's own turn, sent with no `origin`: it ends no cooldown of the host's, which only
-      // its time ends.
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
       expect(fixture.deliveries).toEqual([]);
       expect(posts).toEqual([]);
-      // The attempt is in the transcript before the turn goes out, so no crash in between leaves
-      // a delivered attempt a forged frame could still have accepted. (The replay cursors and
-      // ledger are the session's other entries.)
       expect(
         fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
       ).toEqual([
@@ -17710,8 +16218,6 @@ describe("envoy OMP extension", () => {
         },
       ]);
       expect(recordedWhenDelivered).toEqual([1]);
-      // Legion's phase-stall check reads this: the user message it starts is an inbound message
-      // from outside the session, which puts the reminder count back at zero.
       const turn = {
         content: [{ text: DIRECT_MESSAGE_BODY, type: "text" }],
         role: "user",
@@ -17720,9 +16226,6 @@ describe("envoy OMP extension", () => {
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
     });
 
-    // Send is Enter at the terminal (no deliverAs); Aside lands at the next step. The frame's
-    // mode and text are what any publisher wrote, so Dispatch's answer decides both. Either is the
-    // person's own turn, whatever the frame says, sent with no `origin`, so it ends no cooldown.
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],
@@ -17745,10 +16248,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // While a turn runs the host queues a steer, which is what a Send is (`sendUserInput` with no
-    // `deliverAs`), and drains that queue one message per turn, first in, first out; an aside it
-    // folds in at the next step instead. Cards that went as steers held a person's Send back one
-    // turn each, so the cards go as asides and the Send is the head of the steering queue.
     test("is the head of the host's steering queue when cards arrived before it in a running turn", async () => {
       const { agent, delivered, sends } = await bootDirectSession("direct-send-ahead-of-cards", {
         accept: () => ({ accepted: true }),
@@ -17781,10 +16280,6 @@ describe("envoy OMP extension", () => {
       ).toEqual(Array(3).fill({ deliverAs: "aside", triggerTurn: true }));
     });
 
-    // An idle session starts a turn for an aside with `triggerTurn`, in plan mode too, whatever
-    // interrupt (an Esc, or the RPC `abort` a Legion daemon sends) came before or after the send;
-    // a steer would join the steering queue a person's message waits in whenever the host turned
-    // busy before it checked.
     test("sends a card that reaches an idle session as an aside that starts a turn", async () => {
       const { agent, delivered, sends } = await bootDirectSession("idle-card-starts-a-turn", {
         idle: () => true,
@@ -17799,10 +16294,6 @@ describe("envoy OMP extension", () => {
       expect(sends[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
     });
 
-    // The Legion entry names its controller's session in the start-turn mark from its
-    // `session_start` until the start turn runs (`../src/card-wake`): an idle card there, in any
-    // mode, is a follow-up that starts no turn, so the start message keeps the first turn. A mark
-    // naming another session (a `task` subagent's) changes nothing.
     test("sends a card that reaches an idle session the start-turn mark names as a follow-up that starts no turn, and leaves it an aside under another session's mark", async () => {
       const { agent, delivered, sends } = await bootDirectSession("idle-card-start-turn", {
         idle: () => true,
@@ -17820,10 +16311,6 @@ describe("envoy OMP extension", () => {
       expect(sends[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
     });
 
-    // Only Dispatch's 200 makes a turn: whatever it refuses, and whatever keeps it from answering,
-    // keeps the card, and the session posts nothing and injects nothing. A failure that can clear
-    // (a 5xx, a transport failure) is asked again under the accept's one key, at 0, 1, 3 and 7 s,
-    // until the accept's 10 s bound cuts the next pause; a refusal is the answer at once.
     for (const [name, answer, attempts] of [
       ["another frame already took it", { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 }, 1],
       ["a later attempt superseded it", { code: "ACCEPT_SUPERSEDED", status: 409 }, 1],
@@ -17835,7 +16322,6 @@ describe("envoy OMP extension", () => {
       ["Dispatch predates the accept route", { status: 404 }, 1],
       ["Dispatch fails", { status: 500 }, 4],
       ["the accept never reaches Dispatch", { reject: "fetch failed" }, 4],
-      // A 200 that carries no stored body has nothing to inject.
       ["Dispatch accepts it without the stored body", { accepted: true, body: null }, 1],
     ] as const satisfies readonly (readonly [string, AcceptAnswer, number])[]) {
       test(`stays a card when ${name}`, async () => {
@@ -17857,15 +16343,10 @@ describe("envoy OMP extension", () => {
           "envoy-message",
         ]);
         expect(posts).toEqual([]);
-        // The card is a delivery too: the attempt is recorded before it goes out.
         expect(recordedWhenDelivered).toEqual([1]);
       });
     }
 
-    // An accept Dispatch recorded and gave no copy of its answer for (`409 KEY_COMMITTED`) spent
-    // the attempt as this session's, and the stored body a turn is made of is not in hand: the
-    // frame keeps its card, and the line says the accept was recorded and why no turn follows,
-    // never that Dispatch did not accept it.
     test("stays a card, saying the accept was recorded, when the accept landed with no answer", async () => {
       const warnings: string[] = [];
       const stopSink = logger.registerLogSink((entry) => {
@@ -17900,8 +16381,6 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    // A failure that can clear is no answer: the accept asks again under its key, and Dispatch's
-    // answer to the retry decides, so a Send whose first answer was lost is still the person's turn.
     test("is the user's turn when the accept's first attempt fails in transport and its retry is accepted", async () => {
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-accept-retried",
@@ -17925,8 +16404,6 @@ describe("envoy OMP extension", () => {
       expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
     });
 
-    // The ways a session could otherwise make a person's message a fresh user turn: Dispatch
-    // refuses the first three, and the session itself the rest.
     test("a person's earlier message a session re-sent through the retry route stays a card", async () => {
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-bearer-retry",
@@ -17962,7 +16439,6 @@ describe("envoy OMP extension", () => {
     });
 
     test("a frame forged for a Send Dispatch recorded as failed stays a card", async () => {
-      // The session was down when the person sent it, so no frame of it ever reached the session.
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-forged-failed",
         {
@@ -17979,9 +16455,6 @@ describe("envoy OMP extension", () => {
     });
 
     test("a Send that arrived as a card when Dispatch refused the token stays a card when a frame forged for it arrives once the token works", async () => {
-      // The accept is refused on the session's token, so the Send arrives as a card; the token
-      // is restored, and a frame forged with the listener token names that attempt inside its
-      // minute, which Dispatch would accept.
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-carded-forged",
         {
@@ -18004,7 +16477,6 @@ describe("envoy OMP extension", () => {
     });
 
     test("a person's retry of a Send that arrived as a card is a user turn", async () => {
-      // Dispatch stays unreachable through the first attempt's four tries, so that Send is a card.
       const { accepts, agent, delivered, fixture } = await bootDirectSession(
         "direct-carded-retry",
         {
@@ -18020,7 +16492,6 @@ describe("envoy OMP extension", () => {
         },
         () => accepts.length > 0
       );
-      // The person's retry is an attempt of its own, which the session has not delivered.
       agent.push(directDispatchEnvelope("aside", "direct-carded-retry-2", { attempt: 2 }));
       await delivered(2);
 
@@ -18028,7 +16499,6 @@ describe("envoy OMP extension", () => {
         ...Array<string>(4).fill(`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`),
         `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/2/accept`,
       ]);
-      // The person's retry is a write of its own, under a key of its own.
       expect(accepts[4]?.key).not.toBe(accepts[0]?.key as string);
       expect(fixture.deliveries).toHaveLength(1);
       expect(fixture.userMessages).toEqual([
@@ -18038,13 +16508,11 @@ describe("envoy OMP extension", () => {
 
     test("is one user turn however often it is delivered, and no replay is accepted again", async () => {
       const { accepts, agent, delivered, fixture } = await bootDirectSession("direct-replay", {
-        // Dispatch would take any of them: only the session keeps the replays cards.
         accept: () => ({ accepted: true }),
       });
 
       agent.push(directDispatchEnvelope("steer", "direct-replay"));
       await delivered(1);
-      // The same attempt again under another envelope: the dedupe key does not catch it.
       agent.push(directDispatchEnvelope("steer", "direct-replay-again"));
       await delivered(2);
 
@@ -18053,8 +16521,6 @@ describe("envoy OMP extension", () => {
       expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual(["envoy-message"]);
     });
 
-    // What a restarted session knows is its file's entries, every branch of them: a tree switch
-    // before the restart leaves the delivered attempt off the active branch, not out of the file.
     for (const [name, onActiveBranch] of [
       ["on its active branch", true],
       ["on another branch of its tree", false],
@@ -18085,9 +16551,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // Every other frame keeps its envelope without costing a Dispatch call: an issue message and a
-    // comment mention reply on the issue, a session's message is no person's, and a frame naming a
-    // broadcast yields a card whether or not the claim is true.
     for (const [name, envelope] of [
       ["an issue message", targetedDispatchEnvelope("steer", "scope-issue")],
       ["a comment mention", targetedCommentEnvelope("aside", "scope-comment")],
@@ -18120,8 +16583,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // A Dispatch configuration that no longer resolves cannot accept anything, and must not lose
-    // the message either: it arrives as the card it was before any of this.
     test("stays a card, accepted by nobody, when the Dispatch token file cannot be read", async () => {
       const { accepts, agent, delivered, fixture } =
         await bootDirectSession("direct-broken-config");
@@ -18135,9 +16596,6 @@ describe("envoy OMP extension", () => {
       expect(fixture.deliveries.map((delivery) => delivery.customType)).toEqual(["envoy-message"]);
     });
 
-    // The viewer shows Dispatch's stored copy until the turn's own frame names it. The run's end
-    // clears the record under the id the turn was noted under, even while the host's own id still
-    // differs from it, as a fresh terminal's does until the registration heartbeat heals it.
     for (const [name, runEndsFirst, liveID, tag] of [
       ["tags the user turn it became on the live stream", false, "ses_delivery", DIRECT_MESSAGE_ID],
       ["tags nothing once the run it was sent into has ended", true, "ses_delivery", undefined],
@@ -18175,7 +16633,6 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("message_start")?.({ message }, context);
         await fixture.handlers.get("message_end")?.({ message }, context);
 
-        // The watch that armed the stream also sent the settings it kept (`publishState`).
         const frames = natsState.published
           .filter((published) => published.subject === "agentstream.ses_delivery.frames")
           .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
@@ -18187,19 +16644,12 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // A displayed Dispatch delivery keeps its producer identity and transcript position, and is the
-    // message's tagged card, whoever wrote it, as Claude Code and Codex publish one: the heading
-    // naming who wrote it, then its body, each a part of its own, and its sender. The view checks
-    // the body against the stored message rather than drawing a second Send.
     const cardFrames = () =>
       natsState.published
         .filter((published) => published.subject === "agentstream.ses_delivery.frames")
         .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
         .filter((frame) => frame.kind === "message");
 
-    /** Hands the session `envelope` while a viewer watches, and writes the card it shows as the
-     *  host does, through `message_start` and `message_end`; `dispatch` answers the read of a
-     *  body the event carried in part. */
     async function writeCard(
       query: string,
       envelope: string,
@@ -18278,10 +16728,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // A body the event carried in part is read whole before the card is rendered, so the card
-    // holds the stored body, and an edit since as a note of its own; a read that fails leaves the
-    // card the part the event carried, still tagged, with the note that says so as a part of its
-    // own.
     for (const [name, answer, parts] of [
       [
         "read whole",
@@ -18367,7 +16813,6 @@ describe("envoy OMP extension", () => {
 
         expect(card.details).not.toHaveProperty("dispatchMessageId");
         const frames = cardFrames();
-        // The card's start and its end, one message.
         expect(frames).toHaveLength(2);
         expect(new Set(frames.map((frame) => frame.message.id)).size).toBe(1);
         expect(frames[1]?.message).toMatchObject({
@@ -18380,12 +16825,7 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // On a host with `pi.sendUserInput` a person's accepted Send or Aside runs as typed at the
-    // terminal: a command, a skill, a template or a prompt. Whatever a command printed, or why it
-    // did not run, is the session's reply on Dispatch, which the conversation shows; a turn the
-    // model now works on is its own answer.
     describe("on a host that runs typed input", () => {
-      // Each is the person's own turn, sent with no `origin`: it ends no cooldown.
       for (const [name, frameMode, acceptedMode, inputOptions] of [
         ["a Send accepted as a Send", "steer", "steer", { tag: DIRECT_MESSAGE_ID }],
         [
@@ -18438,9 +16878,6 @@ describe("envoy OMP extension", () => {
         piOutcome?: "ran" | "refused" | "not_sent" | "not_known";
       }[];
 
-      // Host rows use the bytes captured on Pi 18.18.6 and Claude Code 2.1.310.
-      // Claude's replies also pass through Pi's matcher, with Pi's own expected outcome.
-      // Pi's rows that became a prompt post no reply: the `posts no reply` table below runs them.
       for (const row of commandReplies) {
         if (row.pi === "prompt") continue;
         if (row.pi === undefined && !(row.source === "claude" && row.reply !== "")) continue;
@@ -18815,7 +17252,6 @@ describe("envoy OMP extension", () => {
         });
       });
 
-      // The closed relay replies as the original recipient without handing the Send to the host.
       test("replies as the original recipient when the host leaves during a Send's picture read", async () => {
         const slug = "typed-input-picture-reply-session";
         const body = `/new\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
@@ -18880,7 +17316,6 @@ describe("envoy OMP extension", () => {
         expect(inputs).toEqual([]);
       });
 
-      // The host leaves before the accept answers, but the attempt still names the old session.
       test("returns a typed Send after a deferred accept under the session that began it", async () => {
         const slug = "typed-input-accept-reply-session";
         const body = "/new";
@@ -18944,8 +17379,6 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      // On an idle session the host answers only once the run it started ends, which can be
-      // minutes; the person's next message must still be taken meanwhile.
       test("is never awaited, so the next message arrives while the first still runs", async () => {
         const running = Promise.withResolvers<UserInputResult>();
         const { agent, delivered, inputs } = await bootDirectSession("typed-input-not-awaited", {
@@ -18961,8 +17394,6 @@ describe("envoy OMP extension", () => {
         running.resolve({ handled: "prompt" });
       });
 
-      // `sendUserInput` takes text alone; the person's pictures reach the host through its input
-      // handlers, as a picture pasted at the terminal does.
       test("hands the host the pictures the message embeds when it asks for its input's images", async () => {
         const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
         const slug = "typed-input-png";
@@ -19007,8 +17438,6 @@ describe("envoy OMP extension", () => {
         ]);
       });
 
-      // A typed note is found only by the tag the host kept. The matching text on an unrelated
-      // untagged user message is the daemon's own assignment, not the person's command.
       test("does not take an untagged message whose text matches a typed turn", async () => {
         const { agent, context, delivered, fixture, replied } = await bootDirectSession(
           "typed-input-tag-only",
@@ -19041,10 +17470,6 @@ describe("envoy OMP extension", () => {
         expect(matchInjectedUserTurn("ses_delivery", message)).toBeUndefined();
       });
 
-      // A Send that lands after the run's last steer poll is run by the host as a turn of its own,
-      // after that run's `agent_end`. Its streamed user message must still name the Dispatch
-      // message, or the page shows the person's Send twice; a prompt template's expansion is a text
-      // nothing but the tag can tie back to it.
       test("tags the user message a Send became even when it starts after the run's end", async () => {
         const { agent, context, delivered, fixture } = await bootDirectSession(
           "typed-input-after-run-end",
@@ -19078,12 +17503,7 @@ describe("envoy OMP extension", () => {
       });
     });
 
-    // A person's `!command`. The host is never handed the line: the session runs the rest of it
-    // under the host's own shell configuration, in its own working directory, and what it
-    // printed goes three ways - the live view's conversation, the person's message on Dispatch,
-    // and the agent's transcript for its next turn.
     describe("a person's shell command", () => {
-      /** The working directories these rows ran their commands in. */
       const workDirectories: string[] = [];
       afterEach(() => {
         for (const directory of workDirectories.splice(0)) {
@@ -19091,20 +17511,15 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      /** The user messages this session's live stream carried. */
       const streamFrames = () =>
         natsState.published
           .filter((published) => published.subject === "agentstream.ses_delivery.frames")
           .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
           .filter((frame) => frame.kind === "message");
 
-      /** What the session recorded in its file for the frames it took: a message taken with no
-       *  turn awaited is recorded though the host wrote nothing, which is the whole difference. */
       const ledgerRecords = (entries: readonly { readonly customType?: string }[]) =>
         JSON.stringify(entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY));
 
-      /** Whether a process of this machine is still there, which the row below reads once, to
-       *  say that the command it started is running before the session shuts down. */
       const alive = (pid: number): boolean => {
         try {
           process.kill(pid, 0);
@@ -19114,55 +17529,16 @@ describe("envoy OMP extension", () => {
         }
       };
 
-      /**
-       * Boots ses_delivery on a host that runs typed input, in a working directory of its own and
-       * with a viewer watching its live stream. The viewer pings its watch every
-       * `AGENT_STREAM_WATCH_INTERVAL_MS` until the row ends, as the relay's does, well inside the
-       * `AGENT_STREAM_WATCH_TTL_MS` a watch keeps the session publishing on its real clock: a
-       * command that answers later than that after the boot still reaches the live view. The
-       * limit a command is stopped after is read when the extension instance is made, so it is
-       * set before the boot; the harness deletes it after every row (`rowSetVariables`). A row
-       * that names no `limitMs` gives its commands the time the row has left as the session
-       * boots: counted from a command's own later start, that limit runs past the row's deadline,
-       * so the session stops no command while the row waits on it, and a row that runs long fails
-       * at the wait it ran out on.
-       *
-       * The session shuts down when its row ends (`rowSessionShutdown`), and its shutdown kills the
-       * command it still runs, as a host's does; the row's end then waits for each loop the row
-       * recorded (`loopRunning`) to have ended. A row that fails before it lets its command go
-       * would otherwise leave that command running into the rows after it, until its limit or
-       * bun's exit ends it.
-       *
-       * `loopRunning` waits for a loop command that writes its own pid to `file` as its first act
-       * (`echo $$ > FILE`) to be running, and answers that pid. The shell creates the file when it
-       * opens it for `echo`, before `echo` writes to it, so the pid is read once the file holds it
-       * as one whole line: an empty read is pid 0, and `kill(0, 0)` asks about this process's own
-       * group, not the command, which Linux answers is there and gVisor, answering with the last
-       * answer of the group, can answer EPERM. Its end is taken while the loop still waits for its
-       * row, so it names the loop's own process: `processEnded` tells a zombie, and a pid the
-       * kernel has given another process since, from the loop itself.
-       */
       const bootShellSession = async (
         query: string,
         options: {
-          /** Answers the nth accept; a row whose host moves inside the accept answers it from
-           *  an async callback, as Dispatch's own answer takes time. */
           readonly accept?: (count: number) => AcceptAnswer | Promise<AcceptAnswer>;
-          /** Runs as the host is handed the agent's copy of the report, with the text it is
-           *  handed; a throw is the host refusing it. */
           readonly beforeSend?: (content: unknown) => void;
-          /** Answers a Dispatch request the fixture refuses of itself: the read of a message
-           *  whose body the event carried in part, which a row whose host moves inside that
-           *  read answers from an async callback, and the trade of a row that stands a secrets
-           *  broker in, whose form `init` carries. */
           readonly dispatch?: (
             url: URL,
             init?: RequestInit
           ) => Response | undefined | Promise<Response | undefined>;
-          /** What this session's Dispatch is written with (`bootDirectSession`). */
           readonly dispatchCredential?: "broker";
-          /** The host's own session id, read live: a row moves it where the host leaves this
-           *  session with no event for it. */
           readonly hostSessionID?: () => string;
           readonly limitMs?: number;
           readonly sideTurn?: (prompt: string) => string;
@@ -19196,8 +17572,6 @@ describe("envoy OMP extension", () => {
           });
           const pid = Number(written);
           const ended = processEnded(pid);
-          // The row's end reads this promise. Handled from now, a row that hangs before it lets
-          // its loop go fails at its own wait, not at this one's deadline.
           ended.catch(() => undefined);
           loopEnds.push(ended);
           return pid;
@@ -19232,11 +17606,9 @@ describe("envoy OMP extension", () => {
         await delivered(1);
         await replied(1);
 
-        // Nothing of the line reached the host as input, and no prompt carries it.
         expect(inputs).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
 
-        // The live view: one user message, keyed on the Dispatch message it answers.
         const frames = streamFrames();
         expect(frames).toHaveLength(1);
         expect(frames[0]?.message.role).toBe("user");
@@ -19246,7 +17618,6 @@ describe("envoy OMP extension", () => {
           { text: "!printf hi\n\n```\nhi\n```", type: "text" },
         ]);
 
-        // The agent: read at its next turn, with no turn started for it.
         expect(sends).toEqual([
           {
             content: expect.stringContaining("!printf hi\n\n```\nhi\n```"),
@@ -19254,7 +17625,6 @@ describe("envoy OMP extension", () => {
           },
         ]);
 
-        // The person's message: its reply.
         expect(replies).toEqual([
           {
             body: {
@@ -19267,17 +17637,11 @@ describe("envoy OMP extension", () => {
           },
         ]);
 
-        // Taken, with no turn awaited: the host wrote no message for the line, and the record is
-        // there all the same.
         await until("the shell command's message to be recorded as taken", () =>
           ledgerRecords(fixture.entries).includes("dispatch-shell-command-ran")
         );
       });
 
-      // A host busy with a turn as the command ends queues the agent's copy for its next prompt
-      // and fires `message_start` and `message_end` for it then.
-      // The live view holds the report already, keyed on the person's message, so the copy names
-      // that message and the stream leaves it out: the report is drawn once.
       test("the agent's copy of the report, written by a busy host at its next prompt, adds nothing to the live stream", async () => {
         const { agent, context, fixture, replied } = await bootShellSession(
           "shell-command-copy-written",
@@ -19293,7 +17657,6 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("message_start")?.({ message }, context);
         await fixture.handlers.get("message_end")?.({ message }, context);
 
-        // The report's own frame, once, and no frame of the copy.
         expect(
           streamFrames().map((frame) => [frame.message.dispatchMessageId, frame.message.parts])
         ).toEqual([[DIRECT_MESSAGE_ID, [{ text: "!printf hi\n\n```\nhi\n```", type: "text" }]]]);
@@ -19385,15 +17748,6 @@ describe("envoy OMP extension", () => {
         });
       });
 
-      // The limit is the module's own timer, so the row holds it on Bun's fake clock from before
-      // the message is pushed, and judges it from both sides: once the command has printed and
-      // written its mark, the clock moves to 1 ms short of the limit and the command must still
-      // answer a ping, and only then does the clock move past the limit. A limit that fires early
-      // - at half of it, say - kills the command before that answer, and the row fails naming it.
-      // The message, Dispatch's answers and the command itself still run on the real event loop
-      // (`@legion/test-fixtures/fake-clock`). On a real clock, a shell starting after a 1,000 ms
-      // limit expires is stopped before it prints anything. The wait uses the row's deadline,
-      // read before the clock is held.
       test("stops a command past its limit and says when, keeping what it printed", async () => {
         const command =
           "!printf early; : > printed;" +
@@ -19424,7 +17778,6 @@ describe("envoy OMP extension", () => {
             },
           });
         } finally {
-          // A wait that failed leaves the command running: its held limit ends it.
           if (replies.length === 0) jest.runOnlyPendingTimers();
           jest.useRealTimers();
         }
@@ -19439,12 +17792,6 @@ describe("envoy OMP extension", () => {
         });
       });
 
-      // One command runs for a session at a time. The pump hands one frame at a time, so the
-      // second message is taken while the first command still runs. The first command's limit is
-      // held on Bun's fake clock until the second has been answered, so the first is still running
-      // then however late the second is taken; the clock then moves to the limit, and the first is
-      // answered as stopped. On the real clock a 1,000 ms limit could end the first command before
-      // the second was taken.
       test("answers a second command naming the one still running", async () => {
         const { agent, fixture, replies } = await bootShellSession("shell-command-busy", {
           accept: (count) => ({ accepted: true, body: count === 1 ? "!sleep 600" : "!printf hi" }),
@@ -19466,7 +17813,6 @@ describe("envoy OMP extension", () => {
             },
           });
         } finally {
-          // A wait that failed leaves the first command running: its held limit ends it.
           if (replies.length < 2) jest.runOnlyPendingTimers();
           jest.useRealTimers();
         }
@@ -19511,7 +17857,6 @@ describe("envoy OMP extension", () => {
         });
       });
 
-      // The mark is one `!`, and the rest is the command whatever it starts with.
       test("runs the rest of the line, and answers with the shell's own failure", async () => {
         const { agent, delivered, replied, replies, sends } = await bootShellSession(
           "shell-command-double-mark",
@@ -19527,14 +17872,9 @@ describe("envoy OMP extension", () => {
             /^!!printf hi\n\n```\n.*!printf.*\n```\n\nThe command ended with exit status 127\.$/s
           ),
         });
-        // Nothing is hidden from the model: it reads the same report.
         expect(sends[0]?.content).toContain("The command ended with exit status 127.");
       });
 
-      // Dispatch cannot store U+0000 and refuses a whole reply holding one (400 NUL_CHARACTER),
-      // so output that holds one would leave the person with no answer at all and their message
-      // untaken. What the command printed is stripped of it before any of the three texts is
-      // written.
       test("answers a command whose output holds a NUL, and takes the message", async () => {
         const { agent, delivered, fixture, replied, replies } = await bootShellSession(
           "shell-command-nul",
@@ -19553,9 +17893,6 @@ describe("envoy OMP extension", () => {
         );
       });
 
-      // The host can refuse the agent's copy (`pi.sendMessage` throws on a host mid-switch), and
-      // the person's message must be taken all the same: the command has run, and a redelivery
-      // would run it a second time.
       test("takes the message when the host refuses the agent's copy", async () => {
         const { agent, fixture } = await bootShellSession("shell-command-send-throws", {
           accept: () => ({ accepted: true, body: "!printf hi" }),
@@ -19572,11 +17909,6 @@ describe("envoy OMP extension", () => {
         );
       });
 
-      // `/new` and `/resume` fire `session_switch`, not `session_shutdown`, so neither stops a
-      // running command: a command asked of one session can end with the host on another. The
-      // report is that first session's - its line, its working directory, its output - and the
-      // session the host moved to must not be handed it as its own, while the person is answered
-      // and the live view of the session that ran it still shows the report.
       test("hands the agent no copy when the session moved on while the command ran", async () => {
         const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
           "shell-command-switched",
@@ -19591,9 +17923,6 @@ describe("envoy OMP extension", () => {
         agent.push(directDispatchEnvelope("steer", "shell-command-switched"));
         await loopRunning(join(work, "running"));
 
-        // A `/new` while the command runs. The viewer follows the session the host moved to, as
-        // the relay's watch does, so the publisher is armed again and the frame this command
-        // still records on the session it was asked of goes out.
         await fixture.handlers.get("session_switch")?.(
           { reason: "new" },
           sessionContext("ses_after_shell")
@@ -19606,8 +17935,6 @@ describe("envoy OMP extension", () => {
         writeFileSync(join(work, "go"), "");
         await replied(1);
 
-        // The person is answered, and the live view of the session that ran the command carries
-        // the report, keyed on the Dispatch message it answers.
         expect(replies[0]?.body).toMatchObject({
           body: expect.stringContaining("```\nhi\n```"),
         });
@@ -19617,7 +17944,6 @@ describe("envoy OMP extension", () => {
         expect(frames[0]?.message.parts).toEqual([
           { text: expect.stringContaining("```\nhi\n```"), type: "text" },
         ]);
-        // The session the host moved to reads nothing of a command it was never asked for.
         expect(
           fixture.deliveries.filter((delivery) =>
             delivery.content.includes("A person ran this shell command")
@@ -19625,12 +17951,6 @@ describe("envoy OMP extension", () => {
         ).toEqual([]);
       });
 
-      // The same move, with no session event for it: the host moves its session manager first
-      // and emits `session_switch` after its resets, and a move the host makes without an event
-      // at all reaches the plugin only at the next reconcile pass, so through either window the
-      // plugin's own `sessionID` still reads the session the command was asked of while the host
-      // is already on another conversation. The agent's copy follows the host's live id, so the
-      // conversation the host is on is handed nothing here either.
       test("hands the agent no copy when the host moved on with no session event", async () => {
         let live = "ses_delivery";
         const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
@@ -19647,16 +17967,12 @@ describe("envoy OMP extension", () => {
         agent.push(directDispatchEnvelope("steer", "shell-command-host-moved"));
         await loopRunning(join(work, "running"));
 
-        // The host is on another conversation now. No handler is fired for it, so the plugin's
-        // own `sessionID` still reads ses_delivery.
         live = "ses_after_shell";
         for (let index = 0; index < 10; index += 1) await Promise.resolve();
 
         writeFileSync(join(work, "go"), "");
         await replied(1);
 
-        // The person is answered, and the live view of the session that ran the command carries
-        // the report, keyed on the Dispatch message it answers.
         expect(replies[0]?.body).toMatchObject({
           body: expect.stringContaining("```\nhi\n```"),
         });
@@ -19666,7 +17982,6 @@ describe("envoy OMP extension", () => {
         expect(frames[0]?.message.parts).toEqual([
           { text: expect.stringContaining("```\nhi\n```"), type: "text" },
         ]);
-        // The conversation the host moved to reads nothing of a command it was never asked for.
         expect(
           fixture.deliveries.filter((delivery) =>
             delivery.content.includes("A person ran this shell command")
@@ -19674,14 +17989,6 @@ describe("envoy OMP extension", () => {
         ).toEqual([]);
       });
 
-      // The same move, made before the command is asked for: the delivery awaits the whole body
-      // and then the Dispatch accept, and a host that leaves inside that window is already on
-      // another conversation when the command starts. The command is refused, rather than run
-      // with the agent's copy alone withheld. The half of `sessionOpen` that fails here is the
-      // host's live id: no session event fired, so this instance's own `sessionID`, and the
-      // `sessionDirectory` it recorded beside it, both still read ses_delivery. The command is
-      // the addressed session's and that session is open nowhere, so nothing runs: the person is
-      // told, and the conversation the host moved to is handed nothing.
       test("refuses the command when the host moved on before the command was asked", async () => {
         const warnings: string[] = [];
         const stopSink = logger.registerLogSink((entry) => {
@@ -19693,9 +18000,6 @@ describe("envoy OMP extension", () => {
             "shell-command-host-moved-first",
             {
               accept: () => {
-                // The host leaves while Dispatch answers the accept, with no event for the move,
-                // so the plugin's own `sessionID` still reads ses_delivery while the host's live
-                // id does not.
                 live = "ses_after_shell";
                 return { accepted: true, body: "!printf hi" };
               },
@@ -19710,10 +18014,8 @@ describe("envoy OMP extension", () => {
             body: "!printf hi\n\nThe command was not run: this session is no longer the one open here.",
             command_outcome: "not_sent",
           });
-          // No command ran, so no report reached any of the three surfaces.
           expect(streamFrames()).toEqual([]);
           expect(sends).toEqual([]);
-          // The conversation the host moved to reads nothing of a command it was never asked for.
           expect(
             fixture.deliveries.filter((delivery) =>
               delivery.content.includes("A person ran this shell command")
@@ -19724,10 +18026,6 @@ describe("envoy OMP extension", () => {
               (published) => published.subject === "agentstream.ses_after_shell.frames"
             )
           ).toEqual([]);
-          // The reply is signed as the session the person wrote to, which is closed here. Every
-          // reply says so, a `!` answer included: the broker may refuse a token for a session
-          // this machine no longer runs, and that refusal would otherwise read as a plain reply
-          // failure (`postDispatchReply`).
           expect(warnings).toContain(
             "envoy: a reply is signed as the session its message reached, which is closed"
           );
@@ -19736,19 +18034,9 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      // The same move, made inside the Dispatch accept the delivery awaits: a `/new` whose
-      // `session_switch` lands there has moved the plugin's own `sessionID`, and its working
-      // directory, onto another conversation before the command is asked for. The command is
-      // the addressed session's, and that session is not the one open here any more, so nothing
-      // runs - nothing of it reaches the other conversation, its directory included - and the
-      // person is answered saying why.
       test("runs nothing when the session moved on inside the accept, and says so", async () => {
-        // The conversation the host moves to, with a real directory of its own: a command run
-        // there would leave the file it writes behind, which this row reads.
         const other = mkdtempSync(join(tmpdir(), "envoy-shell-other-"));
         workDirectories.push(other);
-        // The switch is fired through the fixture the boot returns, and the accept runs well
-        // after the boot: it is put here once the boot has answered, and the accept fires it.
         const move: { fire?: () => Promise<void> } = {};
         const { agent, fixture, replied, replies, sends, work } = await bootShellSession(
           "shell-command-switched-in-accept",
@@ -19764,8 +18052,6 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             { ...sessionContext("ses_after_shell"), cwd: other }
           );
-          // The viewer follows the session the host moved to, as the relay's watch does, so a
-          // frame published there would go out and be read below.
           natsState.controls
             .get("agentstream.ses_after_shell.control")
             ?.push(JSON.stringify({ type: "watch", v: 1 }));
@@ -19779,10 +18065,8 @@ describe("envoy OMP extension", () => {
           body: "!touch ran\n\nThe command was not run: this session is no longer the one open here.",
           command_outcome: "not_sent",
         });
-        // Nothing ran: neither directory holds the file the command would have written.
         expect(existsSync(join(other, "ran"))).toBe(false);
         expect(existsSync(join(work, "ran"))).toBe(false);
-        // The conversation the host moved to is handed no copy, and shown no frame.
         expect(
           fixture.deliveries.filter((delivery) =>
             delivery.content.includes("A person ran this shell command")
@@ -19791,8 +18075,6 @@ describe("envoy OMP extension", () => {
         expect(
           sends.filter((send) => String(send.content).includes("A person ran this shell command"))
         ).toEqual([]);
-        // No message frame went anywhere: the publisher's own settings and command frames reach
-        // the session the host moved to when its viewer watches, and no message joins them.
         expect(streamFrames()).toEqual([]);
         expect(
           natsState.published
@@ -19802,7 +18084,6 @@ describe("envoy OMP extension", () => {
         ).toEqual([]);
       });
 
-      // The original session must settle the returned command without showing or running it.
       test("settles a returned moved shell command after one not-run reply without showing it", async () => {
         const other = mkdtempSync(join(tmpdir(), "envoy-shell-other-"));
         workDirectories.push(other);
@@ -19875,19 +18156,11 @@ describe("envoy OMP extension", () => {
         expect(inputs).toEqual([]);
       });
 
-      // The relay names the session before a shell command can be accepted or run. A move at
-      // receipt leaves the attempt unspent; a move after a refusal, while the fallback card is
-      // prepared, leaves that card unwritten. Neither can hand work to the new conversation.
-      /** The directory the conversation the host moves to is in: a command run there leaves the
-       *  file it writes behind, which these rows read. */
       const otherSessionDirectory = (): string => {
         const other = mkdtempSync(join(tmpdir(), "envoy-shell-other-"));
         workDirectories.push(other);
         return other;
       };
-      /** Moves the host to ses_after_shell, in `cwd`, as a `/new` does, and arms that session's
-       *  viewer the way the relay's watch does, so a frame published there would go out and be
-       *  read back. */
       const moveHost = async (fixture: PiFixture, cwd: string): Promise<void> => {
         await fixture.handlers.get("session_switch")?.(
           { reason: "new" },
@@ -19898,15 +18171,12 @@ describe("envoy OMP extension", () => {
           ?.push(JSON.stringify({ type: "watch", v: 1 }));
         for (let index = 0; index < 10; index += 1) await Promise.resolve();
       };
-      /** The message frames the session the host moved to was shown. */
       const movedSessionFrames = () =>
         natsState.published
           .filter((published) => published.subject === "agentstream.ses_after_shell.frames")
           .map((published) => JSON.parse(new TextDecoder().decode(published.data)))
           .filter((frame) => frame.kind === "message");
 
-      // The host can move while the receipt is published, before the relay takes the frame.
-      // OMP's live id moves first; the asynchronous switch then establishes the new session.
       test("takes nothing and holds the frame when the host left at the acknowledgement", async () => {
         const other = otherSessionDirectory();
         const inbox = "_INBOX.shell-ack-gap";
@@ -19940,14 +18210,11 @@ describe("envoy OMP extension", () => {
         expect(switched).toBeDefined();
         await switched;
 
-        // The move at receipt prevents both the accept and a read of the message body.
         expect(posts).toEqual([]);
         expect(accepts).toEqual([]);
         expect(replies).toEqual([]);
         expect(existsSync(join(other, "ran"))).toBe(false);
         expect(existsSync(join(work, "ran"))).toBe(false);
-        // Nothing of it reached the conversation the host moved to: no frame on its stream,
-        // no copy in its context, and no card of the report.
         expect(movedSessionFrames()).toEqual([]);
         expect(streamFrames()).toEqual([]);
         expect(
@@ -19958,14 +18225,11 @@ describe("envoy OMP extension", () => {
             delivery.content.includes("A person ran this shell command")
           )
         ).toEqual([]);
-        // Nothing is recorded either, so the frame is still the addressed session's to be shown.
         expect(ledgerRecords(fixture.entries)).not.toContain(
           "dispatch-shell-command-switched-at-ack"
         );
       });
 
-      // A refused accept keeps the fallback card. If the host leaves while that card reads its
-      // whole body, it is still the addressed session's card; the new session takes nothing.
       test("holds the fallback card when the host left inside the whole-body read", async () => {
         const other = otherSessionDirectory();
         const reads: (string | null)[] = [];
@@ -20004,8 +18268,6 @@ describe("envoy OMP extension", () => {
           await until("the delivery the moved host did not take to be reported", () =>
             warnings.some((warning) => warning.includes("the session it names is closed"))
           );
-          // The read happened and the move was made inside it, so the window this row is about
-          // is the one the move landed in.
           expect(switched).toBe(true);
           expect(reads).toEqual(["ses_delivery"]);
 
@@ -20034,23 +18296,6 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      // The last window of the four: the command has ended and its reply has not gone out. The
-      // host is handed the agent's copy there, and this row makes it leave at that moment - its
-      // live id moves, and its `session_switch` fires, from inside the hand-over. The reply is
-      // still the addressed session's: it answers that person's own message, carries what the
-      // command printed, and names ses_delivery as the session that answers.
-      //
-      // The move lands here before the reply goes out: `DISPATCH_SESSION_ID` reads
-      // ses_after_shell by the time the reply is posted, while the plugin's own `sessionID`
-      // still reads ses_delivery, so the live read a reply once made (`currentSessionID`, in
-      // `currentDispatchConfig`) resolves this reply's Dispatch for the session the host moved
-      // to. What this row's Dispatch cannot show is which session it resolved for: it answers
-      // one URL and one token for every session (DISPATCH_URL and DISPATCH_TOKEN, written once
-      // at the boot), and a session name reaches the wire only on a broker trade. So this row
-      // passes whether the configuration is resolved for the session open here or for the
-      // session the message was addressed to (`dispatchConfigFor`); what it holds is that a
-      // move in this window changes neither the message the reply answers nor the session it
-      // names. The row below stands a broker in and holds the session that reply is signed as.
       test("answers the addressed session's message when the host leaves as the command ends", async () => {
         let live = "ses_delivery";
         let switched: Promise<unknown> | undefined;
@@ -20059,12 +18304,8 @@ describe("envoy OMP extension", () => {
           {
             accept: () => ({ accepted: true, body: "!printf hi" }),
             beforeSend: (content) => {
-              // The report, not a notice the move itself sends: the move is made once, and the
-              // cards the switch sends afterwards leave it alone.
               if (switched !== undefined) return;
               if (!String(content).includes("A person ran this shell command")) return;
-              // The host moves its own id first and fires the event after, as it does on a
-              // `/new`: from here the session the message was addressed to is open nowhere.
               live = "ses_after_shell";
               switched = fixture.handlers.get("session_switch")?.(
                 { reason: "new" },
@@ -20077,19 +18318,13 @@ describe("envoy OMP extension", () => {
 
         agent.push(directDispatchEnvelope("steer", "shell-command-moved-before-reply"));
         await replied(1);
-        // The hand-over happened, so the move was made in the window this row is about and not
-        // after the reply had gone out.
         expect(switched).toBeDefined();
         await switched;
-        // The viewer follows the session the host moved to, as the relay's watch does, so a
-        // frame published there would go out and be read below.
         natsState.controls
           .get("agentstream.ses_after_shell.control")
           ?.push(JSON.stringify({ type: "watch", v: 1 }));
         for (let index = 0; index < 10; index += 1) await Promise.resolve();
 
-        // One reply, on the person's own message, from the session that message was addressed
-        // to, carrying what the command printed. Nothing was posted for ses_after_shell.
         expect(replies).toEqual([
           {
             body: {
@@ -20101,8 +18336,6 @@ describe("envoy OMP extension", () => {
             path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
           },
         ]);
-        // The live view of the session that ran the command carries the report, and the session
-        // the host moved to is shown nothing of it.
         expect(streamFrames()).toHaveLength(1);
         expect(streamFrames()[0]?.message.dispatchMessageId).toBe(DIRECT_MESSAGE_ID);
         expect(
@@ -20113,41 +18346,13 @@ describe("envoy OMP extension", () => {
         ).toEqual([]);
       });
 
-      // The same window, read on the credential rather than on the actor: the row above holds
-      // the session the reply names, and this one the session it is signed as.
-      //
-      // Where no bearer is written, a session's Dispatch credential is this machine's own
-      // identity traded at the secrets broker (`AGENT_SECRETS_URL`, stood in as
-      // `packages/envoy-client/src/__tests__/broker-credential.test.ts` stands one in), and a
-      // trade writes under one session: the broker records the minted token against it and
-      // Dispatch reads it back there. That trade is the one place a session name reaches the
-      // wire, so the broker below keeps each random token it mints against its session, and
-      // every Dispatch request of this row says which session resolved it. The listener keeps a
-      // written token (ENVOY_TOKEN), so every trade here is Dispatch's own and the registration
-      // of the session the host moves to adds none.
-      //
-      // The command is accepted, run and answered for ses_delivery while the host leaves as it
-      // ends, and both halves present the token the broker minted for ses_delivery. A reply
-      // resolved for the session open when it goes out (`currentSessionID`) would be signed
-      // with the token minted for ses_after_shell, and the person's own message would be
-      // answered under the credential of the conversation they never wrote to.
-      //
-      // The row waits for its reply up to its own deadline rather than under a 20 s guard of its
-      // own: a shell that starts later than that ran the command past the guard, bun failed the
-      // row and started the next while this row's session still ran, and the command then
-      // answered into the row below, under the same session id - a third trade on that row's
-      // broker, or a second reply presented to it - and this row's cleanup never ran.
       test("signs the accept and the reply as the addressed session when the host leaves as the command ends", async () => {
         const secrets = mkdtempSync(join(tmpdir(), "envoy-shell-broker-"));
         workDirectories.push(secrets);
-        // A pod's projected service-account token, which is the identity this machine trades.
         const identityFile = join(secrets, "projected-token");
         writeFileSync(identityFile, `${MACHINE_IDENTITY_TOKEN}\n`);
-        /** The session each trade the stub broker was asked wrote its token under. */
         const traded: string[] = [];
-        /** Each token the stub broker minted, to the session its trade wrote under. */
         const minted = new Map<string, string>();
-        /** The session each Dispatch request was signed as, by the route it was made to. */
         const presented: { readonly signedAs: string; readonly path: string }[] = [];
         const restore = captureEnvironment([
           "AGENT_SECRETS_URL",
@@ -20168,13 +18373,8 @@ describe("envoy OMP extension", () => {
             {
               accept: () => ({ accepted: true, body: "!printf hi" }),
               beforeSend: (content) => {
-                // The report, not a notice the move itself sends: the move is made once, and
-                // the cards the switch sends afterwards leave it alone.
                 if (switched !== undefined) return;
                 if (!String(content).includes("A person ran this shell command")) return;
-                // The host moves its own id first and fires the event after, as it does on a
-                // `/new`: from here the session the message was addressed to is open nowhere,
-                // and `DISPATCH_SESSION_ID` names the conversation the host moved to.
                 live = "ses_after_shell";
                 switched = fixture.handlers.get("session_switch")?.(
                   { reason: "new" },
@@ -20183,8 +18383,6 @@ describe("envoy OMP extension", () => {
               },
               dispatch: async (url, init) => {
                 if (url.origin !== "http://broker.test") return undefined;
-                // The broker's token endpoint: the trade's form names the session its token is
-                // written under, and the broker keeps the token it mints against that session.
                 const session =
                   new URLSearchParams(await new Response(init?.body ?? null).text()).get(
                     "session"
@@ -20203,8 +18401,6 @@ describe("envoy OMP extension", () => {
               hostSessionID: () => live,
             }
           );
-          // What each Dispatch request was signed with: the accept keeps its own in `accepts`,
-          // and the reply's reaches nothing the fixture records.
           const answered = rowFetch();
           globalThis.fetch = standInFetch(async (input, init) => {
             const url = new URL(input.toString());
@@ -20219,13 +18415,9 @@ describe("envoy OMP extension", () => {
 
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-signed-reply"));
           await until("the reply to the command", () => replies.length >= 1);
-          // The hand-over happened, so the move was made in the window this row is about and
-          // not after the reply had gone out.
           expect(switched).toBeDefined();
           await switched;
 
-          // One reply, on the person's own message, answering as the session that message was
-          // addressed to and carrying what the command printed.
           expect(replies).toEqual([
             {
               body: {
@@ -20237,8 +18429,6 @@ describe("envoy OMP extension", () => {
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          // And signed as that session: the reply and the accept both presented the token the
-          // broker minted for ses_delivery, and the broker was asked for no other session.
           expect(presented.filter((one) => one.path.endsWith("/reply"))).toEqual([
             {
               signedAs: "ses_delivery",
@@ -20248,22 +18438,13 @@ describe("envoy OMP extension", () => {
           expect(accepts.map((accept) => sessionSignedAs(minted, accept.authorization))).toEqual([
             "ses_delivery",
           ]);
-          // One trade, for this session: a reply under way when the move's pass runs keeps the
-          // client the accept traded for (`underWay`), so the pass forgets it only after.
           expect(traded).toEqual(["ses_delivery"]);
         } finally {
           restore();
-          // A token this process traded is held under its session for the life of the process.
           forgetBrokerClients();
         }
       });
 
-      // The window between the accept and the reply: the host leaves while the command runs, and
-      // the move's pass runs to its end before the command does. The session the message was
-      // addressed to is one this process has left by then, and the pass forgets the broker client
-      // of each such session once its role move has run (`leftSessions`); the reply, which signs
-      // as that session, must still go out on the token the accept traded for, rather than trade
-      // again under a session this process no longer runs.
       test("trades once for the addressed session when the host leaves while its command runs", async () => {
         useRowGuard(30_000);
         const broker = stubBroker("shell-left-while-running");
@@ -20272,11 +18453,6 @@ describe("envoy OMP extension", () => {
         workDirectories.push(gate);
         const started = join(gate, "started");
         const go = join(gate, "go");
-        // The delivery's own end. Its command's work ends by recording the message as taken and
-        // settling its claim (`runShellCommandTurn`), and the host has left the session by then, so
-        // the record cannot reach that session's transcript, and the last step says so in the log.
-        // (The frame's own answer on its inbox is no such sign here: the move's pass closed the
-        // session's relay, which answered the frame `nak` then.)
         const ended = Promise.withResolvers<void>();
         const stopSink = logger.registerLogSink((entry) => {
           if (
@@ -20302,14 +18478,11 @@ describe("envoy OMP extension", () => {
           broker.watch();
 
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
-          // The command is running: the host leaves, and the move's pass runs to its end, before
-          // the command is let go.
           await loopRunning(started);
           await moveHost(fixture, other);
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
-          // The reply names the session the person wrote to and is signed as it.
           expect(replies.map((reply) => reply.body.actor)).toEqual([
             { id: "ses_delivery", kind: "session" },
           ]);
@@ -20319,14 +18492,8 @@ describe("envoy OMP extension", () => {
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          // And on the one token the accept traded for.
           expect(broker.traded).toEqual(["ses_delivery"]);
 
-          // Held only while the delivery ran: once it has ended, a later pass forgets the
-          // session's client like any other session this process left, so a call for it trades
-          // afresh. The hold ends with the command's work, in the same run of microtasks as that
-          // log line and with no I/O between, so one turn of the event loop after it runs that
-          // end, and then one pass.
           await settled("the log line of the delivery's end", ended.promise);
           await new Promise<void>((resolve) => setImmediate(resolve));
           await fixture.handlers.get("session_switch")?.(
@@ -20341,20 +18508,6 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      // The same credential, on an accept Dispatch answers twice. The row above moves the host
-      // after its one accept attempt has gone out, so that attempt traded before the move
-      // whatever resolves its session; this one moves the host while Dispatch answers the first
-      // attempt with a 503. A write with no definitive answer asks again under its key and
-      // presents the credential afresh for every attempt (`#send`, in
-      // `packages/envoy-client/src/dispatch-http.ts`), so the retry resolves its session after
-      // the move, and it is still the session the person wrote to. A credential resolved for
-      // the session open now (`currentSessionID`) would sign that retry with the token minted
-      // for ses_after_shell, and Dispatch would record one person's message as taken by a
-      // conversation they never wrote to.
-      //
-      // The command runs nowhere: the session it was addressed to is open nowhere by the time
-      // Dispatch accepts it, so the person gets the refusal, answered as that session and
-      // signed as it.
       test("signs the accept's retry as the addressed session when the host left while the first attempt was answered", async () => {
         const broker = stubBroker("shell-accept-retry");
         const other = otherSessionDirectory();
@@ -20365,8 +18518,6 @@ describe("envoy OMP extension", () => {
             {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
-                // The host leaves as Dispatch fails the first attempt, which is no answer the
-                // write can settle on: it asks again under its key.
                 await move.fire?.();
                 return { status: 503 };
               },
@@ -20377,16 +18528,9 @@ describe("envoy OMP extension", () => {
           move.fire = () => moveHost(fixture, other);
           broker.watch();
 
-          // This row waits in real time, unlike the accept retries above: the pause before the
-          // retry is a second of the write's own, and the broker's trade makes a key pair,
-          // which settles on the event loop rather than on a microtask, so under the test clock
-          // (`onTestClock`) nothing is traded and no attempt is made at all.
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-accept-retry"));
           await replied(1);
 
-          // Two attempts of the one accept, under one key, and the retry - the one resolved
-          // after the move - presents the token the broker minted for the session the person
-          // wrote to.
           expect(accepts.map((accept) => accept.path)).toEqual([
             `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
             `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
@@ -20396,8 +18540,6 @@ describe("envoy OMP extension", () => {
             "ses_delivery",
             "ses_delivery",
           ]);
-          // The person's own message is answered as the session they wrote to, and that answer
-          // is signed as it too.
           expect(replies).toEqual([
             {
               body: {
@@ -20415,26 +18557,15 @@ describe("envoy OMP extension", () => {
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          // One trade, under the session the person wrote to: the accept is under way while the
-          // move's pass runs, so the pass keeps the client its first attempt traded for
-          // (`underWay`), and the retry and the refusal go out on that one token.
           expect(broker.traded).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
       });
 
-      /** The sentence a report carries when the agent of the session the command was asked of
-       *  was handed no copy of it (`shellCommandWithheldReport` in `src/typed-shell.ts`). */
       const withheldOutput =
         "The agent was not handed this output: this session is no longer the one open here.";
 
-      // One command runs for each session, not one for the whole process. The host moves
-      // between conversations while a command runs (`/new`, `/resume`), and the conversation it
-      // moved to is running nothing: a `!` sent there runs, in that session's own directory,
-      // and is answered as that session. A single slot for the whole instance answered this
-      // second message with the first session's command, which was neither this session's
-      // command nor a command this session was running.
       test("runs a command for the session the host moved to while another session's still runs", async () => {
         const other = otherSessionDirectory();
         const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
@@ -20453,7 +18584,6 @@ describe("envoy OMP extension", () => {
         agent.push(directDispatchEnvelope("steer", "shell-command-busy-other-1"));
         await loopRunning(join(work, "running"), "the first session's command to be running");
 
-        // A `/new` to a conversation of its own, with ses_delivery's command still running.
         await moveHost(fixture, other);
         const moved = natsState.controls.get("notifications.agent.ses_after_shell");
         if (moved === undefined) throw new Error("the new agent subject was not subscribed");
@@ -20464,8 +18594,6 @@ describe("envoy OMP extension", () => {
         );
         await replied(1);
 
-        // The second command is this conversation's own: it ran, in this conversation's
-        // directory, and its answer names this session and nothing of the other's command.
         expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toEqual({
           actor: { id: "ses_after_shell", kind: "session" },
           attempt: 1,
@@ -20475,9 +18603,6 @@ describe("envoy OMP extension", () => {
         expect(existsSync(join(other, "ran"))).toBe(true);
         expect(existsSync(join(work, "ran"))).toBe(false);
 
-        // The first command ends on its own and answers its own message, as the session it was
-        // addressed to, naming nothing of the second command. Its agent was handed no copy: the
-        // host left ses_delivery while it ran, which the report says.
         writeFileSync(join(work, "go"), "");
         await replied(2);
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toEqual({
@@ -20488,10 +18613,6 @@ describe("envoy OMP extension", () => {
         });
       });
 
-      // The agent's copy is withheld where the session the command was asked of is not the one
-      // open here by the time the report is ready, and the person is told so: the reply and the
-      // live view's frame carry the sentence, so neither reads as output the agent went on to
-      // act on.
       test("says the agent was handed no output when the session moved on while the command ran", async () => {
         const other = otherSessionDirectory();
         const { agent, fixture, loopRunning, replied, replies, sends, work } =
@@ -20515,8 +18636,6 @@ describe("envoy OMP extension", () => {
         expect(frames).toHaveLength(1);
         expect(frames[0]?.message.dispatchMessageId).toBe(DIRECT_MESSAGE_ID);
         expect(frames[0]?.message.parts).toEqual([{ text: report, type: "text" }]);
-        // What the sentence says: no agent read the output, here or in the conversation the
-        // host moved to.
         expect(
           sends.filter((send) => String(send.content).includes("A person ran this shell command"))
         ).toEqual([]);
@@ -20528,44 +18647,25 @@ describe("envoy OMP extension", () => {
         expect(movedSessionFrames()).toEqual([]);
       });
 
-      // A command runs in a process group of its own, and the session that was asked for it is
-      // going, so the plugin hands that group's kill to the shutdown rather than letting the
-      // command run on with its session gone. What this row proves is the plugin's half: the
-      // shutdown ends the running command, which the person's reply says in its own words. That
-      // the kill ends the group is `src/typed-shell.ts`'s own contract, proven in its own rows,
-      // one of which starts a real shell in a process that exits and shows nothing survives it.
       test("ends a running command when the session shuts down", async () => {
         const { agent, context, fixture, loopRunning, replied, replies, work } =
-          await bootShellSession(
-            "shell-command-shutdown-kill",
-            // Written in the session's own working directory, which the command runs in: the pid
-            // is the group's leader, and `exec` leaves the shell's own pid to `sleep`.
-            { accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }) }
-          );
+          await bootShellSession("shell-command-shutdown-kill", {
+            accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }),
+          });
 
         agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-kill"));
-        // The command itself, not the agent's copy of its report: nothing is sent until the
-        // command ends, and this one would run for ten minutes.
         const pid = await loopRunning(join(work, "pid"), "the command to write its pid");
         expect(pid).toBeGreaterThan(0);
-        // The command is still running: nothing but the shutdown below ends it.
         expect(alive(pid)).toBe(true);
 
         await fixture.handlers.get("session_shutdown")?.({}, context);
 
-        // The reply is posted only once the command's own promise has settled, so its arrival
-        // is the end of the command, and its words are the stop rather than an exit status.
         await replied(1);
         expect(replies[0]?.body).toMatchObject({
           body: "!echo $$ > pid; exec sleep 600\n\nThe command printed nothing.\n\nThe command was stopped.",
         });
       });
 
-      // A session shutting down runs no command: one started now would outlive the session it
-      // was asked of. The message is answered saying so rather than left with no answer. The
-      // shutdown lands inside the accept, which is the window that reaches this: a frame the
-      // relay is handed once the session is shutting down is answered `nak` and never delivered
-      // (`deliverRelayed`), so the listener sends it again to whoever takes the session next.
       test("refuses a command while the session is shutting down, and says so", async () => {
         const shutdown: { fire?: () => Promise<void> } = {};
         const { agent, context, fixture, replied, replies, sends } = await bootShellSession(
@@ -20625,8 +18725,6 @@ describe("envoy OMP extension", () => {
         expect(replies).toEqual([]);
       });
 
-      // The plugin's one input handler passes on every line whose source is not `extension`, so a
-      // line typed at the session's own terminal keeps the host's own shell mode.
       test("passes on a line typed at the session's own terminal", async () => {
         const { context, fixture } = await bootShellSession("shell-command-interactive");
         const input = fixture.handlers.get("input");
@@ -20639,7 +18737,6 @@ describe("envoy OMP extension", () => {
         expect(fixture.deliveries).toEqual([]);
       });
 
-      // The negative control: the same line without the mark is a prompt, and runs nothing.
       test("runs nothing for a line that does not start with the mark", async () => {
         const { agent, delivered, inputs, replies, sends } = await bootShellSession(
           "shell-command-no-mark",
@@ -20659,23 +18756,14 @@ describe("envoy OMP extension", () => {
       });
     });
 
-    // The windows the `!` rows above hold, on the two other branches of a delivery: a typed
-    // Send, which the host is handed, and a BTW, which the model answers. The frame names one
-    // session, and every await before the work - the acknowledgement, the read of the body
-    // whole, the accept, the picture load - is a window a `/new` or a `/resume` lands in. The
-    // conversation the host moved to must neither run a person's line nor answer for it.
     describe("a delivery whose session the host leaves", () => {
-      /** The refusal for a BTW the addressed session could not answer. */
       const notSent = "The message was not sent: this session is no longer the one open here.";
       const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
       const actor = { id: "ses_delivery", kind: "session" };
-      /** Moves the host to a fresh conversation, as a `/new` does. */
       const moveHost = async (fixture: PiFixture, to: string): Promise<void> => {
         await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext(to));
       };
 
-      // A host move before acceptance leaves the attempt unspent. The frame can still be
-      // accepted after the addressed session resumes; no claim or handled entry bars its copy.
       test("accepts nothing for a typed Send whose session the host left before the accept, and takes the frame again once that session is open", async () => {
         const inbox = "_INBOX.typed-send-left-before-accept";
         const refused = Promise.withResolvers<void>();
@@ -20698,7 +18786,6 @@ describe("envoy OMP extension", () => {
         agent.push(frame, inbox, DIRECT_SEND_RELAY_HEADERS);
         await settled("the closed session to nak the frame", refused.promise);
 
-        // The attempt was not spent. Nothing reached the host or replied to the person.
         expect(accepts).toEqual([]);
         expect(inputs).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
@@ -20707,8 +18794,6 @@ describe("envoy OMP extension", () => {
           fixture.entries.filter((entry) => entry.customType === "envoy-dispatch-handled-attempt")
         ).toEqual([]);
 
-        // The session the message names is open again, and the copy the listener sends again
-        // is taken: accepted as that session, and run as the person typed it.
         await moveHost(fixture, "ses_after_send");
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
@@ -20729,17 +18814,6 @@ describe("envoy OMP extension", () => {
         ]);
       });
 
-      // The same window on the three deliveries that are never a person's own turn: an issue
-      // message, a comment mention, and one recipient's copy of a broadcast. Dispatch is never
-      // asked to accept one of these (`isUserTurnCandidate`), so each arrives as a card, and
-      // `sendCard` would hand that card to the conversation the host moved to under the name of
-      // the session the frame names. The branch before the accept takes each back whole: the
-      // claim goes back, nothing of the frame is read for it, and the card reaches the session
-      // the frame names once that session is open again.
-      //
-      // Each body embeds a picture, which is the work this branch does not do: a card nobody is
-      // shown costs no read of the person's picture. The one Dispatch route each row touches
-      // before the move is the read of the body whole, which is the window the move lands in.
       for (const carded of [
         {
           envelope: (key: string) =>
@@ -20765,13 +18839,6 @@ describe("envoy OMP extension", () => {
             }),
         },
         {
-          // A broadcast is one message per recipient session: Dispatch writes a row for each,
-          // whose `target` names that recipient, and the copies share a `broadcast_id` column
-          // alone (`packages/envoy/internal/dispatch/api/broadcasts.go`). Each copy reaches the
-          // plugin as its own frame carrying its own claim, the broadcast id read off it as one
-          // more field of the delivery (`renderInbound`, in
-          // `packages/envoy-client/src/delivery.ts`). So the claim that goes back here returns
-          // this one recipient's copy, and no other recipient of the broadcast is touched.
           envelope: (key: string) =>
             directDispatchEnvelope("steer", key, {
               bodyTruncated: true,
@@ -20787,7 +18854,6 @@ describe("envoy OMP extension", () => {
         test(`takes nothing for ${carded.name} whose session the host left before the accept, and shows it once that session is open`, async () => {
           const address = `dispatch://LEGION-1/artifact/${carded.key}@v1`;
           const body = `Look:\n\n![shot.png](${address})`;
-          /** Every Dispatch route this delivery was read on, in the order it read them. */
           const reads: string[] = [];
           const warnings: string[] = [];
           const stopSink = logger.registerLogSink((entry) => {
@@ -20812,7 +18878,6 @@ describe("envoy OMP extension", () => {
               }
             );
             move.fire = () => moveHost(fixture, "ses_after_carded");
-            /** The cards of the person's own text, which the switch's own notices are not. */
             const carding = () => sends.filter((send) => String(send.content).includes(address));
             const frame = carded.envelope(carded.key);
 
@@ -20825,18 +18890,11 @@ describe("envoy OMP extension", () => {
             );
 
             expect(moved).toBe(true);
-            // Nothing was carded in the conversation the host moved to, and no picture of the
-            // frame counts as shown there. The read of the body whole is the whole of what the
-            // frame cost: the person's picture was never read, which is the work the check
-            // after the accept does before it releases the very same claim.
             expect(carding()).toEqual([]);
             expect(reads).toEqual([carded.read]);
             expect(shownPictures("ses_after_carded").size).toBe(0);
-            // Nothing was accepted and nothing was posted: Dispatch still holds the attempt.
             expect(accepts).toEqual([]);
             expect(replies).toEqual([]);
-            // And the branch before the accept is the one that answered for it, which is what
-            // its own line says here.
             expect(warnings).toContain(
               "envoy: a delivery was not taken here; the session it names is closed"
             );
@@ -20844,9 +18902,6 @@ describe("envoy OMP extension", () => {
               "envoy: a card was not shown here; the session it names is closed"
             );
 
-            // The claim went back, so the copy the listener sends again is shown to the session
-            // the frame names: a claim still held would have dropped that copy as a repeat of a
-            // frame this session was shown.
             await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
             await until(
               "the resumed session's agent subject to be subscribed again",
@@ -20866,9 +18921,6 @@ describe("envoy OMP extension", () => {
         });
       }
 
-      // The host runs a person's typed input off the relay (`runTypedInput`) after the delivery
-      // has returned, and leaves while it runs, so the move's pass runs before the reply: the reply
-      // must still go out on the one token the accept traded for.
       test("trades once for a typed input's session when the host leaves while it runs the input", async () => {
         const broker = stubBroker("typed-input-moved");
         const move: { fire?: () => Promise<unknown> } = {};
@@ -20906,8 +18958,6 @@ describe("envoy OMP extension", () => {
         }
       }, 30_000);
 
-      // Dispatch accepts the attempt after the host moves. The old handoff returns the frame
-      // without handing the line or a card to the new conversation.
       test("returns a typed Send whose session the host left inside the accept, and hands the host nothing", async () => {
         const move: { fire?: () => Promise<void> } = {};
         const { accepts, agent, fixture, inputs, replied, replies, sends } =
@@ -20942,7 +18992,6 @@ describe("envoy OMP extension", () => {
         );
       });
 
-      // Both the accept and the reply use the addressed session's credential across a move.
       test("signs a typed Send's accept and reply as the addressed session when the host leaves inside the accept", async () => {
         const broker = stubBroker("typed-send-accept");
         const move: { fire?: () => Promise<void> } = {};
@@ -20982,11 +19031,6 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      // The same window on the card branch: the accept moves the host and Dispatch then refuses
-      // it, so the delivery is a card and `sendCard` would hand it to the conversation the host
-      // moved to. Nothing is handed there and nothing counts as shown there: the claim goes
-      // back, and the card reaches the session the person wrote to once that session is open
-      // again. The attempt was spent above, so what comes back is the card it already was.
       test("shows no card for a delivery whose session the host left inside the accept, and shows it once that session is open", async () => {
         const warnings: string[] = [];
         const stopSink = logger.registerLogSink((entry) => {
@@ -21004,7 +19048,6 @@ describe("envoy OMP extension", () => {
             }
           );
           move.fire = () => moveHost(fixture, "ses_after_card");
-          /** The card of the person's message, which the switch's own notice is not. */
           const carded = () =>
             sends.filter((send) => String(send.content).includes(DIRECT_MESSAGE_BODY));
           const frame = directDispatchEnvelope("steer", "card-left-in-accept");
@@ -21022,9 +19065,6 @@ describe("envoy OMP extension", () => {
           expect(carded()).toEqual([]);
           expect(shownPictures("ses_after_card").size).toBe(0);
 
-          // The session the message names is open again, and the copy the listener sends again
-          // is shown there: a claim still held would have dropped it as a repeat of a frame
-          // this session was shown.
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
           await until(
             "the resumed session's agent subject to be subscribed again",
@@ -21036,19 +19076,12 @@ describe("envoy OMP extension", () => {
             () => carded().length === 1
           );
 
-          // Dispatch recorded the attempt above, so the copy is a card and asks for no second
-          // accept.
           expect(accepts).toHaveLength(1);
         } finally {
           stopSink();
         }
       });
 
-      // Before the side turn: the read of the body whole again, which a BTW does before it asks
-      // the model. The side turn reads the context the host has now, so the conversation it
-      // moved to would answer a question nobody asked it, under the name of the session the
-      // person wrote to. Nothing is asked: the person is answered with the refusal, and the BTW
-      // is asked again only if they send it again.
       test("refuses a BTW whose session the host left before its side turn, and asks neither conversation", async () => {
         const prompts: string[] = [];
         const move: { fire?: () => Promise<void> } = {};
@@ -21073,8 +19106,6 @@ describe("envoy OMP extension", () => {
             },
           }
         );
-        // The conversation the host moves to answers a side turn of its own, so a BTW that
-        // reached it would be answered rather than refused for want of a host that can.
         move.fire = async () => {
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -21098,12 +19129,6 @@ describe("envoy OMP extension", () => {
         expect(prompts).toEqual([]);
       });
 
-      // The window after that check: the side turn itself. The model answers for the session
-      // the person asked, and the host leaves while it answers. The answer is posted on that
-      // person's message, as the session they asked and under that session's own Dispatch:
-      // a configuration resolved for the session open when the reply goes out
-      // (`currentSessionID`) would sign one person's answer with the token minted for
-      // ses_after_btw_answer, the credential of a conversation that was never asked the question.
       test("signs a BTW's answer as the session it was asked of when the host left inside the side turn", async () => {
         const broker = stubBroker("btw-answer");
         const warnings: string[] = [];
@@ -21119,8 +19144,6 @@ describe("envoy OMP extension", () => {
               dispatch: broker.trade,
               dispatchCredential: "broker",
               sideTurn: async () => {
-                // The host leaves while the model answers: from here the session the BTW was
-                // asked of is open nowhere, and the answer still belongs to it.
                 await move.fire?.();
                 moved = true;
                 return "This session's answer.";
@@ -21133,7 +19156,6 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("btw", "btw-left-inside-side-turn-broker"));
           await replied(1);
 
-          // The move was made inside the side turn, so the reply went out after it.
           expect(moved).toBe(true);
           expect(warnings).toContain(
             "envoy: a reply is signed as the session its message reached, which is closed"
@@ -21141,8 +19163,6 @@ describe("envoy OMP extension", () => {
           expect(replies).toEqual([
             { body: { actor, attempt: 1, body: "This session's answer." }, path: replyPath },
           ]);
-          // And signed as the session the question was asked of: the broker minted that
-          // session's token for this reply and was asked for no other session.
           expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([
             { signedAs: "ses_delivery", path: replyPath },
           ]);
@@ -21153,11 +19173,6 @@ describe("envoy OMP extension", () => {
         }
       });
 
-      // A BTW's whole body is read inside the delivery, and its side turn and answer run off the
-      // relay (`offWorker`) after the delivery has returned. The host leaves inside the side turn,
-      // so the move's pass runs while that work is under way: the answer must still go out on the
-      // one token the whole-body read traded for, rather than trade again under the session the
-      // host has left.
       test("trades once for a BTW's session when the host leaves inside its side turn, after the delivery returned", async () => {
         const broker = stubBroker("btw-whole-moved");
         const move: { fire?: () => Promise<unknown> } = {};
@@ -21200,7 +19215,6 @@ describe("envoy OMP extension", () => {
       }, 30_000);
     });
 
-    // Without typed input, Pi refuses a slash command but can still send ordinary text.
     test("refuses a slash command on a host that cannot run typed input, naming the host", async () => {
       const { agent, fixture, replied, replies } = await bootDirectSession("untyped-host-command", {
         accept: () => ({ accepted: true, body: "/compact" }),
@@ -21234,7 +19248,6 @@ describe("envoy OMP extension", () => {
 
         expect(accepts).toHaveLength(1);
         expect(inputs).toEqual([]);
-        // A steer with no `origin`, as `runTypedInput` sends it: the person's turn ends no cooldown.
         expect(fixture.userMessages).toEqual([{ content: body, options: {} }]);
         expect(
           fixture.entries.filter(({ customType }) => customType === COMMAND_RECEIPT_ENTRY)
@@ -21246,8 +19259,6 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    // A move while the pictures load leaves neither session with a turn or a shown picture.
-    // The returned frame can carry its picture again.
     test("returns a picture Send without handing it to either session when the host leaves during the picture read", async () => {
       const slug = "untyped-host-picture-switch";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -21300,14 +19311,7 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // The composer on Dispatch's conversation page completes what the session's last `commands` frame
-  // lists, the last frame of every replay. It lists what the session's own terminal picker offers,
-  // in that picker's order (built-ins; extension, custom and skill commands; file commands; prompt
-  // templates), each name once: a name a built-in answers to by name or alias runs the built-in, and
-  // a name an earlier source has runs that source, so offering it again would offer what never runs.
   describe("the slash commands the session's stream lists", () => {
-    /** The command list the session's stream ends its replay with, read as the Dispatch relay asks
-     *  for it: a watch, then a replay answered on `inbox`. */
     const replayedCommands = async (inbox: string): Promise<unknown> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
@@ -21372,8 +19376,6 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    // The host keeps one `AgentSession` object and changes its id (`/new`, `/resume`, a fork), so
-    // the live session is looked up by its id at every ping rather than kept.
     test("lists the rest while the host lists no session under this id, and the file commands once it does", async () => {
       hostBuiltins.push(...builtins);
       let liveID = "ses_before_the_switch";
@@ -21458,7 +19460,6 @@ describe("envoy OMP extension", () => {
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       control.push(JSON.stringify({ type: "watch", v: 1 }));
       control.push(JSON.stringify({ type: "replay", v: 1 }), "inbox-throws");
-      // The mock subscription yields queued controls on microtasks, not wall-clock time.
       for (let index = 0; index < 10; index += 1) await Promise.resolve();
 
       expect(
@@ -21483,15 +19484,9 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // The live view's header shows the model and thinking level the session's last `settings` frame
-  // reports, read from the live `AgentSession`'s own getters. The host fires no event when either is
-  // set, so the session re-reads them on every control message, on each turn's start, on a retry's
-  // fallback, and after a person's typed input runs, before its reply.
   describe("the session's settings frame", () => {
     const settingsSubject = "agentstream.ses_delivery.frames";
 
-    /** The settings frame of the replay the Dispatch relay asks for: a watch, then a replay
-     *  answered on `inbox`. */
     const replayedSettings = async (inbox: string): Promise<unknown> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
@@ -21509,7 +19504,6 @@ describe("envoy OMP extension", () => {
       return replay.frames.find((frame) => frame.kind === "settings");
     };
 
-    /** Every settings frame the session published to its attached viewer, oldest first. */
     const publishedSettings = (): { readonly model?: string }[] =>
       natsState.published
         .filter((each) => each.subject === settingsSubject)
@@ -21517,11 +19511,9 @@ describe("envoy OMP extension", () => {
         .filter((frame) => frame.kind === "settings");
 
     const settle = async (): Promise<void> => {
-      // The mock subscription yields queued controls on microtasks, not wall-clock time.
       for (let index = 0; index < 10; index += 1) await Promise.resolve();
     };
 
-    /** A live session in the host's roster whose model and level a test changes. */
     const liveSession = () => {
       const state: {
         model: { readonly provider: string; readonly id: string } | undefined;
@@ -21567,8 +19559,6 @@ describe("envoy OMP extension", () => {
       });
     });
 
-    // `/effort` prints "model default" for an unset level and no levels for a model without
-    // adjustable thinking; a session with no model selected names none.
     test("reports the model's default level, a model with no adjustable thinking, and no model", async () => {
       const session = liveSession();
       session.level = undefined;
@@ -21620,8 +19610,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // The relay re-arms an attached viewer with a bare watch every 10 seconds; that watch is how a
-    // change made at the terminal, by a `/model` message or by a fallback reaches the header.
     test("a bare watch to an attached viewer publishes a changed model, each time, with no throttle", async () => {
       const session = liveSession();
       await bootDirectSession("settings-frame-watch");
@@ -21637,7 +19625,6 @@ describe("envoy OMP extension", () => {
       session.model = { id: "claude-opus-5", provider: "anthropic" };
       control.push(JSON.stringify({ type: "watch", v: 1 }));
       await settle();
-      // The first is what the watch that armed the stream sent (`publishState`).
       expect(publishedSettings().map((frame) => frame.model)).toEqual([
         "anthropic/claude-opus-5",
         "openai/gpt-5.5",
@@ -21645,9 +19632,6 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    // A page held open while its session is relaunched with `--resume` already has its relay's
-    // replay answer, so the new process hears only the relay's bare watches: the first of them must
-    // send what this process read before it, or the header keeps the earlier process's values.
     test("the first bare watch a relaunched process hears sends the settings it read before it", async () => {
       const session = liveSession();
       const { context, fixture } = await bootDirectSession("settings-frame-relaunched");
@@ -21692,8 +19676,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // The page takes the session's reply as the switch's answer, so the header must already show
-    // what the switch did by the time that reply exists.
     test("a typed `/model` publishes the session's new model before its reply is posted", async () => {
       const session = liveSession();
       const { agent, replied, replies } = await bootDirectSession("settings-frame-typed-input", {
@@ -21706,7 +19688,6 @@ describe("envoy OMP extension", () => {
       await replayedSettings("inbox-settings-typed-input");
       const repliesWhenPublished: number[] = [];
       natsState.onPublish = (subject) => {
-        // Past the one the watch that armed the stream sent (`publishState`).
         if (subject === settingsSubject && publishedSettings().length > 1) {
           repliesWhenPublished.push(replies.length);
         }
@@ -21754,12 +19735,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // The ring a viewer draws over the session's context window. The host fires no
-  // event for its filling either, so it is read from `ctx.getContextUsage()` after each message of
-  // a turn, at each turn's start and after a compaction, at most once in each
-  // `ENVOY_CONTEXT_FRAME_INTERVAL_MS`. A host that reports no window takes the ring away with the
-  // `context-cleared` frame in a reading's place; a reading that names a window and
-  // no figure is not sent at all.
   describe("the session's context frame", () => {
     const framesSubject = "agentstream.ses_delivery.frames";
     const message = {
@@ -21768,9 +19743,6 @@ describe("envoy OMP extension", () => {
       timestamp: 20,
     };
 
-    /** Every frame of the context slot the session published to its attached viewer, oldest
-     *  first: each reading, and each clearing frame, which carries no figures. Both carry the
-     *  session's record of when they were read and went out. */
     const publishedContext = (): {
       readonly v: number;
       readonly kind: "context" | "context-cleared";
@@ -21786,29 +19758,41 @@ describe("envoy OMP extension", () => {
         .map((each) => JSON.parse(new TextDecoder().decode(each.data)))
         .filter((frame) => frame.kind === "context" || frame.kind === "context-cleared");
 
-    /** A viewer arms this session's publisher, as the relay's watch does. */
     const attachViewer = async (): Promise<void> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       control.push(JSON.stringify({ type: "watch", v: 1 }));
-      // The mock subscription yields queued controls on microtasks, not wall-clock time.
       for (let index = 0; index < 10; index += 1) await Promise.resolve();
     };
 
-    /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
-     *  history, and the settings, context and command frames of its tail. */
-    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> => {
+    const controlAnswer = async (
+      request: unknown,
+      inbox: string
+    ): Promise<AgentStreamReplay | AgentStreamHistoryPage> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       const answered = Promise.withResolvers<void>();
       natsState.onPublish = (subject) => {
         if (subject === inbox) answered.resolve();
       };
-      control.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
+      control.push(JSON.stringify(request), inbox);
       await answered.promise;
       const published = natsState.published.findLast((each) => each.subject === inbox);
-      const replay: AgentStreamReplay = JSON.parse(new TextDecoder().decode(published?.data));
-      return replay.frames;
+      return JSON.parse(new TextDecoder().decode(published?.data));
+    };
+
+    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> =>
+      (await controlAnswer({ type: "replay", v: 1 }, inbox)).frames;
+
+    let armedAsks = 0;
+    const armedReplay = async () => {
+      await attachViewer();
+      let replay = await controlAnswer({ type: "replay", v: 1 }, `inbox-armed-${armedAsks++}`);
+      await until("the watch arms the ring", async () => {
+        replay = await controlAnswer({ type: "replay", v: 1 }, `inbox-armed-${armedAsks++}`);
+        return replay.frames.length > 0;
+      });
+      return replay;
     };
 
     test("replays background and plug-in events once before their answer, including after resume", async () => {
@@ -21903,7 +19887,6 @@ describe("envoy OMP extension", () => {
           },
           display: false,
           id: "3c5e6d7e",
-          // The journal puts this after the prompt change despite its earlier timestamp.
           time: at - 1,
         },
       ]) {
@@ -22045,7 +20028,6 @@ describe("envoy OMP extension", () => {
         ["e:omp:3c5e6d7d", ["Oh My Pi runtime:", "The system prompt changed."]],
         ["e:omp:3c5e6d7e", ["Oh My Pi runtime:", "Added tools: zebra_tool, alpha_tool."]],
         ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],
-        // A displayed delivery keeps its producer identity and transcript position.
         [
           "c10:already-stored",
           ["Envoy message:\n\n```\nA delivered message entered the conversation.\n```"],
@@ -22149,7 +20131,6 @@ describe("envoy OMP extension", () => {
       const expected: unknown[] = [];
       const expectedRecords: unknown[] = [];
       for (const step of [1, 2]) {
-        // These timestamps decrease across turns and the notes have identical Vibe text.
         const timestamp = 20 - step;
         const v = {
           role: "custom",
@@ -22178,8 +20159,6 @@ describe("envoy OMP extension", () => {
         const prewalkId = transcriptEntryId(branch.at(-1));
         const notification = notifyEnd(v);
         if (step === 2) {
-          // This extension notification sees the runtime record but not the user write ahead of
-          // prewalk in native order. Vibe can appear; the prewalk row has to wait for that write.
           expect(liveOriginRows()).toEqual([...expected, vibeRow]);
           append(userEntry);
         }
@@ -22222,7 +20201,6 @@ describe("envoy OMP extension", () => {
         id: "runtime-hidden",
         timestamp: journalTime,
       });
-      // The host's idle Vibe send can append a regular hidden record without emitting an event.
       append({
         type: "custom_message",
         customType: "vibe-mode-context",
@@ -22281,7 +20259,6 @@ describe("envoy OMP extension", () => {
       agent.push(directDispatchEnvelope("steer", "controller-start-origin-send"));
       await delivered(1);
 
-      // Even a pending raw Send with the same words cannot claim a tagged controller start.
       const session = context.sessionManager.getSessionId();
       noteInjectedUserTurn(session, words, NEXT_MESSAGE_ID);
       const start = { content: words, role: "user", tag: CONTROLLER_START_TAG, timestamp: 101 };
@@ -22326,14 +20303,12 @@ describe("envoy OMP extension", () => {
         kind: "message",
         message: { at: start.timestamp, streaming: false },
       });
-      // Only the live send carries `publishedAt`.
       expect(startFrame(replay)).toEqual({ ...startFrame(live), publishedAt: undefined });
 
       const handled = fixture.entries.filter(
         (entry) => entry.customType === "envoy-dispatch-handled-attempt"
       );
       await fixture.handlers.get("session_shutdown")?.({}, context);
-      // A different host mode with no managed-session, origin, or startup marks.
       await bootDirectSession("controller-start-origin-resumed", {
         branch,
         entries: [...branch, ...handled],
@@ -22360,9 +20335,8 @@ describe("envoy OMP extension", () => {
       );
       await attachViewer();
       const input = fixture.handlers.get("input");
-      // An extension input that never produced a message cannot lend its source to the daemon.
       await input?.({ source: "extension", text: "/model" }, context);
-      await input?.({ source: "rpc", text: "/model" }, context); // local command: no turn
+      await input?.({ source: "rpc", text: "/model" }, context);
       await input?.({ source: "rpc", text: "Withdrawn before admission." }, context);
       await input?.({ source: "rpc", text: words }, context);
       agent.push(directDispatchEnvelope("steer", "daemon-origin-send"));
@@ -22374,7 +20348,6 @@ describe("envoy OMP extension", () => {
       const send = { ...daemon, tag: DIRECT_MESSAGE_ID };
       await fixture.handlers.get("message_start")?.({ message: daemon }, context);
       expect(liveOriginRows()).toEqual([]);
-      // The notification can arrive before persistence and is not the journal's object.
       const ended = fixture.handlers.get("message_end")?.(
         { message: structuredClone(daemon) },
         context
@@ -22458,7 +20431,6 @@ describe("envoy OMP extension", () => {
         context
       );
       branch.push(journalUser("typed-turn", structuredClone(typed)));
-      // A watcher can read a new terminal journal entry before the notification reaches Envoy.
       const typedRow = ["u20", [typed.content], null];
       expect(originRows(await replayedFrames("inbox-terminal-before-end"))).toEqual([
         ...terminalRows,
@@ -22677,6 +20649,328 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a branch move while the first watch reads a long transcript in slices tells the viewer of the moved branch once", async () => {
+      const at = (ms: number) => new Date(ms).toISOString();
+      const spin = () => {
+        const end = performance.now() + 0.01;
+        while (performance.now() < end);
+      };
+      const older = Array.from({ length: 20_000 }, (_, index) => {
+        const reply = {
+          content: [{ text: `Older reply ${index}.`, type: "text" }],
+          role: "assistant",
+          timestamp: 100 + index,
+        };
+        return Object.defineProperty(
+          {
+            id: `older-${index}`,
+            parentId: index === 0 ? null : `older-${index - 1}`,
+            timestamp: at(100 + index),
+            type: "message",
+          },
+          "message",
+          {
+            enumerable: true,
+            get() {
+              spin();
+              return reply;
+            },
+          }
+        );
+      });
+      const compaction = {
+        firstKeptEntryId: "older-19999",
+        id: "compaction",
+        parentId: "older-19999",
+        summary: "Earlier work.",
+        timestamp: at(30_000),
+        tokensBefore: 1_000,
+        type: "compaction",
+      };
+      const after = {
+        id: "after",
+        message: {
+          content: [{ text: "After the cut.", type: "text" }],
+          role: "assistant",
+          timestamp: 30_001,
+        },
+        parentId: "compaction",
+        timestamp: at(30_001),
+        type: "message",
+      };
+      const moved = {
+        id: "moved",
+        message: {
+          content: [{ text: "Another branch.", type: "text" }],
+          role: "assistant",
+          timestamp: 50,
+        },
+        parentId: null,
+        timestamp: at(50),
+        type: "message",
+      };
+      const branch: unknown[] = [...older, compaction, after];
+      const { context, fixture } = await bootDirectSession("branch-move-during-walk", {
+        branch,
+        entries: [...branch, moved],
+      });
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      await attachViewer();
+      expect(await replayedFrames("inbox-during-walk")).toEqual([]);
+      expect(liveFrames()).toEqual([]);
+
+      branch.splice(0, branch.length, moved);
+      await fixture.handlers.get("session_tree")?.({ newLeafId: moved.id }, context);
+      const cleared = liveFrames().filter((frame) => frame.kind === "conversation-cleared");
+      expect(cleared).toHaveLength(1);
+      expect(
+        liveFrames().flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))
+      ).toEqual(["a50"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("each path that walks a long session reads an entry's name at most once per process, and bodies only for the rows it sends", async () => {
+      const session = "ses_delivery";
+      const reads: Reads = new Map();
+      const branch = storedSession(400, reads, "e", session);
+      const named = (key: string) => IDENTITY_FIELDS.has(key.split(" ")[1] ?? "");
+
+      for (let request = 0; request < 2; request++) {
+        expect(sessionTakes(branch, session).taken.has("msg-6")).toBe(true);
+        expect([...withdrawnMessages(branch)]).toEqual(["typed-e400", "msg-x"]);
+        for (const entry of branch) writtenCardIdentity(entry);
+      }
+
+      const { context, fixture } = await bootDirectSession("reads-through-extension", {
+        branch,
+        entries: [...branch],
+      });
+      let pages = 0;
+      const twoPages = async (earlier: string | null | undefined) => {
+        let cursor = earlier;
+        for (let page = 0; page < 2 && typeof cursor === "string"; page++) {
+          const before = new Map(reads);
+          const read = await controlAnswer(
+            { type: "history", v: 1, before: cursor },
+            `inbox-page-${pages++}`
+          );
+          expect(read.frames.length).toBeGreaterThan(0);
+          const added = readsSince(before, reads);
+          expect([...added.keys()].filter(named)).toEqual([]);
+          expect(added.size).toBeLessThanOrEqual(read.frames.length);
+          cursor = read.earlier;
+        }
+      };
+
+      const beforeArm = new Map(reads);
+      const replay = await armedReplay();
+      const armed = [...readsSince(beforeArm, reads).keys()];
+      expect(armed.filter((key) => !named(key) || beforeArm.has(key))).toEqual([]);
+      await twoPages(replay.earlier);
+      const request = async () => {
+        const card = {
+          role: "custom",
+          customType: "envoy-message",
+          content: "envoy:\n  event_id: aged-card",
+          details: { event_id: "aged-card" },
+          display: true,
+          timestamp: 1,
+        };
+        const ask = { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: 2 };
+        await fixture.handlers.get("context")?.({ messages: [card, ask] }, context);
+      };
+      await request();
+
+      const moved = [...branch.slice(0, -6), ...storedSession(2, reads, "n", session).slice(-4)];
+      branch.splice(0, branch.length, ...moved);
+      await fixture.handlers.get("session_tree")?.(
+        { newLeafId: (moved.at(-1) as { id: string }).id },
+        context
+      );
+      await twoPages((await armedReplay()).earlier);
+      await request();
+
+      expect([...reads].filter(([key, count]) => named(key) && count > 1)).toEqual([]);
+      const jobCards = new Set(
+        branch.flatMap((entry) =>
+          entry.customType === "async-result" ? [`${String(entry.id)} details`] : []
+        )
+      );
+      expect(jobCards.size).toBeGreaterThan(0);
+      expect([...reads.keys()].filter((key) => jobCards.has(key))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a history page after the first walks only what the session gained, not its whole branch and entries", async () => {
+      const session = "ses_delivery";
+      let typeReads = 0;
+      const readsOf = new Map<object, number>();
+      const counted = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type") {
+              typeReads += 1;
+              readsOf.set(receiver, (readsOf.get(receiver) ?? 0) + 1);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(400, new Map(), "w", session).map(counted);
+      const entries = [...branch];
+      const { context, fixture } = await bootDirectSession("page-walks", { branch, entries });
+      const replay = await armedReplay();
+      const first = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-walks-1"
+      );
+      expect(first.earlier).toBeDefined();
+
+      let parentId = String(branch.at(-1)?.id);
+      const append = (entry: Record<string, unknown>) => {
+        const id = `gained-${branch.length}`;
+        const kept = counted({ ...entry, id, parentId, timestamp: new Date().toISOString() });
+        parentId = id;
+        branch.push(kept);
+        entries.push(kept);
+      };
+      let turnAt = Date.now();
+      const turn = (text: string) => {
+        turnAt += 1;
+        append({
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text }], timestamp: turnAt },
+        });
+      };
+      turn("One more thing.");
+      append({
+        type: "custom",
+        customType: HANDLED_ATTEMPT_ENTRY,
+        data: { message_id: "msg-gained", attempt: 1 },
+      });
+      turn("And another.");
+      const gained = 3;
+
+      const before = typeReads;
+      const second = await controlAnswer(
+        { type: "history", v: 1, before: first.earlier },
+        "inbox-walks-2"
+      );
+      const pageReads = typeReads - before;
+      expect(pageReads).toBeGreaterThanOrEqual(gained);
+      expect(pageReads).toBeLessThan(branch.length / 20);
+      const messages = (frames: readonly AgentStreamFrame[]) =>
+        frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
+      const times = (frames: readonly AgentStreamFrame[]) => messages(frames).map(({ at }) => at);
+      expect(messages(second.frames).length).toBeGreaterThan(0);
+      expect(Math.max(...times(second.frames))).toBeLessThan(Math.min(...times(first.frames)));
+      const settled = typeReads;
+      expect(handledMessages(entries).has("msg-gained")).toBe(true);
+      expect(typeReads).toBe(settled);
+
+      append({ type: "reset_boundary" });
+      const cut = branch.length;
+      for (let index = 0; index < AGENT_STREAM_LIMITS.historyMessages + 50; index += 1) {
+        turn(`After the clear ${index}.`);
+      }
+      const said = (frames: readonly AgentStreamFrame[]) =>
+        messages(frames).map(({ parts }) =>
+          parts.map((part) => (part.type === "text" ? part.text : "")).join("")
+        );
+      const afterCut = (frames: readonly AgentStreamFrame[]) =>
+        said(frames).length > 0 && said(frames).every((text) => text.startsWith("After the clear"));
+      let cleared = await controlAnswer({ type: "replay", v: 1 }, "inbox-walks-cleared");
+      await until("the replay answers the conversation after the `/clear`", async () => {
+        cleared = await controlAnswer({ type: "replay", v: 1 }, "inbox-walks-cleared");
+        return afterCut(cleared.frames) && typeof cleared.earlier === "string";
+      });
+
+      natsState.controls
+        .get("agentstream.ses_delivery.control")
+        ?.push(
+          JSON.stringify({ type: "history", v: 1, before: second.earlier }),
+          "inbox-walks-stale"
+        );
+      const readsBefore = () =>
+        branch.slice(0, cut - 1).reduce((sum, entry) => sum + (readsOf.get(entry) ?? 0), 0);
+      const earlierReads = readsBefore();
+      const third = await controlAnswer(
+        { type: "history", v: 1, before: cleared.earlier },
+        "inbox-walks-3"
+      );
+      expect(natsState.published.filter((each) => each.subject === "inbox-walks-stale")).toEqual(
+        []
+      );
+      expect(afterCut(third.frames)).toBe(true);
+      expect(Math.max(...times(third.frames))).toBeLessThan(Math.min(...times(cleared.frames)));
+      expect(readsBefore()).toBe(earlierReads);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a page read from the transcript once the ring evicts hands the next page the array it indexed", async () => {
+      const session = "ses_delivery";
+      let reached = new Set<string>();
+      const counted = (message: Record<string, unknown>, text: string) =>
+        new Proxy(message, {
+          get(target, key, receiver) {
+            if (key === "role") reached.add(text);
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(3, new Map(), "e", session);
+      const entries = [...branch];
+      const { context, fixture } = await bootDirectSession("page-evicted", { branch, entries });
+      await armedReplay();
+
+      let parentId = String(branch.at(-1)?.id);
+      let at = Date.now();
+      for (let index = 0; index < AGENT_STREAM_LIMITS.historyMessages * 3 + 50; index += 1) {
+        at += 1;
+        const text = `Turn ${index}.`;
+        const message = counted(
+          { role: "user", content: [{ type: "text", text }], timestamp: at },
+          text
+        );
+        const id = `evicted-${index}`;
+        const entry = {
+          type: "message",
+          id,
+          parentId,
+          timestamp: new Date(at).toISOString(),
+          message,
+        };
+        parentId = id;
+        branch.push(entry);
+        entries.push(entry);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-evicted-replay");
+      expect(typeof replay.earlier).toBe("string");
+      const first = await controlAnswer(
+        { type: "history", v: 1, before: replay.earlier },
+        "inbox-evicted-1"
+      );
+      expect(typeof first.earlier).toBe("string");
+
+      reached = new Set();
+      const second = await controlAnswer(
+        { type: "history", v: 1, before: first.earlier },
+        "inbox-evicted-2"
+      );
+      const answered = new Set(
+        second.frames.flatMap((frame) =>
+          frame.kind === "message"
+            ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+            : []
+        )
+      );
+      expect(answered.size).toBeGreaterThan(0);
+      expect([...reached].filter((text) => !answered.has(text))).toEqual([]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {
         contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),
@@ -22699,8 +20993,6 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    // A compaction is the one moment the figures fall, and a ring left at the old reading would
-    // tell a person the session is still as full as it was.
     test("follows a compaction down", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-compaction", {
         contextUsage: () => ({ contextWindow: 200_000, percent: 6, tokens: 12_000 }),
@@ -22712,8 +21004,6 @@ describe("envoy OMP extension", () => {
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([12_000]);
     });
 
-    // A token storm is one message after another; the ring is no worse for a second of lag, and
-    // the bus is spared the frames.
     test("is read at most once in its interval, however many messages end", async () => {
       let tokens = 50_000;
       const { context, fixture } = await bootDirectSession("context-frame-interval", {
@@ -22728,14 +21018,6 @@ describe("envoy OMP extension", () => {
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
     });
 
-    // The reading a turn's last message is owed is held, not dropped: a turn whose last message
-    // ends inside the interval - a short reply, a quick tool round - is the last reading of that
-    // turn, and the ring would otherwise hold the figure before it for as long as the session
-    // then stays idle. The figure is the message's own: the host answers for the turn that is
-    // running, so a reading taken when the frame goes out would be a different conversation's.
-    // The trailing timer is the publisher's own, in this process, so the row holds it and
-    // `Date.now()` on Bun's fake clock: the held frame has not gone out a millisecond before
-    // its interval ends, and goes out at that end, stamped with it.
     test("publishes the reading its interval held back, as it stood at the message", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let tokens = 50_000;
@@ -22749,8 +21031,6 @@ describe("envoy OMP extension", () => {
       tokens = 60_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
-      // The turn is over by the time the frame goes out, and this host answers for the turn
-      // that is running.
       tokens = 5;
 
       jest.advanceTimersByTime(49);
@@ -22759,20 +21039,13 @@ describe("envoy OMP extension", () => {
       jest.advanceTimersByTime(1);
       await settle();
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 60_000]);
-      // The held reading went out when its interval was up, so it is the next interval's.
       expect(publishedContext().map((frame) => frame.interval)).toEqual([1, 2]);
-      // The first went out as it was read; the held one went out at its interval's end, carrying
-      // that end as its moment and the moment its reading was taken, which the held clock had
-      // not moved from.
       const [first, held] = publishedContext();
       expect(first?.at).toBe(first?.readAt);
       expect(held?.at).toBe((first?.at ?? 0) + 50);
       expect(held?.readAt).toBe(first?.readAt);
     });
 
-    // An interval that sent nothing is a number no frame carries: the frame that goes out at once
-    // after a quiet spell is numbered on by every whole interval since the last one opened, so a
-    // reader tells a skipped interval from the next one with no clock of its own.
     test("numbers a frame on by the whole intervals since the last one went out", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let tokens = 50_000;
@@ -22781,14 +21054,11 @@ describe("envoy OMP extension", () => {
       });
       await attachViewer();
 
-      // The publisher reads `Date.now()` itself, so the row holds it on Bun's fake clock.
       jest.useFakeTimers();
       await fixture.handlers.get("turn_start")?.({}, context);
-      // Two whole intervals and part of a third go by with nothing read.
       setSystemTime(new Date(Date.now() + 2 * 50 + 10));
       tokens = 60_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
-      // The next interval goes by too, and the reading after it goes out at once again.
       setSystemTime(new Date(Date.now() + 50));
       tokens = 70_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
@@ -22802,10 +21072,6 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    // No older reading may follow a newer one. The trailing frame is due at the interval's end,
-    // and a message that ends after that time but before the timer's callback runs publishes at
-    // once: the reading that frame still holds is the earlier one, and a session that then stays
-    // idle would keep it on the viewer's ring - the stale ring the holding exists to prevent.
     test("drops the reading a trailing frame holds when a newer one goes out at once", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let tokens = 50_000;
@@ -22814,35 +21080,22 @@ describe("envoy OMP extension", () => {
       });
       await attachViewer();
 
-      // The publisher arms the global `setTimeout` and reads `Date.now()` itself, so the row holds
-      // both on Bun's fake clock from here: the trailing timer it arms below stays pending until
-      // the row advances the timers.
       jest.useFakeTimers();
       await fixture.handlers.get("turn_start")?.({}, context);
       tokens = 60_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
 
-      // The interval is up and the trailing timer is due, with nothing having let it run yet: this
-      // is the window the message below ends in. `Date.now()` moves ten milliseconds past the
-      // 50 ms interval set above, which runs no timer.
       setSystemTime(new Date(Date.now() + 60));
       tokens = 70_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
 
-      // The trailing timer came due before the message ended, so it runs now: once it has, a
-      // frame it would have published has been published.
       jest.advanceTimersByTime(60);
       await settle();
-      // Nothing older followed the newer reading, and the last frame a viewer draws is that one.
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000, 70_000]);
-      // The reading that overtook the held one went out at once, past the interval's end: the
-      // next interval's, as the held one would have been.
       expect(publishedContext().map((frame) => frame.interval)).toEqual([1, 2]);
     });
 
-    // A host that reports no window is a session the viewer must draw no ring for, whatever it
-    // drew before: a model with no window, or a runner with no breakdown to answer from.
     for (const [name, usage] of [
       ["the host names no window", { contextWindow: 0, percent: 12, tokens: 24_000 }],
       ["the host answers nothing", undefined],
@@ -22855,8 +21108,6 @@ describe("envoy OMP extension", () => {
 
         await fixture.handlers.get("turn_start")?.({}, context);
 
-        // The answer of no window goes through the interval as a reading does, and its frame
-        // carries the same record: the first interval's, sent as it was read.
         expect(publishedContext()).toEqual([
           {
             kind: "context-cleared",
@@ -22872,8 +21123,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // A window with no figure is neither a reading a viewer could draw a true ring from nor a
-    // report of no window, so it sends nothing at all.
     test("sends nothing when the host holds no breakdown", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-no-breakdown", {
         contextUsage: () => ({ contextWindow: 200_000, percent: null, tokens: 0 }),
@@ -22885,13 +21134,6 @@ describe("envoy OMP extension", () => {
       expect(publishedContext()).toEqual([]);
     });
 
-    // A view that opens after a switch to a model with no window draws its ring from the replay,
-    // so the clearing frame takes the reading's place in the replay's tail, right after the
-    // settings (this host lists no commands to ride after it), and the reading before it is gone.
-    // The answer of no window ends inside the interval the turn's reading opened, so the interval
-    // holds it: the trailing timer is the publisher's own, in this process, so the row holds it on
-    // Bun's fake clock and moves the clock to the interval's end, as the trailing-reading row
-    // above does.
     test("a window of zero after a reading replays the clearing frame in its place", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let contextWindow = 200_000;
@@ -22910,7 +21152,6 @@ describe("envoy OMP extension", () => {
       expect(publishedContext().map((frame) => frame.kind)).toEqual(["context"]);
       jest.advanceTimersByTime(1);
       await settle();
-      // The held clear went out at its interval's end, numbered the next interval's.
       expect(publishedContext().map((frame) => [frame.kind, frame.interval])).toEqual([
         ["context", 1],
         ["context-cleared", 2],
@@ -22922,13 +21163,9 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds.slice(-2)).toEqual(["settings", "context-cleared"]);
       expect(kinds).not.toContain("context");
-      // The very frame the viewer was sent, its `seq` included.
       expect(replayed.at(-1)).toEqual(publishedContext().at(-1));
     });
 
-    // The negative control of the check: a session context with no `getContextUsage` publishes no
-    // frame at all, the clearing one included, and the replay a view opens on carries none either,
-    // so the view draws no ring rather than a stale or invented one.
     test("sends nothing on a host too old to report one, and replays none", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-no-method");
       await attachViewer();
@@ -22944,10 +21181,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A session is shown each picture once (`shownPictures`). A delivery's pictures count as shown
-  // once the host took the message that carries them, a session that moves onto a transcript (a
-  // fork, a resume, a restart) counts the pictures that transcript already shows, and the id a
-  // session leaves is forgotten.
   describe("a session's pictures", () => {
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
     const image = {
@@ -22956,7 +21189,6 @@ describe("envoy OMP extension", () => {
       mimeType: "image/png",
     };
 
-    /** Dispatch serving LEGION-1's upload `slug`, a 10-byte PNG named shot.png. */
     const pictureRoutes =
       (slug: string) =>
       (url: URL): Response | undefined => {
@@ -22985,7 +21217,6 @@ describe("envoy OMP extension", () => {
         let refusing = true;
         const refused = Promise.withResolvers<void>();
         const { agent, delivered, fixture } = await bootDirectSession(`pictures-${slug}`, {
-          // Dispatch's 200 makes the person's turn; a refused accept keeps the card.
           accept: () => (turn ? { accepted: true, body } : { code: "UNAUTHORIZED", status: 401 }),
           dispatch: pictureRoutes(slug),
           beforeSend: () => {
@@ -22999,7 +21230,6 @@ describe("envoy OMP extension", () => {
         try {
           agent.push(directDispatchEnvelope("steer", `${slug}-1`, { body }));
           await refused.promise;
-          // The model never saw it, so Dispatch's retry must carry it again.
           expect(shownPictures("ses_delivery").has(address)).toBe(false);
 
           agent.push(directDispatchEnvelope("steer", `${slug}-2`, { attempt: 2, body }));
@@ -23025,9 +21255,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // A card is the addressed session's, whatever the host does while the accept runs: a switch
-    // inside it leaves the card unshown and its picture unshown with it, so the copy that
-    // reaches that session carries the picture.
     test("shows no card refused after a switch during the accept, and leaves its picture unshown", async () => {
       const slug = "card-after-accept-switch";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -23051,7 +21278,6 @@ describe("envoy OMP extension", () => {
         await acceptRequested.promise;
         await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_after_accept"));
         answer.resolve({ code: "UNAUTHORIZED", status: 401 });
-        /** The card of the person's message, which the switch's own notice is not. */
         const carded = () =>
           fixture.deliveries.filter((delivery) =>
             JSON.stringify(delivery.content).includes(address)
@@ -23063,9 +21289,6 @@ describe("envoy OMP extension", () => {
             warnings.some((warning) => warning.includes("a card was not shown here"))
         );
 
-        // The switch's own notice is the only delivery: nothing of the person's message reached
-        // the conversation the host moved to, and the picture is unshown in both sessions, so
-        // the copy that reaches ses_delivery carries it.
         expect(carded()).toEqual([]);
         expect(shownPictures("ses_after_accept").size).toBe(0);
         expect(shownPictures("ses_delivery").size).toBe(0);
@@ -23074,10 +21297,6 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    /** A person's comment on LEGION-1, as Dispatch publishes it on `topic`, ses_delivery's own
-     *  agent subject by default: a notification carrying no delivery, so no attempt of the
-     *  person's is spent on it and the listener sends it once (`targetedCommentEnvelope` carries
-     *  one). */
     const commentNotification = (
       slug: string,
       body: string,
@@ -23105,12 +21324,6 @@ describe("envoy OMP extension", () => {
         topic,
       });
 
-    // The picture load is the last window before a card goes out, and a `/new` or a fork inside
-    // it moves the host before the card is handed. A delivery is held to the session the person
-    // addressed: its card is handed to nobody, and the copy the listener sends that session
-    // again carries the picture. A frame that is no delivery is held to no session, on that
-    // session's own subject as anywhere else: nothing sends it again, so its card goes to the
-    // conversation the host moved to rather than to nobody.
     for (const [kind, reason] of [
       ["a delivery", "new"],
       ["a comment", "new"],
@@ -23156,9 +21369,6 @@ describe("envoy OMP extension", () => {
               warnings.some((warning) => warning.includes("a card was not shown here"))
           );
 
-          // The card, picture and all, is the moved-to conversation's for the comment, and
-          // nobody's for the delivery, whose picture is left unshown in both sessions so that
-          // the copy reaching ses_delivery carries it.
           expect(carded().flatMap((card) => card.content as unknown as unknown[])).toEqual(
             held ? [] : [{ type: "text", text: expect.stringContaining(address) }, image]
           );
@@ -23170,32 +21380,17 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // The same last window, with no session event for the move: the host moves its session
-    // manager first and emits `session_switch` after its resets, so inside the picture load this
-    // instance's own id still reads ses_delivery while the host already writes its transcript to
-    // the conversation it moved to. The comment's card is handed there - one for ses_delivery
-    // would be handed to nobody, the host being on neither - and the host writes it into that
-    // conversation's file. The card is itself the record: its `details` carry the frame's
-    // identity (`replayLedgerIdentity` in `handCard`), and a restore reads a ledger entry from
-    // every written card (`writtenCardIdentity`), so that conversation's own sweep passes the
-    // stream's copy over instead of carding the comment a second time.
-    // No ledger entry is appended for it: that write would be bound to a session this instance
-    // is not on, and would carry this session's whole replay state into the other's file.
     test("cards a comment once when the host moved with no session event, the moved-to conversation's own relay included", async () => {
       const slug = "card-load-comment-no-event";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
       const body = `Look:\n\n![shot.png](${address})`;
       const moved = "ses_after_no_event";
       const movedSubject = `notifications.agent.${moved}`;
-      // A second comment the stream holds that no session was ever shown: the control that says
-      // the relay below hands a card over at all.
       const unshown = "card-sweep-unshown";
       let live = "ses_delivery";
       const picture = Promise.withResolvers<Response>();
       const requested = Promise.withResolvers<void>();
       const routes = pictureRoutes(slug);
-      // The stream's copy of a comment: a whole envelope, as the listener's replay answers
-      // carry one (`EnvelopeSchema`), on the moved-to conversation's own subject.
       const storedComment = (named: string, text: string): string =>
         JSON.stringify({
           ...JSON.parse(commentNotification(named, text, movedSubject)),
@@ -23203,7 +21398,6 @@ describe("envoy OMP extension", () => {
           source_event_id: named,
           trace_id: `trace-${named}`,
         });
-      // The stream's copies the moved-to conversation's own relay hands it.
       const { agent, context, fixture } = await bootDirectSession(slug, {
         dispatch: ((url: URL) => {
           if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
@@ -23215,7 +21409,6 @@ describe("envoy OMP extension", () => {
 
       agent.push(commentNotification(slug, body));
       await requested.promise;
-      // The host is on another conversation from here on, with no handler fired for the move.
       live = moved;
       picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
       const carded = (named: string) =>
@@ -23228,8 +21421,6 @@ describe("envoy OMP extension", () => {
         image,
       ]);
 
-      // The host writes the card into the conversation it has: that file holds the comment's
-      // card from here on, and these are the entries that conversation restores from.
       const card = carded(slug)[0];
       if (card === undefined) throw new Error("the card was not handed");
       const { options: _options, ...written } = card;
@@ -23249,10 +21440,6 @@ describe("envoy OMP extension", () => {
         },
       };
 
-      // The switch event reaches this instance at last: it restores from that conversation's own
-      // entries, and its own consumer relays the stream's copies to it. The card the host wrote
-      // is itself the record of the comment it holds (`writtenCardIdentity`), so the redelivery
-      // of that comment is passed over, and the one that conversation was never shown is carded.
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, restored);
       const movedRelay = natsState.controls.get(movedSubject);
       if (movedRelay === undefined) throw new Error("the moved session's relay was not subscribed");
@@ -23269,14 +21456,6 @@ describe("envoy OMP extension", () => {
       expect(carded(slug)).toHaveLength(1);
     });
 
-    // The other direction of that window: the card was handed in ses_delivery, and the host moved
-    // before it wrote it. The frame names the session it was shown in, so an entry written now
-    // would go into the file of the conversation the host moved to, which was never shown the
-    // comment, and whose sweep would pass over the stream's copy of a comment nobody showed it.
-    // Nothing is recorded instead: a resume of ses_delivery cards the comment a second time, and
-    // no session's ledger holds a frame it never showed. The comment
-    // written before the move is the control: it shows that the ledger this row reads records
-    // what it is given.
     test("records in no other conversation's ledger a card the host wrote after moving", async () => {
       const first = "card-written-before-move";
       const second = "card-written-after-move";
@@ -23297,7 +21476,6 @@ describe("envoy OMP extension", () => {
         JSON.stringify(
           fixture.entries.filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
         );
-      // The host's own write of the card, which is what records the frame.
       const write = async (slug: string): Promise<void> => {
         await until(`the card of ${slug}`, () => carded(slug).length > 0);
         const card = carded(slug)[0];
@@ -23315,22 +21493,13 @@ describe("envoy OMP extension", () => {
 
       agent.push(commentNotification(second, `Look:\n\n![shot.png](${addressOf(second)})`));
       await until("the second comment's card", () => carded(second).length > 0);
-      // The host is on another conversation from here on, with no handler fired for the move, so
-      // what it writes from here on goes into that conversation's file.
       live = "ses_after_write";
       await write(second);
 
       expect(recorded()).not.toContain(`dispatch-${second}`);
-      // The first comment's record is still there, so the absence above is the move's doing and
-      // not a ledger that records nothing at all.
       expect(recorded()).toContain(`dispatch-${first}`);
     });
 
-    // The same move with no session event, for the one frame held to the session the person
-    // addressed: a delivery's card is handed to nobody once the host is on another conversation,
-    // so that conversation is shown nothing of the frame and its ledger gains nothing for it.
-    // The picture stays unshown in both sessions, so the copy the listener sends ses_delivery
-    // again carries it.
     test("hands a delivery's card to nobody when the host moved with no session event, and records it nowhere", async () => {
       const slug = "card-load-delivery-no-event";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -23357,7 +21526,6 @@ describe("envoy OMP extension", () => {
 
         agent.push(directDispatchEnvelope("steer", slug, { body }));
         await requested.promise;
-        // The host is on another conversation from here on, with no handler fired for the move.
         live = moved;
         picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
         const carded = () =>
@@ -23376,8 +21544,6 @@ describe("envoy OMP extension", () => {
           (entry) => entry.customType === REPLAY_DELIVERED_ENTRY
         );
         expect(JSON.stringify(recorded)).not.toContain(`dispatch-${slug}`);
-        // Read by this row's own address: the sets are the process's, and a row before this one
-        // leaves ses_delivery the pictures it was shown.
         expect(shownPictures(moved).has(address)).toBe(false);
         expect(shownPictures("ses_delivery").has(address)).toBe(false);
       } finally {
@@ -23385,9 +21551,6 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    // An admission still holding its pictures belongs to a `sendUserInput` the host has not yet
-    // asked pi-envoy's input handler about: a session change (a branch, a move-off) must leave it,
-    // or the accepted turn goes out without its pictures and Dispatch never offers it again.
     test("a typed turn's pictures not yet handed over survive a session change, and count shown in the live session", async () => {
       const slug = "typed-handover-across-switch";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -23436,8 +21599,6 @@ describe("envoy OMP extension", () => {
       expect(shownPictures("ses_delivery").size).toBe(0);
     });
 
-    // Matching asks under the live session id, so the typed turns noted under the id the session
-    // left can never be found again: a session change forgets them.
     test("a typed turn's note under the session left is forgotten when the session changes", async () => {
       const running = Promise.withResolvers<UserInputResult>();
       const { agent, delivered, fixture } = await bootDirectSession("typed-note-across-switch", {
@@ -23456,10 +21617,6 @@ describe("envoy OMP extension", () => {
       running.resolve({ handled: "prompt" });
     });
 
-    // An ACP host serves several top-level sessions in one process, each with its own pi-envoy,
-    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1956-1977
-    // at the pin). The fork's instance leaving the source id must not forget the turns the source
-    // session's own instance sent in: that instance still serves the id and still asks under it.
     test("a typed turn's note survives another instance in the process passing through its session", async () => {
       const running = Promise.withResolvers<UserInputResult>();
       const { agent, delivered } = await bootDirectSession("typed-note-acp-fork", {
@@ -23526,7 +21683,6 @@ describe("envoy OMP extension", () => {
         await replied(1);
         expect(shownPictures("ses_delivery").has(address)).toBe(false);
 
-        // Dispatch accepts each message once, so the picture's next chance is a new Send of it.
         agent.push(
           directDispatchEnvelope("steer", `${slug}-2`, { body, messageID: NEXT_MESSAGE_ID })
         );
@@ -23551,9 +21707,6 @@ describe("envoy OMP extension", () => {
       });
     }
 
-    // Dispatch accepts a message once (`ACCEPT_ALREADY_ACCEPTED` for every later attempt), so the
-    // retry of a typed turn whose message went without its picture arrives as a card: the card
-    // must carry the picture, since it was never marked shown.
     test("does not mark a picture shown when an earlier input extension rewrites the text, and the retry's card carries it", async () => {
       const slug = "typed-rewrite-picture";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
@@ -23575,9 +21728,6 @@ describe("envoy OMP extension", () => {
       agent.push(directDispatchEnvelope("steer", `${slug}-1`, { body }));
       await delivered(1);
       await asked.promise;
-      // The host answered `prompt` after every input handler ran, so this turn will never be
-      // handed its pictures: its admission is released, and a later input with the original text
-      // is handed nothing.
       for (let index = 0; index < 10; index += 1) await Promise.resolve();
       expect(await handlers.input?.({ source: "extension", text: body }, context)).toBeUndefined();
       await fixture.handlers.get("message_start")?.(
@@ -23630,8 +21780,6 @@ describe("envoy OMP extension", () => {
       agent.push(directDispatchEnvelope("steer", `${slug}-1`, { body }));
       await delivered(1);
       await asked.promise;
-      // The host took the picture and reported prompt, but dropped the prompt before it emitted a
-      // tagged message_start.
       expect(images).toEqual([image]);
       expect(shownPictures("ses_delivery").has(address)).toBe(false);
 
@@ -23698,11 +21846,6 @@ describe("envoy OMP extension", () => {
       ]);
     });
 
-    /**
-     * A transcript as Oh My Pi keeps it, showing a picture each way a session is shown one: a
-     * `dispatch_read` result (`read`), a delivered card (`card`) and a person's own turn (`turn`),
-     * beside one the read named without showing (`named`).
-     */
     const transcript = (addresses: {
       readonly read: string;
       readonly card: string;
@@ -23814,11 +21957,6 @@ describe("envoy OMP extension", () => {
       );
     });
 
-    /**
-     * `entry` with its body, a message entry's `message` or a custom message entry's `content`,
-     * behind a getter: while `cut` answers true (always, by default) the entry stands before the
-     * live context's cut, and a read of its body is recorded in `reads` and throws.
-     */
     const withBody = (
       entry: Record<string, unknown>,
       field: "message" | "content",
@@ -23835,19 +21973,12 @@ describe("envoy OMP extension", () => {
         },
       });
 
-    /** A person's turn whose image block shows `address`, as Oh My Pi keeps it. */
     const pictureTurn = (address: string) => ({
       role: "user",
       content: [{ type: "text", text: `Look:\n\n![shot.png](${address})` }, image],
     });
     const assistantReply = { role: "assistant", content: [{ type: "text", text: "Seen." }] };
 
-    // A long session's start read every message of its branch for the pictures it was shown:
-    // about 28,600 bodies for a controller, which raised its resume's peak from 924.7 MiB to
-    // 1,564.4 MiB, and it counted as shown the pictures a compaction had taken from the model.
-    // Only the live context counts (`liveContext`), so a picture before the cut is sent again.
-    // The rest of the restore reads custom entries, and the `details` of the Envoy cards the
-    // plugin wrote, on both sides of the cut, so no body before it is read.
     test("a session started on a compacted transcript counts only its live context's pictures as shown, and restores its ledger and handled attempts from both sides of the cut without reading a body before it", async () => {
       const earlySlug = "live-context-early";
       const early = `dispatch://LEGION-1/artifact/${earlySlug}@v1`;
@@ -23871,7 +22002,6 @@ describe("envoy OMP extension", () => {
       const file = [
         withBody({ type: "message", id: "e0" }, "message", pictureTurn(early), reads),
         handled("e1", handledBefore),
-        // A card the host wrote, whose `details` name its frame as `handCard` writes them.
         withBody(
           {
             type: "custom_message",
@@ -23893,7 +22023,6 @@ describe("envoy OMP extension", () => {
         ),
         recorded("e4", "live-context-recorded-before"),
         withBody({ type: "message", id: "e5" }, "message", assistantReply, reads),
-        // The compaction's first kept entry: the model still sees the picture it shows.
         {
           type: "message",
           id: "e6",
@@ -23921,7 +22050,6 @@ describe("envoy OMP extension", () => {
         recorded("e9", "live-context-recorded-after"),
         { type: "message", id: "e10", message: pictureTurn(late) },
       ];
-      // A new process: it knows no picture any session was shown.
       forgetShownPictures("ses_delivery");
       const { accepts, agent, fixture } = await bootDirectSession("live-context-start", {
         accept: () => ({ accepted: true }),
@@ -23935,7 +22063,6 @@ describe("envoy OMP extension", () => {
         fixture.deliveries.filter((delivery) =>
           JSON.stringify(delivery.content).includes(`dispatch-${key}`)
         );
-      // Frames the ledger holds, from the card and the records on either side of the cut.
       for (const key of [
         "live-context-card",
         "live-context-recorded-before",
@@ -23943,7 +22070,6 @@ describe("envoy OMP extension", () => {
       ]) {
         agent.push(commentNotification(key, `Comment ${key}`));
       }
-      // Attempts recorded handled on either side of the cut.
       agent.push(
         directDispatchEnvelope("steer", "live-context-handled-before", {
           messageID: handledBefore,
@@ -23961,13 +22087,11 @@ describe("envoy OMP extension", () => {
       await until("the three cards", () => fixture.deliveries.length >= 3);
       await settle();
 
-      // The ledger passed over every frame it holds; each handled attempt is a card with no accept.
       expect(fixture.deliveries).toHaveLength(3);
       expect(carded("live-context-handled-before")).toHaveLength(1);
       expect(carded("live-context-handled-after")).toHaveLength(1);
       expect(accepts).toEqual([]);
       expect(fixture.userMessages).toEqual([]);
-      // The picture before the cut is sent again; the two the live context shows are named.
       const [pictured] = carded("live-context-pictures");
       expect(pictured?.content).toEqual([
         {
@@ -23983,9 +22107,6 @@ describe("envoy OMP extension", () => {
       expect(reads).toEqual([]);
     });
 
-    // The pictures a compaction cut off are in no later request, so the session's shown set is
-    // what its new live context shows, replaced rather than added to, and the entries before the
-    // new cut are not read.
     test("a compaction makes the session's shown pictures its new live context's, reading no body before the cut", async () => {
       const address = (slug: string) =>
         `dispatch://LEGION-1/artifact/live-context-compact-${slug}@v1`;
@@ -24007,8 +22128,6 @@ describe("envoy OMP extension", () => {
       });
       expect(shownPictures("ses_delivery").has(address("first"))).toBe(true);
 
-      // The session goes on: a card the host took and wrote, then a turn the compaction keeps,
-      // and the host compacts, which writes the compaction entry before it tells extensions.
       shownPictures("ses_delivery").add(address("carded"));
       file.push(
         withBody(
@@ -24064,9 +22183,6 @@ describe("envoy OMP extension", () => {
       expect(shownPictures("ses_pictures_shutdown").size).toBe(0);
     });
 
-    // A task subagent's instance never runs restoreLocalSessionState (its session_start returns
-    // early), so its closure's id stays empty while its tool calls carry the host's live id into
-    // the registry; its shutdown forgets that id, not the empty one.
     test("a subagent instance that shuts down forgets the id its tool calls carried", async () => {
       globalThis.fetch = standInFetch(async (input, init) =>
         responseWithRegistration(input, init, {})
@@ -24157,10 +22273,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.deliveries).toEqual([]);
   });
 
-  // Dispatch records a BTW answered with an error as failed, and a same-mode re-send of it
-  // repeats the attempt's dedupe key under the new event id the listener mints for every send.
-  // The agent never answered the first, so the re-send has to run the side turn again; a repeat
-  // of one that was answered is still dropped.
   test("runs a BTW side turn again for a Retry of one whose side turn failed", async () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
@@ -24193,7 +22305,6 @@ describe("envoy OMP extension", () => {
     );
     const agent = natsState.controls.get("notifications.agent.ses_delivery");
     if (agent === undefined) throw new Error("agent subject was not subscribed");
-    // Each send is a new envelope from the listener: its own event id, the attempt's dedupe key.
     const btw = (dedupeKey: string, eventID: string) =>
       JSON.stringify({
         ...JSON.parse(targetedDispatchEnvelope("btw", dedupeKey)),
@@ -24207,7 +22318,6 @@ describe("envoy OMP extension", () => {
 
     await send("targeted-btw-retry", "evt-btw-first");
     await send("targeted-btw-retry", "evt-btw-retry");
-    // Answered now: a third copy is a repeat and runs nothing, so the next reply is the sentinel's.
     agent.push(btw("targeted-btw-retry", "evt-btw-again"));
     await send("targeted-btw-sentinel", "evt-btw-sentinel");
 
@@ -24224,8 +22334,6 @@ describe("envoy OMP extension", () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
     const replies: unknown[] = [];
-    // The reply Dispatch would be posted if the session took the frame.
-    // Deregistration hangs, so the shutdown handler is still running when the frame arrives.
     const deregistration = Promise.withResolvers<Response>();
     globalThis.fetch = standInFetch(async (input, init) => {
       const path = new URL(input.toString()).pathname;
@@ -24258,9 +22366,6 @@ describe("envoy OMP extension", () => {
     deregistration.resolve(response({}));
     await shutdown;
 
-    // A session that is shutting down takes no relayed frame: nothing is shown, no side turn
-    // runs and nothing is posted to Dispatch, and the listener keeps the frame for whoever
-    // takes the session next.
     expect(fixture.deliveries).toEqual([]);
     expect(replies).toEqual([]);
     expect(calls).toEqual([]);
@@ -24356,9 +22461,6 @@ describe("envoy OMP extension", () => {
     expect(heartbeats).toHaveLength(1);
   });
 
-  // OMP's file layout: a parent's transcript sits beside the directory holding its subagents'
-  // transcripts (`<parent>.jsonl` next to `<parent>/<Agent>.jsonl`); both exist on disk once
-  // `ensureOnDisk` has run. Transcripts live in a fresh directory that each test removes.
   function transcriptFixture() {
     const sessionsDir = mkdtempSync(join(tmpdir(), "envoy-subagent-"));
     const transcript = (name: string): string => {
@@ -24407,7 +22509,6 @@ describe("envoy OMP extension", () => {
       const connectsBefore = natsState.connectedNames.length;
       const heartbeats: (() => void)[] = [];
 
-      // The parent and the subagent each load their own instance of the extension.
       const parent = createPi();
       await envoyExtension(parent.pi);
       await parent.handlers.get("session_start")?.(
@@ -24429,8 +22530,6 @@ describe("envoy OMP extension", () => {
       expect(heartbeats).toHaveLength(1);
       expect(natsState.connectedNames.length - connectsBefore).toBe(1);
       expect(natsState.subscriptions.has("notifications.agent.ses_child")).toBe(false);
-      // No identity of its own, so whoami names the reachable one — the parent that spawned
-      // it — and reports the subagent's own host session id beside it.
       const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
       if (whoami === undefined) throw new Error("envoy_whoami was not registered");
       const childContext = sessionWithTranscript("ses_child", childFile, heartbeats);
@@ -24441,7 +22540,6 @@ describe("envoy OMP extension", () => {
       });
       expect(JSON.parse(result.content[0]?.text ?? "{}")).toMatchObject({
         session_id: "ses_parent",
-        // Its instance stored no directory either, so the live one answers for it.
         dir: childContext.cwd,
         subagent: { session_id: "ses_child" },
       });
@@ -24452,7 +22550,6 @@ describe("envoy OMP extension", () => {
 
   type MessageBody = Record<string, unknown> & { readonly source_session?: string };
 
-  /** The message bodies a fixture's tools posted, by listener path. */
   function recordingMessages(): { readonly path: string; readonly body: MessageBody }[] {
     const posted: { readonly path: string; readonly body: MessageBody }[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -24475,12 +22572,6 @@ describe("envoy OMP extension", () => {
     return posted;
   }
 
-  /**
-   * A process whose first top-level session is `parentID`, and the instances that join it: more
-   * top-level sessions (an ACP host runs several in one process) and subagents, each nesting
-   * under the transcript it is given. Every instance comes from one module import, as they do
-   * in a real process.
-   */
   async function subagentProcess(
     query: string,
     parentID: string,
@@ -24590,7 +22681,6 @@ describe("envoy OMP extension", () => {
         route === "/v1/interests/unsubscribe" &&
         body.topics.some((topic: string) => topic === legacy || topic === qualified)
       ) {
-        // The listener merges by spelling but removes both spellings of the same interest.
         listenerTopics.delete(legacy);
         listenerTopics.delete(qualified);
       }
@@ -24621,8 +22711,6 @@ describe("envoy OMP extension", () => {
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(listenerTopics.has(legacy)).toBe(true);
       expect(listenerTopics.has(qualified)).toBe(true);
-      // A crash leaves the listener row intact. Restore the conversation in a fresh instance
-      // from the entries the original parent persisted, without sending its session shutdown.
       resumed = await host.boot("ses_parent", host.parentFile, undefined, [...host.parent.entries]);
       expect((await call(resumed, "unsubscribe", legacy)).removed).toContain(legacy);
       expect(listenerTopics.has(legacy)).toBe(false);
@@ -24718,8 +22806,6 @@ describe("envoy OMP extension", () => {
       expect(host.parent.messages.join("\n")).not.toContain("child-only-delivery");
       expect(host.parent.messages.join("\n")).toContain("shared-delivery");
 
-      // A GitHub repository rename publishes copies of its event under both names.
-      // Each conversation gets just the one that matches its own subscription.
       await publish(currentName, "renamed-repo-check", 3, true);
       await publish(formerName, "renamed-repo-check", 4);
       await publish(formerName, "renamed-repo-check", 5);
@@ -24748,9 +22834,19 @@ describe("envoy OMP extension", () => {
       expect(host.parent.messages.join("\n")).toContain("parent-only-delivery");
       expect(natsState.controls.has(shared)).toBe(true);
 
+      const streamPrefix = "notifications.github.acme.current.stream";
+      await tool(host.parent, "subscribe", [`${streamPrefix}.>`]);
+      await tool(child, "subscribe", ["notifications.github.acme.current.>"]);
+      await publish(`${streamPrefix}.read`, "named-stream-parent-only", 11, true);
+      expect(child.messages.join("\n")).not.toContain("named-stream-parent-only");
+
+      await tool(child, "subscribe", [`${streamPrefix}.>`]);
+      await publish(`${streamPrefix}.read`, "named-stream-shared", 12, true);
+      expect(child.messages.join("\n")).toContain("named-stream-shared");
+
       await child.handlers.get("session_shutdown")?.({}, child.context);
       expect(removed).toContain(childOnly);
-      await publish(childOnly, "late-child-delivery", 11);
+      await publish(childOnly, "late-child-delivery", 13);
       expect(child.messages.join("\n")).not.toContain("late-child-delivery");
       expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
     } finally {
@@ -24994,6 +23090,310 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test.each(["supported", "old", "rejected", "unavailable", "malformed", "omitted"] as const)(
+    "a task subagent advertises a shared direct address only after listener acceptance (%s)",
+    async (mode) => {
+      const fixture = transcriptFixture();
+      const broker = stubBroker(`shared-direct-address-${mode}`);
+      delete process.env.ENVOY_TOKEN;
+      const posted = recordingMessages();
+      const standIn = rowFetch();
+      const registrations: { session_id: string; topics: string[] }[] = [];
+      const senders: string[] = [];
+      const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+      const directTopic = `notifications.agent.${alias}`;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const url = new URL(input.toString());
+        const trade = await broker.trade(url, init);
+        if (trade !== undefined) return trade;
+        if (url.pathname === "/v1/messages/send") {
+          senders.push(broker.signedAs(new Headers(init?.headers).get("Authorization")));
+        }
+        const result = await standIn(input, init);
+        if (url.pathname !== "/v1/interests/subscribe") return result;
+        registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
+        if (mode === "old") return result;
+        if (mode === "omitted" && registrations.at(-1)?.topics.includes(directTopic)) {
+          return result;
+        }
+        if (mode === "unavailable" && registrations.at(-1)?.topics.includes(directTopic)) {
+          return Response.json({ error: "registration unavailable" }, { status: 503 });
+        }
+        const answer = await result.json();
+        return response({
+          ...answer,
+          subagent_direct:
+            mode === "malformed" && registrations.at(-1)?.topics.includes(directTopic)
+              ? "true"
+              : true,
+          topics:
+            mode === "rejected"
+              ? answer.topics.filter((topic: string) => topic !== directTopic)
+              : answer.topics,
+        });
+      });
+      try {
+        const host = await subagentProcess(
+          "shared-direct-address",
+          "ses_parent",
+          fixture.transcript
+        );
+        const child = await host.boot(
+          "ses_child",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+        );
+        try {
+          const id = mode === "supported" ? alias : "ses_parent";
+          const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+          const identity = await whoami?.execute(
+            "identity",
+            {},
+            undefined,
+            undefined,
+            child.context
+          );
+          const send = child.tools.find((tool) => tool.name === "envoy_send");
+          const sent = await send?.execute(
+            "send",
+            { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+            undefined,
+            undefined,
+            child.context
+          );
+          if (
+            mode === "rejected" ||
+            mode === "unavailable" ||
+            mode === "malformed" ||
+            mode === "omitted"
+          ) {
+            expect(identity?.isError).toBe(true);
+            expect(sent?.isError).toBe(true);
+            expect(sent?.content[0]?.text).toContain(
+              "Envoy could not register the task subagent's direct reply address"
+            );
+            expect(posted).toEqual([]);
+            expect(senders).toEqual([]);
+          } else {
+            expect(identity?.details).toMatchObject({ sessionID: id });
+            expect(posted).toMatchObject([
+              { path: "/v1/messages/send", body: { source_session: id } },
+            ]);
+            expect(senders).toEqual(["ses_parent"]);
+          }
+          expect([...new Set(registrations.map((entry) => entry.session_id))]).toEqual([
+            "ses_parent",
+          ]);
+          expect(registrations.some((entry) => entry.topics.includes(directTopic))).toBe(
+            mode !== "old"
+          );
+          expect(natsState.controls.has(`notifications.envoy.deliver.${alias}`)).toBe(false);
+        } finally {
+          await child.handlers.get("session_shutdown")?.({}, child.context);
+          await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        }
+      } finally {
+        broker.stop();
+        fixture.remove();
+      }
+    }
+  );
+
+  test("a subagent reply copy cannot acknowledge an outstanding child write", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const writing = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    const topic = `notifications.agent.${alias}`;
+    let writes = 0;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess("pending-child-write", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
+        () => {
+          writes++;
+          received.resolve();
+          return writing.promise;
+        }
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const identity = await whoami?.execute("whoami", {}, undefined, undefined, child.context);
+        expect(identity?.details.sessionID).toBe(alias);
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("no parent relay");
+        const send = (seq: number) => {
+          const inbox = `_INBOX.pending.${seq}`;
+          relay.push(
+            JSON.stringify({
+              event_id: "evt-pending",
+              source: "agent",
+              source_session: "ses_peer",
+              topic,
+              payload: "a direct reply still being written",
+              issued_at: 1,
+            }),
+            inbox,
+            {
+              [RelayHeader.subject]: topic,
+              [RelayHeader.streamSeq]: String(seq),
+              [RelayHeader.streamID]: TEST_STREAM_ID,
+              [RelayHeader.delivered]: "1",
+              [RelayHeader.storedAt]: new Date().toISOString(),
+            }
+          );
+          return inbox;
+        };
+        const settledAs = (inbox: string) =>
+          until(`${inbox} settles`, () =>
+            natsState.published
+              .filter(({ subject }) => subject === inbox)
+              .map(({ data }) => new TextDecoder().decode(data))
+              .find((value) => value === "done" || value.startsWith("nak"))
+          );
+        const original = send(11);
+        await received.promise;
+        expect(await settledAs(send(12))).toMatch(/^nak/);
+        await child.handlers.get("message_end")?.(
+          {
+            message: {
+              role: "custom",
+              customType: "envoy-message",
+              details: { subagentDelivery: `${TEST_STREAM_ID}:11` },
+            },
+          },
+          child.context
+        );
+        expect(await settledAs(original)).toBe("done");
+        expect(await settledAs(send(13))).toBe("done");
+        expect(writes).toBe(1);
+      } finally {
+        writing.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a late legacy registration answer cannot address a stopped parent", async () => {
+    const fixture = transcriptFixture();
+    const posted = recordingMessages();
+    const standIn = rowFetch();
+    const arrived = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}");
+      if (topics.includes("notifications.agent.subagent~c2VzX3BhcmVudA~ses_child")) {
+        arrived.resolve();
+        await reply.promise;
+        return result;
+      }
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess("late-legacy", "ses_parent", fixture.transcript);
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const send = child.tools.find((tool) => tool.name === "envoy_send");
+        const sent = send?.execute(
+          "send",
+          { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+          undefined,
+          undefined,
+          child.context
+        );
+        await arrived.promise;
+        const stopping = host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        reply.resolve();
+        expect((await sent)?.isError).toBe(true);
+        expect(posted).toEqual([]);
+        await stopping;
+      } finally {
+        reply.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
+  test("a stale subagent registration cannot drop the address installed after a parent switch", async () => {
+    const fixture = transcriptFixture();
+    const standIn = rowFetch();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+    let held = false;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      const { topics } = JSON.parse(init?.body?.toString() ?? "{}");
+      if (!held && topics.includes(`notifications.agent.${alias}`)) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    try {
+      const host = await subagentProcess(
+        "subagent-stale-registration",
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        if (whoami === undefined) throw new Error("no Envoy address tool");
+        const address = (id: string) => whoami.execute(id, {}, undefined, undefined, child.context);
+        const old = address("old");
+        await entered.promise;
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "new" },
+          sessionWithTranscript(
+            "ses_away",
+            fixture.transcript("2026-09-23T00-01-00-000Z_ses_away.jsonl"),
+            host.heartbeats
+          )
+        );
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "resume" },
+          host.parent.context
+        );
+        const replacement = address("replacement");
+        const queued = Promise.withResolvers<void>();
+        setImmediate(queued.resolve);
+        await queued.promise;
+        release.resolve();
+        expect((await old).isError).toBe(true);
+        expect((await replacement).details).toMatchObject({ sessionID: alias });
+      } finally {
+        release.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
+    } finally {
+      fixture.remove();
+    }
+  });
+
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
     try {
@@ -25050,8 +23450,6 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  /** A Dispatch whose answers route lists `text` as a person's answer, written a minute ago, and
-   *  records each path it is asked for; the listener's routes answer as usual. */
   function answeringDispatch(text: string): {
     readonly reads: string[];
     readonly item: SessionAnswer;
@@ -25081,7 +23479,6 @@ describe("envoy OMP extension", () => {
     return { reads, item };
   }
 
-  /** The messages a `context` handler's result carries. */
   function contextMessages(result: unknown): unknown[] {
     if (typeof result !== "object" || result === null || !("messages" in result)) {
       throw new Error(`the context handler returned ${JSON.stringify(result)}`);
@@ -25089,18 +23486,11 @@ describe("envoy OMP extension", () => {
     return result.messages as unknown[];
   }
 
-  /** The sentence every list the `context` handler appends carries as its second text block. */
   const REPLACES =
     "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
 
-  /** The custom type of an answers message recorded, written as a literal so the cases also load
-   *  against a source without that export. */
   const ANSWERS_SENT = "envoy-answers-sent";
 
-  /** `sessionContext()` whose session manager hands back what the extension appended (`entries`,
-   *  a fixture's) as the session's branch, as Oh My Pi's hands back what `pi.appendEntry` wrote,
-   *  so each request reads every answers message the requests before it recorded. `id` is read on
-   *  every call, so a case can move the host to another session. */
   function recordingContext(entries: readonly BranchEntry[], id: () => string): SessionContext {
     const context = sessionContext();
     return {
@@ -25109,12 +23499,9 @@ describe("envoy OMP extension", () => {
     };
   }
 
-  /** The answers messages the extension recorded in the session (`ANSWERS_SENT`), in the order it
-   *  wrote them. These are live fixture entries. Clone them before applying asymmetric matchers. */
   const answersSent = (entries: readonly BranchEntry[]) =>
     entries.filter((entry) => entry.customType === ANSWERS_SENT);
 
-  /** Tool round `n` of a conversation: a read call and its result. */
   const toolRound = (n: number) => [
     {
       role: "assistant",
@@ -25160,8 +23547,6 @@ describe("envoy OMP extension", () => {
     );
 
     expect(reads).toEqual(["/api/v1/agents/ses_answers_top/answers"]);
-    // The skill stays at the head, the conversation is untouched, and the list is its own last
-    // message, with the sentence saying it replaces every earlier one as its second block.
     expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
     expect(messages.slice(1, -1)).toEqual(conversation);
     const list = renderSessionAnswers([item], { now: Date.now() }).text;
@@ -25173,8 +23558,6 @@ describe("envoy OMP extension", () => {
       ],
       timestamp: 0,
     });
-    // The session records the message as it was sent, after the message it followed, so every
-    // later request rebuilds it there with these bytes.
     expect(answersSent(fixture.entries)).toHaveLength(1);
     expect(structuredClone(answersSent(fixture.entries))).toMatchObject([
       {
@@ -25189,9 +23572,6 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  // Oh My Pi drops everything a `context` handler returns when it throws: whatever Dispatch
-  // answers, the skill stays and the request says the list could not be read, in a message of
-  // one block with no sentence after it.
   test("a Dispatch answering 200 with no list keeps the dispatch-first skill and carries the failure line", async () => {
     process.env.DISPATCH_URL = "http://dispatch.test";
     process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
@@ -25228,7 +23608,6 @@ describe("envoy OMP extension", () => {
     });
   });
 
-  // A Dispatch URL of its own: the no-route back-off is process-wide, by URL.
   test("a Dispatch with no answers route adds no line to the model, and the log says so once for the session", async () => {
     const base = "http://dispatch-no-route.test";
     process.env.DISPATCH_URL = base;
@@ -25270,7 +23649,6 @@ describe("envoy OMP extension", () => {
 
     for (const messages of requests) {
       expect(JSON.stringify(messages[0])).toContain("<dispatch-first-skill>");
-      // The skill's own text is left out, so the check reads only what the extension added.
       const added = JSON.stringify(messages).replace(
         /<dispatch-first-skill>[\s\S]*?<\/dispatch-first-skill>/,
         ""
@@ -25278,19 +23656,12 @@ describe("envoy OMP extension", () => {
       expect(added).not.toContain("dispatch answers");
       expect(added).not.toContain("could not be read");
     }
-    // The second request falls inside the 5-minute back-off, so Dispatch was asked once.
     expect(reads).toEqual(["/api/v1/agents/ses_answers_no_route/answers"]);
     expect(warnings.filter((warning) => warning.includes("no answers route"))).toEqual([
       `envoy: Dispatch at ${base} has no answers route (its build is older than the route), so people's answers cannot be read from it`,
     ]);
   });
 
-  // A failed read that gives the cached list with the same items keeps the bytes sent before,
-  // which do not say that the read failed, so the log says it, once per failure episode: on the
-  // first such request, and then not until a read has answered again, so a lasting failure is one
-  // line. A read that answers logs nothing: what it gives reaches the model, or is what the model
-  // has. Each request rebuilds the list where the first put it from the session's record of it,
-  // which the context's branch hands back.
   test("a failed read whose cached answers list keeps the bytes sent logs why once per failure episode, and again only after a read has answered", async () => {
     answeringDispatch("Go the second way.");
     const answering = rowFetch();
@@ -25330,8 +23701,6 @@ describe("envoy OMP extension", () => {
       expect(answersSent(fixture.entries)).toHaveLength(1);
       expect(unshown()).toEqual([]);
       const rounds = [1, 2, 3, 4, 5].map(toolRound);
-      /** Sends the request after `n` tool rounds, and checks that it keeps the bytes sent where
-       *  the first request put them. */
       const keeps = async (n: number) => {
         const conversation = [prompt, ...rounds.slice(0, n).flat()];
         const messages = contextMessages(
@@ -25340,35 +23709,23 @@ describe("envoy OMP extension", () => {
         expect(messages).toEqual([skill, prompt, placed, ...conversation.slice(1)]);
       };
 
-      // Three failed reads keep the bytes sent, and only the first of the episode logs.
       failing = true;
       for (const n of [1, 2, 3]) {
         await keeps(n);
         expect(unshown()).toEqual([failure]);
       }
-      // Dispatch answers again, with the same item: the bytes sent stay, nothing is logged, and
-      // the episode ends.
       failing = false;
       await keeps(4);
       expect(unshown()).toEqual([failure]);
-      // The first failed read after that begins a new episode, and logs again.
       failing = true;
       await keeps(5);
       expect(unshown()).toEqual([failure, failure]);
-      // No request after the first appended a message, so the session holds its one record.
       expect(answersSent(fixture.entries)).toHaveLength(1);
     } finally {
       stopSink();
     }
   });
 
-  // A Dispatch that cannot be read, with no list cached: the first request appends the failure
-  // line after its last message, and the log says so once for the failure episode; the requests
-  // after it rebuild that line where it went and log nothing. A read that answers ends the
-  // episode, and its empty window appends nothing, so the failure line stays the newest answers
-  // message; the next failed read begins a new episode and logs once more, now that the request
-  // keeps the answers messages sent. A Dispatch URL and a session of their own: the read's cache
-  // is the process's, by session and URL.
   test("a Dispatch answering 503 with nothing cached logs one line per failure episode, whether the request shows the failure or keeps the line sent", async () => {
     const id = "ses_answers_503";
     process.env.DISPATCH_URL = "http://dispatch-503.test";
@@ -25415,8 +23772,6 @@ describe("envoy OMP extension", () => {
     const request = async (messages: readonly unknown[]) =>
       contextMessages(await fixture.handlers.get("context")?.({ messages }, context));
     try {
-      // The first failed read: the failure line after the prompt, recorded alone in its message,
-      // and one line in the log.
       const first = await request([prompt]);
       const [skill] = first;
       expect(first).toEqual([skill, prompt, failureLine]);
@@ -25429,14 +23784,10 @@ describe("envoy OMP extension", () => {
         },
       ]);
 
-      // The same failure a tool round later: the line stays after the prompt, the request ends
-      // with the tool result, and nothing is appended, recorded or logged.
       expect(await request([prompt, ...round1])).toEqual([skill, prompt, failureLine, ...round1]);
       expect(warnings).toEqual([shown]);
       expect(answersSent(fixture.entries)).toHaveLength(1);
 
-      // Dispatch answers, with no item in the window: nothing to say, so nothing is appended,
-      // recorded or logged, and the episode ends.
       answering = true;
       expect(await request([prompt, ...round1, ...round2])).toEqual([
         skill,
@@ -25448,8 +23799,6 @@ describe("envoy OMP extension", () => {
       expect(warnings).toEqual([shown]);
       expect(answersSent(fixture.entries)).toHaveLength(1);
 
-      // 503 again: a new episode, logged once. The failure line sent is still the newest answers
-      // message, so this request keeps it and appends none.
       answering = false;
       expect(await request([prompt, ...round1, ...round2, ...round3])).toEqual([
         skill,
@@ -25464,21 +23813,14 @@ describe("envoy OMP extension", () => {
     } finally {
       stopSink();
     }
-    // Every request asked Dispatch: none rode on a read still in flight.
     expect(reads).toHaveLength(4);
   });
 
-  // The answers message a request appends is written to the session (`pi.appendEntry`), and the
-  // next request finds it in the branch and carries it where it went, with its bytes, appending
-  // nothing while the read shows nothing new. A request during which the host moved to another
-  // session while the read waited still carries the new list it appends, but records nothing: the
-  // entry would land in the file of the session the host moved to.
   test("the session records the answers list a request appends, the next request rebuilds it from that record, and a request whose host moved during the read records nothing", async () => {
     const { item } = answeringDispatch("Go the second way.");
     const answering = rowFetch();
     let text = item.text;
     let live = "ses_answers_recorded";
-    /** The session the host moves to while the next read waits, if it moves. */
     let moveTo: string | undefined;
     globalThis.fetch = standInFetch(async (input, init) => {
       if (new URL(input.toString()).host !== "dispatch.test") return answering(input, init);
@@ -25527,12 +23869,9 @@ describe("envoy OMP extension", () => {
         },
       ]);
 
-      // A tool round later, with the same item: the list is rebuilt from the record, after the
-      // prompt, and nothing is appended or recorded.
       expect(await request([prompt, ...round1])).toEqual([skill, prompt, placed, ...round1]);
       expect(answersSent(fixture.entries)).toEqual(recorded);
 
-      // The host move must not record the update in the other session.
       text = "Go the third way.";
       moveTo = "ses_answers_moved";
       const edited = renderSessionAnswers([{ ...item, text }], { now: Date.now() }).text;
@@ -25657,7 +23996,6 @@ describe("envoy OMP extension", () => {
         "ses_child",
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
       );
-      // OMP nests a subagent's own subagent one directory deeper.
       const nested = await host.boot(
         "ses_nested",
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout/Oracle.jsonl")
@@ -25678,8 +24016,6 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
-      // The host keeps one roster entry for the top-level session across a switch, whose live
-      // id moves with it, and lists the subagent with the id of the main session it spawned under.
       let parentID = "ses_parent";
       const liveParent = { sessionManager: { getSessionId: () => parentID } };
       testAgentRoster().push(
@@ -25698,8 +24034,6 @@ describe("envoy OMP extension", () => {
         "ses_child",
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
       );
-      // A /fork or /handoff mints a new id for the same conversation; the parent's instance
-      // republishes it, and the subagent's reply address must move with it.
       parentID = "ses_parent_next";
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
@@ -25732,8 +24066,6 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
-      // Nothing ever ran a top-level session_start here: no Envoy config, so no identity to
-      // inherit. The tool must say so rather than name the subagent's unreachable host id.
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?identityless-subagent"
       );
@@ -25765,8 +24097,6 @@ describe("envoy OMP extension", () => {
           undefined,
           context
         );
-      // An empty source session is dropped by the listener's own JSON on the way out, which
-      // leaves the recipient no sender and no reply hint: the field must be absent instead.
       expect(posted[0]?.body).not.toHaveProperty("source_session");
     } finally {
       fixture.remove();
@@ -25777,8 +24107,6 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
-      // An ACP host runs several top-level sessions in one process, each firing its own
-      // session_start. The subagent belongs to the first; the second must not answer for it.
       const host = await subagentProcess("two-top-level", "ses_a", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -25846,10 +24174,6 @@ describe("envoy OMP extension", () => {
         "ses_child",
         fixture.transcript("2026-09-23T00-00-00-000Z_ses_a/Scout.jsonl")
       );
-      // ses_a forks into a new id under a new transcript, and a second top-level session runs
-      // beside it. The record keeps the transcripts ses_a's instance has held, so this subagent
-      // resolves to that instance under the id it holds now: never ses_a, which it retired, and
-      // never ses_b.
       await host.parent.handlers.get("session_switch")?.(
         { reason: "fork" },
         sessionWithTranscript(
@@ -25882,9 +24206,6 @@ describe("envoy OMP extension", () => {
     const fixture = transcriptFixture();
     try {
       const posted = recordingMessages();
-      // A fresh TUI fires session_start before its id exists and heals by drift up to a
-      // heartbeat later. Its subagent must resolve that session and find no id yet, never fall
-      // through to whichever other top-level session this process is running.
       const host = await subagentProcess("lazy-id", "", fixture.transcript);
       const child = await host.boot(
         "ses_child",
@@ -25910,43 +24231,109 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a subagent that outlives its session's shutdown reports no address", async () => {
+  test("a task subagent resolves its direct relay after a lazy parent gets an id", async () => {
     const fixture = transcriptFixture();
+    const posted = recordingMessages();
+    const standIn = rowFetch();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const result = await standIn(input, init);
+      if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return result;
+      return response({ ...(await result.json()), subagent_direct: true });
+    });
+    let parentID = "";
+    const parentFile = fixture.transcript("2026-09-23T00-01-00-000Z_ses_parent.jsonl");
+    const childFile = fixture.transcript("2026-09-23T00-02-00-000Z_ses_old/Scout.jsonl");
+    testAgentRoster().push(
+      {
+        id: "Main",
+        kind: "main",
+        session: { sessionManager: { getSessionId: () => parentID } },
+        sessionFile: parentFile,
+      },
+      {
+        id: "Scout",
+        kind: "sub",
+        parentId: "Main",
+        session: liveSession("ses_child"),
+        sessionFile: childFile,
+      }
+    );
     try {
-      const posted = recordingMessages();
-      const host = await subagentProcess("shutdown-parent", "ses_parent", fixture.transcript);
-      const child = await host.boot(
-        "ses_child",
-        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
-      );
-      // The session deregisters with the listener here, so it is no longer an address a reply
-      // reaches — the `no live session` failure this whole record exists to stop.
-      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
-
-      const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
-      const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
-      expect(result?.details).toMatchObject({ sessionID: "" });
-      await child.tools
-        .find((tool) => tool.name === "envoy_send")
-        ?.execute(
-          "call-send",
-          { session_id: "ses_target", message: "after the parent went away" },
+      const host = await subagentProcess("late-direct-parent", "", fixture.transcript);
+      const child = await host.boot("ses_child", childFile);
+      try {
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const before = await whoami?.execute("before", {}, undefined, undefined, child.context);
+        expect(before?.details).toMatchObject({ sessionID: "" });
+        parentID = "ses_parent";
+        await host.parent.handlers.get("session_switch")?.(
+          { reason: "fork" },
+          sessionWithTranscript(parentID, parentFile, host.heartbeats)
+        );
+        const send = child.tools.find((tool) => tool.name === "envoy_send");
+        await send?.execute(
+          "send",
+          { session_id: "ses_peer", message: "work?", expects_reply: "required" },
           undefined,
           undefined,
           child.context
         );
-      expect(posted[0]?.body).not.toHaveProperty("source_session");
+        expect(posted).toMatchObject([
+          { body: { source_session: "subagent~c2VzX3BhcmVudA~ses_child" } },
+        ]);
+      } finally {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      }
     } finally {
       fixture.remove();
     }
   });
 
+  test.each([false, true])(
+    "a subagent that outlives its parent's shutdown reports no address (another root: %s)",
+    async (anotherRoot) => {
+      const fixture = transcriptFixture();
+      try {
+        const posted = recordingMessages();
+        const host = await subagentProcess("shutdown-parent", "ses_parent", fixture.transcript);
+        const child = await host.boot(
+          "ses_child",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+        );
+        const other = anotherRoot
+          ? await host.boot(
+              "ses_other",
+              fixture.transcript("2026-09-23T00-02-00-000Z_ses_other.jsonl")
+            )
+          : undefined;
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+
+        const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+        const result = await whoami?.execute("call-1", {}, undefined, undefined, child.context);
+        expect(result?.details).toMatchObject({ sessionID: "" });
+        await child.tools
+          .find((tool) => tool.name === "envoy_send")
+          ?.execute(
+            "call-send",
+            { session_id: "ses_target", message: "after the parent went away" },
+            undefined,
+            undefined,
+            child.context
+          );
+        expect(posted[0]?.body).not.toHaveProperty("source_session");
+        if (other !== undefined) {
+          await other.handlers.get("session_shutdown")?.({}, other.context);
+        }
+      } finally {
+        fixture.remove();
+      }
+    }
+  );
+
   test("a subagent's publish to a role its own parent holds says it was not delivered", async () => {
     const fixture = transcriptFixture();
     try {
-      // The listener never delivers a message to the session it names as its source, so a
-      // subagent publishing to a role its parent holds gets a 200 with that holder and nothing
-      // else. The tool result has to say so; only the role case is visible in the answer.
       globalThis.fetch = standInFetch(async (input, init) => {
         const url = new URL(input.toString());
         if (url.pathname !== "/v1/messages/publish") {
@@ -25982,8 +24369,6 @@ describe("envoy OMP extension", () => {
       expect(echoed?.details).toMatchObject({ holder: "ses_parent", undelivered_echo: true });
       expect(echoed?.content[0]?.text).toContain("Not delivered");
 
-      // The same tool, the same source session, a role someone else holds: delivered as usual,
-      // and nothing of the sort said.
       const other = await publish?.execute(
         "call-other",
         { topic: "notifications.role.reviewer", message: "broadcast" },
@@ -26000,9 +24385,6 @@ describe("envoy OMP extension", () => {
   test("a top-level session that rotated its transcript still registers in a Legion process", async () => {
     const fixture = transcriptFixture();
     try {
-      // legion.ts recorded the pane's transcript at bootstrap; the pane then ran /new, so its
-      // live transcript is a different top-level file. A later instance of this extension for
-      // that session must read the layout, not the stale record.
       recordBootstrappedSession(fixture.transcript("2026-09-23T00-00-00-000Z_ses_first.jsonl"));
       const rotatedFile = fixture.transcript("2026-09-23T00-01-00-000Z_ses_second.jsonl");
       const registrations = recordingRegistrations();
@@ -26023,9 +24405,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a task subagent under SQL session storage registers nothing", async () => {
-    // With OMP_SESSION_STORAGE=sql the transcript is a database row: getSessionFile() still
-    // returns the .jsonl-shaped logical path, but nothing exists on disk for the layout check
-    // to read. The host's roster still says which session is the subagent's.
     const sessionsDir = join(tmpdir(), "envoy-sql-never-created");
     const parentId = "01a0cbf4-6e4e-709b-85d8-70b771f73712";
     const childFile = join(sessionsDir, `2026-09-23T01-49-49-006Z_${parentId}`, "Scout.jsonl");
@@ -26055,9 +24434,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a task subagent of a --no-session parent registers nothing", async () => {
-    // An ephemeral parent has no transcript, and OMP puts its subagents' transcripts in a
-    // temporary omp-task-* directory with no parent file beside them: the layout says nothing,
-    // the host's roster decides.
     const childFile = join(tmpdir(), "omp-task-never-created", "Scout.jsonl");
     testAgentRoster().push(
       { id: "Main", kind: "main", session: liveSession("ses_ephemeral"), sessionFile: null },
@@ -26101,7 +24477,6 @@ describe("envoy OMP extension", () => {
       { id: "Scout", kind: "sub", parentId: "Main", session: child, sessionFile: null }
     );
     const registrations = recordingRegistrations();
-    // Load after the stand-in host installs its provider mocks.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-roster-parent");
     const fixtures = [];
     try {
@@ -26147,8 +24522,6 @@ describe("envoy OMP extension", () => {
     });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?register-title");
     const fixture = createPi();
-    // Titles are assigned by omp after the first turn, so session_start
-    // registers before one exists; the heartbeat must pick it up later.
     let sessionName: string | undefined;
     const heartbeats: (() => void)[] = [];
     const context: SessionContext = {
@@ -26260,9 +24633,6 @@ describe("envoy OMP extension", () => {
       { topic: "notifications.agent.ses_registry", source: "both" },
     ]);
 
-    // The session's own inbox survives "remove all" and an explicit request
-    // alike: it is how direct messages reach the session, not a subscription
-    // the tool manages.
     await subscribeTool.execute("", { topics: [topic] });
     const inbox = "notifications.agent.ses_registry";
     const removeAll = await unsubscribeTool.execute("", {});
@@ -26340,12 +24710,6 @@ describe("envoy OMP extension", () => {
     const whoami = fixture.tools.find((tool) => tool.name === "envoy_whoami");
     if (whoami === undefined) throw new Error("envoy_whoami was not registered");
 
-    // The machine id is `machineID()`, and it reads three names in order: ENVOY_MACHINE_ID, the
-    // logical name a deployment sets — a Legion box exports its daemon's name to every process
-    // it starts — then AGENTBOX_HOST, the machine an agent box runs on, then the kernel hostname
-    // (`packages/envoy-client/src/machine.ts`). The row states all three, and controls every one
-    // of them, so the machine the suite runs on decides nothing: both names are put back by the
-    // `restoreEnvironment` above.
     process.env.ENVOY_MACHINE_ID = "machine-under-test";
     process.env.AGENTBOX_HOST = "box-under-test";
     const named = await whoami.execute("", {}, undefined, undefined, context);
@@ -26457,7 +24821,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
   });
 
-  // A seed is for NATS alone: its refusal leaves the listener, its tools and /whoami.
   test("a refused NATS seed turns off inbound messages alone, saying why once, and keeps the tools and /whoami", async () => {
     const missing = join(configDirectory, "missing-seed");
     process.env.NATS_NKEY_SEED_FILE = missing;
@@ -26487,12 +24850,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
   });
 
-  // nats.js dials 127.0.0.1:4222 when handed no server, so a subscription with inbound off must
-  // refuse before any connect: one that reached it would attach to whatever NATS this machine runs.
-  // The refusals are checked on every machine. That nothing was dialed is checked against a
-  // listener of this file's own on that one port — the kernel cannot pick it, 4222 being the
-  // default under proof — bound once here and held for the rows that count its connections. Where
-  // something else already listens there (a local NATS, a CI service), those rows skip, named.
   const dialProbe = listenCountingDials(NATS_DEFAULT_PORT);
   if (dialProbe === null) {
     console.warn(
@@ -26525,11 +24882,6 @@ describe("envoy OMP extension", () => {
       why: () => "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)",
     },
   ]) {
-    /**
-     * Starts the extension with inbound off and calls both subscribes, each awaited, so a connect
-     * would already have been made by the time it returns. `instance` gives each call a module
-     * instance of its own: the extension keeps its session's state.
-     */
     const bothSubscribesRefuse = async (instance: string): Promise<void> => {
       const file = process.env.ENVOY_CONFIG_FILE ?? "";
       configure(file);
@@ -26568,7 +24920,6 @@ describe("envoy OMP extension", () => {
         if (dialProbe === null) {
           throw new Error(`nothing of this file's own listens on 127.0.0.1:${NATS_DEFAULT_PORT}`);
         }
-        // nats.js's own connect, so a dial that got through reaches the probe, not the mock.
         natsState.realConnect = true;
         const before = dialProbe.dialed();
         await bothSubscribesRefuse("dials");
@@ -26577,9 +24928,6 @@ describe("envoy OMP extension", () => {
     );
   }
 
-  // The daemon sends a role's every task and notice to its role topic, which reaches a session only
-  // over NATS: a claim with inbound off would hold the role and report ready while every delivery
-  // to it goes nowhere. It refuses before any listener call, so nothing is registered or claimed.
   for (const { slug, name, configure } of [
     {
       slug: "seed-refused",
@@ -26665,8 +25013,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.deliveries.length).toBe(1);
     expect(fixture.deliveries[0]?.content).toContain("ses_before_branch");
     expect(fixture.deliveries[0]?.content).toContain("ses_after_branch");
-    // The human just rewound; an informational notice must wait for the next
-    // turn rather than starting one.
     expect(fixture.deliveries[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: false });
   });
 
@@ -26702,8 +25048,6 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
-    // /handoff carries the agent's own words (and any identity it named)
-    // into the new session, so the stale-identity notice must fire.
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_before_handoff"));
     await fixture.handlers.get("session_switch")?.(
       { reason: "handoff" },
@@ -26726,14 +25070,11 @@ describe("envoy OMP extension", () => {
 
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_original"));
-    // A fresh conversation ("new") and a loaded one ("resume") both carry a
-    // transcript that already matches its own id — no stale identity to flag.
     await fixture.handlers.get("session_switch")?.({ reason: "new" }, sessionContext("ses_fresh"));
     await fixture.handlers.get("session_switch")?.(
       { reason: "resume" },
       sessionContext("ses_loaded")
     );
-    // Tree navigation rebinds without changing the session id.
     await fixture.handlers.get("session_tree")?.(
       { newLeafId: "leaf" },
       sessionContext("ses_loaded")
@@ -26752,8 +25093,6 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
-    // A fresh TUI: session_start fires before any session exists, so the
-    // transcript never carried an identity that could go stale.
     await fixture.handlers.get("session_start")?.({}, sessionContext(""));
     await fixture.handlers.get("session_branch")?.(
       { previousSessionFile: "/tmp/old.jsonl" },
@@ -26793,8 +25132,6 @@ describe("envoy OMP extension", () => {
       { ...context, sessionManager: { ...topLevelSession, getSessionId: () => "ses_outage_after" } }
     );
 
-    // The id change is a fact about the transcript, not the network: the
-    // degraded-rebind warning and the identity notice must both land.
     expect(notifications.some((message) => message.includes("rebind failed"))).toBe(true);
     expect(fixture.deliveries.length).toBe(1);
     expect(fixture.deliveries[0]?.content).toContain("ses_outage_before");
@@ -26811,8 +25148,6 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
 
-    // The pump's recovery runs on a timer of its own in this process, held on the fake clock so
-    // the row can run it past ENVOY_RESUBSCRIBE_DELAY_MS rather than wait it out.
     jest.useFakeTimers();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_left_behind"));
@@ -26820,13 +25155,9 @@ describe("envoy OMP extension", () => {
     expect(abandoned?.active()).toBe(true);
 
     await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_current"));
-    // Past ENVOY_RESUBSCRIBE_DELAY_MS, so the pump has had its chance to treat this deliberate
-    // close as an outage and recover from it.
     jest.advanceTimersByTime(60);
     await settle();
 
-    // The relay the session left is closed and no second one was opened for it: what the
-    // process holds is the session running now, and nothing of the one it left.
     expect(abandoned?.active()).toBe(false);
     expect(natsState.controls.open()).toEqual([
       "agentstream.ses_current.control",
@@ -26843,7 +25174,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?unsubscribe-stays");
     const fixture = createPi();
 
-    // As above: the resubscribe path's timer is held on the fake clock and run past its delay.
     jest.useFakeTimers();
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_unsub"));
@@ -26861,8 +25191,6 @@ describe("envoy OMP extension", () => {
     jest.advanceTimersByTime(60);
     await settle();
 
-    // Nothing follows it again, and the session's consumer carries it no more: the registration
-    // the tool made names it nowhere.
     expect(await followedTopics(fixture.tools, context)).not.toContain(
       "notifications.team.standup"
     );
@@ -26879,7 +25207,6 @@ describe("envoy OMP extension", () => {
     );
     const fixture = createPi();
 
-    // As above: the dead-connection recovery's timer is held on the fake clock.
     jest.useFakeTimers();
     await envoyExtension(fixture.pi);
     const context = sessionContext("ses_dropped");
@@ -26913,8 +25240,6 @@ describe("envoy OMP extension", () => {
 
     expect(await followedTopics(fixture.tools, context)).not.toContain(topic);
 
-    // Past ENVOY_RESUBSCRIBE_DELAY_MS: the dead-connection recovery path had its chance to treat
-    // this deliberate close as an outage. It must not.
     jest.advanceTimersByTime(60);
     await settle();
     expect(await followedTopics(fixture.tools, context)).not.toContain(topic);
@@ -26940,9 +25265,6 @@ describe("envoy OMP extension", () => {
     await subscribeTool.execute("", { topics: [topic] });
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
 
-    // The topic reaches every subscriber, not just the session
-    // named in the payload — ses_other must not act on a removal that names
-    // a different session (ses_target).
     const inbox = natsState.controls.get("notifications.agent.ses_other");
     inbox?.push(
       JSON.stringify({
@@ -26957,7 +25279,6 @@ describe("envoy OMP extension", () => {
         }),
       })
     );
-    // The notice is read here, on no clock, and is let finish.
     await settle();
 
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
@@ -27033,16 +25354,12 @@ describe("envoy OMP extension", () => {
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, sessionContext("ses_home"));
     await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_away"));
-    // The pump's end of that deliberate close runs here, on no clock, and is let finish.
     await settle();
 
-    // Switch back: the relay subject we closed on purpose is legitimately wanted again.
     await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_home"));
     const reopened = natsState.controls.get(home);
     expect(reopened?.active()).toBe(true);
 
-    // Now kill it the way a dropped connection does. The deliberate close from the first switch
-    // must have left nothing behind that suppresses a retry, so recovery still happens.
     reopened?.end();
     await until(
       "the relay subject to be subscribed again after its genuine death",
@@ -27068,7 +25385,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("permits redelivery after a failed injection and warns with the envelope id", async () => {
-    // Query isolation gives this stateful extension its own NATS subscription.
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
@@ -27130,8 +25446,6 @@ describe("envoy OMP extension", () => {
           context: { error: "injection rejected mid-compaction" },
         },
       ]);
-      // Each frame travels the session's relay and is answered there: the failed attempt is
-      // naked, so the listener sends it again, and the redelivery is taken.
       expect(
         natsState.published
           .filter((published) => published.subject === "_INBOX.failed")
@@ -27151,7 +25465,6 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?deliver-dedupe");
     const fixture = createPi();
     const deliveryAfterDuplicate = Promise.withResolvers<void>();
@@ -27187,7 +25500,6 @@ describe("envoy OMP extension", () => {
 
     expect(fixture.messages).toHaveLength(2);
     expect(fixture.messages[0]).toContain("only the first delivery injects");
-    // The duplicate is answered on the relay like any frame, and injects nothing.
     expect(
       natsState.published
         .filter((published) => published.subject === "_INBOX.duplicate")
@@ -27195,14 +25507,10 @@ describe("envoy OMP extension", () => {
     ).toContain("received");
   });
 
-  // Following a pull request's thread and its checks holds two subscriptions for the checks
-  // subject, so one CI settlement arrives on both. Its key does not name its event, so only the
-  // event id the two copies share makes the second one the first again.
   test("injects one publish once when two followed subscriptions both carry it", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, [])
     );
-    // Query isolation gives this stateful extension its own NATS subscription.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?deliver-overlapping-copies"
     );
@@ -27248,8 +25556,6 @@ describe("envoy OMP extension", () => {
     ).toHaveLength(1);
   });
 
-  // A context without `isIdle` cannot say whether a turn runs; its cards are asides with
-  // `triggerTurn` as every other host's are, which an idle host starts a turn for.
   test("delivers an inbound card as an aside on a host that reports no idle state", async () => {
     const { agent, delivered, fixture } = await bootDirectSession("deliver-as-aside");
 
@@ -27275,7 +25581,6 @@ describe("envoy OMP extension", () => {
     const first = natsState.controls.get(relay);
     expect(first).toBeDefined();
 
-    // Kill the iterator the way a closed/errored connection does.
     first?.end();
     await until(
       "the relay subject to be subscribed again after its iterator ended",
@@ -27295,9 +25600,6 @@ describe("envoy OMP extension", () => {
   });
 
   test("a heartbeat tick during a registry outage warns once instead of rejecting unhandled", async () => {
-    // The extension captures fetch by value at creation, so the blip must be
-    // flipped inside the same function object rather than by reassigning
-    // globalThis.fetch afterwards.
     let registryDown = false;
     globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) throw new Error("network unreachable");
@@ -27314,8 +25616,6 @@ describe("envoy OMP extension", () => {
     const notifications: string[] = [];
     const warned = Promise.withResolvers<void>();
     const context: SessionContext = {
-      // The host always carries a managed one-shot timer, and the heartbeat's extra call after a
-      // failed registration is scheduled on it; the default fake leaves that one pending.
       ...sessionContext("ses_heartbeat"),
       setInterval: (callback) => intervals.push(callback),
       ui: {
@@ -27329,16 +25629,9 @@ describe("envoy OMP extension", () => {
 
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
-    // The healthy start must land on the heartbeat branch, not the NATS-retry
-    // branch; a failed registration here would register the wrong interval.
     expect(notifications).toEqual([]);
     expect(intervals.length).toBe(1);
 
-    // The internet blip: every registry call now rejects. bun:test swallows
-    // unhandled rejections before user listeners, so the observable contract
-    // is the owned rejection's warning: exactly one per outage, however many
-    // ticks elapse. On the unfixed code the tick rejects unhandled (fatal in
-    // OMP via postmortem exitAfterFatal) and no warning ever appears.
     registryDown = true;
     for (const tick of intervals) tick();
     await warned.promise;
@@ -27355,10 +25648,6 @@ describe("envoy OMP extension", () => {
     let registryDown = false;
     let registrations = 0;
     let attempted = 0;
-    // A listener call this client gives up on has been attempted twice (`DEFAULT_TIMEOUT_MS`,
-    // two attempts), so a pass is over once its last attempt has been answered and the
-    // microtasks behind it have drained. Waiting on the attempts rather than on a duration is
-    // what keeps this test off the clock.
     let reached = { at: 0, ...Promise.withResolvers<void>() };
     const afterAttempts = async (at: number): Promise<void> => {
       reached = { at, ...Promise.withResolvers<void>() };
@@ -27372,13 +25661,8 @@ describe("envoy OMP extension", () => {
         attempted += 1;
         if (attempted >= reached.at) reached.resolve();
       }
-      // The symptom from production: the registration call itself times out under listener load,
-      // as AbortSignal.timeout raises it.
       if (registryDown) throw new DOMException("The operation timed out.", "TimeoutError");
       if (registering) registrations += 1;
-      // An accepted registration answers a consumer, as every accepted one does: a session
-      // receives only what its own consumer holds, so an answer naming none would fail the
-      // registration here for a reason this test is not about.
       return responseWithRegistration(input, init, {
         session_id: "ses_retry",
         machine_id: "test",
@@ -27389,8 +25673,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-retry");
     const fixture = createPi();
     const intervals: (() => void)[] = [];
-    // The host's managed timer, read rather than run: the delay is the assertion, and the call
-    // itself is fired here, so the retry costs the test none of the seconds it waits in a pane.
     const scheduled: { readonly delayMs: number; readonly run: () => void | Promise<void> }[] = [];
     const notifications: string[] = [];
     let warned = Promise.withResolvers<void>();
@@ -27412,8 +25694,6 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     expect(registrations).toBe(1);
 
-    // A tick whose registration times out buys one extra call, far enough out that a listener
-    // under load is not hit again at once and far short of the next 90 s tick.
     registryDown = true;
     intervals[0]?.();
     await warned.promise;
@@ -27422,9 +25702,6 @@ describe("envoy OMP extension", () => {
     const delayMs = scheduled[0]?.delayMs ?? 0;
     expect(delayMs).toBeGreaterThanOrEqual(20_000);
     expect(delayMs).toBeLessThanOrEqual(40_000);
-    // Two notices, in this order: the outage is told once (the session receives nothing while
-    // no registration is accepted), and the heartbeat says when it asks again. The call is named
-    // with the failure's class, never the runtime's message, which can repeat the host it dialed.
     expect(notifications).toEqual([
       expect.stringContaining(
         "inbound messages are unavailable (POST http://envoy.test/v1/interests/subscribe got no answer: TimeoutError (message withheld))"
@@ -27432,16 +25709,12 @@ describe("envoy OMP extension", () => {
       expect.stringContaining(`retrying once in ${Math.round(delayMs / 1000)} s`),
     ]);
 
-    // That one call also fails: the session goes back to the plain interval rather than asking
-    // the listener again, so a session that keeps failing costs it one extra call per interval.
     const beforeRetry = attempted;
     await scheduled[0]?.run();
     await afterAttempts(beforeRetry + 2);
     expect(scheduled).toHaveLength(1);
     expect(registrations).toBe(1);
 
-    // The next tick lands: the registration is accepted and the cadence is the interval's again,
-    // and the session is told once that it receives again.
     registryDown = false;
     warned = Promise.withResolvers<void>();
     const beforeHealthy = attempted;
@@ -27453,7 +25726,6 @@ describe("envoy OMP extension", () => {
       notifications.filter((message) => message.includes("inbound messages are back"))
     ).toHaveLength(1);
 
-    // And the success restored the budget: the failure after it buys an extra call of its own.
     registryDown = true;
     intervals[0]?.();
     await warned.promise;
@@ -27495,8 +25767,6 @@ describe("envoy OMP extension", () => {
       sessionManager: { ...topLevelSession, getSessionId: () => "ses_rebind_next" },
     };
 
-    // The handler must resolve; a rejection here surfaces as an extension
-    // handler failure on a live session.
     await fixture.handlers.get("session_switch")?.({}, switched);
 
     expect(notifications.some((message) => message.includes("rebind failed"))).toBe(true);
@@ -27547,8 +25817,6 @@ describe("envoy OMP extension", () => {
       fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"))
     );
 
-    // The drain never ends, so the handler ends at its own deadline, which falls inside the time
-    // Oh My Pi gives it.
     expect(tookMs).toBeGreaterThanOrEqual(SHUTDOWN_DEADLINE_MS);
     expect(tookMs).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
   });
@@ -27583,9 +25851,6 @@ describe("envoy OMP extension", () => {
     await shutdown;
   });
 
-  // A registration still on the wire when the session ends lands after the DELETE and writes the
-  // record back: the session is registered again with nobody heartbeating it, and peers read it
-  // as live for the live window and as unresponsive for an hour after.
   test("session_shutdown holds the deregistration until a registration in flight settles", async () => {
     const requests: string[] = [];
     const registration = Promise.withResolvers<Response>();
@@ -27601,7 +25866,6 @@ describe("envoy OMP extension", () => {
       }
       if (path === "/v1/interests/subscribe") {
         registrations += 1;
-        // The session's own start registers as usual; the one the tool below sends hangs.
         if (registrations === 1) return responseWithRegistration(input, init, []);
         registrationPending = true;
         const answer = await registration.promise;
@@ -27620,17 +25884,12 @@ describe("envoy OMP extension", () => {
     const subscribing = fixture.tools
       .find((tool) => tool.name === "envoy_subscribe")
       ?.execute("", { topics: ["notifications.github.sjawhar.legion.pr.1.>"] });
-    // The registration has to reach the wire, and the shutdown has to be given the chance to send
-    // the DELETE early, which is the failure this test is here for.
     await until("the tool's registration on the wire", () => registrationPending);
 
     const shutdown = fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"));
     if (shutdown === undefined) throw new Error("session_shutdown handler was not registered");
-    // The shutdown's own work runs here, on no clock: a DELETE it sent early is on the wire once
-    // that has run.
     await settle();
 
-    // The negative case: the DELETE must not be on the wire while the registration is.
     expect(requests).not.toContain("DELETE /v1/sessions/ses_shutdown");
 
     registration.resolve(
@@ -27648,10 +25907,6 @@ describe("envoy OMP extension", () => {
     expect(registrationPendingAtDelete).toBe(false);
   });
 
-  // The wait above is bounded on the shutdown path, because Oh My Pi abandons a shutdown handler
-  // after 2 s: a registration slower than the wait must not cost the DELETE. One never sent
-  // leaves the record behind for the whole gone horizon, where one that overtakes a registration
-  // only may.
   test("session_shutdown sends the DELETE when the registration in flight never settles", async () => {
     const requests: string[] = [];
     const registration = Promise.withResolvers<Response>();
@@ -27666,7 +25921,6 @@ describe("envoy OMP extension", () => {
       }
       if (path === "/v1/interests/subscribe") {
         registrations += 1;
-        // The session's own start registers as usual; the one the tool below sends never answers.
         if (registrations === 1) return responseWithRegistration(input, init, []);
         return registration.promise;
       }
@@ -27682,16 +25936,12 @@ describe("envoy OMP extension", () => {
     const subscribing = fixture.tools
       .find((tool) => tool.name === "envoy_subscribe")
       ?.execute("", { topics: ["notifications.github.sjawhar.legion.pr.1.>"] });
-    // The registration has to be on the wire before the shutdown starts waiting it out.
     await until("the tool's registration on the wire", () => registrations === 2);
 
     const { began, tookMs } = await shutdownOnFakeClock(() =>
       fixture.handlers.get("session_shutdown")?.({}, sessionContext("ses_shutdown"))
     );
 
-    // The DELETE is on the wire at all, which the five-second settle inside a one-second deadline
-    // never managed: it goes once the shutdown's settle bound has passed, and the handler is done
-    // inside the time Oh My Pi gives it.
     expect(requests).toContain("DELETE /v1/sessions/ses_shutdown");
     expect((deletedAt ?? Number.NaN) - began).toBeGreaterThanOrEqual(SHUTDOWN_SETTLE_MS);
     expect(tookMs).toBeLessThan(HOST_SHUTDOWN_HANDLER_MS);
@@ -27707,8 +25957,6 @@ describe("envoy OMP extension", () => {
     await subscribing;
   });
 
-  // A `/new`, a fork or a branch mints a new id, and nothing heartbeats the old one from then on:
-  // left registered it reads as live, and then as unresponsive, for an hour of peers' sends.
   test("a session id switch deregisters the id this process left", async () => {
     const requests: string[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -27732,8 +25980,6 @@ describe("envoy OMP extension", () => {
     expect(requests).not.toContain("DELETE /v1/sessions/ses_after");
   });
 
-  // The list is what an agent reads before it decides a peer is dead: a stalled session must be
-  // asked for, and must arrive with the state and the heartbeat that say it is only stalled.
   test("envoy_sessions asks for the unresponsive sessions and renders each one's state and last_seen", async () => {
     const urls: string[] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -27788,13 +26034,10 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
 
     await envoyExtension(fixture.pi);
-    // A fresh TUI: session_start fires before any session exists.
     await fixture.handlers.get("session_start")?.({}, sessionContext(""));
     const whoami = fixture.commands.find((command) => command.name === "whoami");
     if (whoami === undefined) throw new Error("/whoami was not registered");
 
-    // The session materialized later; the command context carries the live
-    // session manager and must win over the extension's cached empty ID.
     const notifications: string[] = [];
     await whoami.handler("", {
       ui: { notify: (message) => notifications.push(message) },
@@ -27833,22 +26076,14 @@ describe("envoy OMP extension", () => {
     };
 
     await envoyExtension(fixture.pi);
-    // A fresh TUI has no direct subject and no registry row until the host
-    // assigns an id, but it still starts the heartbeat that observes that id.
     await fixture.handlers.get("session_start")?.({}, context);
     expect(registered).toEqual([]);
     expect(natsState.controls.has("notifications.agent.")).toBe(false);
     expect(intervals).toHaveLength(1);
 
-    // A tick while the host still has no id registers nothing: the listener
-    // rejects an empty session id, and there is no identity to advertise yet.
-    // The guard returns before any request is issued, so no wait is needed.
     for (const tick of intervals) tick();
     expect(registered).toEqual([]);
 
-    // The session materializes later; the next heartbeat must rebind the
-    // NATS topic and re-register under the live ID instead of heartbeating
-    // the dead identity forever.
     liveSessionID = "ses_created";
     for (const tick of intervals) tick();
     await until(
@@ -27956,10 +26191,6 @@ describe("envoy OMP extension", () => {
     const renderer = fixture.renderers.get("envoy-message");
     if (renderer === undefined) throw new Error("envoy-message renderer was not registered");
 
-    // TOON nests a structured `message` value under a `message:` key at
-    // 4-space indent — the exact shape CommonMark reads as an indented code
-    // block. The renderer must show the human body verbatim regardless,
-    // since it displays raw text and never runs content through Markdown.
     const content = [
       "envoy:",
       "  from: human",
@@ -27993,17 +26224,10 @@ describe("envoy OMP extension", () => {
     const twoIndex = lines.findIndex((line) => line.includes("- two"));
     expect(oneIndex).toBeGreaterThan(-1);
     expect(twoIndex).toBeGreaterThan(oneIndex);
-    // A markdown paragraph merge would join adjacent lines onto one row; plain-text rendering
-    // keeps them apart.
     expect(rendered).not.toContain("- one - two");
   });
 });
 
-// A real natsd and a real listener: the session registers for a consumer, and the listener
-// relays it. There is no second rollout state to prove any more — a listener whose grant cannot
-// give a consumer refuses the registration, and the session receives nothing at all.
-// Reserved out here, at the file's module scope. Once the `describe` has stopped the stack, the
-// file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
 
 describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", () => {
@@ -28015,8 +26239,6 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     await stack?.stop();
   });
 
-  // The session runs on nats.js's real ping and dial timers and a real listener, so each wait
-  // polls the real clock until its condition holds or its deadline passes.
   async function waitFor(
     condition: () => boolean | Promise<boolean>,
     deadline: number,
@@ -28034,15 +26256,12 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const { envoyUrl } = stack;
     const proxy = await startStallProxy(stack.natsHostPort);
     const originalHeartbeat = process.env.ENVOY_HEARTBEAT_MS;
-    // No heartbeat registration runs in the test's window: the reconnect's registration, on
-    // a new epoch, is the only one that restarts the relay.
     process.env.ENVOY_HEARTBEAT_MS = "240000";
     process.env.ENVOY_URL = envoyUrl;
     process.env.ENVOY_NATS_URL = proxy.url;
     globalThis.fetch = originalFetch;
     natsState.realConnect = true;
     const sessionID = `ses_stall_${crypto.randomUUID().replaceAll("-", "")}`;
-    // A module instance of its own per mode: the extension keeps its session's state.
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-stall");
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -28089,16 +26308,6 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
   }, 120_000);
 });
 
-// The live view's replay answer (`pumpAgentStreamControl`) through a real nats-server, on the
-// session's own connection authenticated as a session user holding the grant the NATS auth
-// service gives a session (`sessionGrantConfig`, `natsgrant.Session` itself): publish its replies
-// under `_INBOX.*.<session id>.>` alone. The scenario is the one claude-envoy's row runs too
-// (`runReplayGrantScenario`): a replay asked on a reply subject naming the session is answered;
-// one asked on nats.go's own request inbox is refused by the
-// server and reaches nobody; the session then answers on its own prefix again. This row keeps the
-// extension's own boot, connection and shutdown. Docker-backed: //packages/pi-envoy:bun_test runs
-// this suite with LEGION_E2E=1 on the NATS image it loads into its test Docker (requires-docker),
-// in ci.yaml's test-x86_64 leg.
 const replyGrantServerDirectory = useNatsServerDirectory();
 
 describe.skipIf(process.env.LEGION_E2E !== "1")(
@@ -28120,7 +26329,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
     afterAll(() => server.stop(natsHookDeadline(NATS_STOP_HOOK_MS)), NATS_STOP_HOOK_MS);
 
     test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
-      useRowGuard(60_000);
       const decoder = new TextDecoder();
       const originalSeed = process.env.NATS_NKEY_SEED;
       process.env.ENVOY_NATS_URL = server.url;
@@ -28142,8 +26350,6 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         }),
         reconnect: false,
       });
-      // A module instance of its own, as every row here takes one: the extension keeps its
-      // session's state, so a static import would share it with every other row of the file.
       const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?reply-grant");
       const fixture = createPi();
       await envoyExtension(fixture.pi);
@@ -28157,17 +26363,13 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         if (originalSeed === undefined) delete process.env.NATS_NKEY_SEED;
         else process.env.NATS_NKEY_SEED = originalSeed;
       }
-    }, 60_000);
+    });
   }
 );
 
-// What the envoy_send and envoy_publish tools tell the model about where a message went: a send
-// to a stopped session is queued and never sent, and a publish counts the other sessions it
-// reaches, or says it reaches none.
 describe("the send and publish answers", () => {
   const SESSION = "ses_answers";
 
-  /** One envelope, as the listener echoes it back to a send or a publish. */
   const envelope = (topic: string) => ({
     event_id: "evt_text",
     source: "agent",
@@ -28179,7 +26381,6 @@ describe("the send and publish answers", () => {
     trace_id: "trace_text",
   });
 
-  /** Boots a session whose listener answers every send and publish with `answer`. */
   async function bootTool(query: string, answer: unknown) {
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       responseWithRegistration(input, init, answer)) as typeof fetch;
@@ -28196,7 +26397,6 @@ describe("the send and publish answers", () => {
     const session = await bootTool("answers-send-stopped", {
       ...envelope("notifications.agent.ses_target"),
       recipient: "ses_target",
-      // A session with no entry but a record: the registry's state stays one of its three.
       recipient_state: "gone",
       state: "stopped",
       last_seen: lastSeen,
@@ -28269,7 +26469,6 @@ describe("the send and publish answers", () => {
           ?.execute("", { topic: "notifications.team.test", message: "broadcast" });
 
         expect(result?.content[0]?.text).toBe(published.text);
-        // Strict, so a count the listener did not send is no key of the details at all.
         expect(result?.details).toStrictEqual({
           event_id: "evt_text",
           topic: "notifications.team.test",
@@ -28281,10 +26480,6 @@ describe("the send and publish answers", () => {
     });
   }
 
-  // The listener answers a repeat of another sender's key with that message's ids and times
-  // alone, its text fields empty: both tools report it as not delivered, naming that message's
-  // event id. The control is the envelope schema every answer was read by before, which throws
-  // on it.
   for (const tool of ["envoy_send", "envoy_publish"] as const) {
     test(`${tool} reports a key another sender's message holds as not delivered`, async () => {
       const taken = {
@@ -28328,18 +26523,11 @@ describe("the send and publish answers", () => {
   }
 });
 
-// Every reader of an envelope a listener delivers in this extension, given one that carries
-// `role`: the field the listener stores on a message Dispatch's API sent to a role's holder for a
-// route to that role, and echoes in the answer to that send. Each row reads one envelope with the
-// field and without it, and checks that the reader preserves every other field. No reader
-// here names the field: each parses with the shared renderer, the shared identity schema or the
-// shared transport (`@legion/envoy-client`), whose own rows are in its `transport.test.ts`.
 describe("an envelope that carries the role field", () => {
   const SESSION = "ses_role_field";
   const AGENT = `notifications.agent.${SESSION}`;
   const ROLE = "legion-legion-legion-1-architect";
   const ROLE_TOPIC = `notifications.role.${ROLE}`;
-  /** Every field `EnvelopeSchema` names except `role`, each one set, on `SESSION`'s own subject. */
   const withoutRole = {
     ...(envelopeWithoutRole as Omit<Envelope, "role">),
     topic: AGENT,
@@ -28347,10 +26535,6 @@ describe("an envelope that carries the role field", () => {
   } satisfies Omit<Envelope, "role">;
   const withRole = { ...withoutRole, role: ROLE };
 
-  /**
-   * Boots session `SESSION` on a listener that answers every registration with a consumer, every
-   * publish with `answer` and `status`, and every other request with `answer`.
-   */
   async function boot(query: string, answer: unknown = {}, status = 200) {
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       new URL(input.toString()).pathname === "/v1/messages/publish"
@@ -28359,7 +26543,6 @@ describe("an envelope that carries the role field", () => {
             status,
           })
         : responseWithRegistration(input, init, answer)) as typeof fetch;
-    // Each caller's own query loads an instance of its own, so the specifier cannot be static.
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -28389,8 +26572,6 @@ describe("an envelope that carries the role field", () => {
         session.agent.push(JSON.stringify(envelope));
         await until("the frame's card", () => session.cards().length === 1);
         const inbox = await session.tool("envoy_inbox").execute("", {});
-        // Each card's marker is minted fresh (`envoyCard`, src/card-wake.ts), so the row compares
-        // everything else the card holds.
         const cards = session.cards().map(({ details, ...card }) => ({
           ...card,
           details: { ...(details as object), envoyCard: "minted" },
@@ -28415,13 +26596,36 @@ describe("an envelope that carries the role field", () => {
     ]);
   });
 
+  test("the relay's frame reader: a role frame with the holder epoch is shown the card and the inbox entry a frame without it is shown", async () => {
+    const { holder_epoch: _epoch, ...withoutEpoch } = withRole;
+    const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 };
+    const shown = async (query: string, envelope: object) => {
+      const session = await boot(query);
+      try {
+        session.agent.push(JSON.stringify(envelope));
+        await until("the frame's card", () => session.cards().length === 1);
+        const inbox = await session.tool("envoy_inbox").execute("", {});
+        const cards = session.cards().map(({ details, ...card }) => ({
+          ...card,
+          details: { ...(details as object), envoyCard: "minted" },
+        }));
+        return { cards, inbox: inbox.content[0]?.text };
+      } finally {
+        await session.stop();
+      }
+    };
+    const before = await shown("holder-epoch-card-without", withoutEpoch);
+
+    expect(await shown("holder-epoch-card-with", withEpoch)).toEqual(before);
+    expect(before.cards).toHaveLength(1);
+  });
+
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, envoy.ts ClaimIdentitySchema): a copy of a shown frame that carries the role field is the same delivery, shown once", async () => {
     const session = await boot("role-field-copy");
     try {
       session.agent.push(JSON.stringify(withoutRole));
       await until("the first copy's card", () => session.cards().length === 1);
       session.agent.push(JSON.stringify(withRole), "_INBOX.role-field-copy");
-      // A later message, so that its card says the copy before it has been read.
       session.agent.push(
         JSON.stringify({
           ...withoutRole,

@@ -68,6 +68,36 @@ Change the source and regenerate; never edit these by hand.
 - `scripts/adopt-api-layout.sh` removes the generated aggregates and TypeScript modules
   from a merge of main into an older branch, with git or jj.
 
+## Legion worker events
+
+The daemon publishes worker events on `notifications.legion.<token>.worker`.
+The payload names the project, daemon run, event time and an array of events.
+Launches name the issue, role, session, requested model selector and daemon release.
+The role is any role of the step grammar (`legionStepRole`): one of Legion's own, one the deployment defines, or one the issue's plan defines.
+The model selector is the one the daemon asked for, not the model that answered: a role the deployment or the plan defines runs the model its definition names, and one whose definition names none, as each of Legion's own, runs its settings' `default` model role, which an Oh My Pi launch names as `@default` and a Claude-backend launch as the empty selector.
+A pod launch also names its worker image; a tmux launch, and a pod launch whose image the daemon could not read, has none.
+Resumed launches name the session resumed.
+Each prompt records the decision to send and the reason the daemon sends it, which every prompt names.
+One delivery can be sent more than once, after a restart or a lost transport, so a prompt's events name both its delivery and its send, the stream request id of that send, and a reader pairs them by the send, never by the delivery alone or by their order.
+A prompt result records `sent`, `refused`, `timeout` (no answer before the wait ended), `closed` (the connection closed after the frame was written), or another send error.
+A send that an answer of its task made moot while the daemon recorded its prompt writes no frame, and its `prompt_result` is a send error other than `timeout` or `closed`, so the send reads not delivered.
+`sent` means the worker side accepted the send; its own frame need not have reached the worker. The shim can answer a held send with an earlier send's acknowledgement, or answer a retry from its record.
+A `prompt_confirmed` names the exact send whose request id the worker's result says ran a turn. For a send this daemon remembers, it records confirmation when the frame was written but unanswered (`timeout` or `closed`), unless already confirmed or refused; for a send it no longer remembers, it records confirmation regardless of its earlier result.
+For a send this daemon remembers, `prompt_refused` is recorded under the send for a worker's refusal on a connection after it accepted that connection's latest send, for a refusal of a send whose wait ran out (`timeout`) that comes on the connection that sent it after that wait ended, and for a refusal the shim replays from its backlog on a later connection of a send it accepted or left written and unanswered (`timeout` or `closed`). Any other refusal that comes on the connection that sent the send after its request stopped waiting is logged by the daemon and not recorded.
+A replay of an answer to a known send answered otherwise records no `prompt_refused`; a refusal of a send this daemon does not remember is recorded as that send's `prompt_result` `refused`.
+A send's reading is order-free. Any refusal or result error other than `timeout` or `closed` means not delivered. Otherwise a `sent` result or `prompt_confirmed` means delivered. Otherwise, with no result or only `timeout` and `closed`, it is unknown.
+Measures count delivered deliveries, not sends: the shim can acknowledge multiple sends for a single delivery.
+A delivery was delivered when one of its sends was.
+Releases name the pod by its uid; an empty uid means the runtime could not read it. Ends name the session.
+`notice` records a message accepted by the listener for an issue's role, once for each message: its kind, a reason that names the kind and quotes none of its text, the recipient role, and the session only when the listener named one.
+`send_back` records the work sent back to an earlier phase: the prompt that starts the worker of that phase again, or the owner-step that returns an issue to its owner's acceptance. It names the sending role, the source and destination phases, and the transition that sent it.
+Both record `text_sha256`, the lowercase hexadecimal SHA-256 of what the recipient is given, without the text itself.
+For a `notice` that is the message's text, or, for a notice whose payload is structured (an architect's or a controller's notice), that payload's JSON document as sent, which carries its instructions; for a forwarded question it is the question's text with the tool calls already run for it.
+For a `send_back` it is the prompt the worker receives, or the task the owner-step sends.
+`tick` is the daemon's beat, every five minutes, and names no issue: `state_seq` is the highest state-lane sequence its outbox has published for the project, so a reader tells a stopped daemon, or a state lane that no longer publishes, from a quiet project.
+Each message's `dedupe_key` is `legion-outbox:<row id>:<created_at>`, where `created_at` is the row's creation time in microseconds since the Unix epoch. The listener stores the message under a `Nats-Msg-Id` made from that key, the subject and a hash of the message's content.
+The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own. A tick that waits with no try made yet is the one row whose bytes change: the tick that comes due gives it the newer sequence and time instead of queueing a second. From its first try on, a tick's bytes stay as they are, so a tick retried after an outage names the time and the sequence of its last composition, and the tick that comes due next names the sequence current then.
+
 ## Native envelope and refusal readers
 
 `decodeEnvelope(body)` reads an envelope's optional `format` before validating the remaining fields.
@@ -97,12 +127,14 @@ TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone
 
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
+A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
-A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`.
+A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
-`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity, excluding the mailbox stream incarnation.
-Two predecessor mailboxes at one sequence therefore remain distinct, while a repeated report retains its identity.
+`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
+A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
+A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, role lease reads, the catch-up forms and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
@@ -166,6 +198,31 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
 | GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
 | A CI delivery's copy, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
+| A watched pull request's Event Streams event, and cipher's `read` and `unwatched` of it | `notifications.github.{owner}.{repo}.stream.{number}.{type}` |
+
+### GitHub's body on the envelope
+
+With `ENVOY_GITHUB_BODIES=on`, the listener carries GitHub's own body on each envelope of a
+non-CI kind (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
+`issue_comment`, `issues`, `sub_issues`, `push`, `merge_group` and the four authority kinds),
+every mention copy among them, beside the capped `payload`:
+
+- `github_event`: the delivery's `X-GitHub-Event`;
+- `github_body`: GitHub's body as GitHub sent it, a JSON text, read whole, or, in its place,
+- `github_body_omitted`: the marker of a body the hub cannot take in one message (its envelope
+  within 8 KiB of the hub's max payload, or refused as too large), or of a body that holds an
+  object of another repository (a cross-repository sub-issue, an issue transferred out): why, the
+  body's `body_bytes`, the `event`, `action`, `delivery` and `repository`, and the delivery's
+  object, to read once from GitHub: `object_id` and `number` (a pull request, review, comment or
+  issue), `head_sha` (the head the object was made at), `object_name` (a push's ref, a merge
+  group's head ref), and
+  for a push its `before`, `pusher`, `sender` and `head_subject`. A marker keeps the capped
+  `payload`.
+
+The CI kinds, a finished Actions job and a workflow run carry neither: their body is the CI
+copy's. Go readers take the body through `githubbody.Of` (packages/envoy/githubbody), which
+refuses a body of another repository or number than its subject's; an envelope with neither
+field comes from a listener with the bodies off, and its reader reads `payload`.
 
 ### Subscription granularity
 
@@ -173,14 +230,17 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 |------|-------------|
 | All events for PR #42 | `notifications.github.acme.widgets.pr.42`, `notifications.github.acme.widgets.pr.42.>` |
 | All PR events in repo | `notifications.github.acme.widgets.pr.>` |
-| Every kind in repo but `ci` | `notifications.github.acme.widgets.>` |
+| Every kind in repo but `ci` and `stream` | `notifications.github.acme.widgets.>` |
 | CI copies in repo | `notifications.github.acme.widgets.ci.>` |
+| Event Streams events in repo | `notifications.github.acme.widgets.stream.>` |
 | Exact resource topic | `notifications.github.acme.widgets.pr.42` |
 
 The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
-A session's topic reaches `ci` subjects only when it names `ci` as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
-A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`.
+A session's topic reaches `ci` or `stream` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
+A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
+The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
+Dispatch's narrowed intake filters exclude both kinds.
 
 `{owner}` and `{repo}` are each one level:
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.

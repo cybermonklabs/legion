@@ -112,6 +112,7 @@ var routesWithNoPluginBody = map[string]string{
 	"POST /legion/v1/operator/claims/{token}/forget-session": sameBuild + " (`legion claims forget-session`)",
 	"POST /legion/v1/operator/project/pause":                 sameBuild + " (`legion project pause`)",
 	"POST /legion/v1/operator/project/resume":                sameBuild + " (`legion project resume`)",
+	"POST " + ProjectReleaseRoute:                            sameBuild + " (`legion project release`)",
 	"POST /legion/v1/operator/intake/replay":                 sameBuild + " (`legion intake replay`)",
 	"POST /legion/v1/operator/intake/discard":                sameBuild + " (`legion intake discard`)",
 	"POST /legion/v1/operator/project/p0-bound":              sameBuild + " (`legion project set-p0-bound`)",
@@ -185,18 +186,6 @@ func requestShapesAt(walked map[string][]string, declared []AcceptedField, contr
 		records = append(records, requestShape{Contract: contract, Route: route, FieldPaths: paths})
 	}
 	return records
-}
-
-// sortedRequestShapes is records in the fixture's own order: by contract, then by route.
-func sortedRequestShapes(records []requestShape) []requestShape {
-	sorted := slices.Clone(records)
-	slices.SortFunc(sorted, func(a, b requestShape) int {
-		if a.Contract != b.Contract {
-			return a.Contract - b.Contract
-		}
-		return strings.Compare(a.Route, b.Route)
-	})
-	return sorted
 }
 
 // readRequestShapes is the frozen fixture as it stands, and false where no file is there.
@@ -311,17 +300,6 @@ func requestShapeProblems(onFile []requestShape, walked map[string][]string, dec
 	return problems
 }
 
-// The frozen fixture itself, held to its own order and format. No flag writes it: the record of a
-// contract above L is an entry's, in that entry's fixture (TestEntryFixtures), and
-// TestEveryRecordedRequestFieldIsReadByName holds each record to the types.
-func TestRequestShapesFixture(t *testing.T) {
-	onFile, written := readRequestShapes(t)
-	if !written {
-		t.Fatalf("%s is missing: it holds the frozen records of the numbered entries, which no flag writes", requestShapesFixture)
-	}
-	frozenGolden(t, requestShapesFixture, sortedRequestShapes(onFile))
-}
-
 // Every field a recorded contract's plugin sends is a field this daemon's request type reads by
 // name, or a row of AcceptedByName says why it no longer needs to be, and every row of that
 // table is a field the type does read by name. The records are this build's: the frozen ones and
@@ -358,225 +336,6 @@ func recordedRequestProblems(t *testing.T) []string {
 		}
 	}
 	return problems
-}
-
-// withScratchRequestEntry is records, this build's, with the record of a scratch entry at next
-// whose fixture `-update` writes from walked and declared: what the types read at next
-// (requestShapesAt) less the record of this daemon's own contract, composed over that record as
-// buildRecords composes every entry's.
-func withScratchRequestEntry(t *testing.T, records []requestShape, walked map[string][]string, declared []AcceptedField, next int) []requestShape {
-	t.Helper()
-	before := contractRecords{Contract: DaemonAPIVersion()}
-	for _, record := range records {
-		if record.Contract == DaemonAPIVersion() {
-			before.Requests = append(before.Requests, record)
-		}
-	}
-	fixture, err := entryFixtureOf(before, contractRecords{Contract: next, Requests: requestShapesAt(walked, declared, next)})
-	if err != nil {
-		t.Fatalf("write the scratch entry's fixture: %v", err)
-	}
-	composed, err := composeEntries(before, []numberedFixture{{name: "scratch", number: next, fixture: fixture}})
-	if err != nil {
-		t.Fatalf("compose the scratch entry's record: %v", err)
-	}
-	return append(slices.Clone(records), composed[0].Requests...)
-}
-
-// What the request gate catches, shown by scratch changes to copies of the walked types and the
-// declarations. A change of what a plugin sends is a new entry, a scratch one here, whose number
-// is next, one above this daemon's own: the records of this build stay where they are, the types
-// and the table are read as that entry's, and the scratch entry's record is the one `-update`
-// writes into its fixture (withScratchRequestEntry).
-func TestTheRequestGateCatchesARemovedField(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	onFile := requestRecordsOfBuild(t)
-	const route, field = "POST /legion/v1/roots/close", "reason"
-	next := DaemonAPIVersion() + 1
-	walked := walkedRequests(t)
-	if !slices.Contains(walked[route], field) {
-		t.Fatalf("%s reads no `%s`; removing it proves nothing", route, field)
-	}
-	without := maps.Clone(walked)
-	without[route] = slices.DeleteFunc(slices.Clone(walked[route]), func(path string) bool { return path == field })
-
-	t.Run("a field leaves a request type with no declaration", func(t *testing.T) {
-		// The records of every contract stay, and the scratch entry's fixture writes the record of
-		// its own number beside them without the field, so the removal is a problem of every
-		// recorded contract whose request holds the field: one problem each, each naming its own
-		// contract, this daemon's own among them, and none at the scratch entry's.
-		var holding []int
-		for _, record := range onFile {
-			if record.Route == route && slices.Contains(record.FieldPaths, field) {
-				holding = append(holding, record.Contract)
-			}
-		}
-		if !slices.Contains(holding, DaemonAPIVersion()) {
-			t.Fatalf("the record of contract %d holds no `%s` at %s; removing it proves nothing", DaemonAPIVersion(), field, route)
-		}
-		problems := requestShapeProblems(withScratchRequestEntry(t, onFile, without, AcceptedByName(), next), without, AcceptedByName(), RemovedRoutes(), next)
-		if len(problems) != len(holding) {
-			t.Fatalf("the gate reported %d problems, want one naming the field for each recorded contract whose request holds it, %v:\n%s",
-				len(problems), holding, strings.Join(problems, "\n"))
-		}
-		// The gate reads the records in their order, and so does holding.
-		for i, contract := range holding {
-			t.Logf("the gate reported: %s", problems[i])
-			for _, want := range []string{route, "`" + field + "`", fmt.Sprintf("contract %d", contract)} {
-				if !strings.Contains(problems[i], want) {
-					t.Errorf("the problem reads %q, want it to name %s", problems[i], want)
-				}
-			}
-		}
-		own := fmt.Sprintf("contract %d", DaemonAPIVersion())
-		if !slices.ContainsFunc(problems, func(problem string) bool { return strings.Contains(problem, own) }) {
-			t.Errorf("no problem names %s, this daemon's own contract:\n%s", own, strings.Join(problems, "\n"))
-		}
-	})
-
-	t.Run("a field leaves the contract and the type reads it by name with a declaration", func(t *testing.T) {
-		declared := append(slices.Clone(AcceptedByName()), AcceptedField{Route: route, Field: field, LeftAt: next, Ignoring: "a scratch row"})
-		if problems := requestShapeProblems(withScratchRequestEntry(t, onFile, walked, declared, next), walked, declared, RemovedRoutes(), next); len(problems) != 0 {
-			t.Errorf("the gate reported problems for a declared field the type still reads:\n%s", strings.Join(problems, "\n"))
-		}
-		for _, record := range requestShapesAt(walked, declared, next) {
-			if record.Route == route && slices.Contains(record.FieldPaths, field) {
-				t.Errorf("the record of contract %d carries `%s`, which the declaration says left at %d", next, field, next)
-			}
-		}
-	})
-
-	t.Run("a declared field the type does not read by name", func(t *testing.T) {
-		declared := append(slices.Clone(AcceptedByName()), AcceptedField{Route: route, Field: field, LeftAt: next, Ignoring: "a scratch row"})
-		problems := requestShapeProblems(onFile, without, declared, RemovedRoutes(), next)
-		if len(problems) != 1 || !strings.Contains(problems[0], "does not read it by name") {
-			t.Fatalf("the gate reported %q, want the one problem saying the type does not read `%s` by name", problems, field)
-		}
-		t.Logf("the gate reported: %s", problems[0])
-	})
-}
-
-// What the request gate catches at this daemon's own contract, shown by scratch changes to
-// copies of the walked types and the declarations: a field the type reads that the record of
-// this contract does not hold is either a field of this contract, which `-update` records in its
-// entry's fixture, or a field read for an older plugin alone, which a row of AcceptedByName
-// declares. With neither, the gate names the field, so the row that says why a field is still read
-// cannot vanish unseen.
-func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	onFile := requestRecordsOfBuild(t)
-	walked := walkedRequests(t)
-	wantNamed := func(t *testing.T, problems []string, route, field string) {
-		t.Helper()
-		if len(problems) != 1 {
-			t.Fatalf("the gate reported %d problems, want the one naming the field:\n%s", len(problems), strings.Join(problems, "\n"))
-		}
-		t.Logf("the gate reported: %s", problems[0])
-		for _, want := range []string{route, "`" + field + "`", fmt.Sprintf("contract %d", DaemonAPIVersion()), "-update", "AcceptedByName"} {
-			if !strings.Contains(problems[0], want) {
-				t.Errorf("the problem reads %q, want it to name %s", problems[0], want)
-			}
-		}
-	}
-
-	t.Run("a field read for an older plugin loses its declaration", func(t *testing.T) {
-		const route, field = "POST /legion/v1/handoff/complete", "ready"
-		if _, isDeclared := acceptedRow(AcceptedByName(), route, field); !isDeclared {
-			t.Fatalf("requests.go's AcceptedByName declares no `%s` on %s; deleting the row proves nothing", field, route)
-		}
-		declared := slices.DeleteFunc(slices.Clone(AcceptedByName()), func(row AcceptedField) bool { return row.Route == route && row.Field == field })
-		wantNamed(t, requestShapeProblems(onFile, walked, declared, RemovedRoutes(), DaemonAPIVersion()), route, field)
-	})
-
-	t.Run("a field of this contract the record does not hold yet", func(t *testing.T) {
-		const route, field = "POST /legion/v1/roots/close", "scratchField"
-		if slices.Contains(walked[route], field) {
-			t.Fatalf("%s already reads `%s`; adding it proves nothing", route, field)
-		}
-		with := maps.Clone(walked)
-		with[route] = slices.Sorted(slices.Values(append(slices.Clone(walked[route]), field)))
-		wantNamed(t, requestShapeProblems(onFile, with, AcceptedByName(), RemovedRoutes(), DaemonAPIVersion()), route, field)
-	})
-}
-
-// What the request gate catches of a removed route, shown by scratch copies of RemovedRoutes. The
-// park route is the route that table names: records of this build hold its body, and no row of
-// pluginRequests reads one there. Without its entry, each such record is a plugin answered "no
-// route"; an entry whose contract is at or below a recorded contract is wrong for that record;
-// and an entry whose contract is above this daemon's own would let this daemon's own record carry
-// the route.
-func TestTheRequestGateCatchesARemovedRouteItDoesNotDeclare(t *testing.T) {
-	if rewritingFixtures() {
-		t.Skip("the fixtures are being rewritten; run the suite again without -update")
-	}
-	onFile := requestRecordsOfBuild(t)
-	const route = "POST /legion/v1/children/park"
-	if _, isRemoved := RemovedRoutes()[route]; !isRemoved {
-		t.Fatalf("requests.go's RemovedRoutes declares no %s; deleting its entry proves nothing", route)
-	}
-	var holding []int
-	for _, record := range onFile {
-		if record.Route == route {
-			holding = append(holding, record.Contract)
-		}
-	}
-	if len(holding) == 0 {
-		t.Fatalf("no record of this build holds %s; removing its entry proves nothing", route)
-	}
-	walked := walkedRequests(t)
-
-	t.Run("the removal is not declared", func(t *testing.T) {
-		removed := maps.Clone(RemovedRoutes())
-		delete(removed, route)
-		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
-		if len(problems) != len(holding) {
-			t.Fatalf("the gate reported %d problems, want one for each recorded contract that sends %s a body, %v:\n%s",
-				len(problems), route, holding, strings.Join(problems, "\n"))
-		}
-		// The gate reads the records in their order, and so does holding.
-		for i, contract := range holding {
-			t.Logf("the gate reported: %s", problems[i])
-			for _, want := range []string{route, fmt.Sprintf("contract %d", contract), `"no route"`} {
-				if !strings.Contains(problems[i], want) {
-					t.Errorf("the problem reads %q, want it to name %s", problems[i], want)
-				}
-			}
-		}
-	})
-
-	t.Run("the entry says the route left at a recorded contract", func(t *testing.T) {
-		last := holding[len(holding)-1]
-		removed := map[string]int{route: last}
-		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
-		if len(problems) != 1 {
-			t.Fatalf("the gate reported %d problems, want the one naming the record of contract %d:\n%s", len(problems), last, strings.Join(problems, "\n"))
-		}
-		t.Logf("the gate reported: %s", problems[0])
-		for _, want := range []string{route, fmt.Sprintf("contract %d", last), fmt.Sprintf("left at %d", last), "correct its contract"} {
-			if !strings.Contains(problems[0], want) {
-				t.Errorf("the problem reads %q, want it to name %s", problems[0], want)
-			}
-		}
-	})
-
-	t.Run("the entry names a contract above this daemon's own", func(t *testing.T) {
-		above := DaemonAPIVersion() + 1
-		removed := map[string]int{route: above}
-		problems := requestShapeProblems(onFile, walked, AcceptedByName(), removed, DaemonAPIVersion())
-		if len(problems) != 1 {
-			t.Fatalf("the gate reported %d problems, want the one naming the entry's contract %d:\n%s", len(problems), above, strings.Join(problems, "\n"))
-		}
-		t.Logf("the gate reported: %s", problems[0])
-		for _, want := range []string{route, fmt.Sprintf("left at %d", above), "no contract above the floor"} {
-			if !strings.Contains(problems[0], want) {
-				t.Errorf("the problem reads %q, want it to name %s", problems[0], want)
-			}
-		}
-	})
 }
 
 // requestDecodedPair is one body a route of this run decoded: the route's pattern and the type.

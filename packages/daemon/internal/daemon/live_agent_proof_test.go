@@ -44,17 +44,18 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -206,7 +207,7 @@ func (r *liveAgentProof) legionClaimsTry(args ...string) (string, error) {
 	r.t.Helper()
 	full := append([]string{"claims", args[0], "--port", strconv.Itoa(r.cfg.Port),
 		"--operator-token-file", r.cfg.OperatorTokenFile}, args[1:]...)
-	cmd := exec.Command(r.legion, full...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.legion, full...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.t.TempDir()}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimRight(string(out), "\n"), err
@@ -273,8 +274,8 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion from %s: %v\n%s", build.Dir, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build legion from %s: %v", build.Dir, err)
 	}
 	return binary
 }
@@ -551,14 +552,6 @@ func anthropicToolUse(id, name string, input map[string]any) anthropicBlock {
 	return func(turn *modelfake.Turn) {
 		turn.Calls = append(turn.Calls, modelfake.Call{ID: id, Name: name, Input: string(arguments)})
 	}
-}
-
-// standinResponses is the counter standinResponseID raises, one for the whole process.
-var standinResponses atomic.Uint64
-
-// standinResponseID is an id no other call of it answers, for a tool call a stand-in makes.
-func standinResponseID() string {
-	return "msg_standin_" + strconv.FormatUint(standinResponses.Add(1), 10)
 }
 
 // streamAnthropicBlocks answers one Anthropic Messages request with one response of blocks, as

@@ -426,6 +426,8 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		carried := classify.Reopen(*recorded, fact.HeadSHA)
 		pr.Repo, pr.HeadSHA, pr.ReviewSeen = recorded.Repo, carried.HeadSHA, recorded.ReviewSeen
+		pr.DismissedReviewIDs = carried.DismissedReviewIDs
+		pr.ReviewApplied, pr.ReviewAppliedHead, pr.ReviewFences, pr.DirectReview = carried.ReviewApplied, carried.ReviewAppliedHead, carried.ReviewFences, carried.DirectReview
 		pr.Pushes, pr.Moves, pr.Run, pr.SettledHeads = carried.Pushes, carried.Moves, carried.Run, carried.SettledHeads
 		if notice := recorded.ConflictNotice; notice != nil && notice.Delivered && notice.Head == pr.HeadSHA {
 			pr.ConflictNotice = notice
@@ -485,6 +487,13 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 		if err := e.askAtReopen(ctx, tx, s, pr); err != nil {
 			return intake.Result{}, err
+		}
+		// A reopen that brings the pull request to the head of a review submitted on it, which a
+		// copied review held back, applies that review as a push to that head would (reaskRound).
+		if keptReviewAt(pr) {
+			if err := e.reaskRound(ctx, tx, s, &pr, *recorded, byReopen); err != nil {
+				return intake.Result{}, err
+			}
 		}
 	}
 	kind := "opened"
@@ -627,17 +636,15 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	if s.reviewRoundOpen() {
-		// One re-ask covers both a head move and a draft flag change, including at a join.
-		switch {
-		case moved:
-			if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
-				return intake.Result{}, err
-			}
-		case draftMoves:
-			if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
-				return intake.Result{}, err
-			}
+	// One re-ask covers both a head move and a draft flag change, including at a join.
+	switch {
+	case moved:
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byPush); err != nil {
+			return intake.Result{}, err
+		}
+	case draftMoves:
+		if err := e.reaskRound(ctx, tx, s, pr, prior, byDraft); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
@@ -804,37 +811,64 @@ func (e *Engine) writeDraft(ctx context.Context, tx pgx.Tx, repo string, number 
 // the fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. A task whose review round is not open has no round to re-ask.
 // Inside settleRoundsAfter, the baseline is the round as the whole batch found it
-// (heldBatch.priors), so deduplication does not depend on observation order.
+// (heldBatch.priors), so deduplication does not depend on observation order. A push or a reopen
+// applies the review of pr's new head that a copied review held back (applyDirectReview) after the
+// baseline is read, so the round is told against the round the fact found; it applies it also while
+// a hold keeps the round from being re-asked, as a review delivered during the hold would decide it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	if !s.reviewRoundOpen() {
+		if by == byPush || by == byReopen {
+			_, err := e.applyDirectReview(ctx, tx, s, pr)
+			return err
+		}
 		return nil
 	}
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
-	if batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
+	pending := batch != nil && slices.ContainsFunc(batch.rounds, func(pending heldRound) bool {
 		return pending.scope.issue.Key == s.issue.Key && pending.scope.walk.Task == s.walk.Task
-	}) {
-		return nil
+	})
+	var reviewer record.PhaseRow
+	var pulls roundPulls
+	var before round
+	if !pending {
+		var err error
+		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
+			return err
+		}
+		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
+			return err
+		}
+		found := e.withPull(pulls, prior)
+		if batch != nil {
+			for _, held := range batch.priors {
+				found = e.withPull(found, held)
+			}
+		}
+		before = e.reviewRound(s.roundAt(), reviewer, found)
 	}
-	reviewer, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
-	if err != nil {
-		return err
-	}
-	pulls, err := e.roundPullsAt(ctx, tx, s, pr)
-	if err != nil {
-		return err
-	}
-	found := e.withPull(pulls, prior)
-	if batch != nil {
-		for _, held := range batch.priors {
-			found = e.withPull(found, held)
+	applied := false
+	if by == byPush || by == byReopen {
+		var err error
+		if applied, err = e.applyDirectReview(ctx, tx, s, pr); err != nil {
+			return err
 		}
 	}
-	before := e.reviewRound(s.roundAt(), reviewer, found)
-	if batch != nil {
+	switch {
+	case pending:
+		return nil
+	case batch != nil:
 		batch.rounds = append(batch.rounds, heldRound{scope: s, before: before, by: by})
 		return nil
+	case applied:
+		var err error
+		if reviewer, err = e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer); err != nil {
+			return err
+		}
+		if pulls, err = e.roundPullsAt(ctx, tx, s, pr); err != nil {
+			return err
+		}
 	}
-	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
+	_, err := e.settleRound(ctx, tx, s, reviewer, pulls, before, by)
 	return err
 }
 
@@ -2173,13 +2207,14 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 
 // takeMerge takes the merge pr of s, whose task stands at its merge, as closeMerged says: the holds
 // of its set, the wait for this process's boot, the merge the close reads, and the move into
-// verifying or done. It first completes an incomplete merge snapshot from pr
+// verifying, which closes nothing itself, in a lingering tree too: the judge alone closes the issue
+// there (judgeCloseNoting). It first completes an incomplete merge snapshot from pr
 // (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
 // will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
 	// merging keeps and stoppedMergeVerifies sets on the walk, and the move below writes the move to
-	// verifying or done, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
+	// verifying, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
 	// reason and any unknown origin with it.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false
 	if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
@@ -2228,11 +2263,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	chosen, err := e.closeWaitFrom(ctx, tx, s.issue, now)
-	if err != nil {
-		return nil, err
-	}
-	row, ok := w.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging, CloseWaits: !chosen.wait.Done()})
+	row, ok := w.row(phase.Merging, TriggerPullRequestMerged, record.TaskPlace{}, Snapshot{Phase: phase.Merging})
 	if !ok {
 		return nil, nil
 	}
@@ -2249,8 +2280,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	// The merge ends the merge step the linger left open, passed: no transition runs in a lingering
 	// tree, so this move names that end itself, as a move of the table does (nameMoveEnd). The task
-	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), whether the member
-	// waits in verifying or closes.
+	// is done at the merge, the merge row's own place (Row.ToPlace, TableOf), while the member waits
+	// in verifying.
 	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(row.ToPlace, row.To), record.PhaseRow{}); err != nil {
 		return nil, err
 	}
@@ -2700,9 +2731,9 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // set that held its merge, closed without a merge, where no pull request that holds it is open
 // (dispatch://INFRA-5910 D5, decisions 9 and 12): the wait of the issue's merge is judged again
 // (judgeMergeWait), since another pull request merged may move the issue's merge on at this close,
-// into verifying, where the close waits for the checks of its goal and the issues beneath it, which
-// the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
-// architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
+// into verifying, where the close waits for the checks of its goal and the issues beneath it.
+// Without a merge of the issue's task the architect gets `pr-closed-unmerged`. A merge in hand
+// that waits for this process's boot
 // (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
 // s names the closed pull request's task and its standing phase, which the notice names.
 func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, s TaskScope, closed string) error {

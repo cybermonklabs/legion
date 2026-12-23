@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -75,7 +76,6 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
 }
 
-// within reports whether directory inner is outer or lies below it, symbolic links resolved.
 func within(inner, outer string) bool {
 	if resolved, err := filepath.EvalSymlinks(inner); err == nil {
 		inner = resolved
@@ -98,18 +98,8 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// keptGit are the prefixes of the caller's GIT_* variables a git command of the carry keeps: how
-// to reach a remote (a lazy fetch in a partial clone), tracing, and an identity. Every other GIT_*
-// variable could point git at another store, index or configuration, or change what a pathspec
-// or an object name means (GIT_LITERAL_PATHSPECS, GIT_REPLACE_REF_BASE), so it is dropped.
 var keptGit = []string{"GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_TRACE", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
-// environment is what every git command of the carry runs with: the caller's environment with
-// only the GIT_* variables keptGit names; no system or global configuration and no system or
-// global attributes file, so a merge driver, a rename setting or a conflict style of the person's
-// own cannot change what the carry computes; no replace refs; and C messages, so what git prints
-// parses the same everywhere. The repository's own configuration and .gitattributes still apply:
-// they are the repository's, and reviewed.
 func environment(extra []string) []string {
 	env := make([]string, 0, len(os.Environ())+len(extra)+5)
 	for _, kv := range os.Environ() {
@@ -123,7 +113,6 @@ func environment(extra []string) []string {
 	return append(env, extra...)
 }
 
-// exitError describes a subprocess that ran but exited unsuccessfully.
 type exitError struct {
 	program string
 	args    []string
@@ -145,7 +134,6 @@ func commandError(program string, args []string, err error, stderr string) error
 	return fmt.Errorf("%s %s: %w", program, refuse.Paths(args), quotedCause{err})
 }
 
-// exec runs git with args, stdin as its standard input, and extra appended to the environment.
 func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
@@ -176,7 +164,6 @@ func (r *Repo) Line(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// exitCode is the exit status of a subprocess that ran and failed, or -1.
 func exitCode(err error) int {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -475,8 +462,84 @@ func (r *Repo) EditTree(ctx context.Context, tree string, edits []Edit) (string,
 	return strings.TrimSpace(string(out)), err
 }
 
-// scratchIdentity is the author and committer of the parentless commits MergeTree wraps a tree
-// in. The date is fixed, so one tree is always wrapped in one commit.
+// CheckoutTree materializes tree in an empty directory through a temporary index. Neither
+// the checkout's own index nor its work tree is read or written.
+func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
+	scratch, err := os.MkdirTemp("", "legion-carry-checkout-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index"), "GIT_WORK_TREE=" + dir}
+	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
+		return err
+	}
+	_, err = r.exec(ctx, env, nil, "checkout-index", "-a", "--prefix="+dir+string(filepath.Separator))
+	return err
+}
+
+// SelectPaths returns the paths selected by git's pathspecs, using temporary indexes and the
+// empty blob without reading or writing the checkout's index or files. Paths are split into
+// layers by the number of their ancestors also in paths: update-index --index-info replaces a
+// file/directory conflict, so a path and its ancestor must never share an index. Each layer uses
+// one update-index and one ls-files. With no pathspecs, git selects every path.
+func (r *Repo) SelectPaths(ctx context.Context, pathspecs, paths []string) (map[string]bool, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	selected := map[string]bool{}
+	present := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		present[p] = true
+	}
+	var layers [][]string
+	for _, p := range paths {
+		layer := 0
+		for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+			if present[dir] {
+				layer++
+			}
+		}
+		for len(layers) <= layer {
+			layers = append(layers, nil)
+		}
+		layers[layer] = append(layers[layer], p)
+	}
+	empty, err := r.HashBlob(ctx, []byte{})
+	if err != nil {
+		return nil, err
+	}
+	scratch, err := os.MkdirTemp("", "legion-carry-select-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	args := append([]string{"ls-files", "-z", "--"}, pathspecs...)
+	for i, layer := range layers {
+		if len(layer) == 0 {
+			continue
+		}
+		env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, strconv.Itoa(i))}
+		var info bytes.Buffer
+		for _, p := range layer {
+			fmt.Fprintf(&info, "100644 %s\t%s\x00", empty, p)
+		}
+		if _, err := r.exec(ctx, env, info.Bytes(), "update-index", "-z", "--index-info"); err != nil {
+			return nil, err
+		}
+		out, err := r.exec(ctx, env, nil, args...)
+		if err != nil {
+			return nil, err
+		}
+		for p := range strings.SplitSeq(string(out), "\x00") {
+			if p != "" {
+				selected[p] = true
+			}
+		}
+	}
+	return selected, nil
+}
+
 var scratchIdentity = []string{
 	"GIT_AUTHOR_NAME=legion-carry", "GIT_AUTHOR_EMAIL=legion-carry@localhost.invalid", "GIT_AUTHOR_DATE=1700000000 +0000",
 	"GIT_COMMITTER_NAME=legion-carry", "GIT_COMMITTER_EMAIL=legion-carry@localhost.invalid", "GIT_COMMITTER_DATE=1700000000 +0000",
@@ -493,8 +556,6 @@ func (r *Repo) CommitTree(ctx context.Context, env []string, tree string, parent
 	return strings.TrimSpace(string(out)), err
 }
 
-// asCommit is a commit merge-tree can take for rev: rev's commit, or, where rev names a tree, a
-// parentless commit of that tree. git 2.43's merge-tree refuses a tree for any of its arguments.
 func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
 	kind, err := r.Line(ctx, "cat-file", "-t", rev)
 	if err != nil {
@@ -624,6 +685,27 @@ func (r *Repo) DiffPaths(ctx context.Context, a, b string) ([]string, error) {
 	for record := range strings.SplitSeq(string(out), "\x00") {
 		if record != "" {
 			paths = append(paths, record)
+		}
+	}
+	return paths, nil
+}
+
+// DiffNames compares a and b with git diff --no-renames --exit-code, restricted to pathspecs.
+// Exit 0 means no paths differ, exit 1 names the differing paths, and any other failure remains
+// an error rather than a verified difference.
+func (r *Repo) DiffNames(ctx context.Context, a, b string, pathspecs []string) ([]string, error) {
+	args := append([]string{"diff", "--no-renames", "--exit-code", "--name-only", "-z", a, b, "--"}, pathspecs...)
+	out, err := r.Run(ctx, nil, args...)
+	if err == nil {
+		return nil, nil
+	}
+	if exitCode(err) != 1 {
+		return nil, err
+	}
+	var paths []string
+	for p := range strings.SplitSeq(string(out), "\x00") {
+		if p != "" {
+			paths = append(paths, p)
 		}
 	}
 	return paths, nil

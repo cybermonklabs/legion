@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -25,36 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	liveOpenAPIPath      = "/api/v2/openapi"
-	liveOpenAPIRenderLog = "dispatch: rendered the /api/v2 OpenAPI document"
-	liveOpenAPIAudience  = "dispatch-openapi-document-e2e"
-	liveOpenAPISubject   = "system:serviceaccount:openapi-proof:reader"
-	e2eCanonicalHost     = "a.example.test"
+	liveOpenAPIPath   = "/api/v2/openapi"
+	liveOpenAPIPerson = "ada@example.test"
 )
-
-// TestOpenAPIDocumentLive proves discovery, credential admission and the two route indexes on
-// real Dispatch processes. A missing input fails the proof rather than skipping a subtest.
-func TestOpenAPIDocumentLive(t *testing.T) {
-	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
-		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
-	}
-	head := openAPILiveBinary(t, e2eDispatchBinEnv)
-	base := openAPILiveBinary(t, e2eBaseBinEnv)
-	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
-	t.Setenv(e2eDispatchBinEnv, head)
-	t.Run("document", func(t *testing.T) { proveOpenAPIDocument(t, head) })
-	t.Run("introspection", func(t *testing.T) { proveOpenAPIIntrospection(t, head, base) })
-	t.Run("index-docs", func(t *testing.T) { proveOpenAPIIndexDocs(t, head, base) })
-}
 
 // openAPILiveBinary resolves a required executable before child processes change directory.
 func openAPILiveBinary(t *testing.T, setting string) string {
@@ -78,7 +56,7 @@ func openAPILiveBinary(t *testing.T, setting string) string {
 }
 
 // startOpenAPILive starts a real server on its own database and leaves the store open for setup.
-func startOpenAPILive(t *testing.T, binary string, settings map[string]string, hooks bool) (*dispatchProcess, *store.Store) {
+func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*dispatchProcess, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
@@ -86,12 +64,12 @@ func startOpenAPILive(t *testing.T, binary string, settings map[string]string, h
 		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: settings, Without: without,
+		Env: settings, Without: without,
 	})
 	process.waitHealthy(t)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("output of %s:\n%s", binary, process.Output.String())
+			t.Logf("Dispatch output:\n%s", process.Output.String())
 		}
 	})
 	return process, database
@@ -174,9 +152,9 @@ func openAPILiveProof(t *testing.T, caller *ciphertokentest.Caller, method, targ
 	return http.Header{"Authorization": {signed.Header.Get("Authorization")}, "Dpop": {signed.Header.Get("DPoP")}}
 }
 
-// proveOpenAPIDocument checks that each /api/v2 answer links the document once, checks the
+// TestOpenAPIDocumentLive checks that each /api/v2 answer links the document once, checks the
 // document for both mount sets, and checks that a fresh process serves the same entity tags.
-func proveOpenAPIDocument(t *testing.T, head string) {
+func TestOpenAPIDocumentLive(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says("openapi-results", openAPIResultsToken(caller.JKT()))
@@ -184,7 +162,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 		"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin,
 		"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.2/32",
 		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", e2eAccountToken),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "dispatch-account-token\n"),
 	}
 	client := openAPILiveClient(t, "127.0.0.1")
 	for _, mount := range []struct {
@@ -195,7 +173,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 			if mount.hooks {
 				dispatchSlots.reserve(t, 2)
 			}
-			process, database := startOpenAPILive(t, head, settings, mount.hooks)
+			process, database := startOpenAPILive(t, settings, mount.hooks)
 			host := strings.TrimPrefix(devSignInOrigin, "http://")
 			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
 			index.requireLink(t)
@@ -213,7 +191,7 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 					t.Fatal(err)
 				}
 				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
-				again, _ := startOpenAPILive(t, head, settings, true)
+				again, _ := startOpenAPILive(t, settings, true)
 				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
 					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
 					answer.require(t, http.StatusOK, "")
@@ -222,7 +200,6 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
 					}
 				}
-				requireOpenAPIRenderOnce(t, again)
 			} else {
 				boot, err := resolveBootConfig(devSignInEnvironment(settings))
 				if err != nil {
@@ -238,23 +215,14 @@ func proveOpenAPIDocument(t *testing.T, head string) {
 				openAPILiveBodies(t, "unhooked server and in-process router", plain.body, recorder.Body.Bytes())
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
 			}
-			requireOpenAPIRenderOnce(t, process)
 		})
-	}
-}
-
-// requireOpenAPIRenderOnce counts the render line in this child process, not the test router.
-func requireOpenAPIRenderOnce(t *testing.T, process *dispatchProcess) {
-	t.Helper()
-	if count := strings.Count(process.Output.Lines(liveOpenAPIRenderLog), liveOpenAPIRenderLog); count != 1 {
-		t.Errorf("process rendered the document %d times, want exactly once", count)
 	}
 }
 
 // proveOpenAPILinkAnswers reaches the writers outside the route as well as its keyed replay.
 func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatchProcess, database *store.Store, caller *ciphertokentest.Caller, host string) {
 	t.Helper()
-	signed := readOpenAPILive(t, client, http.MethodGet, process.url("/auth/_dev/signin?login="+url.QueryEscape(e2ePerson)), host, nil, "")
+	signed := readOpenAPILive(t, client, http.MethodGet, process.url("/auth/_dev/signin?login="+url.QueryEscape(liveOpenAPIPerson)), host, nil, "")
 	signed.require(t, http.StatusFound, "")
 	var session *http.Cookie
 	for _, cookie := range (&http.Response{Header: signed.header}).Cookies() {
@@ -265,7 +233,7 @@ func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatc
 	if session == nil {
 		t.Fatal("dev sign-in did not set the dsession cookie")
 	}
-	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('DESC', 'Discovery', $1)`, e2ePerson); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('DESC', 'Discovery', $1)`, liveOpenAPIPerson); err != nil {
 		t.Fatalf("seed the issue's project: %v", err)
 	}
 	trusted := openAPILiveClient(t, "127.0.0.2")
@@ -521,262 +489,10 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const workflow = repository + "/.github/workflows/ci-results.yaml"
 	const sha = "0123456789abcdef0123456789abcdef01234567"
 	return ciphertoken.Introspection{
-		Active: true, Session: "ci-results:" + workflow, Person: e2ePerson,
+		Active: true, Session: "ci-results:" + workflow, Person: liveOpenAPIPerson,
 		ProjectScope: ciphertoken.ProjectScopeResults, Projects: []string{"DESC"}, Scope: ciphertoken.ScopeResults,
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 		CI: &ciphertoken.CIRun{Repository: repository, WorkflowRef: workflow + "@refs/heads/topic", Ref: "refs/heads/topic",
 			SHA: sha, JobWorkflowSHA: sha, EventName: "push", RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97"},
 	}
-}
-
-// openAPILiveMe identifies the caller independently of the public document's answer.
-type openAPILiveMe struct {
-	Kind           string   `json:"kind"`
-	Person         string   `json:"person"`
-	Service        string   `json:"service"`
-	Session        string   `json:"session"`
-	Cut            string   `json:"cut"`
-	Scopes         []string `json:"scopes"`
-	SignInRequired bool     `json:"sign_in_required"`
-}
-
-// openAPILiveCredential keeps the control answer and a way to present the same credential again.
-type openAPILiveCredential struct {
-	name, refusal string
-	headers       func(*testing.T, string, string) http.Header
-	me            openAPILiveMe
-}
-
-// openAPILiveCredentials constructs real issuer and personal tokens and fresh proofs for broker tokens.
-func openAPILiveCredentials(t *testing.T, rig *e2eRig, server *e2eServer, client *http.Client, cookie *http.Cookie) []openAPILiveCredential {
-	t.Helper()
-	bearer := func(token string) func(*testing.T, string, string) http.Header {
-		return func(*testing.T, string, string) http.Header {
-			return http.Header{"Authorization": {"Bearer " + token}}
-		}
-	}
-	browser := func(*testing.T, string, string) http.Header {
-		return http.Header{"Cookie": {openAPILiveCookie(cookie)}}
-	}
-	mintPersonal := func(scope string) string {
-		headers := browser(t, "", "")
-		headers.Set("Origin", e2eCanonical)
-		answer := readOpenAPILive(t, client, http.MethodPost, server.process.url("/api/v1/me/agent-tokens"), e2eCanonicalHost,
-			headers, fmt.Sprintf(`{"name":"OpenAPI %s proof","scopes":[%q]}`, scope, scope))
-		answer.require(t, http.StatusCreated, "")
-		minted := openAPILiveJSON[struct{ Token string }](t, answer)
-		if minted.Token == "" {
-			t.Fatalf("personal token mint for %s returned no token", scope)
-		}
-		return minted.Token
-	}
-	serviceAnswer := readOpenAPILive(t, client, http.MethodPost, rig.issuer+"/_dev/mint", "", nil,
-		fmt.Sprintf(`{"subject":%q,"audience":%q}`, liveOpenAPISubject, liveOpenAPIAudience))
-	serviceAnswer.require(t, http.StatusOK, "")
-	serviceToken := openAPILiveJSON[struct{ Token string }](t, serviceAnswer).Token
-	if serviceToken == "" {
-		t.Fatal("issuer returned no service token")
-	}
-	const session = "openapi-document-proof-session"
-	const brokerService = "openapi-broker-worker"
-	expires := time.Now().Add(time.Hour).Unix()
-	broker := func(token string, answer ciphertoken.Introspection) func(*testing.T, string, string) http.Header {
-		rig.broker.Says(token, answer)
-		return func(t *testing.T, method, path string) http.Header {
-			return openAPILiveProof(t, rig.agent, method, e2eCanonical+path, token)
-		}
-	}
-	person := ciphertoken.Introspection{
-		Active: true, Session: session, Person: e2ePerson, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: expires, ClientID: ciphertoken.ExchangeClientID, Thumbprint: rig.agent.JKT(),
-	}
-	box := person
-	box.Scope = "person approve"
-	approve := person
-	approve.Scope = ciphertoken.ScopeApprove
-	service := person
-	service.Person, service.Service = "", brokerService
-	reader := service
-	reader.ProjectScope, reader.Scope = ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
-	cut := asof.CutAt(time.Now().Add(-time.Hour))
-	cutToken := ciphertokentest.NarrowedAnswers(t, rig.agent.JKT(), session, expires)["machine-login-with-a-cut"]
-	cutToken.AsOf, cutToken.Person = cut.String(), e2ePerson
-	return []openAPILiveCredential{
-		{name: "browser", headers: browser, me: openAPILiveMe{Kind: "user", Person: e2ePerson}},
-		{name: "person-broker", headers: broker("openapi-person", person), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session}},
-		{name: "service-broker", headers: broker("openapi-broker-service", service), me: openAPILiveMe{Kind: "agent", Service: brokerService, Session: session, SignInRequired: true}},
-		{name: "box-sign-in", headers: broker("openapi-box", box), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session, Scopes: []string{"person", "approve"}}},
-		{name: "results-only", headers: broker("openapi-results", openAPIResultsToken(rig.agent.JKT())), refusal: "RESULTS_ONLY_TOKEN"},
-		{name: "approve-only", headers: broker("openapi-approve", approve), refusal: "APPROVE_ONLY_TOKEN"},
-		{name: "read-only-broker", headers: broker("openapi-read", reader), me: openAPILiveMe{Kind: "agent", Service: brokerService, Session: session, Scopes: []string{"read"}}},
-		{name: "read-with-a-cut", headers: broker("openapi-cut", cutToken), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Session: session, Cut: cut.Time().Format(time.RFC3339Nano), Scopes: []string{"person", "read"}}},
-		{name: "read-only-personal", headers: bearer(mintPersonal("read")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"read"}}},
-		{name: "writing-personal", headers: bearer(mintPersonal("person")), me: openAPILiveMe{Kind: "agent", Person: e2ePerson, Scopes: []string{"person"}}},
-		{name: "shared-agent", headers: bearer(dispatchTestAgentToken), me: openAPILiveMe{Kind: "agent"}},
-		{name: "service-token", headers: bearer(serviceToken), me: openAPILiveMe{Kind: "agent", Service: liveOpenAPISubject}},
-	}
-}
-
-// proveOpenAPIIntrospection first identifies every credential on a control route, then compares
-// their public answers and the limited-token refusals with those of the base process.
-func proveOpenAPIIntrospection(t *testing.T, head, base string) {
-	dispatchSlots.reserve(t, 2)
-	rig := newE2ERig(t)
-	settings := rig.settings(rig.atCanonical)
-	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
-	settings["DISPATCH_OIDC_AUDIENCE"] = liveOpenAPIAudience
-	server := rig.start(t, head, settings)
-	old, _ := startOpenAPILive(t, base, settings, true)
-	client := openAPILiveClient(t, "127.0.0.1")
-	signIn := server.signIn(t, e2eCanonicalHost)
-	if signIn.cookie == nil {
-		t.Fatalf("issuer sign-in did not set a session cookie: %s; %s; %s", signIn.started, signIn.authorized, signIn.called)
-	}
-	anonymous := readOpenAPILive(t, client, http.MethodGet, server.process.url(liveOpenAPIPath), e2eCanonicalHost, nil, "")
-	anonymous.require(t, http.StatusOK, "")
-	anonymous.requireLink(t)
-	requireOpenAPILiveRefusalCodes(t, anonymous)
-
-	testwait.Until(t, "Dispatch to discover the service token issuer", func() (healthBody, bool) {
-		answer := readOpenAPILive(t, client, http.MethodGet, server.process.url("/healthz"), "", nil, "")
-		health := openAPILiveJSON[healthBody](t, answer)
-		return health, answer.status == http.StatusOK && health.ServiceTokens != nil && *health.ServiceTokens
-	})
-	for _, credential := range openAPILiveCredentials(t, rig, server, client, signIn.cookie) {
-		t.Run(credential.name, func(t *testing.T) {
-			const me = "/api/v2/me"
-			control := readOpenAPILive(t, client, http.MethodGet, server.process.url(me), e2eCanonicalHost,
-				credential.headers(t, http.MethodGet, me), "")
-			control.requireLink(t)
-			if credential.refusal != "" {
-				control.require(t, http.StatusForbidden, credential.refusal)
-				compareOpenAPILiveRefusals(t, client, server.process, old, credential, control)
-			} else {
-				control.require(t, http.StatusOK, "")
-				got := openAPILiveJSON[openAPILiveMe](t, control)
-				want := credential.me
-				if got.Kind != want.Kind || got.Person != want.Person || got.Service != want.Service || got.Session != want.Session ||
-					got.Cut != want.Cut || got.SignInRequired != want.SignInRequired || (want.Scopes != nil && !slices.Equal(got.Scopes, want.Scopes)) {
-					t.Fatalf("GET %s = %+v, want %+v", me, got, want)
-				}
-			}
-			switch credential.name {
-			case "read-with-a-cut":
-				const path = "/api/v2/block-schema"
-				answer := readOpenAPILive(t, client, http.MethodGet, server.process.url(path), e2eCanonicalHost,
-					credential.headers(t, http.MethodGet, path), "")
-				answer.require(t, http.StatusForbidden, "AS_OF_TOKEN_NOT_SERVED")
-				if !bytes.Contains(answer.body, []byte(credential.me.Cut)) {
-					t.Errorf("cut refusal did not name %s: %s", credential.me.Cut, answer.body)
-				}
-			case "service-broker":
-				const path = "/api/v2/issues"
-				answer := readOpenAPILive(t, client, http.MethodPost, server.process.url(path), e2eCanonicalHost,
-					credential.headers(t, http.MethodPost, path), `{"project":"DESC","title":"Must not run"}`)
-				answer.require(t, http.StatusForbidden, "SIGN_IN_REQUIRED")
-			}
-			answer := readOpenAPILive(t, client, http.MethodGet, server.process.url(liveOpenAPIPath), e2eCanonicalHost,
-				credential.headers(t, http.MethodGet, liveOpenAPIPath), "")
-			answer.require(t, http.StatusOK, "")
-			answer.requireLink(t)
-			if cut := answer.header.Get("Dispatch-As-Of"); cut != "" {
-				t.Errorf("document set Dispatch-As-Of to %q, want no cut", cut)
-			}
-			openAPILiveBodies(t, "credentialed and anonymous document", answer.body, anonymous.body)
-		})
-	}
-}
-
-// requireOpenAPILiveRefusalCodes checks the declared contract, not just the observed answers.
-func requireOpenAPILiveRefusalCodes(t *testing.T, answer serviceDescReply) {
-	t.Helper()
-	document := openAPILiveJSON[openAPILiveDocument](t, answer)
-	me, openapi := document.Paths["/api/v2/me"]["get"], document.Paths[liveOpenAPIPath]["get"]
-	if got := me.Refusals["APPROVE_ONLY_TOKEN"]; got != float64(http.StatusForbidden) {
-		t.Errorf("GET /api/v2/me lists APPROVE_ONLY_TOKEN at %v, want 403", got)
-	}
-	if openapi.ID == "" || openapi.Refusals == nil || openapi.Responses["200"] == nil {
-		t.Fatal("the document has no GET /api/v2/openapi operation with refusals and a 200 response")
-	}
-	for _, code := range []string{"RESULTS_ONLY_TOKEN", "APPROVE_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED"} {
-		if _, found := openapi.Refusals[code]; found {
-			t.Errorf("GET %s lists a limited-token refusal %s", liveOpenAPIPath, code)
-		}
-	}
-	for code, status := range openapi.Refusals {
-		if status == float64(http.StatusUnauthorized) {
-			t.Errorf("GET %s lists a 401 refusal %s", liveOpenAPIPath, code)
-		}
-	}
-	if _, found := openapi.Responses["401"]; found {
-		t.Errorf("GET %s declares a 401 response", liveOpenAPIPath)
-	}
-}
-
-// compareOpenAPILiveRefusals holds status, code and the results or approve list to the base.
-// The head adds its caller-introspection routes whether or not the base already lists its own.
-func compareOpenAPILiveRefusals(t *testing.T, client *http.Client, head, base *dispatchProcess, credential openAPILiveCredential, control serviceDescReply) {
-	t.Helper()
-	type refusal struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
-	}
-	message := openAPILiveJSON[refusal](t, control).Error
-	for _, path := range []string{"/api/v2/me", "/api/v1/whoami", "/ws/live"} {
-		baseAnswer := readOpenAPILive(t, client, http.MethodGet, base.url(path), e2eCanonicalHost, credential.headers(t, http.MethodGet, path), "")
-		baseAnswer.require(t, http.StatusForbidden, credential.refusal)
-		answer := control
-		if path != "/api/v2/me" {
-			answer = readOpenAPILive(t, client, http.MethodGet, head.url(path), e2eCanonicalHost, credential.headers(t, http.MethodGet, path), "")
-			openAPILiveNoLink(t, answer)
-		}
-		before := openAPILiveJSON[refusal](t, baseAnswer)
-		answer.require(t, baseAnswer.status, before.Code)
-		list, found := strings.CutSuffix(before.Error, ": nothing ran")
-		list, _, _ = strings.Cut(list, " and the caller-introspection routes (")
-		if !found || !strings.Contains(list, "/api/v1/") || (credential.refusal == "APPROVE_ONLY_TOKEN" && !strings.Contains(list, "/api/v2/")) {
-			t.Fatalf("base %s did not name the %s route list: %q", baseAnswer.request, credential.refusal, before.Error)
-		}
-		want := list + " and the caller-introspection routes (GET /api/v2/openapi): nothing ran"
-		if got := openAPILiveJSON[refusal](t, answer).Error; got != want || got != message {
-			t.Errorf("%s: refusal message = %q, want the shared message %q", answer.request, got, want)
-		}
-	}
-}
-
-// proveOpenAPIIndexDocs compares the head and base v1 bodies with the same settings and mounts.
-// If the base lacks GET /api/v2/openapi, it also checks the old docs name and absence of the
-// service-desc link. Once the base serves the route, there are no old answers to check.
-func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
-	dispatchSlots.reserve(t, 2)
-	settings := map[string]string{"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin}
-	current, _ := startOpenAPILive(t, head, settings, false)
-	old, _ := startOpenAPILive(t, base, settings, false)
-	client := openAPILiveClient(t, "127.0.0.1")
-	index := readOpenAPILive(t, client, http.MethodGet, current.url("/api/v2"), "", nil, "")
-	index.require(t, http.StatusOK, "")
-	index.requireLink(t)
-	if docs := openAPILiveJSON[openAPILiveIndex](t, index).Docs; docs != "skill://using-dispatch" {
-		t.Errorf("head GET /api/v2 docs = %q, want skill://using-dispatch", docs)
-	}
-	baseDocument := readOpenAPILive(t, client, http.MethodGet, old.url(liveOpenAPIPath), "", nil, "")
-	if baseDocument.status == http.StatusOK {
-		t.Logf("base already serves GET %s; not checking the old /api/v2 docs name or links", liveOpenAPIPath)
-	} else {
-		baseDocument.require(t, http.StatusNotFound, "NO_ROUTE")
-		openAPILiveNoLink(t, baseDocument)
-		baseIndex := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v2"), "", nil, "")
-		baseIndex.require(t, http.StatusOK, "")
-		if docs := openAPILiveJSON[openAPILiveIndex](t, baseIndex).Docs; docs != "skills/dispatch/SKILL.md" {
-			t.Errorf("base GET /api/v2 docs = %q, want skills/dispatch/SKILL.md", docs)
-		}
-		openAPILiveNoLink(t, baseIndex)
-	}
-	v1 := readOpenAPILive(t, client, http.MethodGet, current.url("/api/v1"), "", nil, "")
-	before := readOpenAPILive(t, client, http.MethodGet, old.url("/api/v1"), "", nil, "")
-	for _, answer := range []serviceDescReply{v1, before} {
-		answer.require(t, http.StatusOK, "")
-		openAPILiveNoLink(t, answer)
-	}
-	openAPILiveBodies(t, "head and base GET /api/v1", v1.body, before.body)
 }

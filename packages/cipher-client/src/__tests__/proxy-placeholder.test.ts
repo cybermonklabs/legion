@@ -1,17 +1,8 @@
-// packages/cipher-client/src/__tests__/proxy-placeholder.test.ts
-//
-// The trade of a person's sign-in for a placeholder of Cipher's proxy (`proxyPlaceholder`): the
-// one exchange that asks for no access token, whose answer is a placeholder the broker's proxy
-// swaps a token of its own for, and how the session reaches that proxy. The client reads that
-// answer strictly and never takes anything else for a placeholder. A 503 with `Retry-After`, the
-// broker's own answer through a key set that cannot be read (`keySetOutage`), is waited out on
-// the client's injected clock, so no row sleeps.
-
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
 import type { SubjectToken, TokenSource } from "../source";
 import { BrokerTokenClient, type BrokerTokenClientOptions } from "../token-client";
@@ -30,7 +21,6 @@ const PERSON = "ada@example.com";
 const PLACEHOLDER = `agent-secrets-placeholder-approve-${"A".repeat(32)}`;
 const AUTHORITY = "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n";
 
-/** A source answering `token` under `tokenType` at every read. */
 function fixed(token: string, tokenType: string, person?: string): TokenSource {
   return {
     read: async (): Promise<SubjectToken> => ({ token, tokenType }),
@@ -39,7 +29,6 @@ function fixed(token: string, tokenType: string, person?: string): TokenSource {
   };
 }
 
-/** The broker's answer to a placeholder trade, with `change` applied to it. */
 function placeholderAnswer(
   change: (answer: Record<string, unknown>) => void = () => {}
 ): Record<string, unknown> {
@@ -66,8 +55,6 @@ function placeholderAnswer(
   return answer;
 }
 
-/** A person's client of the broker at `url`: their identity token as the subject, the machine's as
- *  the actor, under `session`, on the clock and the waits of `seams` where a row gives them. */
 async function personClient(
   url: string,
   session = "ada-box-1",
@@ -84,11 +71,6 @@ async function personClient(
   });
 }
 
-// The trade goes through openid-client, as every trade of this client does, so this answer is also
-// the library's reading of a token endpoint answer whose token_type is N_A (RFC 8693 Section
-// 2.2.1, the type of a token that is no access token). A name entry that also names its kind's
-// variables, as a broker that names them writes it, decodes to the same result: the client reads
-// a name's hosts alone.
 test("a sign-in is traded for the proxy placeholder and how the session reaches the proxy", async () => {
   const rows: Record<string, (answer: Record<string, unknown>) => void> = {
     "an answer whose name entry names no variables": () => {},
@@ -237,22 +219,17 @@ test("a broker's refusal of the placeholder trade is thrown as the trade's refus
     const refusal = await refusalOf(
       async () => await (await personClient(broker.url)).proxyPlaceholder()
     );
-    expect(refusal).not.toBeNull();
-    expect(String(refusal)).toContain("invalid_request");
+    expect(refusal).toBeInstanceOf(BrokerRefusedError);
+    expect(refusal).toMatchObject({ status: 400, code: "invalid_request" });
   } finally {
     broker.stop();
   }
 });
 
-/** The broker's answer to a trade whose subject or actor token it could not check, because the key
- *  set of that token's issuer could not be read: 503 with `Retry-After: 5`, as its real server
- *  wrote it. */
 const KEY_SET_OUTAGE = await keySetOutage();
 
-/** A clock a row moves, starting where these rows' calls start. */
 const OUTAGE_START = 1_700_000_000_000;
 
-/** Waits that pass at once, each moving `clock` by its length, kept in `waits`. */
 function passingWaits(clock: { now: number }, waits: number[]): BrokerTokenClientOptions["sleep"] {
   return async (ms: number) => {
     waits.push(ms);
@@ -260,9 +237,6 @@ function passingWaits(clock: { now: number }, waits: number[]): BrokerTokenClien
   };
 }
 
-/** Fails unless `error` is the broker's outage through a key set that cannot be read as a call
- *  that stopped trying answers it: never a refusal, and in words that name the outage, the
- *  status and how long the call tried. */
 function expectOutage(error: Error | null): void {
   expect(error).toBeInstanceOf(BrokerTradeFailedError);
   expect(error).not.toBeInstanceOf(BrokerRefusedError);
@@ -315,8 +289,6 @@ test("Retry-After: with no signal, a broker that answers 503 every time fails wi
     expectOutage(error);
     expect(error?.message).toContain("a call with no signal tries for");
     expect(clock.now - OUTAGE_START).toBeLessThanOrEqual(120_000);
-    // A trade 5 s after each 503, the wait each asked for, until no 5 s is left inside the
-    // 2 minutes.
     expect(arrivals).toEqual(Array.from({ length: 24 }, (_, n) => OUTAGE_START + n * 5_000));
     expect(waits.every((ms) => ms === 5_000)).toBe(true);
   } finally {
@@ -327,12 +299,11 @@ test("Retry-After: with no signal, a broker that answers 503 every time fails wi
 test("Retry-After: with a signal, the wait ends when the signal does", async () => {
   const clock = { now: OUTAGE_START };
   const broker = stubBroker(() => KEY_SET_OUTAGE);
-  // The wait holds until the call's own signal ends it, moving no clock.
-  const waits: number[] = [];
+  const waiting = Promise.withResolvers<number>();
   const held = (ms: number, signal?: AbortSignal): Promise<void> => {
-    waits.push(ms);
     const { promise, resolve } = Promise.withResolvers<void>();
     signal?.addEventListener("abort", () => resolve(), { once: true });
+    waiting.resolve(ms);
     return promise;
   };
   try {
@@ -342,8 +313,7 @@ test("Retry-After: with a signal, the wait ends when the signal does", async () 
     });
     const life = new AbortController();
     const call = refusalOf(() => client.proxyPlaceholder(life.signal));
-    await until("the call waiting out the 503's Retry-After", () => waits.length === 1);
-    expect(waits).toEqual([5_000]);
+    expect(await settled("the Retry-After wait", waiting.promise)).toBe(5_000);
     life.abort();
     const error = await call;
     expectOutage(error);
