@@ -111,8 +111,9 @@ SERVICES = {
         label = "//bazel/clickhouse:replicas",
         env = {
             "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1.http}",
-            "TELEMETRY_REPLICA_HTTP_2": "http://[::1]:$${@@//bazel/clickhouse:replica_2.http}",
-            "TELEMETRY_REPLICA_NATIVE_PORT": "$${@@//bazel/clickhouse:keeper.replicas_native}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
         },
         data = [],
     ),
@@ -238,6 +239,7 @@ def service_data(services, data):
         for label in SERVICES[service].data:
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
+
                 # An inherited data attribute from native.existing_rule is a tuple.
                 data = list(data)
             if str(Label(label)) not in held:

@@ -84,8 +84,7 @@ MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
 # Dispatch, or its Postgres, on the event store. These tests run in event_store_containers_test.
 # keep
 EVENT_STORE = [
-    "TestDispatchAppliesTheEventStoreAtBoot",
-    "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
+    "TestDispatchEventStore",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
