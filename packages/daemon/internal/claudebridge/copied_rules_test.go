@@ -504,12 +504,12 @@ func TestInboxProtocolReadsTheContractsFixture(t *testing.T) {
 	t.Run("receipts", func(t *testing.T) {
 		c := servedLine(t, protocol.Lines["receipts"])
 		w := c.first.receipts
-		if w == nil || w.id != lines["receipts"].ID || !w.unsynced || !w.rehand || !w.handoff {
+		if w == nil || w.id != lines["receipts"].ID || !w.unsynced || !w.taken || !w.rehand || !w.handoff {
 			t.Fatalf("the bridge reads the receipts line %s as %+v, want a connection that reads every line", protocol.Lines["receipts"], w)
 		}
 		kinds := map[string]string{
 			"settled": JournalAckSettled, "refused": JournalAckRefused, "transcript_unread": JournalAckUnsynced,
-			"handoff": receiptHandoff, "rehand": receiptRehand,
+			"taken": JournalAckTaken, "handoff": receiptHandoff, "rehand": receiptRehand,
 		}
 		for _, name := range slices.Sorted(maps.Keys(protocol.ReceiptLines)) {
 			raw := protocol.ReceiptLines[name]
@@ -518,7 +518,7 @@ func TestInboxProtocolReadsTheContractsFixture(t *testing.T) {
 			if kinds[name] == "" || line.Kind != kinds[name] {
 				t.Errorf("the plugin reads a %s line of kind %q, the bridge writes %q", name, line.Kind, kinds[name])
 			}
-			if name == "transcript_unread" && (line.Taken == nil || line.Taken.Reason != takenRowUnsaved) {
+			if (name == "transcript_unread" || name == "taken") && (line.Taken == nil || line.Taken.Reason != takenRowUnsaved) {
 				t.Errorf("the plugin reads the report of a take whose row is unsaved as %+v, the bridge writes reason %q", line.Taken, takenRowUnsaved)
 			}
 			w.lines <- line

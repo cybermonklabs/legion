@@ -194,6 +194,7 @@ test("a rehand line of a person's Send whose line waits for its answer is acknow
     settled: async () => undefined,
     refused: async () => undefined,
     unread: async () => undefined,
+    taken: async () => undefined,
     handedOver: async () => undefined,
   }
   notifier.receipts?.bind(host)
@@ -239,6 +240,7 @@ test("a rehand line of one of several person's Sends whose lines wait at the bri
     settled: async () => undefined,
     refused: async () => undefined,
     unread: async () => undefined,
+    taken: async () => undefined,
     handedOver: async () => undefined,
   }
   notifier.receipts?.bind(host)
