@@ -38,21 +38,25 @@ jobs:
           free -m > "$out/free.txt"
           target=//tools/moves/cmd/legion-carry:native_clock_${SHARD}_test
           bazel build --config=ci "$target" > "$out/build.log" 2>&1 || { tail -50 "$out/build.log"; exit 1; }
-          # The resident memory of the test's process tree: every process below the oldest process
-          # whose command line names the shard's test (the sandbox, whose PID namespace keeps the
-          # nested Bazel server below it), sampled every 2 s, beside the runner's used memory.
+          # The resident memory and the CPU time of the test's process tree: every process below the
+          # oldest process whose command line names the shard's test (the sandbox, whose PID
+          # namespace keeps the nested Bazel server below it), sampled every 2 s, beside the
+          # runner's used memory. A process's CPU time counts its own and that of each child it
+          # reaped, so the tree's sum grows by what the tree ran.
           ( while :; do
               root=$(pgrep -o -f "legion-carry/native_clock_${SHARD}_test" || true)
-              rss=0
+              rss=0 ticks=0
               if [ -n "$root" ]; then
                 tree=$(ps -e -o pid=,ppid= | awk -v root="$root" '{p[$1]=$2} END {for (k in p) {x=k; while (x != "" && x != 0) {if (x == root) {print k; break}; x=p[x]}}}')
                 for pid in $tree; do
                   r=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status 2>/dev/null || true)
                   rss=$((rss + ${r:-0}))
+                  c=$(sed 's/^.*) //' /proc/$pid/stat 2>/dev/null | awk '{print $12 + $13 + $14 + $15}' || true)
+                  ticks=$((ticks + ${c:-0}))
                 done
               fi
               used=$(awk '/^MemTotal:/{m=$2} /^MemAvailable:/{a=$2} END{print int((m-a)/1024)}' /proc/meminfo)
-              printf '%s\t%s\t%s\n' "$(date +%s)" "$((rss / 1024))" "$used"
+              printf '%s\t%s\t%s\t%s\n' "$(date +%s)" "$((rss / 1024))" "$used" "$ticks"
               sleep 2
             done ) > "$out/test-tree-rss-mib.tsv" &
           sampler=$!
@@ -69,7 +73,12 @@ jobs:
           pass warm
           kill "$sampler"
           sort -t$'\t' -k2 -n "$out/test-tree-rss-mib.tsv" | tail -1 > "$out/peak-rss-mib.txt"
-          cat "$out/passes.tsv" "$out/peak-rss-mib.txt"
+          # The CPUs the tree used: its CPU time's growth over each 2 s sample, at the peak window
+          # and averaged over the time the tree ran.
+          awk -F'\t' -v hz="$(getconf CLK_TCK)" 'p != "" && $4 >= p && $1 > t { c = ($4 - p) / hz / ($1 - t); if (c > peak) peak = c; sum += $4 - p; span += $1 - t }
+            { t = $1; p = $4 } END { printf "peak %.2f cpus, mean %.2f cpus over %d s\n", peak, (span ? sum / hz / span : 0), span }' \
+            "$out/test-tree-rss-mib.tsv" > "$out/cpus.txt"
+          cat "$out/passes.tsv" "$out/peak-rss-mib.txt" "$out/cpus.txt"
           grep -h -o '"testResult":{[^}]*"testAttemptDurationMillis":"[0-9]*"' "$out"/*.bep.json || true
       - if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
