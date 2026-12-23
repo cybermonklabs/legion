@@ -112,8 +112,11 @@ private theorem ordinarySuffix (merge : OpaqueMerge.State) : Shutdown Original (
     rcases n with _ | _ | _ | _ | _ | later <;> first | exact (show True from trivial) | omega
   · exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)
 
+private def stranded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  (retryComparisonPrefix merge true).state 20
+
 private theorem lostSuffix (merge : OpaqueMerge.State) :
-    Shutdown { request := .dropsTimedOutRetry } (lost merge) := by
+    Shutdown { request := .dropsTimedOutRetry } (stranded merge) := by
   constructor
   · constructor <;> first | rfl | exact (fun h => by cases h) | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
   · exact List.mem_cons_self ..
@@ -134,6 +137,47 @@ theorem retryShutdownPreservesReceipts (merge : OpaqueMerge.State) :
     ((recoveredShutdown merge).state 11).request = (recovered merge).request ∧
     ((lostShutdown merge).state 11).request = (lost merge).request ∧
     (recoveredShutdown merge).sender 11 = (lostShutdown merge).sender 11 := ⟨rfl, rfl, rfl⟩
+
+private def splice {α : Type} (first last : Nat → α) (n : Nat) : α :=
+  if n < 20 then first n else last (n - 20)
+
+private theorem spliceBefore {α : Type} {first last : Nat → α} {n : Nat}
+    (earlier : n ≤ 20) (same : last 0 = first 20) : splice first last n = first n := by
+  by_cases strict : n < 20
+  · simp [splice, strict]
+  · have atJoin : n = 20 := by omega
+    subst n
+    exact same
+
+private def appendShutdown {rules : Rules} (p : Prefix rules 20) (q : Prefix rules 11)
+    (states : q.state 0 = p.state 20) (mailboxes : q.sender 0 = p.sender 20) :
+    Prefix rules 31 where
+  state := splice p.state q.state
+  sender := splice p.sender q.sender
+  owner := splice p.owner q.owner
+  event := splice p.event q.event
+  senderEvent := splice p.senderEvent q.senderEvent
+  valid n bound := by
+    by_cases early : n < 20
+    · have before : n ≤ 20 := by omega
+      have after : n + 1 ≤ 20 := by omega
+      rw [spliceBefore before states, spliceBefore before mailboxes,
+        spliceBefore after states, spliceBefore after mailboxes]
+      simpa only [splice, if_pos early] using p.valid n early
+    · have late : ¬ n + 1 < 20 := by omega
+      have shift : n + 1 - 20 = n - 20 + 1 := by omega
+      simpa only [splice, if_neg early, if_neg late, shift] using q.valid (n - 20) (by omega)
+
+/-- Both histories go from configured boot through the lost reply, then
+really stop the architect, release its slot, and accept both non-work receipts. -/
+def recoveredRetryHistory (merge : OpaqueMerge.State) : Prefix Original 31 :=
+  appendShutdown (retryComparisonPrefix merge false) (recoveredShutdown merge) rfl rfl
+
+def strandedRetryHistory (merge : OpaqueMerge.State) : Prefix { request := .dropsTimedOutRetry } 31 :=
+  appendShutdown (retryComparisonPrefix merge true) (lostShutdown merge) rfl rfl
+
+#print axioms recoveredRetryHistory
+#print axioms strandedRetryHistory
 
 #print axioms recoveredShutdown
 #print axioms lostShutdown

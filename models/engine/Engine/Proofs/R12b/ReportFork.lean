@@ -69,13 +69,15 @@ private def reportRecord (s : RuleRunner.State) (w : ReportProbe) (deadline : Na
     obligations := put (world s).dispatch.obligations w.report.obligation
       (some ⟨w.report.key, s.fleet.now, deadline⟩) } }
 
+private def reportAnswerWork (s : RuleRunner.State) (w : ReportProbe) (deadline : Nat) : WorkState :=
+  { (fleet s).work with
+    engine := { (fleet s).engine with world := reportRecord s w deadline }
+    replies := put (fleet s).workReplies w.request (some .committed) }
+
 /-- The actual work request answer records its durable reply and the
 report's obligation at the configured clock sample. -/
 def reportAnswerFleet (s : RuleRunner.State) (w : ReportProbe) (deadline : Nat) : TimedFleet.State :=
-  let next := { (fleet s).work with
-    engine := { (fleet s).engine with world := reportRecord s w deadline }
-    replies := put (fleet s).workReplies w.request (some .committed) }
-  s.fleet.afterBase (.work (.answer w.request)) ((fleet s).applyWork next)
+  s.fleet.afterBase (.work (.answer w.request)) ((fleet s).applyWork (reportAnswerWork s w deadline))
 
 theorem reportAnswerRecordsExactObligation (s : RuleRunner.State) (w : ReportProbe) (deadline : Nat)
     (row : Issue) (authored : (world s).agents.reports w.id = some w.report)
@@ -93,9 +95,7 @@ theorem reportAnswerRecordsExactObligation (s : RuleRunner.State) (w : ReportPro
       some ⟨w.report.key, s.fleet.now, deadline⟩ := by
   have record : Move (world s) .dispatch (.reportRecorded w.id) (reportRecord s w deadline) :=
     .recordReport _ w.id s.fleet.now deadline w.report row authored found epoch fresh newDuty allowed
-  have execute : WorkStep (fleet s).work .dispatch (.answer w.request)
-      { (fleet s).work with engine := { (fleet s).engine with world := reportRecord s w deadline },
-        replies := put (fleet s).workReplies w.request (some .committed) } :=
+  have execute : WorkStep (fleet s).work .dispatch (.answer w.request) (reportAnswerWork s w deadline) :=
     .execute _ w.request (.deliver w.id) _ queued unanswered record
   refine ⟨.base _ _ _ _ (.work _ _ _ _ execute trivial) trivial trivial, ?_, ?_, ?_⟩
   · change put (fleet s).workReplies w.request (some .committed) w.request = _
