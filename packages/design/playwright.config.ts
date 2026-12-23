@@ -27,6 +27,7 @@ process.env["DESIGN_CONSUMER_PORT"] ??= String(await freePort());
 process.env["DESIGN_CONSUMER_OUT"] ??= mkdtempSync(join(tmpdir(), "design-consumer-"));
 const port = process.env["DESIGN_CONSUMER_PORT"];
 const out = process.env["DESIGN_CONSUMER_OUT"];
+const webkit = process.env["DESIGN_CONSUMER_WEBKIT"];
 
 export default defineConfig({
   testDir: "consumer",
@@ -41,7 +42,7 @@ export default defineConfig({
       name: "webkit",
       use: {
         ...devices["Desktop Safari"],
-        launchOptions: { executablePath: process.env["DESIGN_CONSUMER_WEBKIT"] },
+        ...(webkit === undefined ? {} : { launchOptions: { executablePath: webkit } }),
       },
     },
   ],
