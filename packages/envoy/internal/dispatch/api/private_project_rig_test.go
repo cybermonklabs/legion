@@ -600,6 +600,75 @@ func TestKeptIssueWriteAnswersMaskAParentMadePrivate(t *testing.T) {
 	}
 }
 
+func TestKeptIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
+	t.Parallel()
+	lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: lost})
+	parent := rig.issue(t, privateTestProject, "Public parent at the original write", map[string]any{"priority": 1})
+	child := rig.issue(t, brokerTestProject, "Visible child", map[string]any{"parent": parent})
+	path := "/api/v1/issues/" + child
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		request := rig.caller.presenting(t, http.MethodPatch, path, scopedToken, map[string]string{"title": "Renamed child"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.serve(request)
+	}
+	initial := send()
+	requireTaken(t, "keep the original issue answer", initial, http.StatusOK)
+	if !strings.Contains(initial.Body.String(), parent) {
+		t.Fatalf("the original answer did not hold the public parent: %s", initial.Body)
+	}
+	rig.makePrivate(t)
+	before := lost.failed.Load()
+	replayed := send()
+	if lost.failed.Load() != before+1 {
+		t.Fatalf("injected visibility lookup failures during replay: %d, want 1", lost.failed.Load()-before)
+	}
+	if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("the request did not replay its kept answer: %s", replayed.Body)
+	}
+	requireTaken(t, "replay the committed issue answer", replayed, http.StatusOK)
+	issue := decodeBody[model.Issue](t, replayed)
+	if issue.Key != child || issue.Title != "Renamed child" || issue.ResolvedPriority == nil ||
+		*issue.ResolvedPriority != 1 || issue.Parent != nil || issue.PriorityFrom != nil {
+		t.Errorf("the kept reply lost the committed issue or named its unverified priority source or parent: %s", replayed.Body)
+	}
+}
+
+func TestKeptConflictOmitsUnverifiedBlockers(t *testing.T) {
+	t.Parallel()
+	lost := &failingStatement{marker: "select k.key from unnest($1::text[]) with ordinality"}
+	rig := newPrivateProjectRig(t, testServerOptions{
+		tracer: lost, parentStatusRuleProjects: []string{brokerTestProject, privateTestProject},
+	})
+	parent := rig.issue(t, brokerTestProject, "Parent to close", nil)
+	const title = "Open child whose access must be checked"
+	child := rig.issue(t, privateTestProject, title, map[string]any{"parent": parent})
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		request := rig.caller.presenting(t, http.MethodPatch, "/api/v1/issues/"+parent, scopedToken, map[string]string{"status": "done"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.serve(request)
+	}
+	initial := send()
+	requireParentStatusConflict(t, "keep the original conflict", initial, child)
+	rig.makePrivate(t)
+	before := lost.failed.Load()
+	replayed := send()
+	if lost.failed.Load() != before+1 {
+		t.Fatalf("injected visibility lookup failures during replay: %d, want 1", lost.failed.Load()-before)
+	}
+	if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("the request did not replay its kept refusal: %s", replayed.Body)
+	}
+	requireTaken(t, "replay the kept conflict without unverified blockers", replayed, http.StatusConflict)
+	got := decodeBody[parentStatusConflictBody](t, replayed)
+	if got.Code != "PARENT_STATUS_CONFLICT" || len(got.Issues) != 0 ||
+		strings.Contains(replayed.Body.String(), child) || strings.Contains(replayed.Body.String(), title) {
+		t.Errorf("the kept refusal lost its code or included unverified details: %s", replayed.Body)
+	}
+}
+
 func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

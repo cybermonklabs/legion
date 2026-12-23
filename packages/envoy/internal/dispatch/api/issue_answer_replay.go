@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -90,13 +91,14 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	}
 	hidden, err := hiddenIssueKeys(ctx, q, keys)
 	if err != nil {
-		return nil, false, err
-	}
-	if len(hidden) == 0 {
+		// The recorded outcome still holds. Omit any addresses we could not verify.
+		slog.WarnContext(ctx, "dispatch: omit unverified issue details from a kept reply", "route", routeName(ctx), "error", err)
+	} else if len(hidden) == 0 {
 		return body, false, nil
 	}
-	if details.hidesIssue(hidden) || slices.ContainsFunc(details.reasonKeys, func(key string) bool { return hidden[key] }) {
-		issueText, reason, err := details.project(hidden)
+	hides := func(key string) bool { return err != nil || hidden[key] }
+	if details.hidesIssue(hides) || slices.ContainsFunc(details.reasonKeys, hides) {
+		issueText, reason, err := details.project(hides)
 		if err != nil {
 			return nil, false, err
 		}
@@ -113,7 +115,7 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	projected := make([]byte, 0, len(body))
 	offset := 0
 	for _, edit := range edits {
-		if edit.replacement == nil && !hidden[edit.key] {
+		if edit.replacement == nil && !hides(edit.key) {
 			continue
 		}
 		projected = append(projected, body[offset:edit.start]...)
@@ -200,11 +202,11 @@ func readKeptConflictDetails(body []byte) (keptConflictDetails, error) {
 	return details, nil
 }
 
-func (details keptConflictDetails) hidesIssue(hidden map[string]bool) bool {
-	return slices.ContainsFunc(details.issues, func(issue keptConflictIssue) bool { return hidden[issue.Key] })
+func (details keptConflictDetails) hidesIssue(hides func(string) bool) bool {
+	return slices.ContainsFunc(details.issues, func(issue keptConflictIssue) bool { return hides(issue.Key) })
 }
 
-func (details keptConflictDetails) project(hidden map[string]bool) (issues, reason []byte, err error) {
+func (details keptConflictDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
 	var text strings.Builder
 	switch details.code {
 	case "PARENT_STATUS_CONFLICT":
@@ -213,11 +215,11 @@ func (details keptConflictDetails) project(hidden map[string]bool) (issues, reas
 		text.WriteString("this issue has an open child of another project.")
 	}
 	var visible []json.RawMessage
-	if details.hidesIssue(hidden) {
+	if details.hidesIssue(hides) {
 		visible = make([]json.RawMessage, 0, len(details.issues))
 	}
 	for _, issue := range details.issues {
-		if hidden[issue.Key] {
+		if hides(issue.Key) {
 			continue
 		}
 		if visible != nil {
