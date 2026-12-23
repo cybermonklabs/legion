@@ -155,14 +155,8 @@ const acceptedAsUserTurn = "user_turn"
 // MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
-// acceptFresh is one of the accept's checks, judged by Postgres against the created_at Postgres
-// wrote, as model.DeliveryClaimFreeSQL is: the attempt was opened within the last minute.
-// claimed_at, because a resume moves claimed_at. So only an attempt a person has just asked for
-// can be taken, and one that reached its session as a card - an older plugin, a card fallback of
-// the last minute's accept - can never be taken as a turn later.
-// Inside that minute the session itself keeps a carded attempt a card, since only it knows that
-// frame already reached it (the handled attempts of `@legion/pi-shared/dispatch-user-turn`, kept
-// in an Oh My Pi session's transcript and in claude-envoy's `turns/<session id>.json`).
+// The original accept window uses the time the attempt was opened. A retry of the
+// same relay claim can move claimed_at; it must not reopen this window.
 const acceptFresh = `created_at >= now() - interval '1 minute'`
 
 // acceptByAuthor is the check that the person who asked for the attempt (its requested_by) is
@@ -200,6 +194,7 @@ type acceptDeliveryInput struct {
 	Actor                   *model.Actor    `json:"actor"`
 	EnvoyStoredAt           json.RawMessage `json:"envoy_stored_at,omitempty"`
 	PluginReceiptToAcceptMS json.RawMessage `json:"plugin_receipt_to_accept_ms,omitempty"`
+	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
 // The accept window bounds a useful sample, regardless of the wall clocks of the host and server.
@@ -237,8 +232,8 @@ func (input *acceptDeliveryInput) logTiming() (time.Time, float64) {
 // message's stored body in that attempt's mode. It is one compare-and-set under the message's
 // row lock, and it succeeds only for a person's direct message to that session (acceptDirect)
 // which that person wrote themselves, sent as a Send or an Aside, and only for the latest attempt
-// of one none of whose attempts was accepted before, which the message's own author asked for
-// within the last minute and which did not fail; a refusal names the check.
+// of one none of whose attempts was accepted before. The author's request must be fresh,
+// or the listener must prove this request comes from the first handling of that delivery.
 //
 // "That person wrote themselves" is two checks, because a person's own credential now reaches the
 // send route through an agent: the author is a person (byPerson), and that author carries no act
@@ -275,7 +270,7 @@ func (s *server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := input.logTiming()
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling)
 }
 
 // messageIntentNamesSession checks the durable addressee of this attempt, not
@@ -301,12 +296,24 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	return named, err
 }
 
+// directSendReceiptReader reads only the result of an exact origin and first-handling match.
+// The same NATS connection that publishes queued messages supplies this read in production.
+type directSendReceiptReader interface {
+	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
+}
+
+type acceptReceipt struct {
+	token      string
+	receivedAt time.Time
+	eventID    string
+}
+
 // acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
 // the message its {id} names, by the session actor, once the route has read its body and resolved
 // who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
 // /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
 // attempt with the message's stored body, or the refusal naming the check.
-func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
+func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -318,10 +325,11 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
-	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
-		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
-		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
-	})
+	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token})
+}
+
+func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt) {
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -339,6 +347,8 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 	}
 	var sessionID, delivery, state string
 	var direct, byPerson, byAgent, latest, byAuthor, fresh bool
+	var connectedOnly bool
+	var envelopeID *string
 	var taken *int
 	var requester *string
 	err = tx.QueryRow(ctx, messageThreadCTE+`
@@ -350,12 +360,13 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		       (select attempt from message_deliveries where message_id = $1 and accepted_at is not null),
 		       requested_by ->> 'kind',
 		       `+acceptByAuthor+`,
-		       `+acceptFresh+`
+		       `+acceptFresh+`, `+model.ConnectedOnlySQL+`, envelope_id
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 		for update
 	`, message.ID, number, actor.ID).Scan(
 		&sessionID, &delivery, &state, &direct, &byPerson, &byAgent, &latest, &taken, &requester, &byAuthor, &fresh,
+		&connectedOnly, &envelopeID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -417,21 +428,65 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		writeError(w, r, apicode.AcceptFailed,
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
-	case !fresh:
-		writeError(w, r, apicode.AcceptStale,
-			fmt.Sprintf("attempt %d was requested more than a minute ago", number))
-		return
+	}
+	if !fresh {
+		stale := func() {
+			writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		}
+		if connectedOnly || isSessionSwitch(message, delivery) {
+			stale()
+			return
+		}
+		if receipt.receivedAt.IsZero() {
+			claim, keyed := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+			reader, ok := s.deps.AgentPublisher.(directSendReceiptReader)
+			if !ok || !keyed || receipt.token == "" {
+				stale()
+				return
+			}
+			// Reacquire both PostgreSQL locks and rerun the guards after the external read.
+			if err := tx.Rollback(ctx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			proofCtx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+			at, eventID, err := reader.DirectSendReceivedAt(proofCtx, actor.ID, message.ID, number, claim.key, receipt.token)
+			cancel()
+			if err != nil || at.IsZero() || eventID == "" {
+				stale()
+				return
+			}
+			s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{receivedAt: at, eventID: eventID})
+			return
+		}
+		if envelopeID != nil && *envelopeID != receipt.eventID {
+			stale()
+			return
+		}
+	}
+	var receivedAt *time.Time
+	if !fresh {
+		receivedAt = &receipt.receivedAt
 	}
 	accepted, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries set accepted_at = now(), accepted_as = $3, session_id = $4
 		where message_id = $1 and attempt = $2
+		  and ($5::timestamptz is null or $5::timestamptz between clock_timestamp() - interval '1 minute' and clock_timestamp())
 		returning `+messageDeliveryColumns,
-		message.ID, number, acceptedAsUserTurn, actor.ID,
+		message.ID, number, acceptedAsUserTurn, actor.ID, receivedAt,
 	))
+	if !fresh && errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
+		return
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	event := messageEvent(message, "message.accepted", actor, model.MessageAcceptedEventPayload{
+		MessageID: message.ID, Attempt: number, SessionID: actor.ID,
+		AcceptedAs: acceptedAsUserTurn, Target: messageTarget(message.Target),
+	})
 	appended, err := s.appendEvent(ctx, tx, event)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

@@ -16,11 +16,11 @@ package main
 //     stream's included; a sub past relaySocketMaxSubscriptions (one) is answered that sid's err
 //     subscription_limit and the socket stays open; a sub that succeeds is answered nothing;
 //   - {"op":"unsub","sid":<int>} ends that subscription;
-//   - {"op":"pub","subject":<s>,"data":<base64>} publishes data on s, which must be the receipt
-//     subject of a frame this socket forwarded in the last relaySocketReplyWindow and data one of
-//     the relay's reply words (received, progress, done, nak), a refusal's class that parses
-//     (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), else
-//     {"op":"err","code":"publish_not_granted"};
+//   - {"op":"pub","subject":<s>,"data":<base64>} publishes an ordinary receipt to a subject this
+//     socket forwarded in the last relaySocketReplyWindow, or a first-handling claim to the
+//     socket's own session in the listener's proof namespace. Ordinary receipts are received,
+//     progress, done, nak, and the refusal reports that parse. A first-handling claim uses
+//     first:v1:<request-key>. Anything else returns {"op":"err","code":"publish_not_granted"};
 //   - the server's {"op":"msg","sid":…,"subject":…,"reply":…,"headers":{…},"data":<base64>} is
 //     one relay frame, its headers always present as nats.Header in JSON (each name as NATS carries
 //     it, case kept, to every one of its values in order), the relay's Envoy-Subject among them;
@@ -669,14 +669,13 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 	}
 }
 
-// publish takes a pub: a receipt of a frame this socket forwarded, whose body is one of the
-// relay's reply words (relayReplyReceived, Progress, Done, Nak), a refusal's class that parses
-// (parseRelayRefusedClass) or a refusal summary that parses (parseRelayRefusalSummary), the
-// replies the relay reads and no other, published on the sockets' connection and flushed before
-// the reader reads on. A pub of another subject or another body is refused publish_not_granted, so
-// a client publishes nothing but receipts.
+// An ordinary receipt requires the exact subject this socket forwarded. A first-handling
+// claim can cross sockets for the same authenticated session; only the owning relay can
+// resolve its proof token. Neither rule admits the other kind of receipt.
 func (socket *relaySocket) publish(frame relayClientFrame) {
-	if !socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data) {
+	_, first := relayFirstHandling(frame.Data)
+	if (first && !relayProofOf(frame.Subject, socket.session)) ||
+		(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
 		socket.refuse(nil, relayErrPublishNotGranted)
 		return
 	}
@@ -789,17 +788,29 @@ func (socket *relaySocket) endUnknownNaks(verdict frameVerdict) {
 }
 
 // relayReceiptOf reports whether reply is the receipt subject of a relay frame of session: under
-// the receipt family (bus.RelayReplyPrefix), the owning machine's id, its relay's nuid, the session
-// and a token, as an edge relay names it (natsgrant.EdgeRelayReplyPrefix, bus.SessionReplySubject),
-// each one subject token. So the client of one session is handed no other session's receipt to
-// publish, whoever put a frame on its relay subject.
+// the receipt family (bus.RelayReplyPrefix), the owning machine, relay, session, and
+// either an ordinary token or an enrolled frame's proof and transport tokens.
 func relayReceiptOf(reply, session string) bool {
 	rest, ok := strings.CutPrefix(reply, bus.RelayReplyPrefix)
 	if !ok {
 		return false
 	}
 	tokens := strings.Split(rest, ".")
-	return len(tokens) == 4 && !slices.Contains(tokens, "") && tokens[2] == session
+	if len(tokens) == 4 {
+		return !slices.Contains(tokens, "") && tokens[2] == session
+	}
+	return len(tokens) == 5 && !slices.Contains(tokens, "") && tokens[2] == session &&
+		bus.FirstHandlingToken(tokens[3]) && bus.FirstHandlingToken(tokens[4])
+}
+
+func relayProofOf(subject, session string) bool {
+	rest, ok := strings.CutPrefix(subject, bus.RelayReplyPrefix)
+	if !ok {
+		return false
+	}
+	tokens := strings.Split(rest, ".")
+	return len(tokens) == 5 && natsgrant.SessionToken(tokens[0]) && natsgrant.SessionToken(tokens[1]) && tokens[2] == session &&
+		tokens[3] == "first" && bus.FirstHandlingToken(tokens[4])
 }
 
 // endSlowConsumer ends the socket 1013 slow_consumer, for why: its client opens it again after 5 s,
