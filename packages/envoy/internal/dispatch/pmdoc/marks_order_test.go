@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -404,6 +405,38 @@ func TestOrderMarksByReachMatchesAScanUnderEverySpelling(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestOrderMarksByReachWithInterleavedRuns(t *testing.T) {
+	const width = 13
+	const pairs = 1 << width
+	marks := make([]Mark, 2*pairs)
+	runs := make(map[string]int, len(marks))
+	for i := range marks {
+		mark := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(strconv.Itoa(i))}}}
+		marks[i] = mark
+		id := identityOf(mark)
+		if !id.exact {
+			t.Fatalf("mark %d cannot be read from the reach cache", i)
+		}
+		runs[id.key] = 1 + int(bits.Reverse32(uint32(i/2))>>(32-width))
+	}
+	ahead := &marksAhead{
+		nodes: []*Node{{Type: "text"}, {Type: "text"}},
+		counted: map[spelledAs]*textsAhead{
+			{}: {runs: []map[string]int{nil, runs}, exact: true},
+		},
+	}
+	got := byReach(nil, marks, ahead, 0, spelledAs{})
+	if len(got) != len(marks) {
+		t.Fatalf("ordered %d marks, want %d", len(got), len(marks))
+	}
+	for i, mark := range got {
+		want := 2*int(bits.Reverse32(uint32(pairs-1-i/2))>>(32-width)) + i%2
+		if !sameMark(mark, marks[want]) {
+			t.Fatalf("mark %d is not input mark %d", i, want)
 		}
 	}
 }

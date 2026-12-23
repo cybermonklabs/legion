@@ -336,19 +336,24 @@ func byReach(active, marks []Mark, ahead *marksAhead, index int, spelled spelled
 	kept := sharedOpenMarks(keyedActive, keyed)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
 	type reach struct {
-		mark  Mark
-		texts int
+		position int
+		texts    int
 	}
 	open := lookupOf(keyedActive[:kept])
 	rest := make([]reach, 0, len(marks))
 	for i := range keyed {
 		if !open.has(&keyed[i]) {
-			rest = append(rest, reach{mark: keyed[i].Mark, texts: 1 + ahead.reach(index+1, &keyed[i], spelled)})
+			rest = append(rest, reach{position: i, texts: 1 + ahead.reach(index+1, &keyed[i], spelled)})
 		}
 	}
-	slices.SortStableFunc(rest, func(a, b reach) int { return cmp.Compare(b.texts, a.texts) })
+	slices.SortFunc(rest, func(a, b reach) int {
+		if byTexts := cmp.Compare(b.texts, a.texts); byTexts != 0 {
+			return byTexts
+		}
+		return cmp.Compare(a.position, b.position)
+	})
 	for _, carried := range rest {
-		ordered = append(ordered, carried.mark)
+		ordered = append(ordered, marks[carried.position])
 	}
 	return codeInnermost(ordered)
 }
