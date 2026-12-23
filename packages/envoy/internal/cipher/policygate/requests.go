@@ -252,6 +252,10 @@ func compareRequests(ctx context.Context, in Inputs, snapshot *cedarpolicy.Snaps
 		seen := map[grantClass]int{}
 		for i, principal := range principals {
 			decision, err := legacyDecision(in.Set, secret, principal, decisionLifetime{}, in.JudgeEnabled)
+			if err == nil && decision.Kind == "" && decision.MaxSeconds > 0 {
+				// A profile can refuse the unsigned default but admit a signed grant at its cap.
+				decision, err = legacyDecision(in.Set, secret, principal, decisionLifetime{seconds: decision.MaxSeconds}, in.JudgeEnabled)
+			}
 			if err != nil {
 				return fmt.Errorf("profile %s, requester %s: %w", name, principalLabel(principal), err)
 			}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
@@ -325,5 +326,31 @@ func TestRequestGateNewSideInstallationOrPermissionFault(t *testing.T) {
 				t.Fatalf("mint fault escaped: %+v", r)
 			}
 		})
+	}
+}
+
+func TestRequestGateCappedProfileUsesAdmittedGrant(t *testing.T) {
+	in := requestFixture(t, "FIRST_APP")
+	const profile = "FIRST_APP_READ"
+	secret := in.Set.Secrets[profile]
+	secret.MaxGrant = time.Hour
+	in.Set.Secrets[profile] = secret
+	if r := requestGateReport(t, in, nil, requestPrincipal); r.ExitCode() != 0 || r.ProfileCases["requests/"+profile] != 12 {
+		t.Fatalf("capped grant should supply all cases: exit %d, cases %v, unknown %v", r.ExitCode(), r.ProfileCases, r.Unknown)
+	}
+
+	r := requestGateReport(t, in, func(rows *policyrev.Rows) {
+		for i := range rows.Policies {
+			row := &rows.Policies[i]
+			if strings.Contains(row.Text, `resource == Profile::"`+profile+`"`) {
+				row.Text = strings.ReplaceAll(row.Text, `"3600s"`, `"1800s"`)
+			}
+		}
+	}, requestPrincipal)
+	if r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, func(d Difference) bool {
+		return d.Gate == requestsRoute && d.Case.Profile == profile && d.Case.Variant == "repository" &&
+			strings.HasPrefix(d.Before, "allow ") && strings.Contains(d.After, "GITHUB_REQUEST_NOT_ALLOWED")
+	}) {
+		t.Fatalf("a lower converted cap should block an admitted request: %+v", r)
 	}
 }

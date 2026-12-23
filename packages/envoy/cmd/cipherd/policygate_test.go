@@ -467,12 +467,6 @@ func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
 		}
 		return dec
 	}
-	// The short cap leaves no unsigned grant when the judge is off.
-	if out := f.run(t, 3); !strings.Contains(out, "admitted principals for GitHub profile WIDGETS_APP") {
-		t.Fatalf("empty unsigned-grant population was not named: %s", out)
-	}
-	app.Tags[policy.TagMaxGrant] = "12h"
-	f.secrets(t, app)
 	checkJudgeSummary(f.run(t, 0), 0)
 	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
 	summaryAndReport := checkJudgeSummary(f.run(t, 1), 1)
