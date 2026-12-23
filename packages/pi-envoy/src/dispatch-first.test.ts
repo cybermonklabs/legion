@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import { withDispatchFirst } from "./dispatch-first";
 
-// Message shapes as Oh My Pi hands them to a `context` handler.
 const SKILL = `${DISPATCH_FIRST_MARKER}\nSearch Dispatch first.\n</dispatch-first-skill>`;
 const skill = { role: "user", content: [{ type: "text", text: SKILL }], timestamp: 0 };
 const ask = { role: "user", content: [{ type: "text", text: "Fix the bug." }], timestamp: 1 };

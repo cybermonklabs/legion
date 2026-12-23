@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -211,8 +210,8 @@ func TestReadUnpushedReadsThroughAKeyedClaim(t *testing.T) {
 	}
 }
 
-// A deployment review role already reads the shared workspace, even when its plugin contract is
-// unrecorded. Its clean shim answer returns directly, without consulting the launcher.
+// A review role of the issue's plan already reads the shared workspace, even when its plugin
+// contract is unrecorded. Its clean shim answer returns directly, without consulting the launcher.
 func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 	t.Parallel()
 	launcherHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
@@ -220,16 +219,17 @@ func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		t.Run(string(role), func(t *testing.T) {
 			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-			deployment.Roles[string(role)] = plan.RoleDef{Name: string(role), Type: plan.TypeReview}
+			defined := plan.PlanRole{Name: string(role), Type: plan.TypeReview}
 			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: launcherHead, Changed: true}),
-				withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{role: appauth.Review} }),
-				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+				withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(defined)))
+			g.store.plan(testTree, map[claim.Agent]claim.Role{claim.Agent(role): role})
 			token, err := claim.NewToken(testProject, testTree, role)
 			if err != nil {
 				t.Fatal(err)
 			}
 			spec := testSpec(t, token, role, testTree)
-			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
+			spec.PlanRole = true
+			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, &defined)}
 			loc := g.spawn(spec)
 			g.store.mu.Lock()
 			g.store.claims = []supervise.Claim{{Token: token, Project: testProject, Tree: testTree, Issue: testTree, Role: role, Locator: &loc}}
@@ -252,20 +252,22 @@ func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
 }
 
 // A legacy built-in reviewer's clean answer needs another reader of the shared workspace.
-// A deployment review role's shim is a valid fallback because it never used a private clone.
+// The shim of a review role of the issue's plan is a valid fallback because it never used a
+// private clone.
 func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
 	t.Parallel()
 	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
-	g := newRig(t, nil, withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review} }),
-		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+	defined := plan.PlanRole{Name: "critic", Type: plan.TypeReview}
+	g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(defined)))
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic"})
 	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
 	critic, err := claim.NewToken(testProject, testTree, "critic")
 	if err != nil {
 		t.Fatal(err)
 	}
 	criticSpec := testSpec(t, critic, "critic", testTree)
-	criticSpec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", nil)}
+	criticSpec.PlanRole = true
+	criticSpec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", &defined)}
 	criticLoc := g.spawn(criticSpec)
 	recordClaims(t, g, reviewer, criticLoc)
 	head := strings.Repeat("a", 40)

@@ -39,6 +39,7 @@ def _tracked_files_impl(rctx):
         environment = {"TRACKED_FILES_WATCH_PATHS": str(watch_paths)},
         timeout = 300,
     )
+
     # The reader prints the index's path first, also where the listing then fails (a submodule),
     # so the change that ends a refusal fetches the listing again.
     index = result.stdout.removesuffix("\n")
