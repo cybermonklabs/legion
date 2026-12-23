@@ -178,13 +178,26 @@ _WALK_CHECKS = {
     },
 }
 
-# Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
-# An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
-_CHECKOUT_CHECKS = {
+# Checks that also ask git which files the checkout tracks (`git ls-files`, `git grep`, an
+# attribute pathspec), each run in //:tracked_tree, every file of the tree made a git repository
+# whose index holds the paths the checkout's index tracks (the source_tree_tracked tool,
+# bazel/tools/defs.bzl), in place and in the sandbox: git answers there as in the checkout, and a
+# tracked file the tree lacks fails it, so each covers every file the checkout's run covered. Each
+# reads every tracked file on purpose, so nearly every change reruns it: the cache serves it on a
+# repeat of a tree, not on a changed one, and the gain is the sandbox. The one copy of the tree is
+# shared by every check that reads it.
+_TRACKED_CHECKS = {
     # "Check no current file names the pre-split Oh My Pi plugin"
     "check_plugin_names": ["check-plugin-names.sh"],
     # "Check every thing kept for one release is listed and marked"
     "check_kept_for_one_release": ["check-kept-for-one-release.sh"],
+    # "Check every tracked path has a quality class"
+    "quality_class_census": ["quality-class-census.sh"],
+}
+
+# Checks that also ask git about the checkout (HEAD's tree), which a copy is not.
+# An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
+_CHECKOUT_CHECKS = {
     # "Check every changelog fragment belongs to a listed package", over HEAD's tree; the
     # fold-check mode is release_push_fold_check (families/release.bzl).
     "release_push_fold_orphans": [
@@ -192,12 +205,11 @@ _CHECKOUT_CHECKS = {
         "fold-orphans",
         "@.github/changelog-packages",
     ],
-    # "Check every tracked path has a quality class"
-    "quality_class_census": ["quality-class-census.sh"],
 }
 
 def tree_checks_targets():
     """Declares the targets."""
+
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -432,6 +444,15 @@ def tree_checks_targets():
             tools = ["pyyaml"],
         )
 
+    for name, command in _TRACKED_CHECKS.items():
+        tool_harness_test(
+            name = name,
+            src = command[0],
+            args = command[1:],
+            checkout = True,
+            tools = ["source_tree_tracked"],
+        )
+
     for name, command in _CHECKOUT_CHECKS.items():
         harness_test(
             name = name,
@@ -444,16 +465,17 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by
     # digest", the tree mode, which makes no network read and reads .github/ci-images.yaml with the
-    # declared PyYAML; it asks git about the checkout, as the checks above do. The package mode is
-    # check_ci_images_package (families/images.bzl).
+    # declared PyYAML; it asks git which files the checkout tracks, in //:tracked_tree, as the
+    # _TRACKED_CHECKS do. The package mode is check_ci_images_package (families/images.bzl).
     tool_harness_test(
         name = "check_ci_images_tree",
         src = "check-ci-images.sh",
         args = ["tree"],
         checkout = True,
-        data = ["//:tree"],
-        tags = ["no-sandbox"],
-        tools = ["pyyaml"],
+        tools = [
+            "pyyaml",
+            "source_tree_tracked",
+        ],
     )
 
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its

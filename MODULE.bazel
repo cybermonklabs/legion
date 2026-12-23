@@ -47,7 +47,6 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "tar.bzl", version = "0.7.0")
 
 include("//bazel/images:images.MODULE.bazel")
-
 include("//bazel/tools:tools.MODULE.bazel")
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
@@ -422,6 +421,10 @@ change_base(
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
+
+tracked_files = use_repo_rule("//bazel:tracked_files.bzl", "tracked_files")
+
+tracked_files(name = "tracked_files")
 
 # Git, with its pinned libraries and templates.
 alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
