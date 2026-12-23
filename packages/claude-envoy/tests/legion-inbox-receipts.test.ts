@@ -108,20 +108,25 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
 /** A receipts host that records each list of holds the notifier saves, with the held lines saved
  *  beside it, each hold whose take it is asked to save, each row a take names beside its line's
  *  own, each hold no frame holds that it reports settled or refused, each hold a
- *  `transcript_unread` line names, with the take report the line carries, and each hold whose
- *  handoff it is asked to record. `saveTake`, `save` and `handedOver` answer when a take, a list
- *  of holds and a handoff record are saved; `savedHeld` is the held lines the saved turn state
- *  gives. */
+ *  `transcript_unread` line names, with the take report the line carries, each hold a `taken`
+ *  line names, with its report, and each hold whose handoff it is asked to record. `saveTake`,
+ *  `save`, `unread`, `taken` and `handedOver` answer when a take, a list of holds, a
+ *  `transcript_unread` line's reply, a taken receipt and a handoff record are saved; `savedHeld`
+ *  is the held lines the saved turn state gives. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
   {
     saveTake = async () => undefined,
     save = async () => undefined,
+    unread = async () => undefined,
+    taken = async () => undefined,
     handedOver = async () => undefined,
     savedHeld,
   }: {
     readonly saveTake?: (hold: InboxHold) => Promise<void>
     readonly save?: () => Promise<void>
+    readonly unread?: (hold: InboxHold) => Promise<void>
+    readonly taken?: (hold: InboxHold) => Promise<void>
     readonly handedOver?: (hold: InboxHold) => Promise<void>
     readonly savedHeld?: InboxHeldLines
   } = {},
@@ -133,6 +138,7 @@ function recordingHost(
   const settles: InboxHold[] = []
   const refusals: [InboxHold, string, boolean][] = []
   const unreads: [InboxHold, string, InboxTakenReport | undefined][] = []
+  const takens: [InboxHold, InboxTakenReport][] = []
   const handoffs: InboxHold[] = []
   const host: InboxReceiptsHost = {
     saved,
@@ -155,15 +161,20 @@ function recordingHost(
     refused: async (hold, reason, withdrawn) => {
       refusals.push([hold, reason, withdrawn])
     },
-    unread: async (hold, reason, taken) => {
-      unreads.push([hold, reason, taken])
+    unread: (hold, reason, report) => {
+      unreads.push([hold, reason, report])
+      return unread(hold)
+    },
+    taken: (hold, report) => {
+      takens.push([hold, report])
+      return taken(hold)
     },
     handedOver: (hold) => {
       handoffs.push(hold)
       return handedOver(hold)
     },
   }
-  return { host, saves, heldSaves, takes, rows, settles, refusals, unreads, handoffs }
+  return { host, saves, heldSaves, takes, rows, settles, refusals, unreads, takens, handoffs }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
@@ -208,7 +219,7 @@ for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const
     expect(inbox.lines.find((line) => line.kind === "receipts")).toEqual({
       kind: "receipts",
       id: expect.any(String),
-      reads: ["transcript_unread", "rehand", "handoff"],
+      reads: ["transcript_unread", "taken", "rehand", "handoff"],
     })
     // The bridge answers in input order on a connection; this stand-in answers at once, so the
     // held frame's own resubmission is answered before the later line is written.
@@ -737,6 +748,113 @@ test("a transcript_unread line hands the host the bridge's report of the take it
     [["evt-taken", "uuid-taken"], "no row", taken],
     [["evt-unread", "uuid-unread"], "no row", undefined],
   ])
+})
+
+// The bridge's taken line carries its report of a take that evidence other than the Send's row
+// proved after the Send's transcript_unread answer or line went out. The host posts it over the
+// cannot-tell reply, so the taken line of a hold whose transcript_unread line was read before it
+// goes to the host only once what that line changes is saved, as a settled line waits for it.
+test("a taken line hands the host the bridge's report of the take once the transcript_unread line read before it on its hold is saved", async () => {
+  const inbox = await bridge(() => undefined)
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const events: string[] = []
+  const unreadSaved = Promise.withResolvers<void>()
+  const { host, takens } = recordingHost([["evt-send", "uuid-send"]], {
+    unread: async () => {
+      events.push("transcript_unread")
+      await unreadSaved.promise
+      events.push("transcript_unread saved")
+    },
+    taken: async () => {
+      events.push("taken")
+    },
+  })
+  notifier.receipts?.bind(host)
+  const receipts = await until("the receipts connection", () => inbox.receipts[0])
+  send(receipts, { kind: "transcript_unread", id: "evt-send", uuid: "uuid-send", error: "no row" })
+  send(receipts, {
+    kind: "taken",
+    id: "evt-send",
+    uuid: "uuid-send",
+    taken: { reason: "row_unsaved" },
+  })
+  await until("the transcript_unread line taken", () => events.length > 0)
+  unreadSaved.resolve()
+  await until("both acknowledgements", () => inbox.acks().length === 2)
+  expect(events).toEqual(["transcript_unread", "transcript_unread saved", "taken"])
+  expect(takens).toEqual([[["evt-send", "uuid-send"], { reason: "row_unsaved" }]])
+  expect(inbox.acks()).toEqual([
+    { kind: "ack", id: "evt-send", uuid: "uuid-send", of: "transcript_unread" },
+    { kind: "ack", id: "evt-send", uuid: "uuid-send", of: "taken" },
+  ])
+})
+
+// A taken line names nothing to post where this session keeps no hold of it, as where the settled
+// line of its take ended the watch, or where its report is one Dispatch would refuse, which reads
+// as none: it is acknowledged, so the bridge sends it no more, and the host hears nothing of it.
+for (const [what, line] of [
+  ["of no hold here", { id: "evt-gone", uuid: "uuid-gone", taken: { reason: "row_unsaved" } }],
+  [
+    "whose report Dispatch would refuse",
+    { id: "evt-send", uuid: "uuid-send", taken: { reason: "row_lost" } },
+  ],
+] as const) {
+  test(`a taken line ${what} is acknowledged and hands the host nothing`, async () => {
+    const inbox = await bridge(() => undefined)
+    const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+    const { host, takens } = recordingHost([["evt-send", "uuid-send"]])
+    notifier.receipts?.bind(host)
+    send(await until("the receipts connection", () => inbox.receipts[0]), {
+      kind: "taken",
+      ...line,
+    })
+    await until("the acknowledgement", () => inbox.acks().length === 1)
+    expect(inbox.acks()).toEqual([{ kind: "ack", id: line.id, uuid: line.uuid, of: "taken" }])
+    expect(takens).toEqual([])
+  })
+}
+
+// The bridge owes a taken line until its ack and sends it again on each new receipts connection
+// meanwhile, so the line is acknowledged only once the host has posted its report. A post that
+// fails sends no ack and reopens the connection, where the bridge sends the line again, and that
+// line is acknowledged once the host has posted it.
+test("a taken line is acknowledged only once the host has taken its report, and one the host fails to take comes again on the reopened connection", async () => {
+  const inbox = await bridge(() => undefined)
+  const waits: number[] = []
+  const reopens: (() => void)[] = []
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, {
+    signal: inbox.signal,
+    reopenAfter: (reopen, ms) => {
+      waits.push(ms)
+      reopens.push(reopen)
+      return () => undefined
+    },
+  })
+  const posting = Promise.withResolvers<void>()
+  let calls = 0
+  const { host, takens } = recordingHost([["evt-send", "uuid-send"]], {
+    taken: () => {
+      calls += 1
+      return calls === 1 ? Promise.reject(new Error("Dispatch is not answering")) : posting.promise
+    },
+  })
+  notifier.receipts?.bind(host)
+  const line = {
+    kind: "taken",
+    id: "evt-send",
+    uuid: "uuid-send",
+    taken: { reason: "row_unsaved" },
+  }
+  send(await until("the receipts connection", () => inbox.receipts[0]), line)
+  await until("the failed post's reopening", () => waits.length === 1)
+  expect(inbox.acks()).toEqual([])
+  reopens[0]?.()
+  send(await until("the reopened receipts connection", () => inbox.receipts[1]), line)
+  await until("the second post", () => takens.length === 2)
+  expect(inbox.acks()).toEqual([])
+  posting.resolve()
+  await until("the acknowledgement", () => inbox.acks().length === 1)
+  expect(inbox.acks()).toEqual([{ kind: "ack", id: "evt-send", uuid: "uuid-send", of: "taken" }])
 })
 
 // The bridge's hold of this session's lines runs from the first line it holds unanswered to the end
