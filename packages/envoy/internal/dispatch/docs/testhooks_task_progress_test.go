@@ -289,16 +289,13 @@ func TestAResumeAfterAFailedOweStepRunsNoRoundBeforeItsRetry(t *testing.T) {
 
 // tracedTaskProgressService is a document service with the test hooks on a pool of database's
 // own, every statement of which the counter it answers counts, and on the fake clock it answers
-// (Deps.Clock), shut down when the test ends. Only the service is given that pool, so every
-// statement counted is the service's.
+// (Deps.Clock), shut down when the test ends with its drain at the give-up
+// (newTaskProgressServiceOn). Only the service is given that pool, so every statement counted is
+// the service's.
 func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
 	t.Helper()
 	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
-	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service, fake := newTaskProgressServiceOn(t, &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)})
 	return service, counter, fake
 }
 
@@ -309,7 +306,10 @@ func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	database := storetest.Open(t)
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	if _, err := service.ReadTaskProgressWorker(); !errors.Is(err, ErrTestHooksOff) {
 		t.Errorf("the read answered %v, want ErrTestHooksOff", err)
 	}

@@ -806,9 +806,9 @@ func TestAJoinARejoinAndAPruneEachNotifyMembership(t *testing.T) {
 // to a day and HeartbeatInterval to six hours: the stamp the peer's registration wrote keeps it
 // live through any run, where a run that took LiveWindow of real time after the peer's last beat
 // would admit the newcomer beside it.
+//
+//nolint:paralleltest // it writes the package variables LiveWindow and HeartbeatInterval (setInterval), which every registration reads. Its rows run beside each other.
 func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
-	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
-	// which every registration reads. Its rows run beside each other.
 	setInterval(t, &LiveWindow, 24*time.Hour)
 	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	for _, c := range []struct {
@@ -881,9 +881,9 @@ func TestRegisterRefusesAKeySetALivePeerDoesNotShare(t *testing.T) {
 // between the admitted row's beat and a try lapses that row. The last read judges the registry as
 // of the admitted row's own heartbeat, so no real time the test takes after the wait moves the
 // result.
+//
+//nolint:paralleltest // it writes the package variables LiveWindow and HeartbeatInterval (setInterval), which every registration reads.
 func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
-	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
-	// which every registration reads.
 	setInterval(t, &LiveWindow, 24*time.Hour)
 	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)
@@ -956,9 +956,9 @@ func TestTwoRegistrationsAtOnceWithKeysOfTheirOwnAreSerialised(t *testing.T) {
 // where a wait that gave up too soon would already have refused, and before Register's give-up,
 // LiveWindow and one HeartbeatInterval after the first refusal. The last read judges both rows as
 // of the admission, so no real time the test takes after it moves the result.
+//
+//nolint:paralleltest // it writes the package variables LiveWindow and HeartbeatInterval (setInterval), which every registration reads.
 func TestARefusalBesideARowThatStopsHeartbeatingIsAdmittedOnceTheRowLapses(t *testing.T) {
-	// Not parallel: it writes the package variables LiveWindow and HeartbeatInterval (setInterval),
-	// which every registration reads.
 	setInterval(t, &LiveWindow, 24*time.Hour)
 	setInterval(t, &HeartbeatInterval, 6*time.Hour)
 	database := storetest.Open(t)

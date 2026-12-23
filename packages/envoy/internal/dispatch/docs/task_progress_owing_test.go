@@ -34,7 +34,10 @@ func TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify(t *testing.T) {
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	hub := hubtest.New(t, database)
 	owed, membership := taskProgressWakes(hub)
 	hub.Start()
@@ -202,7 +205,10 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	_, logger := testLogger(slog.LevelInfo)
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	var owed atomic.Int64
 	waits := make(chan loopWait, 1024)
 	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}
@@ -343,7 +349,10 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 		Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
 		Clock: clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)), NoCompactionQueue: true,
 	})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	waits := make(chan loopWait, 64)
 	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
 	runServedTaskProgress(t, service, owed, membership)

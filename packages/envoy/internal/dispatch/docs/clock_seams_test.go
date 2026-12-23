@@ -26,7 +26,8 @@ import (
 // clock and bound unless a test hands it one: the rows of this file read one seam each, the way
 // the package's later rows lean on it.
 
-// newSeamService is a document service on database built from deps, shut down when the test ends.
+// newSeamService is a document service built from deps, shut down when the test ends, with the
+// drain of that Shutdown ending at the give-up (drainToGiveUp).
 func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
