@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/pending_join_linux_test.go
-//
-// The built client asks the broker before waiting. These tests check grant reuse, joining and
-// refusal on a person's sign-in. Linux-only: the rig finds the sign-in's renewers through /proc.
 package main
 
 import (

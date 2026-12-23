@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/approval/profile_page_test.go
-// What the approval page says about a record that asks for a profile: the scope the person
-// approves, as the profiles file gives it and as the record's signed target narrows it.
 package approval_test
 
 import (

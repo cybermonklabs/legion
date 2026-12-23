@@ -1,8 +1,3 @@
-// daemon_carry_test.go is a pod's carry under the daemon that enrolled it (plan E's t-e-54):
-// every public Legion project's pods run as one account, legion-worker, and each
-// project's daemon logs in as an account of its own, so a pod's grants follow the pair of the two
-// (carryPrincipal, exchange.LaunchedBy) while its session name is held under its account
-// alone (namePrincipal).
 package enroll
 
 import (

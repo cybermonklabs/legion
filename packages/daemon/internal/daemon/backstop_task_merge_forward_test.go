@@ -87,8 +87,6 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 	}
 	putOutboxIssue(t, pool, records, issue)
 	st := outboxTreeStore(t, pool, issue.Key)
-	// Each released claim as the idle release leaves it: suspended with the source `released`,
-	// serving the issue's generation.
 	var want []string
 	for _, task := range []string{"a", "b"} {
 		token, err := claim.AgentToken("legion", issue.Key, agents[task])

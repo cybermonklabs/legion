@@ -1,8 +1,3 @@
-// Package onepasswordtest is the 1Password store's test support: Fake, one vault in memory behind
-// onepassword.Client, which counts the requests each call spends; Faults, which fails or loses a
-// call's answer on purpose in front of any client; StoreRig, the store contract's rig over any
-// client, which the registry runs over the fake and the live run over a real vault; and the
-// options a writer reaches a fake through (Use, Failing).
 package onepasswordtest
 
 import (

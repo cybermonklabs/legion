@@ -19,14 +19,11 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 )
 
-// TestEnvoyInfraInImage runs the image's operator command through PATH, as a
-// deployment job does, and checks that it creates the requested JetStream bucket.
 func TestEnvoyInfraInImage(t *testing.T) {
 	image := smokeImage(t)
 	ctx := testwait.Context(t)
 	var releaseCommit string
 	if os.Getenv("TEST_SRCDIR") == "" {
-		// The release workflow builds ENVOY_SMOKE_IMAGE with this commit.
 		releaseCommit = os.Getenv("GITHUB_SHA")
 	}
 	var options []testcontainers.ContainerCustomizer
@@ -51,7 +48,6 @@ func TestEnvoyInfraInImage(t *testing.T) {
 	container, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"infra"}, net),
 		testcontainers.WithEntrypoint("sleep", "300"),
-		// The container only runs the buckets command.
 		capped(1, 256),
 	)
 	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
@@ -91,8 +87,6 @@ func assertReleaseConnectionName(t *testing.T, monitorURL, commit string) {
 	t.Helper()
 	const baseName = "envoy-infra-buckets"
 	ctx := testwait.Context(t)
-	// A closed connection can move between the server's open and closed lists during a read.
-	// Wait for the server to list the command's connection before judging its name.
 	name := testwait.Until(t, "NATS to list the buckets command's connection", func() (string, bool) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, monitorURL+"/connz?state=all", nil)
 		if err != nil {

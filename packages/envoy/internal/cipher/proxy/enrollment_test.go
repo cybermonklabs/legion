@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/enrollment_test.go
-//
-// The rows about every live grant of one enrollment: a command holds the placeholders of each
-// grant its session has, under one agent-secrets run nested in another or a role's own grant
-// beside one agent-secrets asked for, and its proxy password is the placeholder of one of them.
-// So a host any live grant of the enrollment binds is read (serveConnect), a request is handled
-// for the grant whose placeholder it carries (serveBound), and a call carried for a grant other
-// than the connection's own is held to that grant as well (watchCarried).
 package proxy
 
 import (

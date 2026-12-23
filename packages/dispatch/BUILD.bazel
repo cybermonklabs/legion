@@ -9,7 +9,7 @@ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
-load(":web-test-shards.bzl", "web_test_shards")
+load(":web-test-shards.bzl", "web_test_shard", "web_test_shards")
 
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
@@ -55,41 +55,44 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
-_WEB_LANE_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + [
-    "e2e/acceptance/priority-page-request.json",
-]
-
-_WEB_DATA = _WEB_LANE_DATA + [
-    "//packages/claude-envoy:reads_dispatch",
-    "//packages/contracts:api_documents",
-    "//packages/contracts:reads_dispatch_web",
-    "//packages/envoy/internal/dispatch/api:reads_dispatch",
-    "//packages/envoy/internal/dispatch/text:reads_dispatch",
-]
+filegroup(
+    name = "web_unit_closure_srcs",
+    testonly = True,
+    srcs = glob(
+        ["web/**"],
+        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"],
+    ) + [
+        "//packages/cipher-client:srcs",
+        "//packages/claude-envoy:reads_dispatch",
+        "//packages/contracts:reads_dispatch_web",
+        "//packages/contracts:srcs",
+        "//packages/design:srcs",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+        "//packages/envoy/internal/dispatch/text:reads_dispatch",
+        "//packages/proof-editor:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+)
 
 # Run the Inbox list and Dismissed window apart from the send matrices.
-bun_test(
+web_test_shard(
     name = "bun_test_web_inbox",
     size = "medium",
-    srcs = _INBOX_TESTS,
-    bun_args = ["web/src/features/inbox"],
-    data = _WEB_LANE_DATA,
-    overlay = API_GENERATED,
-    script = "test:web",
+    srcs = [":web_unit_closure_srcs"],
+    files = _INBOX_TESTS,
     tags = [
         "cpu:2",
         "resources:memory:2800",
     ],
 )
 
-bun_test(
+web_test_shard(
     name = "bun_test_web_inbox_send",
     size = "medium",
-    srcs = _INBOX_SEND_TESTS,
-    bun_args = ["web/src/features/inbox"],
-    data = _WEB_LANE_DATA,
-    overlay = API_GENERATED,
-    script = "test:web",
+    srcs = [":web_unit_closure_srcs"],
+    files = _INBOX_SEND_TESTS,
     tags = [
         "cpu:4",
         "resources:memory:2800",
@@ -98,7 +101,7 @@ bun_test(
 
 web_test_shards(
     name = "bun_test_web_main",
-    data = _WEB_DATA,
+    srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
@@ -114,18 +117,15 @@ test_suite(
     ],
 )
 
-bun_test(
+web_test_shard(
     name = "bun_test_web_sign_out",
     size = "small",
-    srcs = [_SIGN_OUT_TEST],
+    srcs = [":web_unit_closure_srcs"],
     bun_args = [
         "--timeout",
         "410000",
-        "web/src/app-sign-out.test.tsx",
     ],
-    data = _WEB_DATA + glob(_WEB_TEST_PATTERNS),
-    overlay = API_GENERATED,
-    script = "test:web",
+    files = [_SIGN_OUT_TEST],
 )
 
 bun_test(

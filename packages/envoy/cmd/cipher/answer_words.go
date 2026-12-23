@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/answer_words.go
-//
-// How the request, status and exec forms word a broker's answer about a request: who decides it and
-// where, the broker's sentence about it, and its id, each as the broker's address lets its answer
-// print (cipheraddr.Address.Words), and the command that reads it again.
 package main
 
 import (

@@ -1,5 +1,3 @@
-// Package github is the broker's GitHub identity provider: a continuous-integration workflow
-// run's token, traded at the RFC 8693 exchange for the claims the workflow's entry gives it.
 package github
 
 import (

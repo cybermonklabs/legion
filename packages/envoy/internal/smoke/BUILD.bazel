@@ -37,8 +37,6 @@ go_test(
         _NATS_IMAGE,
         _SMOKE_IMAGE,
     ],
-    # Every test file of the package is //go:build smoke, so the target is the smoke build of
-    # them (go_test's tagged): without the tag it holds no test.
     tagged = "smoke",  # keep
     tags = [
         "requires-docker",

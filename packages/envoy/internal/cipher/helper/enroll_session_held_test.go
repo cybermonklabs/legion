@@ -1,19 +1,5 @@
 //go:build linux
 
-// What enrollLoop does with 403 SESSION_HELD, the broker keeping this session's name for
-// another principal (dispatch://INFRA-1167).
-//
-// The refusal is of the principal THIS attempt enrolled under, and not of the name for ever:
-// the helper chooses that principal again at every attempt (Broker.signingAuthority), so the
-// person who holds the name signing in on this box makes the next attempt theirs, and that one
-// enrols and adopts what their session left on the box it came from — the carry this whole
-// change exists for. Nothing else starts an enrollment of a session that is already live, so a
-// loop that gave up here would leave the session signing nothing until its process restarted.
-//
-// So the loop keeps asking, on a ladder of its own up to heldRetryCap rather than the minute
-// every other enroll failure retries on; it keeps the refusal on the session as its last error,
-// which `sessions`, a register reply and every sign answer report; and it enrols the moment the
-// principal changes.
 package helper
 
 import (

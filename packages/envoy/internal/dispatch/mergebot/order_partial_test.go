@@ -52,10 +52,6 @@ func TestReauditThreeWayRankOrder(t *testing.T) {
 	})
 }
 
-// Equal ranks belong to one issue; different issues of any projects have an order.
-// Every precedence edge must survive each permutation of the admissions and snapshot.
-// Enumerate both input lists independently so neither GitHub's list order nor snapshot order
-// can choose which linear extension is returned.
 func TestMergeBotOrderExtendsGeneratedPartialRanksInEveryInputOrder(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(7964, 1))
@@ -80,7 +76,6 @@ func TestMergeBotOrderExtendsGeneratedPartialRanksInEveryInputOrder(t *testing.T
 				}
 			}
 			if set%2 == 0 {
-				// Keep the higher rank behind earlier readiness and a different project.
 				project := random.IntN(len(projects))
 				low := random.IntN(len(boardRanks) - 1)
 				high := low + 1 + random.IntN(len(boardRanks)-low-1)

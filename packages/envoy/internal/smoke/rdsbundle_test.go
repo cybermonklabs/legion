@@ -25,14 +25,8 @@ func TestMain(m *testing.M) {
 	os.Exit(cmdtest.Main(m))
 }
 
-// rdsBundleInImage is where the Envoy image ships the RDS CA bundle (docker/Dockerfile).
 const rdsBundleInImage = "/etc/ssl/rds/global-bundle.pem"
 
-// TestRDSBundle checks the RDS CA bundle in the image: the file at rdsBundleInImage is the one the
-// repository vendors, byte for byte, and Go's system root pool, loaded inside the image as every
-// binary there loads it, holds none of its certificates, while a pool made from the bundle holds
-// all of them. A bundle copied under /etc/ssl/certs, which crypto/x509 reads file by file, would
-// make every binary in the image trust each RDS CA for every TLS connection.
 func TestRDSBundle(t *testing.T) {
 	t.Parallel()
 	image := smokeImage(t)
@@ -47,12 +41,8 @@ func TestRDSBundle(t *testing.T) {
 	container, err := testcontainers.Run(ctx, image,
 		testcontainers.WithEntrypoint("sleep", "300"),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
-		// The image only sleeps while the probe reads its root pool.
 		capped(1, 256),
 	)
-	// PID 1 is sleep, which installs no handler for SIGTERM, and the kernel ignores such a signal
-	// for a PID 1: a default stop waits out its whole 10-s grace (testcontainers.NewTerminateOptions)
-	// before it kills the container, and a stop timeout of 0 kills it at once.
 	testcontainers.CleanupContainer(t, container, testcontainers.StopTimeout(0))
 	if err != nil {
 		t.Fatalf("start the image: %v", err)
@@ -115,8 +105,6 @@ func systemrootsProbe(t *testing.T) string {
 		}
 		return filepath.Join(root, path)
 	}
-	// Direct go test in the release workflow has no Bazel runfiles. Build only the probe,
-	// not the already-built release image.
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:   "systemroots",
 		Target: "./systemroots",
