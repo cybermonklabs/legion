@@ -64,13 +64,16 @@ func startRestoreRig(t *testing.T) *restoreRig {
 }
 
 // partitionArm is a partition owner's arm as these tests play it, and the store.RebuildArm a
-// rebuild hands each source: it decides each source with its core and stores every copy and marker
-// the core owes with its copy writer, in the order owed. It fills a context record's value from
-// records, the values the test gave the records it stored, since the adapter of the stored context
-// record waits on the record's redesign. decided is each source it decided, in order.
+// rebuild hands each source: it decides each source with its core, a source on a writer's lane
+// with the header block it reads again on blocks (store.DecideLaneSource), as RebuildArm says, and
+// stores every copy and marker the core owes with its copy writer, in the order owed. It fills a
+// context record's value from records, the values the test gave the records it stored, since the
+// adapter of the stored context record waits on the record's redesign. decided is each source it
+// decided, in order.
 type partitionArm struct {
 	cw      *store.CopyWriter
 	core    *protocol.Partition
+	blocks  store.LaneBlocks
 	records map[uint64]protocol.ContextRecord
 	decided []uint64
 }
@@ -79,7 +82,13 @@ func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
 	if rec, ok := a.records[src.Seq]; ok && strings.HasPrefix(src.Subject, native.ContextPrefix) {
 		src.Context = &rec
 	}
-	result, err := a.core.Step(src)
+	var result protocol.Result
+	var err error
+	if protocol.OnWriterLane(protocol.Classify(src.Subject)) {
+		result, err = store.DecideLaneSource(ctx, a.blocks, a.core, src)
+	} else {
+		result, err = a.core.Step(src)
+	}
 	if err != nil {
 		return err
 	}
@@ -108,7 +117,7 @@ func (r *restoreRig) owner(t *testing.T, member int, holder string) (*store.Owne
 }
 
 // arm is the arm of cw's owner with a core of state that maps the rig's cut through chain, the zero
-// chain for none.
+// chain for none, reading a lane source's header block on fan-out's own connection to member 0.
 func (r *restoreRig) arm(t *testing.T, cw *store.CopyWriter, chain listenerwire.RecoveryChain, state protocol.State) *partitionArm {
 	t.Helper()
 	core, err := protocol.New(protocol.Config{
@@ -118,7 +127,8 @@ func (r *restoreRig) arm(t *testing.T, cw *store.CopyWriter, chain listenerwire.
 	if err != nil {
 		t.Fatalf("protocol.New: %v", err)
 	}
-	return &partitionArm{cw: cw, core: core, records: r.records}
+	conn, _ := r.rig.ConnectFanout(t, 0)
+	return &partitionArm{cw: cw, core: core, blocks: store.LaneBlocks{Client: &bus.Client{Conn: conn}}, records: r.records}
 }
 
 // register stores a registration record of the rig's session's context ctx under the scope person
@@ -667,6 +677,9 @@ func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	secondID := "brokerwake." + id.New()
 	w2 := storeWake(secondID)
 	src := r.storedSource(t, w2)
+	if src.HeaderBlock, err = bArm.blocks.ReadLaneBlock(testnats.Context(t), w2); err != nil {
+		t.Fatalf("read again the header block of the wake at %d: %v", w2, err)
+	}
 	writes := mailboxWrites(t, bArm.core, src)
 	if len(writes) != 1 || writes[0].Mailbox != mailbox {
 		t.Fatalf("the core owes %+v for the wake at %d, want its copy into c1 alone", writes, w2)
