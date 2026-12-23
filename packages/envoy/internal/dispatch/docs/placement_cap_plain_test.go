@@ -46,7 +46,7 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			ctx := context.Background()
 			database := storetest.Open(t)
-			markdown := ":::requirement{#r1}\nRule.\n:::\n"
+			markdown := ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich rule?\n:::\n"
 			if path.conditional {
 				markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 			}
@@ -112,7 +112,7 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 				ops = append(ops, model.EditOp{Op: "delete_row", Block: prior.Children[0].ID(), Index: json.RawMessage("1")})
 			}
 			index := len(ops)
-			ops = append(ops, model.EditOp{Op: "insert", After: "Rule.", Markdown: "## H\n\n" + strings.Repeat("More.\n\n", margin)})
+			ops = append(ops, model.EditOp{Op: "insert", After: "Which rule?", Markdown: "## H\n\n" + strings.Repeat("More.\n\n", margin)})
 			_, err = joinedApplyOps(service, document, ops, actor, precondition)
 			var placement *ErrInsertDoesNotFit
 			if !errors.As(err, &placement) || !strings.Contains(err.Error(), "operation "+strconv.Itoa(index)+":") {
@@ -120,11 +120,11 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 			}
 			unchanged(t, "the refused insert")
 			offered := namedAnchor.FindAllStringSubmatch(err.Error(), -1)
-			if placement.OutsideRefused != nil || len(offered) != 1 || offered[0][1] != "after" || offered[0][2] != "r1" {
-				t.Fatalf("the refusal offers %v with the cause %v, want the requirement's own anchor (after: \"block:r1\"): %v", offered, placement.OutsideRefused, err)
+			if placement.OutsideRefused != nil || len(offered) != 1 || offered[0][1] != "after" || offered[0][2] != "a1" {
+				t.Fatalf("the refusal offers %v with the cause %v, want the ask's own anchor (after: \"block:a1\"): %v", offered, placement.OutsideRefused, err)
 			}
 			retry := slices.Clone(ops)
-			retry[index].After = "block:r1"
+			retry[index].After = "block:a1"
 
 			// A room loaded here before the retry reads the document holds off its rebuild.
 			liveTree(t, service, document)
@@ -154,7 +154,7 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !strings.Contains(text, ":::\n\n## H\n\nMore.\n\n") || strings.Count(text, "More.") != margin {
-				t.Fatalf("the rebuilt document reads %q, want the heading and its %d paragraphs after the requirement", text, margin)
+				t.Fatalf("the rebuilt document reads %q, want the heading and its %d paragraphs after the ask", text, margin)
 			}
 			if path.conditional && (strings.Contains(text, "| delete ") || !strings.Contains(text, "| retain ")) {
 				t.Fatalf("the rebuilt document reads %q, want the table's delete row gone and its retain row kept", text)

@@ -38,16 +38,16 @@ func isGuardedLanding(origin any) bool {
 }
 
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
-// queue and membership check therefore never see that load. It answers the counts the check admits
-// as held (heldSizes), which the room's commit note keeps current (roomRendering.note).
-func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
+// queue and page apply check therefore never see that load. The check reads the content shapes the
+// room holds (roomRendering.holdsShape) and the counts it admits as held (roomRendering.sizeHolds),
+// which the room's commit note keeps under the same lock.
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *roomRendering) {
 	fragment := doc.GetXmlFragment(fragmentName)
-	holds := heldSizesOf(doc, fragment)
+	rendering.sizeHolds = heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, rendering.sizeHolds, rendering.holdsShape, s.pageCheckJudged))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
-	return holds
 }
 
 // heldSizes is each count outside the bound of a `minutes` attribute this build creates
@@ -287,10 +287,12 @@ func (r *pageUpdateRefusal) Error() string {
 
 // insertedMembershipCheck is shared by live page applies and scratch reads of guarded history.
 // It reads only inserted items and their parent chains, never a block's children or the whole
-// document. A count an update writes outside the bound of a `minutes` attribute this build creates
+// document. Every inserted item the schema never admits is refused, and so is a content shape this
+// build does not create into a document holdsShape says holds none (pmdoc.AdmitsChildHolding). A
+// count an update writes outside the bound of a `minutes` attribute this build creates
 // (pmdoc.SetOutsideBound) is refused unless holds says the block held it (heldSizes). judged is nil
 // in production; a test records exactly the items the check visits.
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, holdsShape func(pmdoc.Element) bool, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
 			// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
@@ -333,9 +335,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 						}
 						break
 					}
-					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item)
+					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item, holdsShape)
 				case *crdt.YXmlFragment:
-					inserted, rule = checkInsertedChild("", place.depth, item)
+					inserted, rule = checkInsertedChild("", place.depth, item, holdsShape)
 				case *crdt.YXmlText:
 					if item.Key != "" {
 						// The reader ignores keyed entries on a text.
@@ -443,8 +445,10 @@ func sameAttributeValue(a, b any) bool {
 }
 
 // checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
-// describes it for a refusal; the description is empty when the child is admitted.
-func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
+// describes it for a refusal; the description is empty when the child is admitted. A child that
+// only a wider content rule parent's type declares admits is admitted where holds says the room
+// holds that rule's shape, or where this build creates it (pmdoc.AdmitsChildHolding).
+func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds func(pmdoc.Element) bool) (string, error) {
 	var child string
 	switch node := item.Type.(type) {
 	case *crdt.YXmlElement:
@@ -454,7 +458,12 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	default:
 		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
 	}
-	if !pmdoc.AdmitsChild(parent, child) {
+	admission := pmdoc.AdmitsChildHolding(parent, child, holds)
+	if !admission.Admitted {
+		if admission.Shape != (pmdoc.Element{}) {
+			return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q holds child %q only as %s, which this Dispatch build reads but cannot create yet",
+				pmdoc.ErrSchema, parent, child, admission.Shape)
+		}
 		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
@@ -525,18 +534,25 @@ func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 // must outlast the calls after it, or a later call would admit a count an earlier one revoked.
 var scratchSizes sync.Map
 
-// restoreGuardedScratch judges only guarded landings, against the counts doc held when this first
-// restored a part onto it (heldSizesOf), kept as a room keeps them: doc's commit note drops a
-// count each commit changes, so a landing that a later durable row unblocks is judged against the
-// counts that row left. Every later call on doc judges against that one index, which the note has
-// kept (scratchSizes). Durable bytes applied before or after it stay unjudged, and an incomplete
-// group stays out of the scratch document's encodes. doc is a copy no room serves, so it has no
-// commit note of its own.
+// restoreGuardedScratch judges only guarded landings, by the page apply check, against the content
+// shapes doc's own tree holds before they land, and none for a tree that does not read, as a room
+// counts a block that does not read: a cold read of the stored history then admits what the live
+// room admits. It judges them too
+// against the counts doc held when this first restored a part onto it (heldSizesOf), kept as a
+// room keeps them: doc's commit note drops a count each commit changes, so a landing that a later
+// durable row unblocks is judged against the counts that row left. Every later call on doc judges
+// against that one index, which the note has kept (scratchSizes). Durable bytes applied before or
+// after it stay unjudged, and an incomplete group stays out of the scratch document's encodes. doc
+// is a copy no room serves, so it has no commit note of its own.
 func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if len(guarded) == 0 {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
+	var shapes []pmdoc.Element
+	if tree, err := pmdoc.Read(fragment); err == nil {
+		shapes = pmdoc.BlockFacts(tree)
+	}
 	var holds *heldSizes
 	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
 		holds = listed.(*heldSizes)
@@ -549,6 +565,7 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		listResident(&scratchSizes, doc, holds)
 	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
+	holdsShape := func(e pmdoc.Element) bool { return slices.Contains(shapes, e) }
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, holdsShape, nil))
 	return doc.ApplyGuardedUpdateV1(guarded)
 }
