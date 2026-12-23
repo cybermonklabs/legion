@@ -406,29 +406,6 @@ func TestStepRetryRefusals(t *testing.T) {
 	}
 }
 
-func TestRetryDoesNotBypassATerminalChildInputWait(t *testing.T) {
-	t.Parallel()
-	for _, target := range []Phase{Retro, Merging} {
-		t.Run(string(target), func(t *testing.T) {
-			s := s6At(4)
-			place := slices.IndexFunc(s.Tasks[0].Line, func(step LineStep) bool { return step.Phase == target })
-			if place < 0 {
-				t.Fatalf("test line has no %s place", target)
-			}
-			s.Tasks[0].At, s.Tasks[0].State = int64(place+1), TaskAwaitingChildren
-			s.ChildrenWait = ChildrenWait{Owner: s.Tasks[0].ID, Start: target, Since: 200, Children: []string{"L-9"}}
-			role := s.Tasks[0].Line[place].Role
-			next, effects := retryAt(s, Retry{Task: s.Tasks[0].ID, Role: role, Reason: "again"})
-			if next.Tasks[0].At != int64(place+1) || next.Tasks[0].State != TaskAwaitingChildren ||
-				next.ChildrenWait.Owner != s.ChildrenWait.Owner || next.ChildrenWait.Start != target ||
-				len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "PHASE_NOT_RESTARTED" {
-				t.Fatalf("retry must leave the task's %s input wait intact and start nothing: task %+v, wait %+v, effects %+v",
-					target, next.Tasks[0], next.ChildrenWait, effects)
-			}
-		})
-	}
-}
-
 // heldA is task a holding its implementer start for its busy agent: the start the engine hands the
 // core, on a claim another task's step runs under (the copy's StartHandedOff.busy_waits).
 func heldA(t *testing.T) State {

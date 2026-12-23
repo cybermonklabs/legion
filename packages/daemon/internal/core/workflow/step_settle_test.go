@@ -202,9 +202,12 @@ func settleSequences() []sequence {
 		s.LastEffect = 1
 	})
 
+	// boundWaiting is task a, whose start of its review the issue's open child holds, in a tree
+	// that holds an issue beneath it, an open Dispatch child and a linked pull request of another
+	// issue's.
 	boundWaiting := with(reviewing, func(s *State) {
-		s.Tasks[0].At, s.Tasks[0].State = 5, TaskAwaitingChildren
-		s.ChildrenWait = ChildrenWait{Owner: "a", Start: Retro, Since: 200, Children: []string{"LEG-8", "LEG-9"}}
+		s.Tasks[0].State = TaskAwaitingChildren
+		s.ChildrenWait = ChildrenWait{Owner: "a", Start: Reviewing, Since: 200, Children: []string{"LEG-8", "LEG-9"}}
 		s.Beneath = []string{"LEG-9"}
 		s.OpenChildren = []OpenChild{{Key: "LEG-8", Status: "todo"}}
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "x1", Repo: "o/r", Number: 9, Task: "x"}}
@@ -365,8 +368,8 @@ func settleSequences() []sequence {
 			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Lingers = true }))},
 		},
 		{
-			name:    "a settle leaves the current task's child input wait and its tree's facts unchanged",
-			control: "a settle bypasses the input wait or writes a fact of another issue",
+			name:    "a settle leaves the issue's wait on its children before a review and its tree's facts unchanged",
+			control: "a settle ends the wait on the children or writes a fact of another issue",
 			start:   boundWaiting,
 			steps:   []step{unchanged(300, boundWaiting)},
 		},
