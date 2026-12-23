@@ -14,15 +14,15 @@ import (
 
 // leaveOutPastWaitingOn keeps historical content bounded by the reader's present name set.
 // A former default does not become nameable just because a past view computes it again.
-func leaveOutPastWaitingOn[T any](s *server, ctx context.Context, asks []T, wait func(T) (id, person string), at func(int) string) error {
+func (s *server) leaveOutPastWaitingOn(ctx context.Context, asks []model.Ask, at func(int) string) error {
 	viewer, limited := restrictedPersonViewer(ctx)
 	if _, past := asof.CutFrom(ctx); !past || !limited || len(asks) == 0 {
 		return nil
 	}
 	ids := make([]string, 0, len(asks))
 	for _, ask := range asks {
-		if id, person := wait(ask); person != "" {
-			ids = append(ids, id)
+		if ask.WaitingOnPerson != "" {
+			ids = append(ids, ask.ID)
 		}
 	}
 	if len(ids) == 0 {
@@ -53,25 +53,16 @@ func leaveOutPastWaitingOn[T any](s *server, ctx context.Context, asks []T, wait
 	}
 	filter := namedPeopleFilter{ctx: current, q: pool, viewer: viewer}
 	for index, ask := range asks {
-		id, person := wait(ask)
-		if person == "" {
+		if ask.WaitingOnPerson == "" {
 			continue
 		}
-		names, err := filter.names(byID[id])
+		names, err := filter.names(byID[ask.ID])
 		if err != nil {
 			return err
 		}
-		if _, visible := slices.BinarySearch(names, person); !visible {
+		if _, visible := slices.BinarySearch(names, ask.WaitingOnPerson); !visible {
 			leaveOut(ctx, at(index)+"/waiting_on_person")
 		}
 	}
 	return nil
-}
-
-func pastAskWaitingOn(ask model.Ask) (string, string) {
-	return ask.ID, ask.WaitingOnPerson
-}
-
-func pastAskV2WaitingOn(ask askV2) (string, string) {
-	return pastAskWaitingOn(ask.Ask)
 }

@@ -733,10 +733,6 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := leaveOutPastWaitingOn(s, r.Context(), rows, pastAskV2WaitingOn, elementsOf("/items")); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	WriteJSON(w, http.StatusOK, newPage(rows, total, query.pageQuery))
 }
 

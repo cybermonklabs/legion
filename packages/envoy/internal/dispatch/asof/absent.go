@@ -224,11 +224,6 @@ var AbsentFields = map[string][]AbsentField{
 		{"/counts/by_type", reasonThreadMarks},
 	}, askFields("/items/*/ask"), routeReachFields("/items/*/ask/thread"), commentFields("/items/*/ask/thread/replies/*"),
 		documentFields("/items/*/ask/approval_gate/*")),
-	"GET /api/v2/asks/{id}":           {{"/waiting_on_person", reasonProjectDefault}},
-	"GET /api/v2/asks":                {{"/items/*/waiting_on_person", reasonProjectDefault}},
-	"GET /api/v2/issues/{key}/asks":   {{"/items/*/waiting_on_person", reasonProjectDefault}},
-	"GET /api/v2/artifacts/{id}/asks": {{"/items/*/waiting_on_person", reasonProjectDefault}},
-	"GET /api/v2/issues/{key}":        {{"/open_asks/*/waiting_on_person", reasonProjectDefault}},
 	"GET /api/v1/agents/{session_id}/answers": {
 		{"/items", reasonSessionPublication},
 		{"/items/*/ask/question", reasonAskWording},

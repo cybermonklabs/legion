@@ -77,9 +77,14 @@ func (s *server) queueForUnknownSession(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string,
 ) (sendOutcome, error) {
+	// The listener could not bind the destination. Do not keep names for an unbound recipient.
+	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
+	if err != nil {
+		return sendOutcome{failure: queueFailure(failure, err)}, nil
+	}
 	envelope := queuedEnvelope(listenerSendInput(
 		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
-		pending.urgency, wanted, pending.frame, false,
+		pending.urgency, wanted, frame, false,
 	))
 	// The listener refuses to store an envelope that does not validate, and so does this.
 	if err := envelope.Validate(); err != nil {

@@ -103,11 +103,11 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 }
 
 type commentParties struct {
-	targets  []string
-	people   []string
-	explicit []string
+	targets    []string
+	people     []string
+	explicit   []string
 	bodyPeople []string
-	named    bool
+	named      bool
 }
 
 // partyTarget is the delivery route a party reference names - `session:<id>` for an agent,

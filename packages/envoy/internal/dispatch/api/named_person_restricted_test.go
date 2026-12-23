@@ -25,7 +25,7 @@ const (
 
 type namedPersonFixture struct {
 	accessFixture
-	issue string
+	issue                 string
 	nextComparisonProject int
 }
 

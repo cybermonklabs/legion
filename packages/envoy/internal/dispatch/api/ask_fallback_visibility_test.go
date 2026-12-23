@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,6 +33,13 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	namedPersonStatus(t, "create ask with the fallback", opened, http.StatusCreated)
 	ask := decodeBody[model.Ask](t, opened)
 	path := "/api/v1/asks/" + ask.ID
+	document := f.send(t, http.MethodPost, "/api/v1/projects/FALLBACK/artifacts",
+		map[string]string{"name": "notes.md", "content": "# Review notes"}, accessOwner)
+	namedPersonStatus(t, "create a standalone document", document, http.StatusCreated)
+	documentAsks := "/api/v1/artifacts/" + decodeBody[artifactUploadResponse](t, document).Artifact.ID + "/asks"
+	documentAskResponse := f.send(t, http.MethodPost, documentAsks, map[string]string{"question": "Who can review this document?"}, accessRestricted)
+	namedPersonStatus(t, "create a document ask with the fallback", documentAskResponse, http.StatusCreated)
+	documentAsk := decodeBody[model.Ask](t, documentAskResponse)
 	const key = "former-default-ask-edit"
 	edit := map[string]string{"question": "Who can review these notes?"}
 	write := func() (model.Ask, bool) {
@@ -57,10 +65,29 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 		if got := decodeBody[askRead](t, v1).Ask.WaitingOnPerson; got != want {
 			t.Errorf("v1 historical waiting_on_person as %s = %q; want %q", login, got, want)
 		}
-		v2 := f.send(t, http.MethodGet, withAsOf(t, "/api/v2/asks/"+ask.ID, cut), nil, login)
-		namedPersonStatus(t, "read the ask at the cut in v2", v2, http.StatusOK)
-		if got := decodeBody[model.Ask](t, v2).WaitingOnPerson; got != want {
-			t.Errorf("v2 historical waiting_on_person as %s = %q; want %q", login, got, want)
+		list := f.send(t, http.MethodGet, withAsOf(t, "/api/v1/issues/"+issue.Key+"/asks", cut), nil, login)
+		namedPersonStatus(t, "read the issue's ask list at the cut", list, http.StatusOK)
+		detail := f.send(t, http.MethodGet, withAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, login)
+		namedPersonStatus(t, "read the issue's embedded asks at the cut", detail, http.StatusOK)
+		artifactList := f.send(t, http.MethodGet, withAsOf(t, documentAsks, cut), nil, login)
+		namedPersonStatus(t, "read the standalone document's asks at the cut", artifactList, http.StatusOK)
+		for _, source := range []struct {
+			name string
+			id   string
+			asks []model.Ask
+		}{
+			{"issue ask list", ask.ID, decodeBody[[]model.Ask](t, list)},
+			{"issue detail", ask.ID, decodeBody[struct {
+				OpenAsks []model.Ask `json:"open_asks"`
+			}](t, detail).OpenAsks},
+			{"document ask list", documentAsk.ID, decodeBody[[]model.Ask](t, artifactList)},
+		} {
+			at := slices.IndexFunc(source.asks, func(candidate model.Ask) bool { return candidate.ID == source.id })
+			if at < 0 {
+				t.Errorf("%s as %s did not contain ask %s", source.name, login, source.id)
+			} else if got := source.asks[at].WaitingOnPerson; got != want {
+				t.Errorf("%s as %s: historical waiting_on_person=%q, want %q", source.name, login, got, want)
+			}
 		}
 	}
 	replay := func(want string) {
@@ -74,7 +101,7 @@ func TestLimitedAskHistoryOmitsAnUnnamedFormerDefault(t *testing.T) {
 	read(accessRestricted, "")
 	replay(previous)
 	namedPersonStatus(t, "name the former default on a readable item", f.send(t, http.MethodPost,
-		"/api/v1/issues/"+issue.Key+"/comments", map[string]string{"body": "For [@Reader](dispatch://person/"+previous+")."}, accessOwner), http.StatusCreated)
+		"/api/v1/issues/"+issue.Key+"/comments", map[string]string{"body": "For [@Reader](dispatch://person/" + previous + ")."}, accessOwner), http.StatusCreated)
 	read(accessRestricted, previous)
 	replay(previous)
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -217,6 +218,16 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
 	}
+	session := ""
+	if routeRole(d.route) == "" && target.redirect == nil {
+		session = deref(target.SessionID)
+	}
+	frame, err := s.sessionAudienceFrame(ctx, d.frame, session)
+	if err != nil {
+		slog.Error("dispatch: filter session delivery audience", "error", err)
+		return sendOutcome{failure: "could not read the receiving session's audience"}
+	}
+	d.frame = frame
 	if target.redirect != nil && target.redirect.keepForRole != "" {
 		return s.publishForRole(ctx, d)
 	}

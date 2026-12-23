@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
@@ -21,10 +22,10 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 		{"session_id":"s3","title":"unbound","capabilities":["btw","aside","steer"],"last_seen":100}
 	]`
 	type deliveredFrame struct {
-		Target string `json:"target_session"`
+		Target  string `json:"target_session"`
 		Payload struct {
 			Event struct {
-				Type string `json:"type"`
+				Type    string `json:"type"`
 				Payload struct {
 					ThreadLogins []string `json:"thread_logins"`
 				} `json:"payload"`
@@ -38,8 +39,18 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			return false
 		}
 		var frame deliveredFrame
-		if err := json.NewDecoder(r.Body).Decode(&frame); err != nil {
+		var request struct {
+			Target  string `json:"target_session"`
+			Payload string `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Errorf("decode session delivery request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		frame.Target = request.Target
+		if err := json.Unmarshal([]byte(request.Payload), &frame.Payload); err != nil {
+			t.Errorf("decode the event frame: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return true
 		}
@@ -50,6 +61,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 		return true
 	})
 	f := newAccessFixture(t, testServerOptions{envoyURL: listener.URL})
+	relayBesideServing(t, f.handler)
 	for _, login := range []string{subscriber, named} {
 		seedMember(t, f.database, f.deps, login, "full", "")
 	}
@@ -87,6 +99,11 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			namedPersonStatus(t, "send the "+kind+" reply", f.send(t, http.MethodPost, path, input, accessOwner), http.StatusCreated)
 		}
 	}
+	testwait.Until(t, "the six targeted session frames to arrive", func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(deliveries), len(deliveries) >= 6
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	for _, kind := range []string{"comment", "message"} {
@@ -99,6 +116,13 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 				continue
 			}
 			logins := deliveries[at].Payload.Event.Payload.ThreadLogins
+			if kind == "message" {
+				// The message frame omits the audience that the stored message event adds.
+				if len(logins) != 0 {
+					t.Errorf("message frame for %s unexpectedly carries logins %q", session, logins)
+				}
+				continue
+			}
 			if slices.Contains(logins, subscriber) != (session == "s2") || slices.Contains(logins, named) != (session != "s3") || session == "s3" && len(logins) != 0 {
 				t.Errorf("%s frame for %s carries %q; want known names only, full audience for s2 and none for s3", kind, session, logins)
 			}
