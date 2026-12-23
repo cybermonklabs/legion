@@ -148,7 +148,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if held != nil && s.storeUnavailable(w, r, fmt.Sprintf(
-		"%s's assignment of %s#%d at %s is recorded, but the restart of its reviewer %s, which failed on a moved head,",
+		"%s's review assignment of %s#%d at %s is recorded, but restarting its reviewer %s, which failed earlier because the pull request got a new commit,",
 		issue.Key, assigned.Repo, assigned.Number, assigned.Head, held.token), held.token, held.err) {
 		return
 	}
