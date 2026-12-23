@@ -262,6 +262,7 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
+    artifactPending,
     activeTab,
     artifactRoute,
     askId,
@@ -295,7 +296,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     if (answered) loadTrigger.current = undefined;
   }, [answered, pathname]);
   usePageReadsPending(
-    !issue.isError && !state.isError && (issue.isPending || state.isPending) && activeTab in drawn
+    !issue.isError &&
+      !state.isError &&
+      (issue.isPending || state.isPending || artifactPending) &&
+      activeTab in drawn
   );
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
@@ -466,7 +470,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending") {
+  if (issue.isPending || state.isPending || artifactPending || landing?.kind === "pending") {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -516,7 +520,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueTabs
         activeTab={activeTab}
-        artifactCount={(issue.data.artifacts ?? []).length}
+        artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
