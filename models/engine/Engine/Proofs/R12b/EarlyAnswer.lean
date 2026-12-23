@@ -20,8 +20,8 @@ def wakeResult (s : RuleRunner.State) (i : IssueId) (drops : Bool) : RuleRunner.
 /-- The registered wait has a real answer, so the original wake clears it
 and keeps the admitted slot. The selected fault takes the exact same label
 and leaves the wait present; servicing a label alone cannot certify a wake. -/
-theorem answeredWaitWakeResults (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
-    (registered : CurrentWait s key id) (answered : (world s).dispatch.personAnswers id = some ())
+theorem registeredWaitWakeResults (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
+    (registered : RegisteredWait s key id) (answered : (world s).dispatch.personAnswers id = some ())
     (held : (fleet s).hasAdmittedSlot key) (unattached : s.modeIssue = none)
     (unguarded : s.gap = none) (unbuffered : s.native.pendingInput = none)
     (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key) :
@@ -31,7 +31,7 @@ theorem answeredWaitWakeResults (s : RuleRunner.State) (key : EscalationKey) (id
     (fleet (wakeResult s key.issue false)).hasAdmittedSlot key ∧
     (world (wakeResult s key.issue true)).daemon.personWaits key.issue = some id ∧
     (fleet (wakeResult s key.issue true)).hasAdmittedSlot key := by
-  obtain ⟨ask, asked, askKey, _, waitAt, _, row, found, current, active⟩ := registered
+  obtain ⟨ask, asked, askKey, _, waitAt, row, found, current, active⟩ := registered
   have actual : TimedFleet.Step s.fleet .daemon (wake key.issue) (wakeFleet s key.issue) :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.wakePersonWait _ key.issue id waitAt answered) rfl)
       trivial trivial) trivial ⟨id, ask, row, waitAt, answered, asked, found, askKey.trans current, active⟩
@@ -66,6 +66,23 @@ theorem answeredWaitWakeResults (s : RuleRunner.State) (key : EscalationKey) (id
       unguarded trivial (Or.inl rfl) (native _ _) (permit _ _ rfl)
   · change put (world s).daemon.personWaits key.issue none key.issue = none
     simp [put]
+
+theorem answeredWaitWakeResults (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
+    (registered : CurrentWait s key id) (answered : (world s).dispatch.personAnswers id = some ())
+    (held : (fleet s).hasAdmittedSlot key) (unattached : s.modeIssue = none)
+    (unguarded : s.gap = none) (unbuffered : s.native.pendingInput = none)
+    (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key) :
+    RuleRunner.Step Original s .daemon (.fleet (wake key.issue)) (wakeResult s key.issue false) ∧
+    RuleRunner.Step dropsWakeRules s .daemon (.fleet (wake key.issue)) (wakeResult s key.issue true) ∧
+    (world (wakeResult s key.issue false)).daemon.personWaits key.issue = none ∧
+    (fleet (wakeResult s key.issue false)).hasAdmittedSlot key ∧
+    (world (wakeResult s key.issue true)).daemon.personWaits key.issue = some id ∧
+    (fleet (wakeResult s key.issue true)).hasAdmittedSlot key := by
+  obtain ⟨ask, asked, askKey, authored, waitAt, _, current⟩ := registered
+  exact registeredWaitWakeResults s key id ⟨ask, asked, askKey, authored, waitAt, current⟩
+    answered held unattached unguarded unbuffered owns
+
+#print axioms registeredWaitWakeResults
 
 theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : Nat)
     (registered : CurrentWait s key id) (answered : (world s).dispatch.personAnswers id = some ())

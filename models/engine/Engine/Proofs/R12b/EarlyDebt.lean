@@ -1,5 +1,5 @@
 import Engine.Proofs.R12b.EarlyWakePrefix
-import Engine.Proofs.R12b.Quiet
+import Engine.Proofs.R12b.PulseTail
 import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Proofs.R12b.EarlyAnswerTrace
@@ -581,5 +581,115 @@ theorem wakeMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms wakeReceivedMail
 #print axioms wakeMatchedPrefix
 #print axioms wakeMatchedPrefixEnds
+
+private def wakePulse : RuleRunner.Event := .fleet (.base (.engine (.engine (.wakePersonWait 0))))
+private def badWaitPoint (merge : OpaqueMerge.State) (n : Nat) :=
+  atClock (secondWaitCut merge true) (1 + n)
+
+private theorem wakeIdleBlocked (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) :
+    ¬ NativeChoice.idleScope (badWaitPoint merge n).fleet k := by
+  intro idle
+  obtain ⟨res, occupied, same, _⟩ := idle.2.1
+  change res ∈ [⟨3, debtKey, ⟨1, 0⟩, .needsGrant⟩] at occupied
+  have only := List.mem_singleton.mp occupied
+  subst res
+  have root : k = debtKey := same.symm
+  subst k
+  exact idle.2.2.1 2 _ rfl rfl rfl
+
+private theorem wakeChoiceStable (merge : OpaqueMerge.State) (n : Nat) :
+    let s := badWaitPoint merge n
+    s.native.choice.capture s.fleet s.fleet = s.native.choice := by
+  let s := badWaitPoint merge n
+  let choice := s.native.choice
+  have empty (k stamp) (candidate : choice.candidate k stamp) : False := by
+    change (_ ∧ NativeChoice.idleScope (secondDeclared merge true).fleet k) ∨
+      (NativeChoice.ready (secondDeclared merge true).fleet k ∧ _) at candidate
+    rcases candidate with ⟨_, idle⟩ | ⟨ready, _⟩
+    · exact wakeIdleBlocked merge n k idle
+    · exact wakeIdleBlocked merge n k ready.1
+  have candidates : (choice.capture s.fleet s.fleet).candidate = choice.candidate := by
+    funext k stamp
+    apply propext
+    constructor
+    · rintro (⟨_, scope⟩ | ⟨ready, _⟩)
+      · exact (wakeIdleBlocked merge n k scope).elim
+      · exact (wakeIdleBlocked merge n k ready.1).elim
+    · exact fun candidate => (empty k stamp candidate).elim
+  have superseded : (choice.capture s.fleet s.fleet).superseded = choice.superseded := by
+    funext k stamp
+    apply propext
+    constructor
+    · rintro (old | ⟨candidate, _⟩)
+      · exact old
+      · exact (empty k stamp candidate).elim
+    · exact Or.inl
+  have frame : ({ choice with candidate := (choice.capture s.fleet s.fleet).candidate
+      superseded := (choice.capture s.fleet s.fleet).superseded } : NativeChoice.State) = choice := by
+    rw [candidates, superseded]
+    cases choice
+    rfl
+  exact frame
+
+theorem retainedAnswerWakeStutters (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step dropsWakeRules (badWaitPoint merge n) .daemon wakePulse (badWaitPoint merge n) := by
+  let s := badWaitPoint merge n
+  let event : TimedFleet.Event := .base (.engine (.engine (.wakePersonWait 0)))
+  have registered : RegisteredWait s debtKey 2 :=
+    ⟨_, rfl, rfl, rfl, rfl, parent, rfl, rfl, Or.inl rfl⟩
+  have held : (fleet s).hasAdmittedSlot debtKey :=
+    ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+  have takes := (registeredWaitWakeResults s debtKey 2 registered rfl held rfl rfl rfl
+    ⟨parent, rfl, rfl, rfl, rfl, rfl⟩).2.1
+  have drain : s.native.drain.afterFleet s.fleet event s.fleet = s.native.drain := by
+    apply NativeDrain.afterFleetUnchanged
+    rintro i ⟨kind, id⟩
+    cases kind <;> exact ⟨rfl, rfl⟩
+  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  have cfg : s.native.limits = some {} := rfl
+  have pending : s.native.pendingRelease = none := rfl
+  have frame : s.native.captureFleet s.fleet event s.fleet = s.native := by
+    have choice := wakeChoiceStable merge n
+    have observes : NativeChoice.observesFleet event = true := rfl
+    have duties : s.native.duties.captureFleet s.fleet s.fleet event = s.native.duties := rfl
+    simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, cfg, Option.isSome, ite_true,
+      meter, drain, pending, observes, Bool.and_true, duties, choice, event, RuleRunner.NativeState.captureWorkerEnd]
+    generalize s.native = previous at cfg pending ⊢
+    cases previous; cases cfg; cases pending
+    rfl
+  change RuleRunner.Step dropsWakeRules s .daemon wakePulse
+    { s with native := s.native.captureFleet s.fleet event s.fleet } at takes
+  rw [frame] at takes
+  exact takes
+
+def retainedWaitTail (merge : OpaqueMerge.State) : Runner dropsWakeRules :=
+  pulseTail (secondWaitCut merge true) wakeReceivedMail 1 wakePulse
+    (fun n => CloseMail.normalLocalStep (retainedAnswerWakeStutters merge n) trivial)
+    (fun n => CloseMail.normalLocalStep (settledClockStep (rules := dropsWakeRules)
+      (secondWaitCut merge true) (1 + n) rfl rfl rfl rfl (secondWaitNoWorker merge true)) trivial)
+
+def answeredWaitTail (merge : OpaqueMerge.State) : Runner Original where
+  state := atClock (secondWaitCut merge false)
+  sender _ := wakeReceivedMail
+  owner _ := .daemon
+  event _ := .fleet .tick
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    exact CloseMail.normalLocalStep (settledClockStep (rules := Original)
+      (secondWaitCut merge false) n rfl rfl rfl rfl (secondWaitNoWorker merge false)) trivial
+
+theorem retainedWaitTailKeepsAnsweredAsk (merge : OpaqueMerge.State) (n : Nat) :
+    RegisteredWait ((retainedWaitTail merge).state n) debtKey 2 ∧
+    (world ((retainedWaitTail merge).state n)).dispatch.personAnswers 2 = some () :=
+  ⟨⟨_, rfl, rfl, rfl, rfl, parent, rfl, rfl, Or.inl rfl⟩, rfl⟩
+
+#print axioms retainedAnswerWakeStutters
+#print axioms retainedWaitTail
+#print axioms answeredWaitTail
+#print axioms retainedWaitTailKeepsAnsweredAsk
 
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace
