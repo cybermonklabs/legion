@@ -62,7 +62,7 @@ func (s *server) replayComment(w http.ResponseWriter, r *http.Request, stored []
 	_ = s.claimQueuedMention(r.Context())
 }
 
-// claimQueuedMention is the replay's claim, which fencewrite.Allowed names.
+// claimQueuedMention is the replay's claim, a bare write.
 func (s *server) claimQueuedMention(ctx context.Context) error {
 	return s.pool.Exec(ctx, "update mention_deliveries set claimed_at = now()")
 }

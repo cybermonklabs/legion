@@ -58,8 +58,7 @@ body: |-
   on (its handler, its Replay, the layers inside the fence and the work it leaves running), and each
   write route the daemon's client (each non-test Go file of `packages/daemon/internal/dispatch`)
   calls that it does not walk; `fencewriter` reports a write of `legion_fences` outside `legion.RaiseFence`'s file.
-  `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own, and
-  allows `releaseMentionClaims`, which it now reaches through the mention sender's release.
+  `keyedwrite` no longer allows `persistSuggestions`, which writes in a transaction of its own.
 time: 2026-12-03T02:02:28Z
 custom:
   Issue: pr6854

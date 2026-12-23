@@ -17,8 +17,8 @@
 // check; and from each layer routeLayers puts inside fenceDaemonWrites, as innerLayers reads them.
 // A variable or field holds the functions written into it, what a call stored in it returns, and,
 // for a field a declared function writes from its parameter, what each call of that function by
-// name hands the parameter, through the callers' own parameters they hand on (newMentionSender to
-// newMentionSenderOn).
+// name hands the parameter, through the callers' own parameters they hand on (in the rule's test
+// data, newMentionSender to newMentionSenderOn).
 //
 // In every function it reaches it reports what keyedwrite reports (keyedwrite.Guard.Judge): a write
 // statement, or one whose SQL it cannot read, on the shared pool or on another pool or connection,
@@ -184,18 +184,6 @@ var Allowed = []Exception{
 	// transaction under the fence's step, and a browser's update and the settlement's repairs are no
 	// daemon's write, so it adds no change of a daemon's write that its fence check did not pass.
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own; the rest are no daemon's"},
-	// The claim of a comment's queued mention delivery, which a keyed repeat of a comment POST makes
-	// in its Replay (replayComment): delivery bookkeeping that completes a write that was fenced and
-	// committed, by a repeat that passed the fence's first check itself.
-	{Function: Function{File: "internal/dispatch/api/comment_mention_claims.go", Name: "server.claimQueuedMention"}, Reason: "delivery bookkeeping completing a comment a fenced write committed, on a repeat that passed the first check"},
-	// The mention sender, which delivers the mention attempts a fenced transaction committed (a
-	// comment's, or a retry's on POST /comments/{id}/deliveries): each lane's transactions run on
-	// the sender's own context (mentionSender.serve hands m.ctx to its send, sendCommentMention),
-	// and enqueue, after that commit, gives back the claim of a send the sender refused through
-	// its release (releaseMentionClaims). A raise after that commit leaves the attempt, which is
-	// still owed.
-	{Function: Function{File: "internal/dispatch/api/comment_mention_sender.go", Name: "mentionSender.serve"}, Reason: "the lane's context, delivering mention attempts a fenced write committed"},
-	{Function: Function{File: "internal/dispatch/api/comment_mention_claims.go", Name: "server.releaseMentionClaims"}, Reason: "delivery bookkeeping: the give-back of a refused send's claim on a committed attempt"},
 	// The keyed layer's own record of a request's key, a layer inside the fence's check: claimed
 	// before the handler, renewed while it runs, settled or released once it has answered. The
 	// write's own change and the key's commit mark commit in the handler's fenced transaction; a
@@ -207,9 +195,8 @@ var Allowed = []Exception{
 }
 
 // Reached are the functions behind the daemon's routes the walk must reach: the writes of an
-// issue, an artifact, a message and a claim, the going run's records of its posts and its
-// searches, and the mention sender's send and release, which only the fields its constructor's
-// parameters fill hold.
+// issue, an artifact, a message and a claim, and the going run's records of its posts and its
+// searches.
 var Reached = []Function{
 	{File: "internal/dispatch/api/issue_patch_rank.go", Name: "server.writeIssue"},
 	{File: "internal/dispatch/api/artifacts.go", Name: "server.storeArtifact"},
@@ -217,8 +204,6 @@ var Reached = []Function{
 	{File: "internal/dispatch/api/issue_claim.go", Name: "server.claimWrite"},
 	{File: "internal/dispatch/api/going.go", Name: "server.recordGoingPosts"},
 	{File: "internal/dispatch/api/search_record.go", Name: "server.insertSearchRecord"},
-	{File: "internal/dispatch/api/comment_mention_sender.go", Name: "server.sendCommentMention"},
-	{File: "internal/dispatch/api/comment_mention_claims.go", Name: "server.releaseMentionClaims"},
 }
 
 // refusal is the message of each write the rule refuses: the function it is made in, and the

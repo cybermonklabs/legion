@@ -681,9 +681,10 @@ type stepRefusal struct{ step string }
 
 func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 
-// A transaction a request opens takes two steps before its COMMIT (BeforeCommit): the Legion
-// fence's (WithFenceStep), then the keyed layer's commit mark (WithBeforeCommit), in that order
-// whichever was set first. WithoutBeforeCommit takes the mark off and leaves the fence's step, so
+// A transaction a request opens takes its steps before its COMMIT (BeforeCommit): the Legion
+// fence's (WithFenceStep), then a request-write step (WithBeforeRequestWriteCommit), then the keyed
+// layer's commit mark (WithBeforeCommit), in that order whichever was set first.
+// WithoutBeforeCommit takes the request-write step and the mark off and leaves the fence's step, so
 // a request's bookkeeping transaction (docs.Service.admitConditionalEdit, api's
 // insertRelatedChecks) is still fenced, and the fence's step alone has the transaction wrapped. A
 // step's refusal is handed to the call Commit's context carries (WithStepRefused) while the
@@ -709,8 +710,12 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 		}
 	}
 	fenceRefusal, markRefusal := &stepRefusal{step: "the fence"}, &stepRefusal{step: "the mark"}
+	requestRefusal := &stepRefusal{step: "the request write"}
 	both := func(ctx context.Context, fence, mark error) context.Context {
 		return WithBeforeCommit(WithFenceStep(ctx, step("fence", fence)), step("mark", mark))
+	}
+	three := func(ctx context.Context, request error) context.Context {
+		return WithBeforeRequestWriteCommit(both(ctx, nil, nil), step("request write", request))
 	}
 	tracked := poolguard.WithTransactionTracking(context.Background())
 	for n, row := range []struct {
@@ -737,6 +742,12 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 			ctx:  WithoutBeforeCommit(both(context.Background(), fenceRefusal, nil)), ran: []string{"fence"}, refusal: fenceRefusal,
 		},
 		{name: "the mark refuses", ctx: both(tracked, nil, markRefusal), ran: []string{"fence", "mark"}, refusal: markRefusal},
+		{name: "a request-write step", ctx: three(tracked, nil), ran: []string{"fence", "request write", "mark"}},
+		{
+			name: "the request-write step refuses", ctx: three(tracked, requestRefusal),
+			ran: []string{"fence", "request write"}, refusal: requestRefusal,
+		},
+		{name: "the request-write step and the mark taken off", ctx: WithoutBeforeCommit(three(tracked, nil)), ran: []string{"fence"}},
 		{name: "a transaction already failed", ctx: both(tracked, nil, nil), failed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -810,5 +821,74 @@ func TestTheFenceStepRunsBeforeTheCommitMark(t *testing.T) {
 				t.Errorf("row %d stored %v, want %v", n, stored, want)
 			}
 		})
+	}
+}
+
+// A layer that installs its commit step inside another's keeps both: the step already on the
+// context runs first, an error from it ends the commit before the later step, and
+// WithoutBeforeCommit takes every step of the slot off.
+func TestWithBeforeCommitKeepsTheStepAlreadyOnTheContext(t *testing.T) {
+	t.Parallel()
+	var ran []string
+	step := func(name string, err error) BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return err
+		}
+	}
+	stepOf := func(ctx context.Context) BeforeCommit {
+		got, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+		return got
+	}
+
+	both := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", nil))
+	if err := stepOf(both)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"outer", "inner"}) {
+		t.Fatalf("the chained steps ran %q with error %v, want outer then inner and no error", ran, err)
+	}
+
+	ran = nil
+	refused := errors.New("the outer step refuses")
+	stopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", refused)), step("inner", nil))
+	if err := stepOf(stopped)(context.Background(), nil); !errors.Is(err, refused) || !slices.Equal(ran, []string{"outer"}) {
+		t.Fatalf("a refusing outer step ran %q with error %v, want outer alone and its error", ran, err)
+	}
+
+	ran = nil
+	laterRefusal := errors.New("the inner step refuses")
+	laterStopped := WithBeforeCommit(WithBeforeCommit(context.Background(), step("outer", nil)), step("inner", laterRefusal))
+	if err := stepOf(laterStopped)(context.Background(), nil); !errors.Is(err, laterRefusal) || !slices.Equal(ran, []string{"outer", "inner"}) {
+		t.Fatalf("a refusing inner step ran %q with error %v, want both steps and its error", ran, err)
+	}
+
+	if got := stepOf(WithBeforeCommit(WithoutBeforeCommit(both), step("after", nil))); got == nil {
+		t.Fatal("a step installed after WithoutBeforeCommit is missing")
+	} else if ran = nil; got(context.Background(), nil) != nil || !slices.Equal(ran, []string{"after"}) {
+		t.Fatalf("after WithoutBeforeCommit the steps ran %q, want the later step alone", ran)
+	}
+}
+
+// begin composes request-write steps, in installation order, before ordinary steps.
+// WithoutRequestWriteCommit removes only the request-write steps; WithoutBeforeCommit removes both.
+func TestBeforeCommitOfOrdersRequestWriteStepsFirst(t *testing.T) {
+	t.Parallel()
+	var ran []string
+	step := func(name string) BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return nil
+		}
+	}
+	ctx := WithBeforeCommit(context.Background(), step("ordinary"))
+	ctx = WithBeforeRequestWriteCommit(ctx, step("first"))
+	ctx = WithBeforeRequestWriteCommit(ctx, step("second"))
+	if err := beforeCommitOf(ctx)(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+		t.Fatalf("composed steps ran %q with error %v, want first, second, ordinary", ran, err)
+	}
+	ran = nil
+	if err := beforeCommitOf(WithoutRequestWriteCommit(ctx))(context.Background(), nil); err != nil || !slices.Equal(ran, []string{"ordinary"}) {
+		t.Fatalf("steps without request-write ran %q with error %v, want ordinary alone", ran, err)
+	}
+	if beforeCommitOf(WithoutBeforeCommit(ctx)) != nil {
+		t.Fatal("WithoutBeforeCommit left a composed step")
 	}
 }

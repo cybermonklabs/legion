@@ -37,7 +37,7 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 	}
 }
 
-// serve sends on the lane's context, which fencewrite.Allowed names it for.
+// serve sends on the lane's context, made from the server's lifetime.
 func (m *mentionSender) serve(item mentionSend) {
 	m.send(m.ctx, item)
 }
@@ -53,7 +53,7 @@ func (s *server) sendCommentMention(ctx context.Context, item mentionSend) bool 
 	return true
 }
 
-// releaseMentionClaims gives back a refused send's claim, which fencewrite.Allowed names.
+// releaseMentionClaims gives back a refused send's claim with a bare write.
 func (s *server) releaseMentionClaims(ctx context.Context, item mentionSend) error {
 	return s.pool.Exec(ctx, "update mention_attempts set claimed_at = null")
 }

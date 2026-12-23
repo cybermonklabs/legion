@@ -75,8 +75,10 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/handlers.go", 20, "the function literal at internal/dispatch/api/handlers.go:20 in api.server.postComment", "a bare write: update issues set seen = true"),
 		at("api/handlers.go", 47, "api.server.postStatus", "a bare write: insert into statuses (id) values ($1)"),
 		at("api/handlers.go", 61, "api.server.replayComment", "a bare write: update comments set replayed = true"),
+		at("api/handlers.go", 67, "api.server.claimQueuedMention", "a bare write: update mention_deliveries set claimed_at = now()"),
 		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
 		at("api/mentions.go", 47, "api.server.sendCommentMention", "a bare write: update mention_attempts set sent = true"),
+		at("api/mentions.go", 58, "api.server.releaseMentionClaims", "a bare write: update mention_attempts set claimed_at = null"),
 		at("api/server.go", 46, "the function literal at internal/dispatch/api/server.go:44 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
 		at("api/server.go", 103, "the function literal at internal/dispatch/api/server.go:101 in api.server.timesHandler", "a bare write: update handler_times set seen = true"),
 		at("api/server.go", 110, "the function literal at internal/dispatch/api/server.go:108 in api.server.reportsContextEnd", "a bare write: update context_ends set seen = true"),
@@ -91,14 +93,14 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // returns made from nothing (docs.Service.Detach); pgx's BeginFunc handed the pool and
 // context.Background(); a transaction of another package whose context parameter a daemon route
 // hands context.Background() (docs.Service.Apply); a retry whose write, held in a variable, runs
-// on the server's lifetime, a field no reached function fills (retryRecord); a struct literal whose
-// embedded context is made from nothing; and a function handed a context made in a function
+// on the server's lifetime, a field no reached function fills (retryRecord); the mention sender's
+// lane, whose context is such a field (mentionSender.serve's); a struct literal whose embedded
+// context is made from nothing; and a function handed a context made in a function
 // fencewrite.Allowed names and one made in another, which is judged by the other (refreshStats).
 // Not reported: the request's context, one derived from it in another package
 // (docs.Service.Derive), through store.WithoutBeforeCommit or by a struct literal that embeds it,
 // store.WithFenceStep with legion.TransactionStep's step or with the step store.FenceStepOf reads
-// off the request's context (retryRecordFenced), the mention sender's lane, whose context is made
-// where Allowed names it (mentionSender.serve), and a function only an allowed function hands its
+// off the request's context (retryRecordFenced), and a function only an allowed function hands its
 // context (refreshTerms).
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
@@ -111,6 +113,8 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	}
 	want := []string{
 		tx("api/derived.go", 17, "api.server.postDerived", background("api/derived.go", 17)),
+		tx("api/mentions.go", 48, "api.server.sendCommentMention", "the parameter ctx, which api.mentionSender.serve's call at internal/dispatch/api/mentions.go:42, "+
+			"which hands it the field ctx, which no reached function fills at internal/dispatch/api/mentions.go:42"),
 		tx("api/records.go", 31, "api.server.insertRelated", "the parameter ctx, which the function literal at internal/dispatch/api/records.go:19 in api.server.recordRelated's call at internal/dispatch/api/records.go:19, "+
 			"which hands it the parameter ctx, which the function literal at internal/dispatch/api/records.go:25 in api.server.retryRecord's call at internal/dispatch/api/records.go:26, "+
 			"which hands it the field lifetime, which no reached function fills at internal/dispatch/api/records.go:26"),
@@ -207,17 +211,12 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	}
 	want := []string{
 		api(3, "the rule cannot read the Legion daemon's client packages/daemon/internal/dispatch, so cannot tell the write routes it calls"),
-		gone("api.mentionSender.serve"),
-		gone("api.server.claimQueuedMention"),
 		gone("api.server.claimRequestKey"),
 		gone("api.server.createStoredMessage"),
 		gone("api.server.insertSearchRecord"),
 		gone("api.server.recordGoingPosts"),
-		gone("api.server.releaseMentionClaims"),
-		gone("api.server.releaseMentionClaims"),
 		gone("api.server.releaseRequestKey"),
 		gone("api.server.renewRequestKey"),
-		gone("api.server.sendCommentMention"),
 		gone("api.server.settleRequestKey"),
 		gone("api.server.storeArtifact"),
 		gone("api.server.versionAtTheCut"),

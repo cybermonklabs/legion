@@ -2511,6 +2511,7 @@ var stepRules = []string{
 	"settle before a relaunch keeps the owed start of the run it starts again",
 	"settle before a relaunch at another role withdraws the run's owed start",
 	"a failure that names only work on main is refused", "a merged input stands", "the merged gate takes the merge",
+	"reported run at its entry", "reported run of its claim's highest entry", "reported run of no claim",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2601,6 +2602,9 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 					seen["a fail with no step to return to runs its step again"] = true
 				}
 			}
+		}
+		if branch, ran := reportedRunReached(before, e, effects); ran {
+			seen[branch] = true
 		}
 		switch {
 		case e.Kind == workflow.EventAgentAvailable && slices.ContainsFunc(effects, isStartedClose):
@@ -3040,6 +3044,61 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 				}
 			}
 		}
+	}
+}
+
+// reportedRunReached is the branch of the workflow core's reportedRun that a report ran on before, and
+// whether it ran: a report the step refused nothing for ran rule 9 and so reportedRun, since every
+// return before rule 9 (a stale generation, an architect, no scope, a passed task, another worker, a
+// superseded run, rule 8) refuses it. A refused report is not counted, whatever it would have read.
+func reportedRunReached(before workflow.State, e workflow.Event, effects []workflow.Effect) (string, bool) {
+	if e.Kind != workflow.EventReport || slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectRefuse }) {
+		return "", false
+	}
+	return reportedRunBranch(before, e.Report), true
+}
+
+// reportedRunBranch is the branch of the workflow core's reportedRun that a report reads on before:
+// its run at its entry (the first run of its claim and role at an entry above 0), else its claim's run
+// of the highest entry, else none; a report that names no claim reads none at once. The Lean copy
+// keeps reportedRun's two-step form where Go reads the first branch through runAtEntry, so the
+// comparison holds them equal only on the branches the seeds reach.
+func reportedRunBranch(before workflow.State, r workflow.Report) string {
+	if r.Claim == "" {
+		return "reported run of no claim"
+	}
+	if r.Entry > 0 && slices.ContainsFunc(before.Runs, func(run workflow.Run) bool {
+		return run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry
+	}) {
+		return "reported run at its entry"
+	}
+	if slices.ContainsFunc(before.Runs, func(run workflow.Run) bool { return run.Claim == r.Claim }) {
+		return "reported run of its claim's highest entry"
+	}
+	return "reported run of none of its claim"
+}
+
+// A report refused before rule 9 never runs reportedRun, so the comparison's branch count leaves it
+// out: a stale-generation report whose claim, role and entry match c's tester run is refused
+// HANDOFF_STALE_GENERATION and counts no branch. The control is the same report with no refusal among
+// its effects, which counts its run at its entry.
+func TestARefusedReportCountsNoReportedRunBranch(t *testing.T) {
+	t.Parallel()
+	s := caseAttesting()
+	r := caseReport("tester-stale", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+	r.Task, r.Generation, r.Serving = "c", 2, 2
+	e := workflow.NewReport(200, r)
+	_, effects := workflow.Step(s, e)
+	if !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+		return f.Kind == workflow.EffectRefuse && f.Refuse.Code == "HANDOFF_STALE_GENERATION"
+	}) {
+		t.Fatalf("the stale-generation report answered %+v; want it refused HANDOFF_STALE_GENERATION", effects)
+	}
+	if branch, ran := reportedRunReached(s, e, effects); ran {
+		t.Fatalf("the refused report counted the branch %q; want none", branch)
+	}
+	if branch, ran := reportedRunReached(s, e, nil); !ran || branch != "reported run at its entry" {
+		t.Fatalf("the same report with no refusal counted %q, %t; want its run at its entry", branch, ran)
 	}
 }
 
@@ -3675,6 +3734,9 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 }
 
 func stepCases() []stepCase {
+	retryWithChild := childOpenAt3()
+	retryWithChild.RunningAgentsKnown = true
+	retryWithChild.RunningAgents = []workflow.AgentOccupant{{Task: "a", Place: 3, Agent: "x", ClaimAgent: "t"}}
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
 	// The tester of entry 1 was still at work when the issue moved back to implementing; the
@@ -4653,6 +4715,33 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// The copy's Faults/ReportReadAtStanding.lean refutes_without_route: a stands at its second testing place,
+			// and the state holds no run of entry 1, the tester's first run of place 1, which step 1's run of entry 2
+			// hides. The route resolved the tester's pass of entry 1 to place 1 (Place). Rule 9a refuses it
+			// HANDOFF_NOT_CURRENT_STEP, unspent. A Go that reads it at the place of its run at its entry finds none,
+			// reads it at place 2 with the claim's newest run as its own, and ends a.
+			name:   "route_resolved_earlier_step_refused",
+			start:  routedEarlierTesting(),
+			events: []workflow.Event{workflow.NewReport(200, routedTesterPass(1, 1))},
+			check:  refusedNotCurrentStep,
+		},
+		{
+			// Its control: the tester's pass of entry 3, which the route resolved to place 2, where a stands, ends a.
+			name:   "route_resolved_earlier_step_control",
+			start:  routedEarlierTesting(),
+			events: []workflow.Event{workflow.NewReport(200, routedTesterPass(3, 2))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Fatalf("the pass of the place a stands at was refused %s: %s", f.Refuse.Code, f.Refuse.Words)
+					}
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskDone || a.At != 2 {
+					t.Fatalf("the tester's pass left a %s at %d, want it done at 2", a.State, a.At)
+				}
+			},
+		},
+		{
 			// The copy's no_run_role_cleared: a tester, no role of a's line, passes a on a
 			// claim that runs no run. A Go that reads current by phase alone takes it.
 			name:   "no_run_role_report_refused",
@@ -5161,7 +5250,7 @@ func stepCases() []stepCase {
 			// holds the start for the children: the await_children effect carries the retry's reason as its owe's
 			// and as the cause, and the task awaits its children.
 			name:   "retry_awaits_children",
-			start:  childOpenAt3(),
+			start:  retryWithChild,
 			events: []workflow.Event{workflow.NewRetry(200, workflow.Retry{Role: workflow.Tester, Claim: "t", Reason: "again"})},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "the retry while a child is open", effects[0], workflow.EffectAwaitChildren, workflow.EffectNotice)
@@ -5170,6 +5259,9 @@ func stepCases() []stepCase {
 				}
 				if a := states[0].Tasks[0]; a.State != workflow.TaskAwaitingChildren || a.At != 3 {
 					t.Errorf("the retry left task a %s at %d, want awaiting its children at 3", a.State, a.At)
+				}
+				if got := states[0].RunningAgents; len(got) != 0 {
+					t.Errorf("retry held by a child still occupies its tester's agent: %+v", got)
 				}
 			},
 		},
@@ -5942,6 +6034,24 @@ func testedOnceAt2() workflow.State {
 			Verdict: workflow.VerdictPass, Completed: 90}}}
 }
 
+// routedEarlierTesting is task a at place 2 of `tester tester`, the tester's run of place 1 started again at entry 2, so
+// the state holds no run of entry 1, and its run of place 2 at entry 3.
+func routedEarlierTesting() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)}}}},
+		Runs: []workflow.Run{caseRun("a", 1, workflow.Tester, 2), caseRun("a", 2, workflow.Tester, 3)}}
+}
+
+// routedTesterPass is the tester's pass on a of entry, which the route resolved to place.
+func routedTesterPass(entry, place int64) workflow.Report {
+	r := caseReport("tester-routed", workflow.Tester, entry, workflow.VerdictPass, "tests pass", caseTestBody)
+	r.Place = place
+	return r
+}
+
 // otherOnlyAt is task a at place at of its one testing step, the role other's, with that role's run of entry 1: the
 // tester has no place on a's line.
 func otherOnlyAt(at int64) workflow.State {
@@ -6591,8 +6701,12 @@ func TestStepAgreesWithLean(t *testing.T) {
 		seen, hits := map[string]bool{}, map[string]int{}
 		witness := reached(seen, hits)
 		seeds, events := 0, 0
+		branches := map[string]int{}
 		agreed := func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect) {
 			events++
+			if branch, ran := reportedRunReached(before, e, effects); ran {
+				branches[branch]++
+			}
 			witness(before, e, after, effects)
 		}
 		began := time.Now()
@@ -6630,6 +6744,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 			})
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
+		t.Logf("reportedRun branches the compared reports reached: %v", branches)
 		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
 		// fixed-seed test).
 		t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
