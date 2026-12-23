@@ -89,21 +89,6 @@
 #      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
 #      a tag is a name the registry can move, so only a digest names the bytes a job ran. Outside
-#      a Dockerfile and a job's `services:` (rule 6), the digest need not be a row's: a row's
-#      digest moves when its image moves, and the package keeps the digest it left under the tag
-#      it had, so a branch pinned on it still pulls it. Rule 9 reads that the package holds it, in
-#      the change's own run (//.github/scripts:check_ci_images_package), so a pin a job pulls only
-#      after the merge, on a schedule or by hand is refused before the merge,
-#   6. a FROM of a Dockerfile in CI's reach, or a job's `services:` image, whose digest no row
-#      holds. Rule 7 and .github/scripts/check-bun-version.sh read a base image's Go or Bun
-#      release from its row, so a FROM on a digest no row holds would build with a release no
-#      check read: the package still serves copies whose rows are gone. A bump keeps the row its
-#      FROMs leave for this reason, and a kept row may go once no pin or FROM names it. A
-#      service is the server a job's tests run against, and .github/scripts/mirror-ci-images.sh's
-#      `pin-built` moves each tracked pin of a built row's digest with the row, so a service on a
-#      row's digest stays on the image that row names. A service on a digest no row holds moves
-#      with no row, and the job tests against a server whose recipe or version no row records.
-#      A job's `container:` image may name any digest the package keeps, as rule 5 says,
 #   7. a FROM of a Dockerfile in CI's reach whose row copies library/golang at a version other
 #      than ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
@@ -111,7 +96,6 @@
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
 #      here. A reference outside a Dockerfile builds no stage, so this rule passes it on any
-#      digest rules 5 and 6 admit, a kept golang row's among them.
 #      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
