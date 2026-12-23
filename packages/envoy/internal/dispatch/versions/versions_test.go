@@ -545,14 +545,16 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 
 	var unset versions.Form
 	for name, operation := range map[string]func(){
-		"HasTextForm":     func() { unset.HasTextForm() },
-		"TextOf":          func() { unset.TextOf("v") },
-		"SizeOf":          func() { unset.SizeOf("v") },
-		"DocumentSizeOf":  func() { unset.DocumentSizeOf("v") },
-		"SearchOf":        func() { unset.SearchOf("v") },
-		"SchemaVersionOf": func() { unset.SchemaVersionOf("v") },
-		"IsDocument":      func() { unset.IsDocument("v") },
-		"CopyColumns":     func() { unset.CopyColumns() },
+		"HasTextForm":          func() { unset.HasTextForm() },
+		"TextOf":               func() { unset.TextOf("v") },
+		"SizeOf":               func() { unset.SizeOf("v") },
+		"DocumentSizeOf":       func() { unset.DocumentSizeOf("v") },
+		"DocumentSizeAt":       func() { unset.DocumentSizeAt("v.artifact_id", "v.number") },
+		"NewestDocumentSizeOf": func() { unset.NewestDocumentSizeOf("v.artifact_id") },
+		"SearchOf":             func() { unset.SearchOf("v") },
+		"SchemaVersionOf":      func() { unset.SchemaVersionOf("v") },
+		"IsDocument":           func() { unset.IsDocument("v") },
+		"CopyColumns":          func() { unset.CopyColumns() },
 	} {
 		if !panicked(operation) {
 			t.Errorf("the zero Form's %s answered, want a panic", name)
@@ -770,6 +772,32 @@ func TestNewestAndSQLFragments(t *testing.T) {
 	}
 	if text != "first body\n" || size != 11 || docSize != 11 || searchText == "" || searchSize <= 0 || !isDoc || isFile || schemaVer != 5 {
 		t.Errorf("fragments = (%q, %d, %d, %q, %d, %v, %v, %d)", text, size, docSize, searchText, searchSize, isDoc, isFile, schemaVer)
+	}
+}
+
+// DocumentSizeAt and NewestDocumentSizeOf read the size of the version the caller's statement
+// names as DocumentSizeOf reads it, a delta row's from its form row, and null where no such version
+// is.
+func TestTheSizeFragmentsReadTheVersionTheCallerNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "SIZ", "SIZ-1", 1, "spec")
+	insertWholeVersion(t, db, artifactID, 1, "first\n", 1)
+	insertWholeVersion(t, db, artifactID, 2, "second\n", 1)
+	convertToDelta(t, db, artifactID, 1, "second\n", "first\n")
+
+	var delta, newest, missing *int
+	if err := db.Pool.QueryRow(ctx, `
+		select `+versions.HeadForm.DocumentSizeAt("a.id", "1")+`,
+		       `+versions.HeadForm.NewestDocumentSizeOf("a.id")+`,
+		       `+versions.HeadForm.DocumentSizeAt("a.id", "3")+`
+		  from artifacts a where a.id = $1::uuid`, artifactID).Scan(&delta, &newest, &missing); err != nil {
+		t.Fatalf("read the size fragments: %v", err)
+	}
+	if delta == nil || *delta != len("first\n") || newest == nil || *newest != len("second\n") || missing != nil {
+		t.Errorf("sizes = (%v, %v, %v), want the delta's %d, the newest's %d and none for a version that is not",
+			delta, newest, missing, len("first\n"), len("second\n"))
 	}
 }
 

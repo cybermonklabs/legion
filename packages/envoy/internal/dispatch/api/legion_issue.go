@@ -175,14 +175,14 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 	var answer legionIssueResponse
 	err := s.deps.Store.Pool.RunReadOnly(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		var err error
-		answer, err = readLegionIssueIn(ctx, tx, key, detail)
+		answer, err = s.readLegionIssueIn(ctx, tx, key, detail)
 		return err
 	})
 	return answer, err
 }
 
 // readLegionIssueIn is readLegionIssue's reads, in tx.
-func readLegionIssueIn(ctx context.Context, tx pgx.Tx, key string, detail *model.Issue) (legionIssueResponse, error) {
+func (s *server) readLegionIssueIn(ctx context.Context, tx pgx.Tx, key string, detail *model.Issue) (legionIssueResponse, error) {
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

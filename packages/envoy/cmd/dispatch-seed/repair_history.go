@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // repairDocumentHistory runs `dispatch-seed --repair-document-history` on the database
@@ -137,9 +138,11 @@ func (h historyState) partial() string {
 const repairHistoryBatch = 200
 
 // historyRepair is one run of the repair over one database: the plan of the seed that filled it,
-// each of the plan's documents by id, and the block ids each document's anchors name.
+// each of the plan's documents by id, and the block ids each document's anchors name. form is the
+// database's version form (versions.ReadForm), through which the repair reads a version's text.
 type historyRepair struct {
 	database *store.Store
+	form     versions.Form
 	plan     *seedPlan
 	byID     map[string]int
 	anchors  map[string][]string
@@ -204,7 +207,11 @@ func repairDocumentHistories(ctx context.Context, database *store.Store, sizes s
 			return fmt.Errorf("the database's schema carries no %s, which the repair reads", table)
 		}
 	}
-	repair := &historyRepair{database: database, plan: newPlan(sizes, newLegionPlan(sizes))}
+	form, err := versions.ReadForm(ctx, database.Pool)
+	if err != nil {
+		return fmt.Errorf("read the database's version form: %w", err)
+	}
+	repair := &historyRepair{database: database, form: form, plan: newPlan(sizes, newLegionPlan(sizes))}
 	repair.byID = make(map[string]int, len(repair.plan.documents))
 	for index, document := range repair.plan.documents {
 		repair.byID[document.ID] = index
@@ -402,7 +409,7 @@ func (h *historyRepair) readBatch(ctx context.Context, indexes []int) ([]*stored
 		       l.number, l.markdown, l.created_at
 		from unnest($1::uuid[]) with ordinality as w (id, n)
 		join artifacts a on a.id = w.id and a.kind = 'doc'
-		join lateral (select v.number, v.markdown, v.created_at from artifact_versions v
+		join lateral (select v.number, `+h.form.TextOf("v")+` as markdown, v.created_at from artifact_versions v
 		               where v.artifact_id = a.id order by v.number desc limit 1) l on true
 		order by w.n`, ids)
 	if err != nil {
@@ -520,7 +527,7 @@ func (h *historyRepair) write(ctx context.Context, batch []*storedDocument) erro
 		update artifact_versions v set doc_update_version = $4::bigint
 		from unnest($1::uuid[], $2::int[], $3::text[]) as l (id, number, sum)
 		where v.artifact_id = l.id and v.number = l.number and v.doc_update_version = 0
-		  and md5(v.markdown) = l.sum
+		  and md5(`+h.form.TextOf("v")+`) = l.sum
 		  and not exists (select 1 from artifact_versions n where n.artifact_id = v.artifact_id and n.number > v.number)`,
 		ids, numbers, sums, documentHistoryVersion)
 	if err != nil {
@@ -594,13 +601,17 @@ const historyCheckFailuresShown = 20
 // failed, naming the first of those with the reason. It answers an error where one failed.
 func checkHistoriesLoad(ctx context.Context, database *store.Store, ids []string, label string, out io.Writer) error {
 	started := time.Now()
+	form, err := versions.ReadForm(ctx, database.Pool)
+	if err != nil {
+		return fmt.Errorf("read the database's version form: %w", err)
+	}
 	persistence := docs.NewPgVersioned(database)
 	refusals := make([]error, len(ids))
 	var checking errgroup.Group
 	checking.SetLimit(runtime.GOMAXPROCS(0))
 	for index, id := range ids {
 		checking.Go(func() error {
-			refusals[index] = loadedHistoryRefusal(ctx, database, persistence, id)
+			refusals[index] = loadedHistoryRefusal(ctx, database, form, persistence, id)
 			return ctx.Err()
 		})
 	}
@@ -631,13 +642,13 @@ func checkHistoriesLoad(ctx context.Context, database *store.Store, ids []string
 // block-id backfill reports of every document a seed wrote no history for. The latest version must
 // record the history's head as its doc_update_version; every block of the tree must carry an id of
 // its own (pmdoc.BlockIDRepairCount), so the backfill stamps none; and the tree must render that
-// version's markdown byte for byte, with the blocks document_blocks indexes: their ids, their types
-// and their texts.
-func loadedHistoryRefusal(ctx context.Context, database *store.Store, persistence *docs.PgVersioned, id string) error {
+// version's text (form.TextOf) byte for byte, with the blocks document_blocks indexes: their ids,
+// their types and their texts.
+func loadedHistoryRefusal(ctx context.Context, database *store.Store, form versions.Form, persistence *docs.PgVersioned, id string) error {
 	var markdown string
 	var cursor int64
 	if err := database.Pool.QueryRow(ctx, `
-		select markdown, doc_update_version from artifact_versions
+		select `+form.TextOf("")+`, doc_update_version from artifact_versions
 		where artifact_id = $1 order by number desc limit 1`, id).Scan(&markdown, &cursor); err != nil {
 		return fmt.Errorf("read its latest version: %w", err)
 	}

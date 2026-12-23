@@ -165,8 +165,8 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			nameParts: SearchNameOfIssue,
 			sized: `
 		select i.key, octet_length(i.key) + octet_length(i.title) +
-		       coalesce((select ` + form.DocumentSizeOf("v") + ` from artifacts a join artifact_versions v on v.artifact_id = a.id
-		                  where a.issue_key = i.key and a.is_primary order by v.number desc limit 1), 0)
+		       coalesce((select ` + form.NewestDocumentSizeOf("a.id") + ` from artifacts a
+		                  where a.issue_key = i.key and a.is_primary), 0)
 		  from issues i`,
 		},
 		{
@@ -184,10 +184,9 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			key:    "a.id", keyType: "uuid",
 			nameParts: SearchNameOfDocument,
 			sized: `
-		select a.id::text, octet_length(a.name) + octet_length(a.slug) + coalesce(` + form.DocumentSizeOf("v") + `, 0)
+		select a.id::text, octet_length(a.name) + octet_length(a.slug) + coalesce(` + form.DocumentSizeAt("a.id", "d.number") + `, 0)
 		  from artifacts a
-		  join document_search_current d on d.artifact_id = a.id
-		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
+		  join document_search_current d on d.artifact_id = a.id`,
 		},
 		{
 			kind: "comment",

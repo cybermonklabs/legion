@@ -863,7 +863,7 @@ func (s *server) relatedMeaningSearch(
 				return err
 			}
 		}
-		response, err = relatedMeaningRead(ctx, tx, relatedMeaningStatementFor(statements, project, filled), project, viewer, picked, excluded,
+		response, err = relatedMeaningRead(ctx, tx, relatedMeaningStatementFor(statements, project, filled), project, viewer, picked, excluded, trees,
 			embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 		return err
 	})
@@ -879,7 +879,7 @@ func (s *server) relatedMeaningSearch(
 // (searchMeaningWalkCalls) ends the walks as the bound does.
 func relatedMeaningRead(
 	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	excluded []string, meaning ...any,
+	excluded []string, trees bool, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	plain, err := relatedArguments(ctx, project, viewer, picked, nil, meaning...)
 	if err != nil {

@@ -308,6 +308,26 @@ func (f Form) DocumentSizeOf(alias string) string {
 	return "octet_length(" + colPrefix(alias) + "markdown)"
 }
 
+// sizedVersion is the alias of the version row DocumentSizeAt and NewestDocumentSizeOf read, a name
+// no caller's statement binds, so the expressions a caller passes them keep naming its own rows.
+const sizedVersion = "sized_version"
+
+// DocumentSizeAt returns a SQL expression for the UTF-8 byte length of the text of version number
+// of artifact, each a SQL expression of the caller's statement, read as f.DocumentSizeOf reads it:
+// null where no such version is or it is a file version.
+func (f Form) DocumentSizeAt(artifact, number string) string {
+	return "(select " + f.DocumentSizeOf(sizedVersion) + " from artifact_versions " + sizedVersion +
+		" where " + sizedVersion + ".artifact_id = " + artifact + " and " + sizedVersion + ".number = " + number + ")"
+}
+
+// NewestDocumentSizeOf returns a SQL expression for the UTF-8 byte length of the text of the
+// highest-numbered version of artifact, a SQL expression of the caller's statement, read as
+// f.DocumentSizeOf reads it: null where artifact has no version or its newest is a file version.
+func (f Form) NewestDocumentSizeOf(artifact string) string {
+	return "(select " + f.DocumentSizeOf(sizedVersion) + " from artifact_versions " + sizedVersion +
+		" where " + sizedVersion + ".artifact_id = " + artifact + " order by " + sizedVersion + ".number desc limit 1)"
+}
+
 // SearchOf returns the search-vector expression matching f's schema.
 func (f Form) SearchOf(alias string) string {
 	if f.head() {

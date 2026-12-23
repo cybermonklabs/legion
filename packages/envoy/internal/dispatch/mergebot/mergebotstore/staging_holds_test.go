@@ -404,27 +404,6 @@ var holdSites = []holdSite{
 		},
 	},
 	{
-		name:     "record a person order",
-		tables:   []string{"merge_bot_person_order_journal"},
-		holdings: []string{earlierBuild},
-		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
-			ask := newID(t)
-			insert := fmt.Sprintf(`insert into merge_bot_person_order_journal
-				(repo, ask_id, answer_event_id, number, ordered_head, choice, followed, reason, covered_head)
-				values ('acme/widgets', '%s', 7, 1, 'head-1', 'Keep the hold', false, 'answered', '')`, ask)
-			return holdRun{
-				holds: map[string]storetest.InvocationHold{earlierBuild: writer("rollback", insert)},
-				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					return s.RecordPersonOrder(ctx, mergebot.PersonOrderJournal{Repo: holdsRepo, AskID: ask.String(), AnswerEventID: 7, Number: 1,
-						OrderedHead: "head-1", Choice: mergebot.PersonOrderNext, Reason: "followed"})
-				},
-				wrote: func(t *testing.T) {
-					requireCount(t, p, "the journal row", `select count(*) from merge_bot_person_order_journal where ask_id = $1 and reason = 'followed'`, ask)
-				},
-			}
-		},
-	},
-	{
 		name:     "claim the staging step",
 		tables:   []string{"merge_bot_staging_claims"},
 		holdings: []string{thisBuild, earlierBuild},

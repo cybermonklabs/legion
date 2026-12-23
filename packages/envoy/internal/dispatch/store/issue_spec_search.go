@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -440,12 +441,12 @@ const issueSpecSearchState = `
 	from issue_spec_search_state for no key update nowait`
 
 // issueSpecFillCandidates reads the next issues above the fill's cursor with the stored bytes of
-// each one's newest spec version's vector (artifact_versions.search, the spec's own vector), 0 for
-// an issue with none.
-const issueSpecFillCandidates = `
+// each one's newest whole spec version's vector (versions.SearchSizeOf, the spec's own vector), 0
+// for an issue with none.
+var issueSpecFillCandidates = `
 	select i.key, coalesce((
-		select pg_column_size(v.search) from artifacts a join artifact_versions v on v.artifact_id = a.id
-		where a.issue_key = i.key and a.is_primary and v.markdown is not null
+		select ` + versions.SearchSizeOf("v") + ` from artifacts a join artifact_versions v on v.artifact_id = a.id
+		where a.issue_key = i.key and a.is_primary and ` + versions.IsWhole("v") + `
 		order by v.number desc limit 1), 0)
 	from issues i where i.key = any($1::text[]) or i.key > $2
 	order by i.key = any($1::text[]) desc, i.key limit $3`

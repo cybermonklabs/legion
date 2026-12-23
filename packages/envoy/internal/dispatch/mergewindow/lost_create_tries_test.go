@@ -52,7 +52,7 @@ func newLostCreate(t *testing.T) lostCreate {
 
 // recover runs the recovery of c's lost create on lease.
 func (c lostCreate) recover(ctx context.Context, lease *pgxpool.Conn) ([]int64, error) {
-	return c.e.recoverLostCreates(ctx, lease, "acme/widgets", "head-sha", []int64{c.attempt}, nil, false, c.observed, map[string]verdictRow{}, time.Now())
+	return windowJournal.recoverLostCreates(c.e, ctx, lease, "acme/widgets", "head-sha", []int64{c.attempt}, nil, false, c.observed, map[string]verdictRow{}, time.Now())
 }
 
 // heldAttempt holds c's attempt's row, as a lost session's receipt (publicationReceipt) holds it

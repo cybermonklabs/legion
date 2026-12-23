@@ -2053,7 +2053,7 @@ var versionTextAccessorFunctions = map[string]string{
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
 	"artifact_version_text_sha256":    "0dc6268b8e15037eebe453a20d488d57",
 	"artifact_versions_search":        "6c4473abb0a915466d1f2ce360999da8",
-	"artifact_versions_issues_search": "e0a724bd713da695e88fbc5ef1820b8b",
+	"artifact_versions_issues_search": "e9b86fa93cb99bba308f4f5b07466826",
 }
 
 // versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
@@ -2064,12 +2064,24 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 		reason: "it reads the newest version, which every form keeps whole; changing it would empty embedding_issue_sources",
 	},
 	"search_coverage_issue_refresh": {
-		md5:    "e7c1aeadd1cd63c2f1be9d6385d372ad",
+		md5:    "b6462316c7634823a018380822ea240d",
 		reason: "it reads text only through issue_embedding_spec",
 	},
 	"artifact_versions_document_search": {
-		md5:    "5da9d6cb2ff1e9afe31a3d6438ed32d6",
+		md5:    "b99eb9e428cc0bf995cdaac625aee6b0",
 		reason: "it reads new.search of a whole row, under its trigger's when (new.markdown is not null)",
+	},
+	"document_search_chunk_pass": {
+		md5:    "1075fc4ea4fe7262546c9bfc35d4628a",
+		reason: "it reads the search of the version its document's build names, which a row keeps when it turns delta (artifact_versions_search)",
+	},
+	"document_search_plan": {
+		md5:    "e9c647b854edfd391137ff2e4ae2a249",
+		reason: "it reads the search of the version it plans, which a row keeps when it turns delta (artifact_versions_search)",
+	},
+	"document_search_state_queue": {
+		md5:    "91e652048b1246c14ed688c23b5395b7",
+		reason: "it reads the search of the version a document's state named before the swap, which a row keeps when it turns delta (artifact_versions_search)",
 	},
 }
 

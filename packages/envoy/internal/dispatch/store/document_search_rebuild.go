@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -52,35 +53,35 @@ const documentSearchRebuildTable = `
 		created_at timestamptz not null,
 		search tsvector not null)`
 
-// documentSearchRebuildCandidates reads the next documents with markdown past the rebuild's cursor,
-// in the key order of artifact_versions_artifact_id_number_key, with the stored bytes of each one's
-// newest version's vector.
-const documentSearchRebuildCandidates = `
+// documentSearchRebuildCandidates reads the next documents with a whole version (versions.IsWhole)
+// past the rebuild's cursor, in the key order of artifact_versions_artifact_id_number_key, with the
+// stored bytes of each one's newest whole version's vector (versions.SearchSizeOf).
+var documentSearchRebuildCandidates = `
 	select a.artifact_id::text, n.bytes
 	from (select distinct v.artifact_id from artifact_versions v
-		where v.artifact_id > coalesce($1::uuid, '00000000-0000-0000-0000-000000000000'::uuid) and v.markdown is not null
+		where v.artifact_id > coalesce($1::uuid, '00000000-0000-0000-0000-000000000000'::uuid) and ` + versions.IsWhole("v") + `
 		order by v.artifact_id limit $2) a
-	cross join lateral (select pg_column_size(n.search)::bigint as bytes from artifact_versions n
-		where n.artifact_id = a.artifact_id and n.markdown is not null order by n.number desc limit 1) n
+	cross join lateral (select ` + versions.SearchSizeOf("n") + `::bigint as bytes from artifact_versions n
+		where n.artifact_id = a.artifact_id and ` + versions.IsWhole("n") + ` order by n.number desc limit 1) n
 	order by a.artifact_id`
 
-// documentSearchRebuildWrite writes each document of $1 its newest version with markdown into
+// documentSearchRebuildWrite writes each document of $1 its newest whole version's vector into
 // document_search_rebuild, unless the row already names a higher one, as the version trigger
 // writes document_search.
-const documentSearchRebuildWrite = `
+var documentSearchRebuildWrite = `
 	insert into document_search_rebuild (artifact_id, number, created_at, search)
 	select n.artifact_id, n.number, n.created_at, n.search
 	from unnest($1::uuid[]) a(id)
-	cross join lateral (select v.artifact_id, v.number, v.created_at, v.search from artifact_versions v
-		where v.artifact_id = a.id and v.markdown is not null order by v.number desc limit 1) n
+	cross join lateral (select v.artifact_id, v.number, v.created_at, ` + versions.SearchOf("v") + ` as search from artifact_versions v
+		where v.artifact_id = a.id and ` + versions.IsWhole("v") + ` order by v.number desc limit 1) n
 	on conflict (artifact_id) do update set number = excluded.number, created_at = excluded.created_at, search = excluded.search
 		where excluded.number >= document_search_rebuild.number`
 
 // documentSearchRebuildCatchUp reads each owed document whose rebuilt row is behind its owed
-// version, with the stored bytes of that version's vector: a version whose insert read the
-// cutover row before the rebuild began.
-const documentSearchRebuildCatchUp = `
-	select o.artifact_id::text, pg_column_size(v.search)::bigint
+// version, with the stored bytes of that version's vector (versions.SearchSizeOf): a version whose
+// insert read the cutover row before the rebuild began.
+var documentSearchRebuildCatchUp = `
+	select o.artifact_id::text, ` + versions.SearchSizeOf("v") + `::bigint
 	from document_search_owed o
 	join artifact_versions v on v.artifact_id = o.artifact_id and v.number = o.number
 	left join document_search_rebuild r on r.artifact_id = o.artifact_id

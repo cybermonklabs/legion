@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The passes of a document's search chunks (migration 20261221070000): the build of each owed
@@ -235,9 +237,9 @@ const documentSearchFillCandidates = `
 // documentSearchFillWrite builds whole, from each one's document_search row's version, the
 // documents of $1 whose state is behind that row: every bucket's chunk (a chunk whose digest is
 // stored already is shared) and the state. $2 is the lexeme budget the buckets are cut by.
-const documentSearchFillWrite = `
+var documentSearchFillWrite = `
 	with d as (
-		select v.artifact_id, v.number, v.created_at, v.search
+		select v.artifact_id, v.number, v.created_at, ` + versions.SearchOf("v") + ` as search
 		from document_search ds join artifact_versions v on v.artifact_id = ds.artifact_id and v.number = ds.number
 		where ds.artifact_id = any($1::uuid[])
 			and not exists (select 1 from document_search_state s where s.artifact_id = ds.artifact_id and s.number >= ds.number)),

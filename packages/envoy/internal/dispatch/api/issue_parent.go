@@ -543,6 +543,22 @@ var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
 		else ` + sameProjectAncestorsTerm("i.parent_key", "i.project_key") + ` end
 	from issues i where i.key = $1`
 
+// parentChainRead is the issues above the issue $1 in the project $2, $1 first, which a move under
+// the rule reads before its transaction and again under its hold (sameProjectAncestorsTerm).
+var parentChainRead = `select ` + sameProjectAncestorsTerm("$1", "$2")
+
+// readLockChain is the read of lockChainRead on q, or of authorityLockChainRead where the write's
+// status authority rests on the chain: the issue key's parent, whether it is closed, and the
+// issues above it that the read answers.
+func readLockChain(ctx context.Context, q store.Queryer, key string, authority bool) (parent *string, closed bool, chain []string, err error) {
+	if authority {
+		err = q.QueryRow(ctx, authorityLockChainRead, key).Scan(&parent, &closed, &chain)
+	} else {
+		err = q.QueryRow(ctx, lockChainRead, key).Scan(&parent, &closed, &chain)
+	}
+	return parent, closed, chain, err
+}
+
 // sameProjectAncestorsTerm is the chain above the issue whose parent's key is parent, parent first,
 // cut where it leaves project, as an array: issueChainSQL's walk, which decides a child's status
 // authority, seeded at the parent.
@@ -758,7 +774,6 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 	// A move under the rule locks the issues above its new parent in the issue's project, whose
 	// labels and roles decide its status authority (sameProjectAncestorsTerm).
 	var parentChain []string
-	parentChainRead := `select ` + sameProjectAncestorsTerm("$1", "$2")
 	readsParentChain := checkStatusRights && p0.namesParent && parentKey != ""
 	if readsParentChain {
 		if err := pool.QueryRow(ctx, parentChainRead, parentKey, project).Scan(&parentChain); err != nil {
@@ -771,17 +786,13 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 	// issues above the issue that lockPatchOwnersAndParent reads (lockChainRead,
 	// authorityLockChainRead).
 	checkChain := (ruleStatus && !closes) || checkStatusRights
-	chainRead := lockChainRead
-	if checkStatusRights {
-		chainRead = authorityLockChainRead
-	}
 	var current *string
 	var closed, writesDocuments bool
 	var documents, chain []string
 	if readsParent {
 		var err error
 		if checkChain {
-			err = pool.QueryRow(ctx, chainRead, key).Scan(&current, &closed, &chain)
+			current, closed, chain, err = readLockChain(ctx, pool, key, checkStatusRights)
 		} else {
 			current, closed, err = readPatchHoldIssue(ctx, pool, key, input.Status != nil)
 		}
@@ -830,7 +841,7 @@ func (s *server) patchHold(ctx context.Context, pool *store.Pool, call issueWrit
 			var heldChain []string
 			var err error
 			if checkChain {
-				err = q.QueryRow(ctx, chainRead, key).Scan(&heldParent, &heldClosed, &heldChain)
+				heldParent, heldClosed, heldChain, err = readLockChain(ctx, q, key, checkStatusRights)
 			} else {
 				heldParent, heldClosed, err = readPatchHoldIssue(ctx, q, key, input.Status != nil)
 			}

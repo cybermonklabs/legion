@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -72,7 +73,7 @@ func TestTheDeployWritesWaitForTheirProgramsLockOutsideTheirTransactions(t *test
 		writer, pid := oneConnectionPool(t, pool)
 		deploy := routeDeploy("renderer", 1)
 		got, samples := storetest.HoldPastTries(t, &store.Store{Pool: pool}, pid, heldDeployProgram(deploy.Repo, deploy.Program), func() outcome {
-			_, created, err := RecordDeploy(context.Background(), writer, deploy)
+			_, created, err := RecordDeploy(context.Background(), writer, events.NewBroker(), deploy)
 			return outcome{created: created, err: err}
 		})
 		samples.RequireOutside(t, deployProgramHold)
@@ -89,7 +90,7 @@ func TestTheDeployWritesWaitForTheirProgramsLockOutsideTheirTransactions(t *test
 		settings := seedDeliverySettings(t, ctx, pool)
 		base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 		seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
-		if recorded, err := RecordProductionDeploys(ctx, pool, settings); err != nil || recorded != 1 {
+		if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 1 {
 			t.Fatalf("the repository's first deploys: %d, %v; want 1", recorded, err)
 		}
 		seedDeployRun(t, ctx, pool, 200, base, base.Add(2*time.Hour), DeliveryJobConclusionSuccess)
@@ -97,7 +98,7 @@ func TestTheDeployWritesWaitForTheirProgramsLockOutsideTheirTransactions(t *test
 		delivered := withDeliveryID(context.Background(), delivery)
 		writer, pid := oneConnectionPool(t, pool)
 		got, samples := storetest.HoldPastTries(t, &store.Store{Pool: pool}, pid, heldDeployProgram(settings.DeployRepo, "delivery"), func() outcome {
-			recorded, err := RecordProductionDeploys(delivered, writer, settings)
+			recorded, err := RecordProductionDeploys(delivered, writer, events.NewBroker(), settings)
 			return outcome{recorded: recorded, err: err}
 		})
 		samples.RequireOutside(t, deployProgramHold)
@@ -114,7 +115,7 @@ func TestTheDeployWritesWaitForTheirProgramsLockOutsideTheirTransactions(t *test
 			t.Fatalf("run 200's deploy owes its events %d times and the delivery's claim is stored %d times; want each once", owed, claims)
 		}
 		seedDeployRun(t, ctx, pool, 300, base, base.Add(3*time.Hour), DeliveryJobConclusionSuccess)
-		if recorded, err := RecordProductionDeploys(delivered, pool, settings); err != nil || recorded != 0 {
+		if recorded, err := RecordProductionDeploys(delivered, pool, events.NewBroker(), settings); err != nil || recorded != 0 {
 			t.Fatalf("the same delivery seen again recorded %d deploys, %v; want none, its claim committed with its deploy", recorded, err)
 		}
 	})
@@ -133,7 +134,7 @@ func TestEachDeployWriteWaitsAndWritesInTwoTransactions(t *testing.T) {
 		pool, ctx := deliveryTestPool(t)
 		deploy := routeDeploy("renderer", 1)
 		err, transactions := storetest.ContendedWrite(t, &store.Store{Pool: pool}, heldDeployProgram(deploy.Repo, deploy.Program), func() error {
-			_, created, err := RecordDeploy(context.Background(), pool, deploy)
+			_, created, err := RecordDeploy(context.Background(), pool, events.NewBroker(), deploy)
 			if err == nil && !created {
 				err = errors.New("the deploy was not recorded")
 			}
@@ -156,7 +157,7 @@ func TestEachDeployWriteWaitsAndWritesInTwoTransactions(t *testing.T) {
 		const delivery = "contended-deploy-delivery"
 		delivered := withDeliveryID(context.Background(), delivery)
 		err, transactions := storetest.ContendedWrite(t, &store.Store{Pool: pool}, heldDeployProgram(settings.DeployRepo, "delivery"), func() error {
-			recorded, err := RecordProductionDeploys(delivered, pool, settings)
+			recorded, err := RecordProductionDeploys(delivered, pool, events.NewBroker(), settings)
 			if err == nil && recorded != 1 {
 				err = fmt.Errorf("recorded %d deploys, want run 100's", recorded)
 			}
@@ -191,7 +192,7 @@ func TestACancelledDeployWriteLeavesNoLockAndGivesItsConnectionBack(t *testing.T
 	}{
 		{"route/RecordDeploy", func(t *testing.T, ctx context.Context, pool *store.Pool) (string, func(context.Context, *store.Pool) error) {
 			return "renderer", func(ctx context.Context, writer *store.Pool) error {
-				_, created, err := RecordDeploy(ctx, writer, routeDeploy("renderer", 1))
+				_, created, err := RecordDeploy(ctx, writer, events.NewBroker(), routeDeploy("renderer", 1))
 				if err == nil && !created {
 					return errors.New("the deploy was not recorded")
 				}
@@ -203,7 +204,7 @@ func TestACancelledDeployWriteLeavesNoLockAndGivesItsConnectionBack(t *testing.T
 			base := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 			seedDeployRun(t, ctx, pool, 100, base, base.Add(time.Hour), DeliveryJobConclusionSuccess)
 			return "delivery", func(ctx context.Context, writer *store.Pool) error {
-				recorded, err := RecordProductionDeploys(ctx, writer, settings)
+				recorded, err := RecordProductionDeploys(ctx, writer, events.NewBroker(), settings)
 				if err == nil && recorded != 1 {
 					return fmt.Errorf("recorded %d deploys, want run 100's", recorded)
 				}

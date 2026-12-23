@@ -1,11 +1,13 @@
 package api
 
+import "github.com/sjawhar/envoy/internal/dispatch/versions"
+
 // The readers of a document's keyword vector after migration 20261221070000. A document is read from
 // document_search_state while the state's number is at least its document_search row's, else from
 // that row; the view document_search_current is that rule for a reader that reads no GIN. A GIN
 // reader takes the documents read from their states through the chunks each state names by digest,
-// and the rest through the legacy GIN, and ranks on artifact_versions.search at the state's number,
-// the bytes document_search.search holds for that version.
+// and the rest through the legacy GIN, and ranks on the vector of the version at the state's number
+// (versions.SearchOf), the bytes document_search.search holds for that version.
 
 // documentSearchChunkArm is the documents read from their states whose complete state names a chunk
 // holding a lexeme of words, a tsquery: a chunk is read only through the digest its document's
@@ -52,13 +54,13 @@ const documentSearchLegacyRead = `coalesce((select c.cut_at is null or c.filled_
 // artifact_versions.
 func documentSearchCurrent(withSearch bool) string {
 	state, legacy := `s.artifact_id, s.number, s.created_at`, `d.artifact_id, d.number, d.created_at`
-	versions := ""
+	join := ""
 	if withSearch {
-		state, legacy = state+`, sv.search`, legacy+`, d.search`
-		versions = `
+		state, legacy = state+`, `+versions.SearchOf("sv")+` as search`, legacy+`, d.search`
+		join = `
     join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number`
 	}
-	return `(select ` + state + ` from document_search_state s` + versions + `
+	return `(select ` + state + ` from document_search_state s` + join + `
    where not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
   union all
   ` + documentSearchLegacyArm(legacy, "true") + `)`
@@ -74,21 +76,22 @@ func documentSearchCurrent(withSearch bool) string {
 // as the legacy GIN reads every row for it.
 func documentSearchMatching(tsq string) string {
 	words := `document_search_words(` + tsq + `) w`
-	return `(select s.artifact_id, s.number, s.created_at, sv.search
+	search := versions.SearchOf("sv")
+	return `(select s.artifact_id, s.number, s.created_at, ` + search + ` as search
     from ` + documentSearchStatesHolding(words, "w.exact") + `
     left join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
   union all
-  select s.artifact_id, s.number, s.created_at, sv.search
+  select s.artifact_id, s.number, s.created_at, ` + search + `
     from ` + documentSearchStatesHolding(words, "not w.exact") + `
     join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
-   where sv.search @@ ` + tsq + `
+   where ` + search + ` @@ ` + tsq + `
   union all
-  select s.artifact_id, s.number, s.created_at, sv.search
+  select s.artifact_id, s.number, s.created_at, ` + search + `
     from document_search_state s
     join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
    where (select w.words is null from ` + words + `)
      and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
-     and sv.search @@ ` + tsq + `
+     and ` + search + ` @@ ` + tsq + `
   union all
   ` + documentSearchLegacyArm("d.artifact_id, d.number, d.created_at, d.search", "d.search @@ "+tsq) + `)`
 }

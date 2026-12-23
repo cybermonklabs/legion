@@ -203,7 +203,7 @@ func readyHeldFanOut(t *testing.T) heldDeliveryRun {
 	database := storetest.Open(t)
 	pool, ctx := database.Pool, t.Context()
 	issue := seedLiveCheck(t, ctx, pool, 1000, "")
-	if _, _, err := RecordDeploy(ctx, pool, routeDeploy("renderer", 1)); err != nil {
+	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy("renderer", 1)); err != nil {
 		t.Fatal(err)
 	}
 	return heldDeliveryRun{

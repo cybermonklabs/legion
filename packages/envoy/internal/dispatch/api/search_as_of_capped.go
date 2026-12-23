@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The capped read of a search at a past time answers a search whose exact statement ran past its
@@ -430,7 +431,7 @@ func searchAsOfCappedDocumentLegs(cut string, capped searchAsOfCapped) string {
   union all
 ` + kept(after+`
             join artifacts a on a.id = s.artifact_id
-            cross join lateral (select n.number, n.created_at, n.search from artifact_versions n
-                                 where n.artifact_id = a.id and n.markdown is not null
+            cross join lateral (select n.number, n.created_at, `+versions.SearchOf("n")+` as search from artifact_versions n
+                                 where n.artifact_id = a.id and `+versions.IsWhole("n")+`
                                  order by n.number desc limit 1) v`, "", afterOrder)
 }
