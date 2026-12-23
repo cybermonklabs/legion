@@ -153,6 +153,187 @@ theorem undeliveredEvidenceFromConfiguredBoot (merge : OpaqueMerge.State) :
   · exact supported _ (throughOpen merge) ⟨rfl, rfl⟩ rfl
   · exact supported _ (throughOutside merge) ⟨rfl, rfl⟩ rfl
 
+private def close : CloseProbe := ⟨2, ⟨0, 0⟩, 0, 0, 3, 7⟩
+private def observed (outside : Bool) : DeliveryResult :=
+  if outside then .mergedOutsideProtectedBase else .open
+private def beforeClose (merge : OpaqueMerge.State) (outside : Bool) :=
+  if outside then outsideRecorded merge else openSeen merge
+private def submit : TimedFleet.Event := .base (.terminal (.submit 2))
+private def answer : TimedFleet.Event := .base (.terminal (.answer 2))
+private def closeRules : Rules := { fleet := .acceptsUndelivered }
+
+private def after (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+private def submitted (merge : OpaqueMerge.State) (outside : Bool) : RuleRunner.State :=
+  let s := beforeClose merge outside
+  let f := { s.fleet.fleet with finalRequests := put s.fleet.fleet.finalRequests 2 (some close.payload) }
+  after s submit { s.fleet with fleet := f }
+
+private theorem submitStep (merge : OpaqueMerge.State) (outside : Bool) :
+    RuleRunner.Step Original (beforeClose merge outside) .agent (.fleet submit) (submitted merge outside) := by
+  let s := beforeClose merge outside
+  let row := bearing (observed outside)
+  have authorized : close.payload.submittable (world s) := by
+    cases outside <;> exact ⟨row, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩
+  have launched : TimedFleet.Step s.fleet .agent submit (submitted merge outside).fleet :=
+    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 2 close.payload (by cases outside <;> rfl) authorized) trivial)
+      trivial trivial
+  refine .fleet s (.native launched) (by intro _ missing; cases outside <;> cases missing)
+    (by cases outside <;> rfl) trivial (.inl rfl) (by cases outside <;> exact ⟨trivial, trivial⟩) ?_
+  have cfg : s.native.limits = some {} := by cases outside <;> rfl
+  rw [RuleRunner.Rules.permitsDrainFleet, cfg]
+  refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    have writes : (decide (2 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+        ((submitted merge outside).fleet.fleet.finalRequests id).any
+          (fun req => decide (req.key.issue = i))) = true := by
+      change (if (decide (2 = id ∧ s.fleet.fleet.finalRequests id = none) &&
+          ((submitted merge outside).fleet.fleet.finalRequests id).any
+            (fun req => decide (req.key.issue = i))) then _ else none) = some effect at captured
+      split at captured
+      · assumption
+      · cases captured
+    have idEq : id = 2 := by
+      by_cases same : id = 2
+      · exact same
+      · simp [Ne.symm same] at writes
+    subst id
+    have issueEq : i = 0 := by
+      cases outside <;> change decide (0 = i) = true at writes <;>
+        exact (of_decide_eq_true writes).symm
+    subst i
+    cases outside <;>
+      have equal : (⟨2, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured <;>
+      subst effect <;> exact ⟨rfl, rfl, row, rfl, (by intro missing; cases missing), rfl, rfl, rfl, rfl⟩
+  · rintro _ ⟨kind, _⟩ missing
+    cases kind <;> cases missing
+
+private theorem refusedBasis (merge : OpaqueMerge.State) (outside : Bool) :
+    ¬ close.payload.ready (world (submitted merge outside)) := by
+  rintro ⟨x, found, _, _, _, holds, _⟩
+  have selected : (world (submitted merge outside)).dispatch.issues 0 = some (bearing (observed outside)) := by
+    cases outside <;> rfl
+  have eq := Option.some.inj (found.symm.trans selected)
+  subst x
+  obtain ⟨_, v, verification, _, delivers, _, _⟩ := holds
+  have equal : approved = v := Option.some.inj verification
+  subst v
+  have protected := (delivers.2 pr (List.mem_cons_self ..)).1
+  cases outside <;> cases protected
+
+private theorem closeEdges (merge : OpaqueMerge.State) (outside : Bool) :
+    ∃ good bad : RuleRunner.State,
+      RuleRunner.Step Original (submitted merge outside) .dispatch (.fleet answer) good ∧
+      RuleRunner.Step closeRules (submitted merge outside) .dispatch (.fleet answer) bad ∧
+      (fleet good).finalReplies 2 = some .refused ∧ (fleet bad).finalReplies 2 = some .committed ∧
+      TerminalEffect close.payload (world bad) := by
+  have current : (world (submitted merge outside)).dispatch.issues 0 = some (bearing (observed outside)) := by
+    cases outside <;> rfl
+  all_goals
+    let s := submitted merge outside
+    let row := bearing (observed outside)
+    let denied : TerminalState := { s.fleet.fleet.terminal with
+      replies := put s.fleet.fleet.finalReplies 2 (some .refused)
+      architectNext := put s.fleet.fleet.refusalActs 2 (some 0) }
+    let t := s.fleet.afterBase (.terminal (.answer 2)) (s.fleet.fleet.applyTerminal denied)
+    have refused : TimedFleet.Step s.fleet .dispatch answer t :=
+      .base _ _ _ _ (.terminal _ _ _ denied
+        (.refuse _ 2 close.payload (by cases outside <;> rfl) (by cases outside <;> rfl)
+          (refusedBasis merge outside)) trivial) trivial trivial
+    let credited := { row.closeBasis with
+      deliveryResults := put row.closeBasis.deliveryResults 7 (some .mergedIntoProtectedBase) }
+    have changeProof : Audit.CloseEvidenceWith closeRules.fleet row.closeBasis credited :=
+      .ignoresDelivery _ 7 (observed outside) rfl (by cases outside <;> decide)
+    have holds : credited.holds row.row.basis.revision := by
+      refine ⟨rfl, approved, rfl, ?_, ⟨List.cons_ne_nil _ _, ?_⟩, rfl, rfl⟩
+      · intro subject member
+        change subject ∈ [basisCheck] at member
+        rw [List.mem_singleton] at member
+        subst subject
+        rfl
+      · intro request member
+        change request ∈ [pr] at member
+        rw [List.mem_singleton] at member
+        subst request
+        exact ⟨rfl, by intro impossible; cases impossible⟩
+    have committed := Audit.MoveWith.acceptsWrongCloseEvidence s.fleet 2 0 0 close.key 3 row credited
+      (by cases outside <;> rfl) (by cases outside <;> rfl) current rfl rfl (.inl rfl) rfl rfl
+      (by cases outside <;> exact ⟨rfl, rfl⟩) changeProof holds
+    have free : s.gap = none := by cases outside <;> rfl
+    have unattached : s.modeIssue = none := by cases outside <;> rfl
+    have cfg : s.native.limits = some {} := by cases outside <;> rfl
+    refine ⟨_, _, .fleet s (.native refused) (by intro _ missing; rw [unattached] at missing; cases missing)
+      free trivial (.inl rfl) (by cases outside <;> exact ⟨trivial, trivial⟩) ?_,
+      .fleet s committed (by intro _ missing; rw [unattached] at missing; cases missing)
+        free trivial (.inl rfl) (by cases outside <;> exact ⟨trivial, trivial⟩) ?_, ?_, ?_, ?_⟩
+    · rw [RuleRunner.Rules.permitsDrainFleet, cfg]
+      refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro _ ⟨kind, _⟩ _ impossible
+        cases kind <;> cases impossible
+      · rintro i ⟨kind, id⟩ impossible
+        cases kind <;> try cases impossible
+        by_cases idEq : id = 2
+        · subst id
+          cases outside <;> cases impossible
+        · simp [NativeDrain.captureCommit, answer, Ne.symm idEq] at impossible
+    · rw [RuleRunner.Rules.permitsDrainFleet, cfg]
+      refine ⟨?_, ?_, ?_⟩
+      · intro i x found
+        by_cases same : i = 0
+        · subst i
+          have exact : row = x := Option.some.inj (current.symm.trans found)
+          subst x
+          exact ⟨_, rfl, rfl, rfl⟩
+        · refine ⟨x, ?_, rfl, rfl⟩
+          change put (world s).dispatch.issues 0
+            (some { row with row := row.row.edit .done true, closed := some close.key }) i = some x
+          rw [put, ite_eq_right same]
+          exact found
+      · rintro _ ⟨kind, _⟩ _ impossible
+        cases kind <;> cases impossible
+      · rintro i ⟨kind, id⟩ receipt
+        cases kind <;> try cases receipt
+        have idEq : id = 2 := by
+          by_cases same : id = 2
+          · exact same
+          · simp [NativeDrain.captureCommit, answer, Ne.symm same] at receipt
+        subst id
+        have same : i = 0 := by
+          cases outside <;> change decide (0 = i) = true at receipt <;>
+            exact (of_decide_eq_true receipt).symm
+        subst i
+        refine ⟨?_, fun _ => rfl⟩
+        intro effect found
+        have stamp : (⟨2, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := by
+          cases outside <;> exact Option.some.inj found
+        subst effect
+        cases outside <;>
+          exact ⟨row, rfl, Or.inl ⟨(by intro missing; cases missing), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    · cases outside <;> rfl
+    · cases outside <;> rfl
+    · cases outside <;> exact ⟨_, rfl, rfl, rfl⟩
+
+/-- Dispatch's authenticated request reaches the actual terminal handler in
+both cases, without changing the exact recorded delivery result at the cut. -/
+theorem configuredUndeliveredCloseFork (merge : OpaqueMerge.State) (outside : Bool) :
+    ∃ cut good bad : RuleRunner.State,
+      RuleRunner.Path Original (grantLaunchState merge 0) cut ∧
+      (fleet cut).finalRequests 2 = some close.payload ∧ (fleet cut).finalReplies 2 = none ∧
+      (world cut).dispatch.issues 0 = some (bearing (observed outside)) ∧
+      (bearing (observed outside)).closeBasis.deliveryResults 7 = some (observed outside) ∧
+      RuleRunner.Step Original cut .dispatch (.fleet answer) good ∧
+      RuleRunner.Step closeRules cut .dispatch (.fleet answer) bad ∧
+      (fleet good).finalReplies 2 = some .refused ∧ (fleet bad).finalReplies 2 = some .committed ∧
+      TerminalEffect close.payload (world bad) := by
+  obtain ⟨good, bad, refuses, commits, first, second, effect⟩ := closeEdges merge outside
+  refine ⟨submitted merge outside, good, bad, ?_, ?_, ?_, ?_, ?_, refuses, commits, first, second, effect⟩
+  · cases outside
+    · exact .next (throughOpen merge) (submitStep merge false)
+    · exact .next (throughOutside merge) (submitStep merge true)
+  all_goals cases outside <;> rfl
+
+#print axioms configuredUndeliveredCloseFork
 #print axioms undeliveredEvidenceFromConfiguredBoot
 
 end Engine.V7.Contracts.Proofs.R12a2
