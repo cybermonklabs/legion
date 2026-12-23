@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The Bazel typecheck target consumes its generated API input and runs TypeScript
+  directly instead of regenerating that input inside the test budget.
+time: 2026-12-23T19:00:00Z
+custom:
+  Issue: INFRA-9504
