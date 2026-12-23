@@ -2,12 +2,13 @@
 --
 -- 20261126005333_agent_token_scopes_p0.up.sql — a personal agent token may hold `p0`.
 --
--- INFRA-5637: a write that makes an issue's own priority 0 (P0) needs the scope `p0`. A person's
--- own sign-in holds it, and a personal token holds it only where its maker gave it, at the mint
--- or at a later change of its scopes (api/agent_tokens.go). The token's set lives in
--- agent_tokens.scopes (20261103070013_agent_token_scopes), whose check admits `person` and
--- `approve` alone, so the check gains `p0`. A token may hold `p0` alone, or beside the others;
--- `approve` still needs `person`.
+-- INFRA-5637: a write that makes an issue's own priority 0 (P0) needs the scope `p0`, or a broker
+-- credential that proves the controller session of the issue's project. A person's own sign-in
+-- holds `p0`, and a personal token holds it only where its maker gave it, at the mint or at a
+-- later change of its scopes (api/agent_tokens.go). The token's set lives in agent_tokens.scopes
+-- (20261103070013_agent_token_scopes), whose check admits `person` and `approve` alone, so the
+-- check gains `p0`. A token may hold `p0` alone, or beside the others; `approve` still needs
+-- `person`.
 --
 -- The check is dropped and added again in one statement, so no moment passes with the column
 -- unchecked, and the new one admits everything the old one did. Its name stays

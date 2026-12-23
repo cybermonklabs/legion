@@ -21,10 +21,13 @@
 -- the runner tries again within its three-minute budget. max(version) reads one entry of
 -- text_trees_version, and text_tree_builds holds one row per build.
 --
--- The explicit `lock table` is there for the runner's first lock, which finds the tables a
--- migration locks by reading its text with each literal blanked (pgmigrate's touchedTablePatterns),
--- the EXECUTE's among them: without a statement naming text_trees outside a literal, the runner
--- would take no first lock and pgmigratetest.CheckFirstLocksAgainstLocks would refuse the file.
+-- The explicit `lock table` is there for the runner's first lock. The runner finds the tables a
+-- migration locks by matching pgmigrate's touchedTablePatterns against the migration's text, with
+-- each comment and literal blanked and a DO block's body read as statements (readMigration), so
+-- the ALTER inside the EXECUTE's literal is blanked. The DO block's select of max(version) names
+-- text_trees outside a literal, but it is a read, which no pattern matches. So without the
+-- `lock table` the runner would take no first lock, and
+-- pgmigratetest.CheckFirstLocksAgainstLocks would refuse the file.
 --
 -- The release before this one keeps serving: it names only text_trees and its columns, and stores
 -- at its own version, below H. Rollback: an image rollback alone; the constraint costs a build

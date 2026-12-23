@@ -5,20 +5,24 @@
 -- release reads and writes it. The release before this one knows no store. When it indexes a
 -- version it deletes the document_blocks rows of the blocks the version drops and the block_refs
 -- rows of the links it drops, sets version, and states no node gone and retracts no tuple. And it
--- reads a null version as a debt of its own, so a mark the backfill wrote there is drained by
--- whichever release takes the block-index lease first, and that release writes the rows and no
--- tuple. Neither leaves this release anything to read in version, so the store's standing is
--- recorded beside it:
+-- reads a null version as a debt of its own, so the null version this release leaves there beside
+-- its own mark (docs' oweDocumentIndex, refs.RebuildAll) is drained by whichever release takes
+-- the block-index lease first, and that release writes the rows and no tuple. Neither leaves this
+-- release anything to read in version, so the store's standing is recorded beside it:
 --
 --   store_version   the version whose blocks this release's index pass last stated in the store
 --                   (refs.IndexBlocks, in the fence statement that sets version), and null where
 --                   no pass of this release has stated them. Where it is below the latest version
 --                   any release indexed, another release indexed the document after the store
 --                   last stated it, and the rows no longer name everything the store holds.
---   store_owed_at   the backfill's mark: when it marked the document owed an index pass of this
---                   release, which states every block's node, part_of tuple and parent_block_id
---                   and clears the mark in the fence statement (graphcensus.Backfill,
---                   refs.IndexBlocks). Null where nothing is owed.
+--   store_owed_at   when a build marked the document owed an index pass of its own: by the
+--                   backfill (graphcensus.Backfill), by every place it leaves a version's blocks
+--                   to a later pass, beside the null version (docs' oweDocumentIndex,
+--                   refs.RebuildAll), or by the tick's marking of the documents its events name
+--                   (docs' markVersionedDocuments); 20261120122600 records the mark's rule in
+--                   store_owed_rule. The pass states every block's node, part_of tuple and
+--                   parent_block_id, and clears the mark in the fence statement where the mark's
+--                   rule is its own or a lower one (refs.IndexBlocks). Null where nothing is owed.
 --
 -- The block-index reconciliation lists a document holding the mark as it lists a document whose
 -- version is null (docs' owedDocuments), through the partial index below, as

@@ -87,8 +87,9 @@
 -- the issue page, and reads the highest-ranked candidates up to `attributionCandidateBound`.
 --
 -- The same rule picks the head's `issue_key` (`headAttribution`) and the stored delivery row's
--- issue (`AttributePullRequests`, which judges a merged pull request again from its stored inputs
--- alone). GitHub supplies the delivery row's inputs at the merge. A later release
+-- issue (`AttributePullRequests`, which judges a merged pull request again from the database
+-- alone: its stored inputs, the issue links stored now and where each issue resolves, with no
+-- GitHub call). GitHub supplies the delivery row's inputs at the merge. A later release
 -- (`20261128154633_delivery_pull_requests_trailer_keys`) read them again through the backfill
 -- after an `edited` envelope marked them stale: `delivery.ForgetAttributionInputs` marked the
 -- delivery row stored under the repository's canonical name (refs.Renames.Canonical), before the

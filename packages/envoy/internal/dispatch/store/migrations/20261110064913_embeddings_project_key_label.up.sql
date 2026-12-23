@@ -47,9 +47,9 @@
 -- next. A rule the table itself holds covers every writer, including one a later change adds
 -- without reading 20261109120000's header.
 --
--- BEFORE INSERT and not also BEFORE UPDATE. No statement anywhere writes project_key on an
--- update except the fill's own, which writes a value, and the two enqueue functions' `on
--- conflict do update`, which take it from the row the insert proposed - this trigger's output.
+-- BEFORE INSERT and not also BEFORE UPDATE. No statement outside the tests writes project_key on
+-- an update except the fill's own, which writes a value, and the two enqueue functions'
+-- `on conflict do update`, which take it from the row the insert proposed - this trigger's output.
 -- An update trigger would fire for every vector written, which is every row the queue embeds,
 -- to find a column no update of that statement names.
 --

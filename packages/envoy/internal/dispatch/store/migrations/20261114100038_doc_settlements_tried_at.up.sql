@@ -29,13 +29,14 @@
 -- column.
 --
 -- Adding a nullable column with no default is a catalog change that rewrites no row. The ALTER
--- takes ACCESS EXCLUSIVE on doc_settlements_pending, which every document append and every
--- settlement writes, and holds it until the migration's transaction commits with its version
--- record. It must first wait for every transaction that holds the table, as 0129's alter of this
--- table does: the runner bounds that wait at pgmigrate.LockTimeout and retries within the run's
--- shared budget (pgmigrate/doc.go). Exhaustion fails the migration run, and every append queued
--- behind an ALTER waits as long as it does. The table holds one row per document that owes a
--- settlement, a few dozen in production.
+-- takes ACCESS EXCLUSIVE on doc_settlements_pending, which every settlement and every document
+-- append that owes a settlement writes (a parked update and a seed that owes none do not), and
+-- holds it until the migration's transaction commits with its version record. It must first wait
+-- for every transaction that holds the table, as 0129's alter of this table does: the runner
+-- bounds that wait at pgmigrate.LockTimeout and retries within the run's shared budget
+-- (pgmigrate/doc.go). Exhaustion fails the migration run, and every append queued behind an ALTER
+-- waits as long as it does. The table holds one row per document that owes a settlement, a few
+-- dozen in production.
 --
 -- The release before this one neither reads nor writes the column, so the two roll side by side
 -- (`internal/dispatch/store/README.md`). While a process of that release

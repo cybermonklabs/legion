@@ -23,12 +23,13 @@
 -- on artifacts for the length of the migration, which holds off writes to artifacts (an outside
 -- reviewer of #2137 measured about 11 ms for the table alone). The migration is one transaction,
 -- so that lock is still held while the alter below waits for ACCESS EXCLUSIVE on
--- doc_settlements_pending, which every document append writes: a long transaction holding that
--- table can hold artifacts writes and every append behind it for up to pgmigrate.LockTimeout in
--- one attempt. The attempt then rolls back, which frees its locks, and the runner tries again
--- (pgmigrate.RetryLockTimeouts) within pgmigrate.LockTimeoutRetryBudget; the migration run fails
--- only when that budget is spent. The foreign key's on delete cascade keeps the artifact deletes
--- of the release before this one working: a deleted document takes its pending notice with it.
+-- doc_settlements_pending, which every document append that owes a settlement writes: a long
+-- transaction holding that table can hold artifacts writes and every such append behind it for
+-- up to pgmigrate.LockTimeout in one attempt. The attempt then rolls back, which frees its locks,
+-- and the runner tries again (pgmigrate.RetryLockTimeouts) within
+-- pgmigrate.LockTimeoutRetryBudget; the migration run fails only when that budget is spent. The
+-- foreign key's on delete cascade keeps the artifact deletes of the release before this one
+-- working: a deleted document takes its pending notice with it.
 --
 -- A settlement of a closed issue's document opens no `document_edit_notices` row, and when it
 -- writes a version it deletes the document's row, so neither a reopen inside the quiet time nor the

@@ -18,7 +18,8 @@
 -- The new check keeps `decision`, so every row already written stays valid. No release after this
 -- one writes a new row of that role, because the check no longer claims that an earlier answer
 -- settles the write, but the stored rows of that role are the record of what earlier checks
--- offered, and the sweep and the counts read them as before.
+-- offered: the outcome sweep reads them as before, and the records route counts `other_project`
+-- rows alone.
 --
 -- No row is backfilled and no row is rewritten: the role of a stored row is what the check that
 -- wrote it offered.
