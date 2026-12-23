@@ -535,7 +535,11 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		next.records = &layoutRecords{}
 		next.partial = s.partial
 		if s.censused {
-			s.census.finish()
+			if len(*census) == 0 {
+				// A render's census of a document no block of which holds a unit is empty, not
+				// absent (renderBlocks), and the splice's is the same.
+				*census = []blockCarryUnit{}
+			}
 			next.census = census
 		}
 	}

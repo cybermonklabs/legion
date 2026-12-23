@@ -13,13 +13,17 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 		return 0, parts
 	}
 	var units []blockCarryUnit
+	// The entries of the census and of the measured records are counted by length: their spare
+	// capacity is how each was built (a render appends one unit at a time, a splice sizes it for
+	// the old layout's units), so a splice and a render of one document hold the same entries and
+	// the same units.
 	if l.census != nil {
 		units = append(units, *l.census...)
-		parts["carry inputs"] += sliceBytesForTest(*l.census)
+		parts["carry inputs"] += len(*l.census) * int(unsafe.Sizeof(blockCarryUnit{}))
 	}
 	if records := l.measuredRecords(); records != nil {
 		units = append(units, records.carryUnits...)
-		parts["carry inputs"] += sliceBytesForTest(records.carryUnits)
+		parts["carry inputs"] += len(records.carryUnits) * int(unsafe.Sizeof(blockCarryUnit{}))
 	}
 	seen := map[*Node]bool{}
 	counted := map[*carryUnit]bool{}
