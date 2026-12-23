@@ -315,7 +315,13 @@ type RequestTreeClose struct {
 
 type RequestSpawnRetire struct{ Claim claim.Token }
 
-type RequestIssueClose struct{ Claim claim.Token }
+type RequestIssueClose struct {
+	Claim claim.Token
+	// Generation and Session bind an engine stop to the process of the retired attempt.
+	// Generation zero is the legacy issue close, which ends the issue's current process.
+	Generation uint64
+	Session    string
+}
 
 type RequestOperatorClose struct{ Claim claim.Token }
 
