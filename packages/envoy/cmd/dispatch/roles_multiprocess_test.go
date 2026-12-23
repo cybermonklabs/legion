@@ -2280,13 +2280,15 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		row.check(&r)
 	}
 	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep || job == jobLegionFacts }
+	// The rows run one at a time. A parallel subtest waits for a -parallel slot while this test
+	// holds its process slots, and the tests that hold those slots can be waiting for process slots
+	// (dispatchSlots), so neither side would move.
 	t.Run("startup and live work", func(t *testing.T) {
 		for _, row := range workerAloneWork {
 			if row.job == jobGitHubReadsCopy || usesEventGap(row.job) {
 				continue
 			}
 			t.Run(jobs[row.job].name, func(t *testing.T) {
-				t.Parallel()
 				check(t, row)
 			})
 		}
@@ -2307,7 +2309,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		for _, row := range workerAloneWork {
 			if usesEventGap(row.job) {
 				t.Run(jobs[row.job].name, func(t *testing.T) {
-					t.Parallel()
 					check(t, row)
 				})
 			}
