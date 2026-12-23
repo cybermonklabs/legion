@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func TestExpertPressStatementCounts(t *testing.T) {
@@ -98,9 +99,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// A read of stored display trees is a read-only transaction whose BEGIN carries its
-	// statement_timeout: its BEGIN, its statement and its COMMIT, three statements and three round
-	// trips (texttrees.Table.readSlice).
+	// A read of stored display trees sends its statement_timeout and its statement by the names its
+	// connection prepared them under in one batch, one round trip of two statements
+	// (texttrees.Table.readSlice); every connection of the rig's server prepares them as it
+	// connects (newExpertPressRig).
 	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
 	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
 	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
@@ -112,10 +114,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// (store.WriteBatch.QueueLast); the first answer only adds the part, which no reply names yet,
 	// and marks nothing.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             15,
+		"cookie-get-ask":             14,
 		"bearer-get-ask":             11,
-		expertPressColdComments:      7,
-		expertPressKeptComments:      10,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         42,
 		"cookie-post-comment":        39,
 		expertPressSendName:          36,
@@ -124,10 +126,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressAskReply:          41,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             13,
+		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      7,
-		expertPressKeptComments:      10,
+		expertPressColdComments:      5,
+		expertPressKeptComments:      8,
 		"cookie-post-answer":         16,
 		"cookie-post-comment":        13,
 		expertPressSendName:          21,
@@ -426,11 +428,26 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	}
 	// The settle delay is past every -timeout this package runs under (xidFixtureSettlesNothing),
 	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
-	// a test settles a document when it needs it settled (settle).
+	// a test settles a document when it needs it settled (settle). Every connection of the server's
+	// pool prepares the read of stored display trees as it connects (texttrees.PrepareReadForTest),
+	// as a connection's first such read does: a read on a connection that has not prepared it costs
+	// the transaction that prepares it beside its one batch, so a request's counts would turn on
+	// which connection it took.
+	served := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = tracer
+		connected := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if connected != nil {
+				if err := connected(ctx, conn); err != nil {
+					return err
+				}
+			}
+			return texttrees.PrepareReadForTest(ctx, conn)
+		}
+	})
 	var deps Deps
 	rig.handler, _, deps = newTestServer(t, testServerOptions{
-		store:    database,
-		tracer:   tracer,
+		store:    served,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
