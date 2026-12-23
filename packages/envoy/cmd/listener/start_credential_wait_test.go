@@ -95,7 +95,9 @@ func nkeyUserDenied(public, subject string) string {
 
 // serveStartRoutes serves the listener's probe routes over start (registerProbeRoutes), as main
 // serves them from Phase 4 on, with no dependencies set yet and no copied bucket found missing,
-// which is the state they are in while the start's connect runs. It returns their base URL.
+// which is the state they are in while the start's connect runs. It returns their base URL. The
+// server waits for a request's headers until t's give-up (untilGiveUp): a header read it ended
+// sooner would close the connection under a probe, which the test sends once and fails on.
 func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
@@ -105,7 +107,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: untilGiveUp(t)}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
