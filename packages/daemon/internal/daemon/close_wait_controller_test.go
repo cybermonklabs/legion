@@ -204,17 +204,13 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			clock.pass(check.BoundAt.Sub(clock.Now()))
 			reportListener()
 			bringDue(m, string(record.OutboxKindCheckBound))
-			// The bound opens the last look at the stepped time, so its start row is due on the
-			// test clock and not yet on the outbox's wall clock.
-			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
-				bringDue(m, string(record.OutboxKindSupervise))
-				var starts int
-				if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'
-				and (payload->>'checkLook')::int = 2`, m).Scan(&starts); err != nil {
-					t.Fatal(err)
-				}
-				return starts == 0 && readProductionCheck(t, pool, r.records, m).Looks == 2
+			// The bound commits the last look and its start row together. Wait for that commit
+			// before moving the row onto the outbox's wall clock.
+			testwait.Eventually(t, "the bound to open "+m+"'s last look", func() bool {
+				last := readProductionCheck(t, pool, r.records, m)
+				return last.Looks == 2 && last.LookOpen
 			})
+			bringDue(m, string(record.OutboxKindSupervise))
 			_, lastID, _ := r.lookOf(checker, 2, stepRecordsWait)
 			endedAt := r.reportLook(checker, opened, 2, lastID, "pending", nil)
 			checker.endTurn()
@@ -227,12 +223,18 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		}
 		launchMark = len(r.rt.Calls())
 	}
-	testwait.Eventually(t, "the daemon to finish notices from before the owner's exit", func() bool {
-		var notices int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'notice'`, m).Scan(&notices); err != nil {
+	// Publishing a role notice queues a separate worker event. A finished notice row alone
+	// does not mean the listener has seen that event.
+	testwait.Eventually(t, "the notice and worker lanes to finish "+m+"'s pre-exit messages", func() bool {
+		var drained bool
+		if err := pool.QueryRow(ctx, `select not exists (
+			select 1 from outbox where (kind = 'notice' and issue = $1)
+			or (kind = 'worker_event' and issue = $2
+				and payload->'events' @> jsonb_build_array(jsonb_build_object('issue', $1::text)))
+		)`, m, r.cfg.Project).Scan(&drained); err != nil {
 			t.Fatal(err)
 		}
-		return notices == 0
+		return drained
 	})
 	ended := 0
 	if production != "" && !open {
