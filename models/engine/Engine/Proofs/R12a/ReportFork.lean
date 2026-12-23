@@ -465,6 +465,111 @@ theorem noLateApprovalAtFork (merge : OpaqueMerge.State) :
 
 #print axioms noLateApprovalAtFork
 
+private def reportFault : Rules := { fleet := .acceptsUnapprovedLateReport }
+
+private theorem reportStartAuthority {s : TimedFleet.State} {key : EscalationKey} {role : Role}
+    (allowed : Original.authorizesStartAction s key role) :
+    reportFault.authorizesStartAction s key role :=
+  Or.inl (allowed.resolve_right fun h => by cases h.1)
+
+private theorem reportNativeGate {s : RuleRunner.State} {f : TimedFleet.State} {e : TimedFleet.Event}
+    (empty : s.native.pendingInput = none) (allowed : Original.permitsNativeFleet s e f) :
+    reportFault.permitsNativeFleet s e f := by
+  cases limits : s.native.limits with
+  | none => simp [RuleRunner.Rules.permitsNativeFleet, limits, reportFault]
+  | some limits =>
+    simp only [RuleRunner.Rules.permitsNativeFleet, limits] at allowed ⊢
+    refine ⟨by simp [RuleRunner.Rules.allowsNormal, empty], ?_⟩
+    cases e <;> try exact allowed.2
+    case start =>
+      exact ⟨allowed.2.1, allowed.2.2.1, Or.inl (allowed.2.2.2.resolve_right (by decide))⟩
+    case worker =>
+      exact ⟨allowed.2.1, allowed.2.2.1,
+        Or.inl (allowed.2.2.2.1.resolve_right (by decide)), Or.inl (allowed.2.2.2.2.resolve_right (by decide))⟩
+    case send =>
+      exact ⟨allowed.2.1, fun a known => ⟨reportStartAuthority (allowed.2.2 a known).1, (allowed.2.2 a known).2⟩⟩
+    case base action =>
+      cases action <;> try exact allowed.2
+      case engine action =>
+        cases action <;> try exact allowed.2
+        case engine action => cases action <;> exact allowed.2
+
+private def ReportReplayLabel : RuleRunner.Event → Prop
+  | .fleet _ | .eligibility _ | .ingress _ | .acceptReady _ | .dutyInput .. | .openChoice .. => True
+  | _ => False
+
+private theorem retagReportReplay {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p e t) (label : ReportReplayLabel e)
+    (empty : (∃ id, e = .acceptReady id) ∨ s.native.pendingInput = none) :
+    RuleRunner.Step reportFault s p e t := by
+  cases move <;> try exact label.elim
+  case fleet =>
+    exact .fleet _ (.native (Audit.originalStep (by assumption))) (by assumption) (by assumption)
+      (RuleRunner.originalPermitsFleetEvent rfl _ _) (by assumption)
+      (reportNativeGate (empty.resolve_left (by rintro ⟨_, contra⟩; cases contra)) (by assumption)) (by assumption)
+  case admission =>
+    exact .admission _ (by assumption) (by assumption) (by assumption)
+      (RuleRunner.originalPermitsFleetEvent rfl _ _) (by assumption)
+      (reportNativeGate (empty.resolve_left (by rintro ⟨_, contra⟩; cases contra)) (by assumption)) (by assumption)
+  case parent =>
+    exact .parent _ (by assumption) (by assumption) (by assumption)
+      (RuleRunner.originalPermitsFleetEvent rfl _ _)
+      (reportNativeGate (empty.resolve_left (by rintro ⟨_, contra⟩; cases contra)) (by assumption)) (by assumption)
+  case eligibility =>
+    exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption))) (by assumption)
+      (by assumption) (by assumption) (by assumption)
+  case ingress => exact .ingress _ _ (by assumption)
+  case acceptReady id ticket next buffered pending sent current timely receives mode drain =>
+    exact .acceptReady _ id ticket next buffered pending sent ⟨reportStartAuthority current.1, current.2⟩
+      timely receives mode drain
+  case dutyInput => exact .dutyInput _ (by assumption) (by assumption) (by assumption)
+  case openChoice => exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption)
+
+private theorem reportReplayLabel (n : Nat) (before : n < 20) : ReportReplayLabel (reportPrefixEvent n) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | trivial | omega
+
+private theorem reportReplayBuffer (merge : OpaqueMerge.State) (n : Nat) (before : n < 20) :
+    (∃ id, reportPrefixEvent n = .acceptReady id) ∨ (reportPrefixState merge n).native.pendingInput = none := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | exact Or.inr rfl | exact Or.inl ⟨3, rfl⟩ | exact Or.inl ⟨4, rfl⟩ | omega
+
+def reportFaultState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  if n ≤ 20 then reportPrefixState merge n else reportAcceptedWithoutApproval merge
+
+private theorem reportPriority (s : RuleRunner.State) (e : RuleRunner.Event) :
+    RuleRunner.NativeUrgency.permits Original s e → RuleRunner.NativeUrgency.permits reportFault s e := by
+  cases buffered : s.native.pendingInput with
+  | none => simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, Original, reportFault, buffered]
+  | some entry =>
+    cases entry <;>
+      simp [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, Original, reportFault, buffered]
+
+theorem reportFaultPrefixStep (merge : OpaqueMerge.State) (n : Nat) (before : n < 21) :
+    ComposedStep reportFault (reportFaultState merge n) {} (reportPrefixOwner n) (reportPrefixEvent n) none
+      (reportFaultState merge (n + 1)) {} := by
+  by_cases replay : n < 20
+  · have source : n ≤ 20 := by omega
+    have target : n + 1 ≤ 20 := by omega
+    simp only [reportFaultState, source, target, ite_true]
+    obtain ⟨move, frames, urgent⟩ := reportOriginalPrefixStep merge n (by omega)
+    exact ⟨retagReportReplay move (reportReplayLabel n replay) (reportReplayBuffer merge n replay), frames,
+      reportPriority _ _ urgent⟩
+  · have sample : n = 20 := by omega
+    subst n
+    exact ⟨acceptUnauthorizedReport merge, rfl, Or.inr (Or.inl trivial)⟩
+
+def reportFaultPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix reportFault 21 where
+  state := reportFaultState merge
+  sender _ := {}
+  owner := reportPrefixOwner
+  event := reportPrefixEvent
+  senderEvent _ := none
+  valid := reportFaultPrefixStep merge
+
+#print axioms reportFaultPrefix
+
 #print axioms configuredLateReportFork
 
 #print axioms configuredFirstWorkerReady
