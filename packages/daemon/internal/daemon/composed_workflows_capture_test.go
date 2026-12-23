@@ -55,7 +55,8 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		// The architect that admission launches reads its repository's role file, which this
 		// repository does not hold. The answer is written here rather than by answerRoleFileRead,
 		// which the pinned producer's archive, where this file also compiles, does not have.
-		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/contents/.legion/roles/") {
+		const rolePath = "/repos/acme/widgets/contents/.legion/roles"
+		if r.Method == http.MethodGet && (r.URL.Path == rolePath || strings.HasPrefix(r.URL.Path, rolePath+"/")) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 			return

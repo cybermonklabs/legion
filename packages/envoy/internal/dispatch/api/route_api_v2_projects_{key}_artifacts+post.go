@@ -15,8 +15,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Recovery: bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifactV2, s.replayUpload(s.replayedUploadV2), nil),
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
-		// A project document has no issue state to report, so its write advice is the document
-		// half alone (storeArtifact, the withRawAdvice arm).
 		Shape: routeShape{
 			Status: http.StatusCreated, Response: artifactUploadV2{}, Advice: documentWriteAdvice{},
 			Refusals: uploadPreconditionRefusalAnswers(),

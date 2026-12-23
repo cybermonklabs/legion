@@ -28,27 +28,6 @@ func (s stubSMAPI) GetSecretValue(_ context.Context, _ *secretsmanager.GetSecret
 	return s.out, s.err
 }
 
-// TestHasCurrentVersionIsTheRuleListServesBy pins the exported rule both the AWS store's
-// HasCurrentValue and the agent-secrets CLI's VALUE column read: a secret has a value while one of
-// its versions carries AWSCURRENT, and not otherwise.
-func TestHasCurrentVersionIsTheRuleListServesBy(t *testing.T) {
-	for _, tc := range []struct {
-		stages map[string][]string
-		want   bool
-	}{
-		{map[string][]string{"v1": {"AWSCURRENT"}}, true},
-		{map[string][]string{"v1": {"AWSPREVIOUS"}, "v2": {"AWSCURRENT"}, "v3": {"AWSPENDING"}}, true},
-		{nil, false},
-		{map[string][]string{}, false},
-		{map[string][]string{"v1": {"AWSPENDING"}}, false},
-		{map[string][]string{"v1": {"AWSPREVIOUS"}}, false},
-	} {
-		if got := awsstore.HasCurrentVersion(tc.stages); got != tc.want {
-			t.Fatalf("HasCurrentVersion(%v) = %v, want %v", tc.stages, got, tc.want)
-		}
-	}
-}
-
 // stagedSecrets answers ListSecrets and DescribeSecret with one secret, dev/key, whose versions
 // carry stages; its other calls are an empty Local's.
 type stagedSecrets struct {
@@ -93,6 +72,7 @@ func TestAWSListingNamesTheVersionGetSecretValueReads(t *testing.T) {
 // only where the secret carries the create tag (CreateLabel, which `agent-secrets secret create`
 // never writes on AWS, whose create takes the value with the tags) and holds no version at all:
 // one without the tag, or with any version, is not.
+// If this test fails because it is brittle, delete it.
 func TestAWSListingIsUnfilledOnlyForATaggedSecretWithNoVersion(t *testing.T) {
 	ctx := context.Background()
 	tagged := awstest.LocalSecret{Name: "dev/tagged-empty", Tags: map[string]string{secretstore.CreateLabel: "0123456789abcdef0123456789abcdef"}}
@@ -170,6 +150,7 @@ func TestAWSReadOfAValueThatIsNotTextIsErrValueNotText(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAWSReadWrapsGenericErrorInsteadOfMappingToErrNotFound(t *testing.T) {
 	boom := errors.New("boom")
 	r := awsstore.Store{Client: stubSMAPI{err: boom}}

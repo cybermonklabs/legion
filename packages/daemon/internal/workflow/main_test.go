@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// workflowTestParallelism is how many of this package's tests run at once when the command line
-// names no -parallel. Every test calls t.Parallel as its first statement: each clones a database
-// of its own (migratedPool) and drives an engine over it, and none changes anything the whole
-// process shares (the environment, the default logger, a package variable, flags). A test that
-// has to change such a thing, or that holds a wall-clock bound the parallel tests' load could make
-// it miss, says why in a `//nolint:paralleltest` directive above the function instead, and go test runs it
-// alone, before the parallel ones. Each pool keeps the pool_max_conns LEGION_TEST_PG_DSN names,
-// or testpool.PoolConns where it names none. Four concurrent tests is the CI runner's own count
-// and stays below the test server's connection limit on a large dev box.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const workflowTestParallelism = 4
 
 // TestMain sets this package's default -parallel (workflowTestParallelism), drops the migrated

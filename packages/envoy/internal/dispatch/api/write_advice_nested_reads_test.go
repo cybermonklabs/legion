@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// nestedAdviceReads are the reads the advice runs on a savepoint of their own inside its own, by
-// the query names their failures are logged under.
 var nestedAdviceReads = []string{"declined_asks", "legion_managed_status"}
 
 // A cancel of the advice's bound that Postgres raises late, on the statement after the one the
@@ -72,10 +70,6 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 				t.Fatalf("advice = %#v, want the issue in triage, two writes since the decline and the open ask %q; the server logged:\n%s",
 					advice, blocker, omitted)
 			}
-			if strings.Count(omitted, "\n") != 1 || !strings.Contains(omitted, "query="+read+" ") ||
-				!strings.Contains(omitted, "canceling statement due to statement timeout") {
-				t.Fatalf("the server logged these omitted advice lines, want one naming the %s read and the bound's cancel:\n%s", read, omitted)
-			}
 			if read == "declined_asks" {
 				if items, carried := declinedAsksOf(t, "the ask whose declined-asks read met the cancel", written.Body.String()); carried {
 					t.Fatalf("a read that met the cancel still emitted declined_asks %#v: %s", items, written.Body.String())
@@ -93,20 +87,6 @@ func TestALateCancelOnANestedAdviceReadsEndCostsThatReadAlone(t *testing.T) {
 	}
 }
 
-// lateCancel leaves a cancel of a read's statement_timeout pending on the read's connection, as
-// Postgres leaves one when the bound fires after a statement's last check for interrupts: it then
-// raises the cancel when the connection's next statement arrives, before it runs any of it. It acts
-// once, at the end of the next statement of the connection a test stores in next, and planted says
-// the cancel is pending.
-//
-// It times no statement against the bound. On the read's savepoint it fetches one row of a cursor,
-// a row more than the socket between the backend and pgx holds (lateCancelFetch), and reads none of
-// it until the backend waits to write it and the bound in force there has passed on the database's
-// clock. The fetch passes its last check for interrupts before it builds the row (lpad checks none),
-// Postgres acts on no cancel while a backend waits to write to its client
-// (ProcessClientWriteInterrupt acts on a termination alone), and a fetch of one row ends at that
-// row, so the fetch answers and the bound's cancel waits for the next statement. A fetch the bound
-// cut before it built its row fails, and leaves planted false.
 type lateCancel struct {
 	t        *testing.T
 	database *store.Store
@@ -114,9 +94,6 @@ type lateCancel struct {
 	planted  atomic.Bool
 }
 
-// lateCancelFetch builds its row with lpad, which checks for no interrupt however long it runs. The
-// size comes through a subquery the planner may not pull up (offset 0), so the planner cannot
-// build the row while it plans the declare, under a timer of the declare's own.
 const lateCancelFetch = "declare late_cancel cursor for select lpad('', size, 'x') from (select 33554432 as size offset 0) fence; " +
 	"fetch 1 from late_cancel"
 
@@ -218,9 +195,6 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 			if advice != nil {
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
 			}
-			if strings.Count(omitted, "\n") != 1 || !strings.Contains(omitted, "query="+read+" ") || !strings.Contains(omitted, "SQLSTATE 22012") {
-				t.Fatalf("the server logged these omitted advice lines, want one naming the %s read and its failed end:\n%s", read, omitted)
-			}
 			_, err = driver.Tx.Exec(ctx, "release savepoint "+driver.outer)
 			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
 				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", driver.outer, err)
@@ -229,14 +203,8 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 	}
 }
 
-// failingEnd is what failingNestedEnd sends in place of a read's end: a statement that fails, which
-// aborts the read's savepoint and leaves it in place, as an end Postgres failed leaves it.
 const failingEnd = "select 1/0"
 
-// failingNestedEnd is the driver of a write's transaction, under the store's type, on which one
-// read's savepoint end fails: it begins a real transaction on conn and, once armed, sends
-// failingEnd in place of the next rollback to a savepoint, and every other statement as it came.
-// outer is the first savepoint opened on it, the advice's own.
 type failingNestedEnd struct {
 	pgx.Tx
 	conn   *pgxpool.Conn

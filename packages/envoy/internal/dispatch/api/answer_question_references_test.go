@@ -75,14 +75,11 @@ func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testi
 	}
 }
 
-// askReferenceQueues is every queue that owes a source an index of its references: the whole
-// grammar's, the forms queue, and the three a delete from the forms queue relays into.
 var askReferenceQueues = []string{
 	refs.RefsGrammarOwed.Table(), refs.RefsFormsOwed.Table(), refs.RefsStoreFormsOwed.Table(),
 	refs.RefsDecisionsFormsOwed.Table(), refs.RefsDecisionsFormsSeedOwed.Table(),
 }
 
-// askRefRows is every refs row of the ask, each whole as Postgres spells the row.
 func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -98,7 +95,6 @@ func askRefRows(t *testing.T, database *store.Store, askID string) []string {
 	return written
 }
 
-// oweAskEveryReferenceQueue writes the ask's row of each reference queue (askReferenceQueues).
 func oweAskEveryReferenceQueue(t *testing.T, database *store.Store, askID string) {
 	t.Helper()
 	for _, queue := range askReferenceQueues {
@@ -109,7 +105,6 @@ func oweAskEveryReferenceQueue(t *testing.T, database *store.Store, askID string
 	}
 }
 
-// askOwedQueues is each reference queue that holds a row of the ask (askReferenceQueues).
 func askOwedQueues(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	var owed []string

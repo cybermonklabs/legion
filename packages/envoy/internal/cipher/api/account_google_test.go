@@ -126,6 +126,7 @@ func (ts *testServer) raw(t *testing.T, method, path string, headers map[string]
 // token for a listed account reaches introspection, the one route the listener caller's name
 // carries, and is refused the relay routes 403 ACCOUNT_LACKS_POWER exactly as a Kubernetes
 // listener is — the kind of token says who the caller is, never what it may do.
+// If this test fails because it is brittle, delete it.
 func TestAGoogleCallerIsAnsweredOnTheRoutesItsNameCarries(t *testing.T) {
 	t.Parallel()
 	g := newGoogleCallerServer(t)

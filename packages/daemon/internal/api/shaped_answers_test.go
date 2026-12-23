@@ -21,16 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// shapedServer is stateServer with its log captured, so a test reads the one line each of the
-// outer two edges writes and proves the quiet of every caller between them. placesCallers is
-// whether the daemon can place a caller in a pod at all: under runtime tmux Options.CallerPod is
-// nil, and no caller there is in any pod.
 func shapedServer(t *testing.T, state State, claims []supervise.Claim, logs *bytes.Buffer, placesCallers bool) http.Handler {
 	t.Helper()
 	options := stateOptions(state, claims)
-	// Warnings alone, which are the two edge lines servedContracts writes and what every row
-	// below counts. The record of each band the shaping leaves out of a state is an info line of
-	// its own, and narrowing_test.go is what reads those (recordShaping).
 	options.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	if !placesCallers {
 		options.CallerPod = nil
@@ -38,8 +31,6 @@ func shapedServer(t *testing.T, state State, claims []supervise.Claim, logs *byt
 	return NewServer("127.0.0.1", 8437, options).Handler
 }
 
-// stateStating is GET /legion/v1/state asked from remote, stating contract in
-// pluginContractHeader where it is positive and stating none where it is zero (asked).
 func stateStating(t *testing.T, handler http.Handler, remote string, contract int) []byte {
 	t.Helper()
 	recorder := asked(t, handler, remote, "/legion/v1/state", contract)
@@ -49,11 +40,6 @@ func stateStating(t *testing.T, handler http.Handler, remote string, contract in
 	return recorder.Body.Bytes()
 }
 
-// servedShapeOf is what a state body carries of the three keys this change moves: the
-// `fixAttempts` of each pull request, the settings block's `max_fix_attempts` and the `role` of
-// each check, each absent where the body leaves the key off. The counts of the pull requests and
-// the checks come with them, so a test tells a body that left a key off from one that had
-// nothing to carry it.
 type servedShapeOf struct {
 	pullRequests, checks int
 	fixAttempts          []int
@@ -97,8 +83,6 @@ func shapeOf(t *testing.T, body []byte) servedShapeOf {
 	return served
 }
 
-// wantStandIns holds body to what a caller below both contracts reads: `fixAttempts` of 0 on
-// every pull request, `max_fix_attempts` of 3, and no check carrying `role`.
 func wantStandIns(t *testing.T, body []byte) {
 	t.Helper()
 	served := shapeOf(t, body)
@@ -121,8 +105,6 @@ func wantStandIns(t *testing.T, body []byte) {
 	}
 }
 
-// wantThisContract holds body to what this contract writes: no `fixAttempts`, no
-// `max_fix_attempts`, and `role` on every check.
 func wantThisContract(t *testing.T, body []byte) {
 	t.Helper()
 	served := shapeOf(t, body)
@@ -145,6 +127,7 @@ func wantThisContract(t *testing.T, body []byte) {
 // check's `role`, the key contract 54 added. A caller at this daemon's own contract is served
 // the body this contract writes: neither stand-in, and every check's role.
 func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		remote string
@@ -188,6 +171,7 @@ func TestACallerAtTheFloorIsServedTheStandInsAndNoCheckRole(t *testing.T) {
 // process keeps failing until it is replaced. The pod of the next case differs in which of its
 // builds reads that body, and in nothing else.
 func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
+	t.Parallel()
 	claims := mixedPodClaims(ServingFloor, claimsToRefreshContract)
 	logs := &bytes.Buffer{}
 	handler := shapedServer(t, populatedState(t), claims, logs, true)
@@ -218,7 +202,6 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 		t.Errorf("the mixed pod logged %s, want no line: both of its contracts are ones this daemon describes", logs)
 	}
 
-	// The header beats the pod, whichever of the pod's two contracts the caller states.
 	wantStandIns(t, stateStating(t, handler, statePodAddr+":41000", ServingFloor))
 	if stated := stateStating(t, handler, statePodAddr+":41000", DaemonAPIVersion()); string(stated) != string(whole) {
 		t.Errorf("a caller of the mixed pod stating this contract was served %s, want the body this contract writes %s", stated, whole)
@@ -238,6 +221,7 @@ func TestAMixedPodIsServedTheHighestsKeysAndTheLowestsStandIns(t *testing.T) {
 // `check.role`, and every reader from 54 on requires it. The two pods differ in who reads the
 // answer and in nothing else.
 func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T) {
+	t.Parallel()
 	logs := &bytes.Buffer{}
 	handler := shapedServer(t, populatedState(t), mixedPodClaims(ServingFloor, DaemonAPIVersion()), logs, true)
 	floor := stateStating(t, handler, "192.0.2.1:41000", ServingFloor)
@@ -257,56 +241,27 @@ func TestAPodWhoseNewestBuildStatesItsOwnContractIsServedTheOldests(t *testing.T
 		t.Errorf("the rolled pod logged %s, want no line: the floor is a shape this daemon describes", logs)
 	}
 
-	// The 193 build of that same pod is served this contract's own body, by its header.
 	wantThisContract(t, stateStating(t, handler, statePodAddr+":41000", DaemonAPIVersion()))
 }
 
-// undeclaredValue is a word no list of the declared table names (answers.go's EnumeratedFields).
-// It is made up for the bodies the fallback of fieldArrivals.heldBack is read on, and
-// TestEveryValueStripHoldsBackAValueNoRowDeclares holds the table to not naming it.
 const undeclaredValue = "a_word_no_row_declares"
 
-// valueStripCase is what one row of valueStrips is read on: a state and the two contracts of a
-// mixed pod (TestEveryValueStripFollowsThePodsLowestContract), and a body carrying a value no
-// row of the declared table names (TestEveryValueStripHoldsBackAValueNoRowDeclares).
 type valueStripCase struct {
-	// state carries a value the row takes; low is below that value's arrival, and high at or
-	// above it.
-	state     func(t *testing.T) State
-	low, high int
-	// carries is whether a served body carries the value.
-	carries func(t *testing.T, body []byte) bool
-	// stays holds the mixed pod's body to what the strip leaves of it, read beside the body
-	// served at this daemon's own contract.
-	stays func(t *testing.T, whole, mixed []byte)
-	// beforeField is a contract below the arrival of the row's field, and withField the values a
-	// served body carries that arrived with that field, each under the issue that carries it. A
-	// case gives both where its row's field arrived above the floor. Where the field is older
-	// than the floor it gives neither: no contract this daemon serves is below such a field's
-	// arrival, so no pod records one beside a contract that reads the field.
-	beforeField int
-	withField   func(t *testing.T, body []byte) map[string]string
-	// undeclaredState and undeclaredIssue carry undeclaredValue in the field the row strips: the
-	// first is the body the row's half of the state's own values is handed, and the second the
-	// body its half of an issue's values is. A case gives one for each half its row has.
+	state           func(t *testing.T) State
+	low, high       int
+	carries         func(t *testing.T, body []byte) bool
+	stays           func(t *testing.T, whole, mixed []byte)
+	beforeField     int
+	withField       func(t *testing.T, body []byte) map[string]string
 	undeclaredState State
 	undeclaredIssue Issue
 }
 
-// valueStripCases is the case of each row of valueStrips, under the row's `dropped`
-// (eachValueStrip). The comment on each case says what its mixed pod is served and why.
 func valueStripCases() map[string]valueStripCase {
 	declined := string(record.AnsweredByDecline)
 	waitingOnIssue := strconv.Quote(waitingOnIssueKind)
 	answeredAt := time.Date(2026, 9, 22, 8, 45, 0, 0, time.UTC)
 	return map[string]valueStripCase{
-		// A pod recording 51 and 59 is served the report of claims nothing will wake without its
-		// retired entries, since the pod's 51 process parses `strandedClaims[].state` with an
-		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
-		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
-		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the issue's plan goes. The field is older than the floor, so the
-		// case names no value that arrived with it.
 		droppedStrandedState: {
 			state: populatedState, low: treeContract, high: fixAttemptsContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -319,9 +274,6 @@ func valueStripCases() map[string]valueStripCase {
 				every, _ := strandedServed(t, whole)
 				var kept []map[string]string
 				for _, entry := range every {
-					// The pod is below deploymentRolesContract too, so a claim of a role outside
-					// Legion's six is no entry of its body either (shaping.go's
-					// withoutDeploymentRoleClaims).
 					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
 						kept = append(kept, entry)
 					}
@@ -339,16 +291,10 @@ func valueStripCases() map[string]valueStripCase {
 						treeContract, fixAttemptsContract, stranded, kept, treeContract)
 				}
 			},
-			// One claim nothing will wake, in a state no row declares.
 			undeclaredState: State{StrandedClaims: []StrandedClaim{
 				{Issue: "LEGION-212", Role: claim.RoleTester, State: undeclaredValue},
 			}},
 		},
-		// A pod recording 64 and 85 is served the wait of every root a person declined without
-		// its answered pair: `declined` arrived at version.go's 68, and the pod's 64 process
-		// parses `answeredBy` with an enumeration of the eight values before it. The `waitingOn`
-		// block itself stays, with the kind and the moment every contract reads. The field is
-		// older than the floor, so the case names no value that arrived with it.
 		droppedWaitAnswer: {
 			state: stateCarryingTheRestOfTheShape, low: 64, high: whyAndLineFieldsContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -379,25 +325,11 @@ func valueStripCases() map[string]valueStripCase {
 					}
 				}
 			},
-			// A root whose wait was answered by a value no row declares.
 			undeclaredIssue: Issue{Key: "SHAPES-2", WaitingOn: &WaitingOnView{
 				Kind: "ask", Ask: "7f4b2e60-9c18-4a3d-8e52-6b0d1f93a7c4",
 				AnsweredAt: &answeredAt, AnsweredBy: undeclaredValue,
 			}},
 		},
-		// A pod recording 111 and 133 reads `kind` through its 111 process too, which parses it
-		// with a `z.enum` of the four words before 132 and refuses the whole body for
-		// `waiting_on_issue`, so a member of that kind is served without its `kind`. The band of
-		// mergeWaitContract follows the pod's highest contract and serves the same body
-		// `mergeWait`, which is what tells a strip keyed to the lowest from one keyed to the
-		// highest on one body. Every other field of the member stays, each a field of
-		// whyAndLineFieldsContract, and so does every member of another kind.
-		//
-		// `kind` arrived at 85 with those four words, and they ride the band of that contract
-		// and not this strip (fieldArrivals.heldBack says why). So a pod recording 46 and 133 is
-		// served each of them, and still no `waiting_on_issue`, which arrived after the field.
-		// The fixture stands a member of the kind `queued_root` and one of the kind `answered`
-		// beside the member that waits on another issue.
 		droppedLineKind: {
 			state: narrowingState, low: quietTimeContract, high: mergeWaitContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -420,13 +352,9 @@ func valueStripCases() map[string]valueStripCase {
 				served := waitingLineFieldsServed(t, mixed)
 				fixture := narrowingState(t)
 				for key, member := range waitingLineFieldsServed(t, whole) {
-					// The bands of priorityContract and declaredWaitLineContract follow the pod's
-					// highest contract too, and 133 is below each, so no member is served the
-					// priority that placed it or the wait its worker declared.
 					want := maps.Clone(member)
 					delete(want, "priority")
 					delete(want, "waitingOn")
-					// This pod predates deliveryRankContract and is still served the root's board place.
 					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
 						want["rootRank"] = strconv.Quote(line.LegacyRootRank)
 					}
@@ -449,20 +377,10 @@ func valueStripCases() map[string]valueStripCase {
 				}
 				return kinds
 			},
-			// A member of the waiting line whose `kind` is a word no row declares.
 			undeclaredIssue: Issue{Key: "LEGION-213", WaitingLine: &WaitingLineView{
 				Place: 1, Length: 1, Part: "returned", Kind: undeclaredValue, PartPlace: 1, PartLength: 1,
 			}},
 		},
-		// A pod recording pauseContract and cachesSourceContract is served the repository-cache-room
-		// row without its `source`: `caches` arrived at cachesSourceContract, and the pod's 178
-		// process parses `source` with an enum of `configuration` and `boot`. The pod's process at
-		// cachesSourceContract states its contract in its header and is in no pod's reckoning
-		// (podContracts), so this pod is read by its 178 process alone, the reader the strip is for,
-		// and a pod whose every claim records cachesSourceContract is served this daemon's own body.
-		// Every other field of that row stays, and so does every row of another source, whose word
-		// the 178 process admits. The field is older than the floor, so the case names no value
-		// that arrived with it.
 		droppedCapabilitySource: {
 			state: populatedState, low: pauseContract, high: cachesSourceContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -477,28 +395,11 @@ func valueStripCases() map[string]valueStripCase {
 						pauseContract, cachesSourceContract, served, want, pauseContract)
 				}
 			},
-			// One capability row whose source is a word no row declares.
 			undeclaredState: State{Capabilities: []CapabilityState{{
 				Name: string(capabilities.RepositoryCacheRoom), Status: capabilities.StatusOpen,
 				Detail: "a cache ran out of room", Source: undeclaredValue,
 			}}},
 		},
-		// The two strips of gateBasisContract's values read a mixed pod recording 178 and
-		// gateBasisContract, and no pod reading counts the gateBasisContract claim: podContracts
-		// leaves out a claim at shapedAnswersContract or above, since every build from there states
-		// its contract in the header. So the pod is served as its 178 process alone, on both sides,
-		// and these cases hold each strip to the body that process reads; a strip keyed to the pod's
-		// highest contract is held by the stated callers of awaiting_children_narrow_test.go and
-		// gate_basis_wire_test.go instead, and the strip's own half by the value no row declares
-		// below. Each value arrived after its field, whose arrival is no contract a pod reading can
-		// place above, so no case names a value that arrived with the field.
-		//
-		// A gated step on an ancestor's basis reads `open_on_basis` or `pending_on_basis`, which a
-		// reader from 55 up to the contract below gateBasisContract refuses the whole body for, so
-		// the pod is served neither issue's `gatedSteps`, and every other issue keeps its gated steps
-		// as the body at gateBasisContract serves them. The band of the same contract takes those
-		// lists for the same caller first (shapeIssue runs the bands before the strips), so the strip
-		// finds nothing left to take on this pod.
 		droppedStepStatus: {
 			state: populatedState, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -522,14 +423,10 @@ func valueStripCases() map[string]valueStripCase {
 					}
 				}
 			},
-			// A gated step whose status is a word no row declares.
 			undeclaredIssue: Issue{Key: "LEGION-214", GatedSteps: []GatedStepView{
 				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
 			}},
 		},
-		// The pod's lowest contract admits neither awaiting_children nor verifying. An issue
-		// must still carry a phase, but heldFrom and a pending task's phase are optional.
-		// The earlier deployment-roles band serves step as implementing in all three places.
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -566,20 +463,9 @@ func valueStripCases() map[string]valueStripCase {
 					}
 				}
 			},
-			// An issue whose phase, `heldFrom` and architect's held task each name a word no row
-			// declares.
 			undeclaredIssue: Issue{Key: "LEGION-215", Phase: phase.Phase(undeclaredValue), HeldFrom: undeclaredValue,
 				Architect: &ClaimView{Session: "ses_architect_215", PendingTask: &PendingTaskView{Phase: phase.Phase(undeclaredValue), QueuedAt: answeredAt}}},
 		},
-		// A pod recording the contract before shapedAnswersContract is served every issue held for
-		// `task-stopped` or `children` without its `holdReason`: the two arrived at
-		// OwnerPlanContract, and the pod's process reads the key with `z.literal("escalated")`.
-		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
-		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
-		// a claim at or above shapedAnswersContract, since a build from that contract on states
-		// its own (podContracts), so the pod's claim at OwnerPlanContract moves neither half and
-		// the pod alone at it is served this daemon's own body, as production serves it. The
-		// field is older than the floor, so the case names no value that arrived with it.
 		droppedHoldReason: {
 			state: heldIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -597,8 +483,6 @@ func valueStripCases() map[string]valueStripCase {
 					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
 						want[0] = ""
 					}
-					// The pod is below deploymentRolesContract too, so a hold from step is served as
-					// one from implementing (shaping.go's withoutDeploymentRoles).
 					if hold[1] == string(phase.Step) {
 						want[1] = string(phase.Implementing)
 					}
@@ -608,21 +492,8 @@ func valueStripCases() map[string]valueStripCase {
 					}
 				}
 			},
-			// A held issue whose reason is a word no row declares.
 			undeclaredIssue: Issue{Key: "SHAPES-3", Phase: "held", HoldReason: undeclaredValue, HeldFrom: "testing"},
 		},
-		// A pod recording the contract before shapedAnswersContract is served each row of
-		// `admission.held` under `children_before_retro` or `task_stopped` as `unclassified` with
-		// no `heldBy`: the two arrived at OwnerPlanContract, after the field, and the pod's process
-		// reads `reason` with a `z.enum` of the eleven words before them, and a row of the
-		// `awaiting_children` gateBasisContract added as `children_first`, the word that wait took
-		// over, with its `heldBy`, which names what that word names (heldReasonStandIn). Every
-		// other row stays as it stands. The pod's claim at OwnerPlanContract moves neither half,
-		// as above. The eleven words arrived with the field at heldContract and ride its band,
-		// which follows the pod's highest contract; no pod whose highest reads the new words is a
-		// pod at all, so that half is read on a pod recording the floor and the contract before
-		// shapedAnswersContract (TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified) rather than
-		// here.
 		droppedHeldWord: {
 			state: heldWordAndWaitIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -649,20 +520,8 @@ func valueStripCases() map[string]valueStripCase {
 					}
 				}
 			},
-			// A row of the held list whose word no row of the table declares.
 			undeclaredState: State{Admission: Admission{Held: []HeldIssue{{Issue: "SHAPES-4", Reason: record.HeldReason(undeclaredValue)}}}},
 		},
-		// A pod recording the contract before shapedAnswersContract and the cyber-policy entry's
-		// number is served every claim view whose failure cause or pending cause is `cyber_policy`
-		// with `provider_error` in its place, and every one whose cause is `assigned_head_moved`
-		// (reviewAssignmentContract) with `launch_refused`: each word arrived at its entry, after the
-		// field, and the pod's older process reads both fields with a `z.enum` of the seven words
-		// before. The failure record's other keys stay, its `detail` naming the word among them, and
-		// so does every view naming another word. The pod's claim at the entry's number states its
-		// own contract and is in no pod's reckoning (podContracts), so the pod alone at it is
-		// served this daemon's own body. The field is older than the floor's records of it only
-		// through recordFieldsContract's band, which the low contract is above, so the case names
-		// no value that arrived with it.
 		droppedFailureCause: {
 			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(cyberPolicyContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -689,21 +548,11 @@ func valueStripCases() map[string]valueStripCase {
 					}
 				}
 			},
-			// A failed architect whose failure cause and pending cause are a word no row declares.
 			undeclaredIssue: Issue{Key: "SHAPES-5", Architect: &ClaimView{
 				Session: "ses_architect_shapes_5", State: "failed", PendingCause: undeclaredValue,
 				Failure: &ClaimFailureView{Cause: undeclaredValue, Detail: "a cause no row declares"},
 			}},
 		},
-		// The strip of the gone-review-give-ups entry reads a mixed pod recording the contract
-		// before shapedAnswersContract and the entry's number, and no pod reading counts the
-		// entry's claim (podContracts leaves out a claim at shapedAnswersContract or above). So the
-		// pod is served as its older process alone, and `intakeGiveUps` arrived at
-		// intakeGiveUpsContract, above that process: the band of that contract takes the whole key
-		// first, and the strip finds nothing left to take on this pod. A caller that states a
-		// contract between the two holds the strip itself (TestACallerBelowTheGoneEntryIsServedNoGoneGiveUp),
-		// and the value no row declares holds its half below. The field's arrival is no contract a
-		// pod reading can place above, so the case names no value that arrived with it.
 		droppedGiveUpReason: {
 			state: stateCarryingEveryDeclaredValue, low: shapedAnswersContract - 1, high: entryNumber(goneReviewGiveUpsContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -715,7 +564,6 @@ func valueStripCases() map[string]valueStripCase {
 						shapedAnswersContract-1, entryNumber(goneReviewGiveUpsContract), served, shapedAnswersContract-1)
 				}
 			},
-			// An open give-up whose reason no row declares.
 			undeclaredState: State{IntakeGiveUps: IntakeGiveUpsView{Newest: []IntakeGiveUpView{
 				{ID: 7, Consumer: "legion-go-SHAPES-github", Reason: record.IntakeGiveUpReason(undeclaredValue)},
 			}}},
@@ -723,8 +571,6 @@ func valueStripCases() map[string]valueStripCase {
 	}
 }
 
-// failureCausesServed is every failure cause and pending cause a served body's claim views carry,
-// keyed by the issue, the view (the architect's or a worker's role) and the field.
 func failureCausesServed(t *testing.T, body []byte) map[string]string {
 	t.Helper()
 	type view struct {
@@ -764,8 +610,6 @@ func failureCausesServed(t *testing.T, body []byte) map[string]string {
 	return causes
 }
 
-// giveUpReasonsServed is the reason of every open give-up a served body lists in
-// `intakeGiveUps.newest`, keyed by its record id; a body that carries no `intakeGiveUps` lists none.
 func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
 	t.Helper()
 	var state struct {
@@ -789,13 +633,10 @@ func giveUpReasonsServed(t *testing.T, body []byte) map[string]string {
 	return reasons
 }
 
-// onBasisStatus is whether status is one of the two words a step on an ancestor's basis reads.
 func onBasisStatus(status string) bool {
 	return status == string(GatedStepOpenOnBasis) || status == string(GatedStepPendingOnBasis)
 }
 
-// stepStatusesServed is the `status` of each gated step a served body carries, by the issue that
-// carries them, in their order; an issue served no `gatedSteps` is in no entry.
 func stepStatusesServed(t *testing.T, body []byte) map[string][]string {
 	t.Helper()
 	var state struct {
@@ -817,9 +658,6 @@ func stepStatusesServed(t *testing.T, body []byte) map[string][]string {
 	return served
 }
 
-// phaseWordsServed is every phase word a served body carries at the three fields that take one:
-// each issue's `phase`, its `heldFrom`, and the `phase` of the task its architect and each of its
-// workers holds, by `<issue> <field>`; a key the body leaves off is in no entry.
 func phaseWordsServed(t *testing.T, body []byte) map[string]string {
 	t.Helper()
 	type task struct {
@@ -861,10 +699,6 @@ func phaseWordsServed(t *testing.T, body []byte) map[string]string {
 	return served
 }
 
-// eachValueStrip runs read on each row of valueStrips with that row's case, in a subtest named
-// by the row's `dropped`. A case is looked up by its row's `dropped`, and a row with no case
-// fails, so a strip is added to the table with the bodies it is read on. A case no row reads
-// fails too: the row it was written for is gone or drops something else.
 func eachValueStrip(t *testing.T, read func(t *testing.T, row valueStrip, tc valueStripCase)) {
 	t.Helper()
 	cases := valueStripCases()
@@ -906,6 +740,7 @@ func eachValueStrip(t *testing.T, read func(t *testing.T, row valueStrip, tc val
 // A row with no case fails, so a strip is added to the table with the mixed pod it is read on
 // (eachValueStrip).
 func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
+	t.Parallel()
 	eachValueStrip(t, func(t *testing.T, _ valueStrip, tc valueStripCase) {
 		logs := &bytes.Buffer{}
 		state := tc.state(t)
@@ -964,6 +799,7 @@ func TestEveryValueStripFollowsThePodsLowestContract(t *testing.T) {
 // whose body does not carry the word, so a strip is added to the table with the body it is read
 // on (eachValueStrip).
 func TestEveryValueStripHoldsBackAValueNoRowDeclares(t *testing.T) {
+	t.Parallel()
 	for _, field := range EnumeratedFields() {
 		for _, value := range field.Values {
 			if value.Value == undeclaredValue {
@@ -982,13 +818,6 @@ func TestEveryValueStripHoldsBackAValueNoRowDeclares(t *testing.T) {
 	})
 }
 
-// wantUndeclaredValueHeldBack holds take, one half of a row of valueStrips, to the fallback of
-// fieldArrivals.heldBack on body, which carries undeclaredValue in the field that half strips.
-// At the contract below this daemon's own the word goes and the half reports that it took it;
-// at this daemon's own the body comes back as it was and the half reports nothing. The word is
-// looked for in the marshalled body, which is what a caller is served. The body is marshalled
-// before either reading, so a half that wrote through to the body it was handed fails the
-// second one.
 func wantUndeclaredValueHeldBack[T any](t *testing.T, take func(T, int) (T, bool), body T) {
 	t.Helper()
 	word := []byte(strconv.Quote(undeclaredValue))
@@ -1017,8 +846,6 @@ func wantUndeclaredValueHeldBack[T any](t *testing.T, take func(T, int) (T, bool
 	}
 }
 
-// waitServed is one issue's `waitingOn` as a served body carries it: the two keys of the
-// answered pair, and two the block carries at every contract this daemon serves.
 type waitServed struct {
 	Kind       string `json:"kind"`
 	Since      string `json:"since"`
@@ -1026,7 +853,6 @@ type waitServed struct {
 	AnsweredBy string `json:"answeredBy"`
 }
 
-// waitsServed is the wait of every issue of body that carries one, by issue key.
 func waitsServed(t *testing.T, body []byte) map[string]waitServed {
 	t.Helper()
 	var state struct {
@@ -1046,8 +872,6 @@ func waitsServed(t *testing.T, body []byte) map[string]waitServed {
 	return waits
 }
 
-// capabilityRowsServed is every row of a served body's capability report, in its order, decoded
-// as a plugin's reader sees it.
 func capabilityRowsServed(t *testing.T, body []byte) []map[string]any {
 	t.Helper()
 	var state struct {
@@ -1059,27 +883,18 @@ func capabilityRowsServed(t *testing.T, body []byte) []map[string]any {
 	return state.Capabilities
 }
 
-// mixedPodClaims is the pod at statePodAddr holding one claim at low, one at high and one that
-// records no contract at all, beside a claim of another pod.
 func mixedPodClaims(low, high int) []supervise.Claim {
 	claims := podClaims(low)
 	claims[1] = claimInPod("legion-legion-legion-208-implementer", statePodUID, high)
 	return append(claims, claimInPod("legion-legion-legion-208-tester", statePodUID, 0))
 }
 
-// keysAddedAfterTheFloor is the keys the servings-down of the bands between the floor and
-// claimsToRefreshContract remove, as the wire names them: a caller served all of them
-// is served everything this daemon writes above the floor and below its own contract, but each
-// check's `role`, which shapeOf reads instead because an issue carries a check only while its
-// production check is open.
 var keysAddedAfterTheFloor = []string{
 	`"updateRound"`, `"updateHead"`, `"memoryGroup"`, `"memoryDrawMode"`, `"memoryDrawnAt"`,
 	`"trees"`, `"tree"`, `"wakesWaiting"`, `"gatedSteps"`, `"step"`, `"` + WaitingLineField + `"`,
 	`"backwardMoves"`, `"claimsToRefresh"`,
 }
 
-// keysOfThisContract is the three keys shapedAnswersContract added and serves down: the state's
-// own `lowestPluginContract` and the two of each claim view's round report.
 var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"wake"`}
 
 // A claim that holds no process is in no pod's reckoning: suspending, failing or retiring a claim
@@ -1091,6 +906,7 @@ var keysOfThisContract = []string{`"lowestPluginContract"`, `"updateState"`, `"w
 // claim at shapedAnswersContract or above is in no pod's reckoning either: it states its own
 // contract and reads no pod-decided body (podContracts).
 func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
 	stopped := []supervise.Claim{
 		{Token: "legion-legion-legion-207-tester", State: supervise.StateRetired, PluginContract: 30},
 		{Token: "legion-legion-legion-207-reviewer", State: supervise.StateFailed, PluginContract: 31},
@@ -1119,6 +935,7 @@ func TestAClaimThatHoldsNoProcessIsInNoPodsReckoning(t *testing.T) {
 // pod-decided body for a process that never reads it (podContracts). A pod of those alone
 // reports nothing, and its callers that state no contract are served this daemon's own body.
 func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
+	t.Parallel()
 	lowest, highest, recorded := podContracts(podClaims(DaemonAPIVersion()), statePodUID)
 
 	if lowest != 0 || highest != 0 || recorded != "" {
@@ -1135,6 +952,7 @@ func TestAClaimThatStatesItsOwnContractIsInNoPodsReckoning(t *testing.T) {
 // The four edges of the contract a caller is served, and the one log line each of the outer two
 // writes.
 func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
+	t.Parallel()
 	logs := &bytes.Buffer{}
 	full := shapedServer(t, populatedState(t), podClaims(DaemonAPIVersion()), logs, true)
 	whole := stateStating(t, full, statePodAddr+":41000", 0)
@@ -1147,9 +965,6 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 
 		body := stateStating(t, handler, statePodAddr+":41000", 0)
 
-		// The restore side is the floor's, which carries both stand-ins, and the strip side is
-		// the caller's own number, which is below every contract the eighteen keys of the two
-		// lists arrived at: it loses every key it loses today and no more.
 		wantStandIns(t, body)
 		for _, key := range append(append([]string{}, keysAddedAfterTheFloor...), keysOfThisContract...) {
 			if strings.Contains(string(body), key) {
@@ -1173,15 +988,6 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 			t.Errorf("logs %s carry %d lines, want the one line this edge writes", logged, lines)
 		}
 
-		// For a caller that states no contract, the state and the per-issue record are the only
-		// answers whose shape the pod decides, so the record route of the same pod is read too:
-		// each issue's record is the issue the state above carries for that pod, with every key
-		// added after the floor stripped, `pullRequest.fixAttempts` as its stand-in and no
-		// `check.role` (shapeIssue). Every other body is this daemon's own. The pod places a fresh
-		// session's caller too, and there it decides what a stop that could not start the claim
-		// again means: the 200 with `phaseNotRestarted` or the failure contract 103 gave
-		// (readsTheStopAsAFailure), and not the shape of either body. The records are read after
-		// the log is counted, since each read is a below-floor caller of its own.
 		var pullRequests, checks int
 		issues := issuesOf(t, body)
 		for _, key := range slices.Sorted(maps.Keys(issues)) {
@@ -1283,8 +1089,6 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 				logs := &bytes.Buffer{}
 				handler := shapedServer(t, populatedState(t), tc.claims, logs, tc.placesCallers)
 
-				// Each row's claims are its own, so each reports its own `lowestPluginContract`,
-				// which no caller's contract decides: the shape is what is compared.
 				if body := stateStating(t, handler, tc.remote, 0); withoutLowestContract(t, body) != withoutLowestContract(t, whole) {
 					t.Errorf("state = %s, want the body this contract writes %s", body, whole)
 				}
@@ -1296,8 +1100,6 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 	})
 }
 
-// processlessClaims is a project whose claims record contract and hold no process, as every
-// suspended, failed and retired claim does (supervise's letGo): no claim of it is in any pod.
 func processlessClaims(contract int) []supervise.Claim {
 	return []supervise.Claim{
 		{Token: "legion-legion-legion-208-planner", State: supervise.StateSuspended, PluginContract: contract},
@@ -1314,6 +1116,7 @@ func processlessClaims(contract int) []supervise.Claim {
 // the agent actions' answer and the owed answer, and panic on anything else: a row handed the
 // wrong type would fail here as an answer with no row does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	for _, answer := range Answers() {
 		t.Run(string(answer.ID), func(t *testing.T) {
@@ -1368,10 +1171,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
 			case AnswerPlanRegister:
-				// A task that runs carries `running` from the running-step entry on, and each task
-				// `needs` and the plan `added` from the several-tasks entry on; a caller below an
-				// entry is served the answer without what it added, on a copy: the body the route
-				// built keeps it.
 				needs, added := []string{}, []string{"a"}
 				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Added: &added, Tasks: []RegisteredTask{
 					{ID: "a", Steps: []string{"implementer"}, Needs: &needs, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
@@ -1417,8 +1216,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
 				}
 			case AnswerOwed:
-				// The step-run waits entry added `wait` to the owed answer: a caller below the entry
-				// is served the answer without it, and a caller at the entry the body the route built.
 				owed := OwedResponse{Owes: true, Work: "the testing phase of LEGION-208", Wait: waitContractView()}
 				below := entryNumber(stepRunWaitsContract) - 1
 				if shaped, _ := shapeAnswer(AnswerOwed, owed, below, below); !reflect.DeepEqual(shaped, any(OwedResponse{Owes: owed.Owes, Work: owed.Work})) {
@@ -1437,8 +1234,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// reflectEqualBody is whether a shaped answer is the very body it was given, for the rows whose
-// rule is the identity.
 func reflectEqualBody(shaped any, body map[string]string) bool {
 	given, ok := shaped.(map[string]string)
 	return ok && len(given) == len(body) && given["shape"] == body["shape"]
@@ -1449,6 +1244,7 @@ func reflectEqualBody(shaped any, body map[string]string) bool {
 // the stale-caller refusal reading the contract the claim's registration recorded rather than the
 // header's number.
 func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
+	t.Parallel()
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -1480,6 +1276,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 // no plugin, a claim whose update round is open, a claim stored working, and every claim of a
 // daemon that can relaunch nothing is served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
+	t.Parallel()
 	recorded := DaemonAPIVersion() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
@@ -1541,9 +1338,6 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 	}
 }
 
-// staleWith is the claim as makeStale left it, with one more field of the stale window set on it
-// — the open update round, or the working state a turn leaves — written to the store and the
-// machine rebuilt from it, as makeStale writes its own.
 func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise.Claim)) {
 	t.Helper()
 	c := h.stored(token)

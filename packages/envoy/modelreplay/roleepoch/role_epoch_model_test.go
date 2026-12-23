@@ -22,16 +22,10 @@ const (
 	modelID      = "role-epoch"
 )
 
-// modelSeeds are the fixed seeds of TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt; each
-// fault's copy runs at the same seeds and bounds as the model.
 var modelSeeds = []string{"0x7348", "0x6722", "0x7055"}
 
-// modelBounds are the bounds of each seed's run. Every sample is written as a trace, so every
-// sampled state is checked.
 const modelTraces, modelSteps = 200, 30
 
-// The properties of tests/models/role-epoch/role_epoch.qnt, each evaluated here from the ITF
-// state, since modelreplay.RunOptions takes no invariant. Each returns what breaks it, or "".
 var modelProperties = []struct {
 	name  string
 	check func(modelState) string
@@ -41,7 +35,6 @@ var modelProperties = []struct {
 	{"epochNeverRepeatsOrFalls", epochRepeatsOrFalls},
 }
 
-// The witnesses of the model, each an observation of one state.
 var modelWitnesses = []struct {
 	name    string
 	reached func(modelState) bool
@@ -52,10 +45,8 @@ var modelWitnesses = []struct {
 	{"formerHolderCommitsInsideOneRead", formerHolderCommitsInsideOneRead},
 }
 
-// stepRuleActions are the actions that must leave each role's epoch as it was.
 var stepRuleActions = []string{"writePresence", "renew", "readRole", "handBack"}
 
-// The planted faults the manifest must list, each with the property it breaks.
 var wantFaults = map[string]string{
 	"destination-skips-check":       "noFormerHolderAfterTheNewHoldersFirstCommit",
 	"destination-keeps-stale-epoch": "noFormerHolderAfterTheNewHoldersFirstCommit",
@@ -90,9 +81,6 @@ func TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt(t *testing.T) {
 	}
 }
 
-// checkTheModel runs the model at each seed and checks every property on every state, the step
-// rule and the read rule on every step, and that the traces reach each witness and take each
-// action of the step rule on a role that carries an epoch.
 func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
 	reached := map[string]int{}
 	var traces, states int
@@ -144,7 +132,6 @@ func checkTheModel(t *testing.T, quint modelreplay.QuintRunner, main string) {
 	t.Logf("states reaching each witness and steps under each rule: %v", reached)
 }
 
-// breaks requires a decoded trace of the fault's copy with a state that breaks property.
 func breaks(t *testing.T, quint modelreplay.QuintRunner, main, property string) {
 	var check func(modelState) string
 	for _, p := range modelProperties {
@@ -174,7 +161,6 @@ func runOptions(main, seed string) modelreplay.RunOptions {
 	return modelreplay.RunOptions{Main: main, Seed: seed, Traces: modelTraces, Samples: modelTraces, Steps: modelSteps}
 }
 
-// The state of tests/models/role-epoch/role_epoch.qnt, one field per variable.
 type modelState struct {
 	Store        map[string]roleRecord           `json:"store"`
 	Backup       map[string]roleRecord           `json:"backup"`
@@ -190,7 +176,6 @@ type modelState struct {
 	LastCommit   commitAttempt                   `json:"lastCommit"`
 }
 
-// roleRecord is what Envoy keeps for a role: nothing, a claim or a delete marker.
 type roleRecord struct {
 	Kind       string `json:"kind"`
 	Session    string `json:"session"`
@@ -200,8 +185,6 @@ type roleRecord struct {
 	Tenure     int64  `json:"tenure"`
 }
 
-// holder is a claim Envoy answered: its holder, its epoch and the place of that epoch among the
-// role's epochs (tenure), which orders the holders by when Envoy gave each its epoch.
 type holder struct {
 	Session string `json:"session"`
 	Process string `json:"process"`
@@ -214,7 +197,6 @@ type request struct {
 	Read   int64  `json:"read"`
 }
 
-// commit is an effect committed, with the highest tenure the place had seen before it.
 type commit struct {
 	Holder holder `json:"holder"`
 	Prior  int64  `json:"prior"`
@@ -282,8 +264,6 @@ func decodeTrace(t *testing.T, trace modelreplay.Trace) []decodedState {
 	return states
 }
 
-// plain turns a decoded ITF value into the JSON shape of the model's types: records and maps
-// with string keys as objects, sets and lists as arrays, integers as numbers.
 func plain(value modelreplay.Value) (any, error) {
 	switch v := value.(type) {
 	case bool, string:
@@ -338,7 +318,6 @@ func plainElements(values []modelreplay.Value) ([]any, error) {
 	return out, nil
 }
 
-// pickString is the string a step's nondeterministic pick name chose.
 func pickString(state decodedState, name string) (string, error) {
 	pick, ok := state.picks[name].(modelreplay.Variant)
 	value, isString := pick.Value.(string)
@@ -359,8 +338,6 @@ func maxTenure[T any](items []T, tenure func(T) int64) int64 {
 func commitTenure(c commit) int64 { return c.Holder.Tenure }
 func holderTenure(h holder) int64 { return h.Tenure }
 
-// formerHolderAfterTheNewHoldersFirstCommit: for each role and destination, no effect of a former
-// holder commits after the new holder's first effect committed there.
 func formerHolderAfterTheNewHoldersFirstCommit(s modelState) string {
 	for _, dest := range slices.Sorted(maps.Keys(s.Committed)) {
 		for _, role := range slices.Sorted(maps.Keys(s.Committed[dest])) {
@@ -375,8 +352,6 @@ func formerHolderAfterTheNewHoldersFirstCommit(s modelState) string {
 	return ""
 }
 
-// formerHolderAtAnEnvoyRouteAfterTheAnswer: at each Envoy route on the list, no effect of a former
-// holder commits after Envoy answered the new holder's claim.
 func formerHolderAtAnEnvoyRouteAfterTheAnswer(s modelState) string {
 	for _, role := range slices.Sorted(maps.Keys(s.RouteCommits)) {
 		for _, c := range s.RouteCommits[role] {
@@ -389,8 +364,6 @@ func formerHolderAtAnEnvoyRouteAfterTheAnswer(s modelState) string {
 	return ""
 }
 
-// epochRepeatsOrFalls: the epochs given to a role rise strictly, after a restore too, and while
-// Envoy serves, a role's standing claim carries the latest of them.
 func epochRepeatsOrFalls(s modelState) string {
 	for _, role := range slices.Sorted(maps.Keys(s.Given)) {
 		given := s.Given[role]
@@ -417,7 +390,6 @@ func holderChanged(s modelState) bool {
 	return false
 }
 
-// restoredAndRaised: a raise lifted a restored claim from an epoch below one given before it.
 func restoredAndRaised(s modelState) bool {
 	for role, raises := range s.Raises {
 		for _, r := range raises {
@@ -429,9 +401,6 @@ func restoredAndRaised(s modelState) bool {
 	return false
 }
 
-// refusedByTheEpochItRead: the destination still stores the former holder's epoch, the former
-// holder's request read a newer epoch from Envoy, no effect of that epoch has committed there, and
-// the commit was refused.
 func refusedByTheEpochItRead(s modelState) bool {
 	last, q := s.LastCommit, s.LastCommit.Request
 	if last.Result != "refused" || q.Read <= q.Holder.Epoch || s.Stored[last.Dest][last.Role] != q.Holder.Epoch {
@@ -440,9 +409,6 @@ func refusedByTheEpochItRead(s modelState) bool {
 	return !slices.ContainsFunc(s.Committed[last.Dest][last.Role], func(c commit) bool { return c.Holder.Epoch >= q.Read })
 }
 
-// formerHolderCommitsInsideOneRead: a former holder's effect commits at a destination after Envoy
-// answered the new claim, in a request that read Envoy before that claim landed and before the new
-// holder's first effect committed there.
 func formerHolderCommitsInsideOneRead(s modelState) bool {
 	last, q := s.LastCommit, s.LastCommit.Request
 	return last.Result == "committed" && q.Holder.Tenure < maxTenure(s.Answered[last.Role], holderTenure) &&
@@ -453,11 +419,6 @@ const readRuleKey = "read rule"
 
 func stepRuleKey(action string) string { return "step rule: " + action }
 
-// checkStep checks one step: the history of epochs given only grows and the clock only goes
-// forward; the step rule (a presence write, a renewal, a read and a hand-back mark leave each
-// role's epoch as it was); the read rule (a destination refuses an effect older than the epoch its
-// request read from Envoy, and nothing commits, whatever it has stored); and that each commit
-// records the highest tenure committed or answered before it.
 func checkStep(before, after decodedState, counts map[string]int) error {
 	if after.Clock < before.Clock {
 		return fmt.Errorf("the clock went back from %d to %d", before.Clock, after.Clock)
@@ -517,8 +478,6 @@ func checkStep(before, after decodedState, counts map[string]int) error {
 	return nil
 }
 
-// actsOnAnEpoch reports whether a step of the step rule acted on a role whose claim carries an
-// epoch: the picked role, or for a presence write, a role the picked session holds.
 func actsOnAnEpoch(before, after decodedState) (bool, error) {
 	if after.action == "writePresence" {
 		session, err := pickString(after, "session")
@@ -543,7 +502,6 @@ func sameSet[T comparable](a, b []T) bool {
 	return len(a) == len(b) && !slices.ContainsFunc(a, func(item T) bool { return !slices.Contains(b, item) })
 }
 
-// modelEntry is what this test reads of the manifest's role-epoch entry.
 type modelEntry struct {
 	Dir    string
 	Main   string
@@ -597,7 +555,6 @@ func readModelEntry(t *testing.T, root string) modelEntry {
 	return modelEntry{}
 }
 
-// repositoryRoot finds the workspace marker and checks the model manifest is available.
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	root, err := modelreplay.RepoRoot()
@@ -610,8 +567,6 @@ func repositoryRoot(t *testing.T) string {
 	return root
 }
 
-// copyModel makes a scratch workspace for a model fault. Declared pins are already available
-// through their environment variables. Direct runs use the source tree's tool manifest.
 func copyModel(t *testing.T, root string, entry modelEntry) string {
 	t.Helper()
 	copied := t.TempDir()

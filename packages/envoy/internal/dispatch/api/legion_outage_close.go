@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// outageEndWrite keeps an end's mapping and recovery in the standard issue-close transaction.
 type outageEndWrite struct {
 	project  string
 	issue    string
@@ -19,8 +18,6 @@ type outageEndWrite struct {
 	recovery recoveryHandle[outageRecovery]
 }
 
-// prepare holds the project lock before writeIssue takes the issue lock. A repeated end records
-// the HTTP request's recovery point in this transaction and needs no second issue close.
 func (o *outageEndWrite) prepare(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(o.project)); err != nil {
 		return false, err
@@ -54,10 +51,6 @@ func (s *server) outageEnd(w http.ResponseWriter, r *http.Request, project strin
 		return
 	}
 	if !found || issue == "" {
-		// An end that arrives before its item's join opened the issue waits for it: answered
-		// ended, it would leave the issue the join then opens open forever. The refusal releases
-		// the request key (apicode.OutageNotReady), so the same end under the same key closes the
-		// issue once the join has opened it.
 		s.writeHandlerError(w, r, errorf(apicode.OutageNotReady, "outage item %d of %s has not opened yet; this end lands once its join has", input.Item, project))
 		return
 	}

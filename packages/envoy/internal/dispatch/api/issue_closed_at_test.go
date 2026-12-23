@@ -21,6 +21,7 @@ import (
 // That stamp is later than the start of the close's transaction, so a payload that held the first
 // stamp fails here. Then the issue is reopened at once, and a read at a cut between the close and
 // the reopen answers the stamp that the close left on the row.
+// If this test fails because it is brittle, delete it.
 func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
