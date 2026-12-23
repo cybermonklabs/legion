@@ -63,8 +63,9 @@ func monitorHealthz(host net.IP, port int) (bool, error) {
 
 var monitorArgs = []string{"--http_port", "-1"}
 
-//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := privateOnly().StartScript(nil, monitorArgs, configPath)
@@ -81,8 +82,9 @@ func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 	require.Error(t, err, "monitoring answered at %s, outside 127.0.0.1", outside)
 }
 
-//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
 func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := withCallout().StartScript(nil, monitorArgs, configPath)
