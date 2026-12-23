@@ -13,7 +13,7 @@ const works = temporaryDirectories("dispatch-start");
 
 // The lines around the listening line a local start of one tree wrote, built twice: slog's text
 // line, which this tree's server writes, and the JSON line of logging.NewCloudHandler, which a
-// label's other checkout can write (packages/dispatch/e2e/__tests__/fixtures/dispatch-listening,
+// label's other checkout can write (packages/dispatch/e2e/fixtures/dispatch-listening,
 // the one capture every reader of the listening line reads).
 const forms = [
   { form: "text", port: "17431" },
@@ -26,7 +26,7 @@ test.each(forms)(
     const work = works();
     const listening = path.join(
       root,
-      "packages/dispatch/e2e/__tests__/fixtures/dispatch-listening",
+      "packages/dispatch/e2e/fixtures/dispatch-listening",
       `${form}.stderr`
     );
     const checkout = path.join(work, "label");

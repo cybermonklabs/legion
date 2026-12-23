@@ -14,14 +14,9 @@ const (
 	openDocsLoggingDefaultAPI  = "https://logging.googleapis.com"
 	openDocsLoggingPageSize    = 1000
 	openDocsLoggingDefaultPace = 2 * time.Second
-	// Cloud Logging's read quota is a count a minute that every reader of the project shares, so
-	// the retries' backoff (openDocsRetryDelay: 1 s, doubling, at most 60 s) spans more than two
-	// minutes.
-	openDocsLoggingMaxRetries = 8
+	openDocsLoggingMaxRetries  = 8
 )
 
-// openDocsLogFilter builds a Cloud Logging filter for Dispatch document-socket lines.
-// Both open-docs-day and open-docs-series reuse it.
 type openDocsLogFilter struct {
 	Namespace string
 	Container string
@@ -48,8 +43,6 @@ func (f openDocsLogFilter) String() string {
 	return strings.Join(parts, " AND ")
 }
 
-// openDocsValidateView checks that view has the whole Cloud Logging view shape:
-// projects/<project>/locations/global/buckets/<bucket>/views/<view>.
 func openDocsValidateView(view string) error {
 	parts := strings.Split(view, "/")
 	if len(parts) != 8 ||
@@ -67,14 +60,12 @@ func openDocsValidateView(view string) error {
 	return nil
 }
 
-// openDocsLogReadParams names the source and filter for a Cloud Logging entries:list read.
 type openDocsLogReadParams struct {
 	Project string
 	View    string
 	openDocsLogFilter
 }
 
-// openDocsLoggingClient reads Dispatch access lines from Cloud Logging's entries:list API.
 type openDocsLoggingClient struct {
 	API       string
 	Pace      time.Duration

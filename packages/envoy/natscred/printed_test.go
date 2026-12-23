@@ -133,6 +133,7 @@ func answeringBroker(t *testing.T, status int, body map[string]any) string {
 // the setting their caller hands them, never agent-secrets' own AGENT_SECRETS_MACHINE_AUDIENCE,
 // with a plain URL audience whole beside it (the control: the check sees a value where one
 // prints). The row that reads an unreadable file skips under root, which reads a 0000 file.
+// If this test fails because it is brittle, delete it.
 func TestNatscredPrintsNoCredential(t *testing.T) {
 	token := madeUpToken(madeUpClaims())
 	parts := strings.Split(token, ".")

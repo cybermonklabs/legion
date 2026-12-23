@@ -19,4 +19,4 @@ The server's default logger writes slog's text, and its writers with handlers of
 Both programs can read a build other than the head, so both take every form.
 A program outside `scripts/e2e` puts this directory on `sys.path` relative to its own file and sets `sys.dont_write_bytecode`, so no `__pycache__` is written beside the module.
 
-`test_dispatch_log_line.py` (`//scripts/e2e/lib:dispatch_log_line_test`) reads the lines captured in `testdata/dispatch-log` (two local starts, and slog JSON lines of their records), the Cloud Logging entries captured in `packages/dispatch/e2e/__tests__/fixtures/dispatch-cloud-lines.json` and `dispatch-text-lines.json`, and the near misses `dispatch-log-line.test.ts` holds the TypeScript readers to.
+`test_dispatch_log_line.py` (`//scripts/e2e/lib:dispatch_log_line_test`) reads the lines captured in `testdata/dispatch-log` (two local starts, and slog JSON lines of their records), the Cloud Logging entries captured in `packages/dispatch/e2e/fixtures/dispatch-cloud-lines.json` and `dispatch-text-lines.json`, and the near misses `dispatch-log-line.test.ts` holds the TypeScript readers to.

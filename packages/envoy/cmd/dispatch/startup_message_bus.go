@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -131,4 +134,20 @@ func dispatchPublisherOptions(boot bootConfig, env settingValues) []bus.ConnectO
 // serverBus's and the credential the boot read once.
 func dispatchRelayOptions(boot bootConfig) []bus.DialOption {
 	return append(serverBus(), bus.WithCredential(boot.NATSCredential))
+}
+
+// busGitHubRate is client's github_rate publish (bus.Client.PublishGithubRate) as a
+// githubRateStore, the store of Dispatch's github_rate messages.
+func busGitHubRate(client *bus.Client) githubRateStore {
+	return func(ctx context.Context, envelope listenerwire.Envelope) (bool, error) {
+		ack, err := client.PublishGithubRate(ctx, envelope)
+		return ack.Duplicate, err
+	}
+}
+
+// busGitHubRateReady is client's check that ClickHouse's durable reads the github_rate lane
+// (bus.Client.ClickHouseDurableReads), which each pass of Dispatch's github_rate messages waits
+// for (githubrateevents.Config.Ready).
+func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
+	return client.ClickHouseDurableReads
 }

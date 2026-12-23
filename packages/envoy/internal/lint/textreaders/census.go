@@ -13,6 +13,9 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/connection_budget_test.go": {
 		`msg="dispatch: register this server process"`: {OwnLogger, "rows of outOfConnections, which reads Postgres's refusal by its SQLSTATE in any form of the line; the text rows are its fixtures", 2},
 	},
+	"cmd/dispatch/decision_test.go": {
+		`msg="dispatch: no decision model configured, so the command bar decides nothing"`: ownDefaultLogger,
+	},
 	"cmd/dispatch/decisions_step_test.go": {
 		`msg="dispatch: decisions step counted what it owes"`: {OwnLogger, "the decision step logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
@@ -219,6 +222,10 @@ var TextReaders = map[string]map[string]Entry{
 	},
 	"loadtest/request_line_test.go": {
 		`msg="dispatch: request"`: {OwnLogger, "a row of readServerLine's refusals, which changes one field of a captured text line of testdata/request-lines-forms.txt; the parser's text fixture", 2},
+	},
+	"loadtest/server_latency_test.go": {
+		`msg="dispatch: request"`: {ChangesWithTheFormat, "main added it after 5b70d2ad1add: the file is not in 5b70d2ad1add's tree, and git log --diff-filter=A of it names f2d632fd64, " +
+			"the load generator's regression coverage (#12415), which git merge-base --is-ancestor finds on origin/main", 5},
 	},
 }
 

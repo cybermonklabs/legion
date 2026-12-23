@@ -207,6 +207,7 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 // The real shared emitter reproduces the reusable receipts, not a second test
 // accumulator. GraphQL reset changes outside the legacy drift bound discard no
 // native price, and two callers sharing one token remain separate.
+// If this test fails because it is brittle, delete it.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
 	manifest, membership, want := nativeFixture(t)
 	lines, own := emitFixtureReceipts(t, manifest, want, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) })

@@ -850,9 +850,8 @@ COPY tools/go.mod tools/go.sum tools/
 # (.dockerignore leaves it out of the context): the stage drops it from its go.work, since a go
 # command refuses a work file whose module it cannot read. tools stays in it, so the download
 # below fetches the modules legion-carry links with the daemon's and Envoy's. The four still
-# build with the versions the five-module workspace resolves: the test job's
-# .github/scripts/check-go-work-sum.sh fails when go work sync would change any module's go.mod,
-# so each go.mod holds that resolution.
+# build with the versions the five-module workspace resolves: //bazel/go:check_go_work_sum
+# fails when go work sync would change any module's go.mod.
 RUN go work edit -dropuse=./packages/envoy/infra
 # The download writes an `@v/list` file for each module. That file names the versions this cache
 # holds, and no other. A file proxy answers a list request from it with no error, and a `|` in
@@ -865,7 +864,7 @@ RUN go work edit -dropuse=./packages/envoy/infra
 # `.zip` of a pinned version still come from the cache. The final stage's toolchain step refuses
 # an image that ships one of these files again.
 # The root go.work.sum and the three modules' go.sum files hold every checksum this download needs.
-# The test job's .github/scripts/check-go-work-sum.sh checks that they stay complete. The download
+# //bazel/go:check_go_work_sum checks that they stay complete. The download
 # asks sum.golang.org for nothing and writes no sumdb directory into the cache. On a branch that
 # the check has not yet run on, a missing checksum can make the download fetch into that directory
 # tiles and lookups that differ with the hour they are read, so the RUN still deletes it: the

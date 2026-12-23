@@ -16,7 +16,7 @@ go_test(
     name = "dispatchlog_test",
     srcs = ["dispatchlog_test.go"],
     data = [
-        "//packages/dispatch:e2e/__tests__/fixtures/dispatch-cloud-lines.json",  # keep
+        "//packages/dispatch:e2e/fixtures/dispatch-cloud-lines.json",  # keep
         "//packages/envoy/internal/logtest:testdata/json.stderr",  # keep
         "//packages/envoy/internal/logtest:testdata/slog-json.stderr",  # keep
         "//packages/envoy/internal/logtest:testdata/text.stderr",  # keep

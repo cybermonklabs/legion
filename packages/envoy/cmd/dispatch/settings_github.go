@@ -2,6 +2,12 @@ package main
 
 import "math"
 
+const (
+	gitHubReadProfileSetting    = "DISPATCH_GITHUB_READ_BROKER_PROFILE"
+	gitHubReadRepositorySetting = "DISPATCH_GITHUB_READ_REPOSITORY"
+	gitHubReadServiceSetting    = "DISPATCH_GITHUB_READ_BROKER_SERVICE"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 80,
 	Settings: []setting{
@@ -14,6 +20,12 @@ var _ = declareSettingGroup(settingGroup{
 				" If the client ID is unset, Dispatch reads `app.json` from its data directory (by default `~/.local/share/dispatch`)." +
 				" Without an App key Dispatch still starts, but the GitHub proxy returns `503 GITHUB_TOKEN_UNAVAILABLE` and saving a project's architecture source returns `409 SOURCE_ACCESS` for the missing key. Architecture import, webhook redelivery and the CI reconcile pass cannot use the App without the key." +
 				" With `DISPATCH_DEV_SIGNIN=1`, use only a throwaway key from this setting and a loopback `DISPATCH_GITHUB_API_BASE`; a key in `app.json` is refused."},
+		{Name: gitHubReadProfileSetting, Required: "no",
+			Description: "Secrets broker profile used only for GitHub repository reads that attribute or compare check results. Select a direct installations release with Metadata, Pull requests and Contents read. Requires `DISPATCH_AGENT_SECRETS_URL`, the repository and service settings, and a readable projected broker token file. Cannot be used with a GitHub App private key. Dispatch checks the local file at startup and asks the broker on the first read."},
+		{Name: gitHubReadRepositorySetting, Required: "when `DISPATCH_GITHUB_READ_BROKER_PROFILE` is set",
+			Description: "The one GitHub repository (`owner/name`) that broker-backed comparisons can read. Each grant is narrowed to this exact repository."},
+		{Name: gitHubReadServiceSetting, Required: "when `DISPATCH_GITHUB_READ_BROKER_PROFILE` is set",
+			Description: "The name `BROKER_SERVICE_LOGINS` assigns to Dispatch's projected Kubernetes service account. The broker verifies that account and pod before releasing a token."},
 		{Name: "DISPATCH_APP_ID", Required: "no", Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the GitHub App's numeric ID"},
 			Description: "The GitHub App's numeric ID. Set the listener's `ENVOY_MERGE_WINDOW_APP_ID` to the same value. Only the listener may first mark this App's `merge-window` runs as the merge window's own. Every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary. `redeliver-webhooks` records its App's rate limits under this App's own scope when it is set, so a run for another App than the server's own never holds the server's calls; a limit the server recorded still holds the run, since a run for the server's own App is limited with it. Unset, it shares the server's scope."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no", Integer: verdictAppNumber,

@@ -258,7 +258,7 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 		problems.invalid("HOME", err)
 		return
 	}
-	for {
+	for originalLoad := true; ; originalLoad = false {
 		app, source, err := loadAppCredentials(env, dataDir)
 		if err == nil {
 			if boot.DevSignIn && !problems.has("DISPATCH_APP_PEM_B64") {
@@ -269,6 +269,9 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 				if !problems.has(name) {
 					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
 				}
+			}
+			if originalLoad {
+				problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, boot.ResultsGitHubTokenSource))
 			}
 			return
 		}

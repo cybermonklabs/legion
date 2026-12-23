@@ -35,7 +35,7 @@ type cloudEntry struct {
 
 func cloudEntries(t *testing.T) []cloudEntry {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "dispatch", "e2e", "__tests__", "fixtures", "dispatch-cloud-lines.json"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "dispatch", "e2e", "fixtures", "dispatch-cloud-lines.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

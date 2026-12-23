@@ -1,67 +1,3 @@
-// The driver of answers-cursor.sh: it drives a real envoy-dispatch over HTTP as one session (the
-// run's agent token, each write naming the session as `actor`) and one person (the dev sign-in
-// cookie), reads the session's answers (GET /api/v1/agents/{session_id}/answers) whole and after a
-// cursor, reads the outbox's progress on the run's own database and writes there the one
-// retraction no route makes, and reads the server's access log for each answers read's db_ms.
-//
-//   ANSWERS_CURSOR_E2E_AGENT_TOKEN=<token> ANSWERS_CURSOR_E2E_DATABASE_URL=<dsn> \
-//     bun scripts/e2e/answers-cursor.ts <dispatch-url> <server-log>
-//
-// The contract it holds the server to (api/session_answers.go, sessionanswers/changes.go): a read
-// of the present that names no max_chars answers {session_id, since, total, items, cursor}; a read
-// with ?after=<cursor> answers {session_id, cursor, changed, removed}, where changed holds each
-// item a write since the cursor touched, exactly as a full read renders it then, removed names by
-// kind and id each touched item the session reached that the full read no longer renders, and
-// cursor is the next read's; a cursor the event log no longer holds answers 409
-// ANSWERS_CURSOR_STALE; after beside max_chars answers 400 INVALID_QUERY.
-//
-// A change shows on an after read only once the outbox has recorded the session's topic on the
-// event that reached it (published_destinations), and a cursor taken while a person's event was
-// still unpublished names that event again on the next read, by design. So before each read after
-// a write the driver waits, 60 s at most, until no person's event of the five types that carry a
-// person's words is unpublished (the condition the server reads for that, positionQuery in
-// sessionanswers/changes.go), then reads with the same cursor until the change shows, 30 s at most,
-// and only then requires the answer to be exactly that change.
-//
-// Every answers read sends a User-Agent of its own, `answers-cursor-e2e/<n>-<label>`, which the
-// server's access-log line carries as user_agent (accesslog.Handler): the line holds the path and
-// never the query, so that is how the db-ms step ties each line to its read.
-//
-// Each read the db-ms step compares is made three times in a row (timedReads), and the step
-// compares the least db_ms of each: a connection's first run of a statement it has not run
-// before plans it, which costs the render of an after read several times running it, and Dispatch
-// runs each read many times on each of its pooled connections. Every read's line is printed, the
-// first of each three among them.
-//
-// The steps, in this order; the first that fails prints `FAIL <step>: <why>` and exits 1, and a
-// failure of the setup exits 2 naming what failed:
-//   - setup: the person makes the project ANS and its issue ANS-1 and routes it to the session
-//     (`session:answers-cursor-e2e`); the session opens two asks on it; the person answers the
-//     second, writes the older comment and seeds 400 comments of their own on it, so a full read
-//     renders 402 items and costs measurably more database time than an after read;
-//   - full-read: once the outbox has published every person's event, the read with no max_chars
-//     answers 200 with a cursor, and lists exactly the 402 items, total 402, as each of the two
-//     full reads after it does;
-//   - answer: the person answers the first ask; the read after the full read's cursor names that
-//     answer alone, changed, deep-equal to the item a full read then renders for it, and nothing
-//     removed;
-//   - edit: the person edits the older comment (PATCH /api/v1/comments/{id}); the read after the
-//     answer step's cursor names that comment alone, at its new words, deep-equal to the full
-//     read's item, and nothing removed;
-//   - retraction: one transaction on the run's database writes the retraction of the second ask's
-//     answer as a document's settlement of an earlier release wrote it (retractSecondAnswer says
-//     why and what); the read after the edit step's cursor names nothing changed and exactly
-//     [{kind: "answer", id: <second ask>}] removed, and a full read no longer lists that answer;
-//   - nothing-new: the read after the retraction step's cursor names nothing;
-//   - stale-cursor: that cursor's event id with a created_at one microsecond later answers 409
-//     ANSWERS_CURSOR_STALE;
-//   - after-with-max-chars: after beside max_chars answers 400 INVALID_QUERY;
-//   - db-ms: the least db_ms of each step's after reads that answered 200 and named its change
-//     (includeAnswersTiming) is under the least of the full-read step's three reads; each pair is
-//     printed.
-//
-// Each step's after read is read twice more with the same cursor once its change shows, and must
-// name the same change each time: what changed since a cursor does not change with the reading.
 import { includeAnswersTiming } from "./lib/answers-cursor-timing";
 import { dispatchLogLine } from "./lib/dispatch-log-line";
 import {
@@ -88,32 +24,17 @@ const person = "alice";
 const session = "answers-cursor-e2e";
 const project = "ANS";
 const issue = "ANS-1";
-/** The person's own comments the setup seeds on ANS-1, beside the older comment and the second
- *  ask's answer, so the full read renders this many and two more. */
 const seededComments = 400;
-/** How many of those writes are in flight at once. */
 const seedWriters = 8;
-/** How long a wait for the outbox to publish every person's event may take: the outbox publishes
- *  an event within its tick of the event's commit, and the setup commits over four hundred. */
 const outboxWaitMs = 60_000;
-/** How long the driver reads after one cursor for a change to show. */
 const changeWaitMs = 30_000;
-/** How long the db-ms step waits for the access-log line of each read: the server writes the line
- *  when the handler returns, before the last of the answer reaches the client. */
 const logWaitMs = 5_000;
 const pollMs = 250;
-/** How many times in a row each read the db-ms step compares is made: one first run of each of the
- *  read's statements on its connection, and runs of statements the connection has planned. */
 const timedReads = 3;
-/** The prefix of every answers read's User-Agent, and so of its access-log line's user_agent. */
 const agentPrefix = "answers-cursor-e2e/";
-/** The route the access-log line of an answers read names. */
 const answersRoute = "/api/v1/agents/{session_id}/answers";
-/** The settlement's system actor, kind/id: docs.SettlementActor. */
 const settlementActor = { id: "document-settlement", kind: "system" };
-/** OwnerLockNamespace of store/ownerlock.go ("OWNR"), the first key of every owner lock. */
 const ownerLockNamespace = 0x4f574e52;
-/** The five event types that carry a person's words: model.PersonWordsEventTypesSQL. */
 const personWordsTypes =
   "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')";
 
@@ -122,7 +43,6 @@ const secondAnswerText = "SQLite for the local cache.";
 const olderCommentText = "The queue needs an index before the cursor lands.";
 const editedCommentText = "The queue needs two indexes before the cursor lands.";
 
-/** One item of a session's answers, as both reads render it (model.SessionAnswer). */
 interface SessionAnswer {
   readonly id: string;
   readonly kind: string;
@@ -130,7 +50,6 @@ interface SessionAnswer {
   readonly [field: string]: unknown;
 }
 
-/** A full read's answer (model.SessionAnswersResponse). */
 interface FullRead {
   readonly cursor?: unknown;
   readonly items: SessionAnswer[];
@@ -138,7 +57,6 @@ interface FullRead {
   readonly total: number;
 }
 
-/** An after read's answer (model.SessionAnswersChanges). */
 interface Changes {
   readonly changed: SessionAnswer[];
   readonly cursor: string;
@@ -146,8 +64,6 @@ interface Changes {
   readonly session_id: string;
 }
 
-/** One answers read the run made: what it read, the User-Agent it sent, its answer, and the group
- *  of reads made the same way that the db-ms step takes the least db_ms of. */
 interface Read {
   readonly after: boolean;
   readonly agent: string;
@@ -158,7 +74,6 @@ interface Read {
   readonly text: string;
 }
 
-/** Every answers read the run made, in order, for the db-ms step. */
 const reads: Read[] = [];
 
 function setupFailed(step: string, error: unknown): never {
@@ -170,7 +85,6 @@ const personCookie = await devSignIn(dispatchUrl, person).catch((error: unknown)
   setupFailed("sign-in", error)
 );
 
-/** The person's write: the session cookie, and the dashboard origin every cookie write needs. */
 function asPerson(method: string, path: string, body: Json): Promise<unknown> {
   return dispatchCall(
     dispatchUrl as string,
@@ -181,9 +95,6 @@ function asPerson(method: string, path: string, body: Json): Promise<unknown> {
   );
 }
 
-/** One read of the session's answers with the agent token, as an agent host reads them, `query`
- *  being "" or a leading "?…", in `group` (its label unless named). Its User-Agent is
- *  `answers-cursor-e2e/<n>-<label>`, unique to it. */
 async function readAnswers(label: string, query = "", group = label): Promise<Read> {
   const agent = `${agentPrefix}${String(reads.length + 1).padStart(2, "0")}-${label}`;
   const path = `/api/v1/agents/${encodeURIComponent(session)}/answers${query}`;
@@ -216,14 +127,12 @@ function membersOf(body: unknown): string {
     : "(no object)";
 }
 
-/** The full read's answer, requiring 200. */
 async function fullRead(label: string): Promise<FullRead> {
   const read = await readAnswers(label);
   if (read.status !== 200) throw new Error(`the full read answered ${read.status}: ${read.text}`);
   return read.body as FullRead;
 }
 
-/** The item of kind `kind` and id `id` a full read renders now, which must be exactly one. */
 async function listedItem(kind: string, id: string, label: string): Promise<SessionAnswer> {
   const listed = (await fullRead(label)).items.filter(
     (item) => item.kind === kind && item.id === id
@@ -236,12 +145,9 @@ async function listedItem(kind: string, id: string, label: string): Promise<Sess
   return listed[0] as SessionAnswer;
 }
 
-/** Waits, bounded, until the outbox has published every person's event, and prints how long. */
 async function awaitOutbox(what: string): Promise<void> {
   const started = Date.now();
   for (;;) {
-    // A person's event of the types that carry a person's words that the outbox has yet to
-    // publish is what a cursor names again on the next read (positionQuery's unsettled).
     const left = Number(
       await psql(
         databaseUrl,
@@ -270,10 +176,6 @@ async function awaitOutbox(what: string): Promise<void> {
   }
 }
 
-/** Reads after `cursor` with the same cursor until the answer names a change, bounded, then reads
- *  it again until `timedReads` reads have named it, each naming the same change, and answers that
- *  change. Each read must answer 200 with the four members of an after read; all are in the group
- *  `label`. */
 async function changesAfter(cursor: string, label: string, what: string): Promise<Changes> {
   const query = `?after=${encodeURIComponent(cursor)}`;
   const read = async (name: string): Promise<Changes> => {
@@ -319,8 +221,6 @@ async function changesAfter(cursor: string, label: string, what: string): Promis
   }
 }
 
-/** Fails unless `changes` names exactly `listed` changed, as a full read renders it, and nothing
- *  removed, for the session, with a next cursor. */
 function requireOnlyChanged(changes: Changes, listed: SessionAnswer): void {
   const names = `${listed.kind} ${listed.id}`;
   if (changes.session_id !== session) {
@@ -346,22 +246,7 @@ function requireOnlyChanged(changes: Changes, listed: SessionAnswer): void {
   note(`changed is exactly ${names}, deep-equal to the full read's item; removed is empty`);
 }
 
-/** Writes the retraction of the second ask's answer as a document's settlement of an earlier
- *  release wrote it, in one transaction under ANS-1's owner lock (store.QueueLockOwner, and its row
- *  `for no key update` with the transaction's id taken before the event's insert, as
- *  events.lockEventOwner takes both). No route of this build takes an answer back: a resolve,
- *  retraction or decline of an answered ask answers 409 ASK_ANSWERED (api/ask_transitions.go), a
- *  settlement retracts only an open ask (docs/ask_blocks.go), and asks_answer_state_check holds a
- *  row answered exactly when it carries an answer. So the ask's row is set resolved with no answer
- *  and the resolution `retracted` in the settlement's name, its graph node cleared so the row is
- *  read as an earlier release's row is (asks.NodeAnswerJSONOf), and the resolution's ask.resolved
- *  event is appended on ANS-1 at the issue's next seq, the ask's ask.answered payload with no
- *  answer, the state resolved and that resolution, moving the issue's last_seq as the event broker
- *  does (events.Broker.QueueAppendWithLogins). A system event wakes no route (notify false). The
- *  version the reason names is the one after the spec's newest. Answers the event's id and seq. */
 async function retractSecondAnswer(ask: string): Promise<string> {
-  // psql prints the result of each statement of the string, the lock's and the row lock's before
-  // the event's, so the event is its last line.
   const printed = await psql(
     databaseUrl,
     `select pg_advisory_xact_lock(${ownerLockNamespace}, hashtext('issue:${issue}'));
@@ -405,9 +290,6 @@ async function retractSecondAnswer(ask: string): Promise<string> {
   return appended;
 }
 
-/** The access-log line of each answers read, by its User-Agent, waiting, bounded, until the log
- *  holds a line for every read in `agents`. A line is read in any form a build writes
- *  (dispatchLogLine), since DISPATCH_BIN can name a build other than this tree's. */
 async function accessLines(agents: readonly string[]): Promise<Map<string, Map<string, string>>> {
   const started = Date.now();
   for (;;) {
@@ -446,11 +328,8 @@ async function step(name: string, body: () => Promise<void>): Promise<void> {
   console.log(`ok ${name} (${Math.round((Date.now() - started) / 1_000)}s)`);
 }
 
-// --- setup ---------------------------------------------------------------------------------------
-
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The id a write answered, which the driver later writes into SQL, so it must be a UUID. */
 function createdID(created: unknown, what: string): string {
   const id = String((created as Json | undefined)?.id ?? "");
   if (!uuid.test(id))
@@ -475,9 +354,6 @@ await asPerson("PATCH", issuePath(issue), { route: `session:${session}` }).catch
   setupFailed(`the route of ${issue}`, error)
 );
 const options = [{ label: "Postgres" }, { label: "SQLite" }];
-// The session opens both asks with the agent token, each write naming the session as `actor`. An
-// answer names the revision of the ask it answers, its `edited_at` as the create answered it (null
-// for an ask never edited), as expected_edited_at.
 const asks: string[] = [];
 const revisions = new Map<string, unknown>();
 for (const [what, question] of [
@@ -527,9 +403,6 @@ note(
 );
 console.log("ok setup");
 
-// --- steps ---------------------------------------------------------------------------------------
-
-/** The cursor the next after read names: the full read's, then each step's next. */
 let cursor = "";
 
 await step("full-read", async () => {
@@ -718,8 +591,6 @@ await step("db-ms", async () => {
     return `status ${fields.get("status")}, db_ms ${fields.get("db_ms")}, db_calls ${fields.get("db_calls")}, elapsed_ms ${fields.get("elapsed_ms")}`;
   };
   for (const read of reads) note(`${read.agent}: ${timing(read.agent)}`);
-  /** The least db_ms of the reads of `group` that count toward its timing (includeAnswersTiming),
-   *  and how many there were. */
   const least = (group: string): { count: number; ms: number } => {
     const values = reads
       .filter((read) => includeAnswersTiming(read, group))

@@ -16,7 +16,7 @@ HERE = pathlib.Path(__file__).absolute().parent
 sys.path.insert(0, str(HERE))
 from dispatch_log_line import entry_fields, json_line_fields, line_fields  # noqa: E402
 
-FIXTURES = HERE.parent.parent.parent / "packages" / "dispatch" / "e2e" / "__tests__" / "fixtures"
+FIXTURES = HERE.parent.parent.parent / "packages" / "dispatch" / "e2e" / "fixtures"
 
 
 def captured(name):

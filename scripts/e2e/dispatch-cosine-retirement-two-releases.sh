@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# The all-kind graph goes in the release after the one that stops reading it, and only once every
-# process of an earlier reader has ended: a registry row that lapsed or was pruned is no proof.
-# This proof resets only an explicitly supplied disposable loopback database.
-# See docs/dispatch-cosine-retirement-two-releases.md for inputs and opt-in negative controls.
 set -euo pipefail
-# The agent bearer passes through printf's arguments, which an inherited xtrace would print.
 set +x
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,7 +16,6 @@ fail() {
   echo "FAIL $check: $*" >&2
   exit 1
 }
-# lib/rig.sh reads evidence and timeout_hook.
 # shellcheck disable=SC2034
 evidence=''
 # shellcheck disable=SC2034
@@ -29,9 +23,6 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/two-builds.sh
 . "$root/scripts/e2e/lib/two-builds.sh"
 
-# The defaults sit below 16000, the first ephemeral port of a gVisor pod (16000-65535, against Linux's
-# 32768-60999): there a client socket of the proof's own psql and curl calls takes a port in the 19000s
-# often enough that a server's bind failed with "address already in use".
 base_port=${RETIREMENT_TWO_RELEASES_BASE_PORT:-15111}
 head_port=${RETIREMENT_TWO_RELEASES_HEAD_PORT:-15113}
 envoy_port=${RETIREMENT_TWO_RELEASES_ENVOY_PORT:-15114}
@@ -41,9 +32,6 @@ control=${RETIREMENT_TWO_RELEASES_CONTROL:-}
 call_seconds=30
 two_builds_setup 'dispatch cosine retirement two releases e2e' "$@"
 
-# The harness stops the base, the head and the fake Envoy; this proof also starts the reader
-# release and a maintenance session, which its teardown stops first through the harness's
-# cleanup_hook, before the harness stops the rest.
 reader_pid=''
 maintenance_pid=''
 cleanup_hook=retirement_cleanup
@@ -52,18 +40,14 @@ retirement_cleanup() {
   stop_pid "$reader_pid"
 }
 
-# psql_env reads the DSN through the variable's name, so no line here carries the password.
 sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 "$@"; }
 scalar() { sql -tA "$@"; }
 database_now() {
   scalar -c "select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')"
 }
 
-# The registry counts a process live for processes.LiveWindow, 15 s, after its last heartbeat.
 live_window="interval '15 seconds'"
-# The graph's definition, as pg_get_indexdef writes it with the index's own name.
 graph_definition="CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)"
-# identify sets base_instance, reader_instance and head_instance through printf -v.
 base_instance=''
 
 retirement_prerequisites() {
@@ -97,8 +81,6 @@ retirement_prerequisites() {
   [ -z "$control" ] || note "negative control $control: this run must fail (the document names the line it fails with)"
 }
 
-# The shared build stamps the base and the head with their commits, which /healthz and the registry
-# row name back; the reader release, the third build, is built here from its own tree the same way.
 retirement_build() {
   local name line
   two_builds_build dispatch-cosine-retirement-two-releases "$head_sha"
@@ -148,7 +130,6 @@ identify() {
   note "the $name build serves commit $commit on $url as registry instance $instance, pid ${!pid_var}"
 }
 
-# The graph as the catalog holds it: identity, filenode, validity and definition.
 graph_reading() {
   scalar -F ' | ' -c "select i.indexrelid, pg_relation_filenode(i.indexrelid), i.indisvalid, i.indisready, i.indislive,
     am.amname, pg_get_indexdef(i.indexrelid)
@@ -168,8 +149,6 @@ graph_check() {
   note "embeddings_cosine is the index of its first reading, valid, ready and live"
 }
 
-# Every HNSW index of embeddings, and every index of the graph's definition, valid or not. psql
-# interpolates :'definition' only in what it reads from its input, never in a -c command.
 graphs_reading() {
   scalar -v definition="$graph_definition" <<'SQL'
 select coalesce(string_agg(c.relname || ' ' || am.amname
@@ -181,15 +160,11 @@ select coalesce(string_agg(c.relname || ' ' || am.amname
 SQL
 }
 
-# answer_rows FILE prints each result of a saved search answer as "kind key", one a line.
 answer_rows() {
   # shellcheck disable=SC2016 # the JavaScript below is bun's, not this shell's
   bun -e 'const answer = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); for (const r of answer.results ?? []) console.log(`${r.kind} ${r.owner?.key ?? "-"}`);' "$1"
 }
 
-# past_documents BUILD URL searches documents and comments at the cut, by meaning where the build
-# still reads it, and requires what that build answers: the earlier reader finds the meaning-only
-# document and comment, which only the graph serves; a later build finds the lexical rows alone.
 past_documents() {
   local build=$1 url=$2 rows
   fetch "$url/api/v1/search/results?q=quasar%20drift&limit=50&kind=document&kind=comment&as_of=$cut" "$check-$build-past"
@@ -226,8 +201,6 @@ serve_until_registry() {
 }
 base_registered() { [ "$(registry_state)" = live ]; }
 
-# terminate NAME stops the process of build NAME and records its exit: its pid, its registry
-# instance, its commit and the status this shell's wait reads, the runtime's own record of its end.
 terminate() {
   local name=$1 pid_var=${1}_pid instance_var=${1}_instance sha_var=${1}_sha status=0
   local pid=${!pid_var}
@@ -238,8 +211,6 @@ terminate() {
   note "the $name build's process $pid (instance ${!instance_var}) ended with status $status"
 }
 
-# require_terminated NAME holds the release gate: the build NAME's process has an exit record. A
-# registry row that lapsed, was pruned, or a process that answers nothing is no such record.
 require_terminated() {
   local name=$1 pid_var=${1}_pid instance_var=${1}_instance
   grep -q "^$name pid=${!pid_var} instance=${!instance_var} " "$work/terminations.txt" 2>/dev/null ||
@@ -248,10 +219,6 @@ require_terminated() {
   note "the earlier reader pid ${!pid_var} (instance ${!instance_var}) has its exit record"
 }
 
-# The REINDEX CONCURRENTLY leftovers a failed rebuild leaves: _ccold (not valid, still taking
-# writes) where it gives up after its swap behind a reader, _ccnew where it gives up before its
-# build behind a writer. Each holder's transaction sits idle between its statements (psql's \!
-# runs the sleep in the client), so it holds its lock and no snapshot, as a request's does.
 make_leftovers() {
   local hold
   for hold in "select count(*) from embeddings" "lock table embeddings in row exclusive mode"; do
@@ -265,12 +232,6 @@ make_leftovers() {
   note "rebuilds cut short left: $(graphs_reading)"
 }
 
-# The maintenance session takes SHARE UPDATE EXCLUSIVE on embeddings and then sits idle in its
-# transaction, the client sleeping, so it holds the lock and no snapshot. A vacuum holds none that a
-# concurrent index build waits for either (PROC_IN_VACUUM). A session that held one, as a running
-# `select pg_sleep(900)` does, would hold up every `create index concurrently` in the head's own
-# migrations, whatever its table, since such a build waits for every older snapshot: main's
-# 20261217112820_issues_rank_order did exactly that, and the head never answered /healthz.
 maintenance_session() {
   {
     printf '%s\n' "set application_name = 'retirement-proof-maintenance';" 'begin;' \
@@ -468,10 +429,6 @@ pass
 begin rollback
 terminate head
 if [ "$control" != rollback-without-rebuild ]; then
-  # A rollback can meet a graph of that name left not valid, by a drop or a build cut short, which
-  # `create index ... if not exists` would leave as it is. The proof plants one: a unique build on
-  # a constant fails, since embeddings holds more than one row, and leaves its index standing, not
-  # valid and not ready, so no write maintains it.
   ! sql -c 'create unique index concurrently embeddings_cosine on public.embeddings ((1))' 2>/dev/null ||
     fail "the planted unique build of embeddings_cosine succeeded; it must fail and leave a not-valid index"
   [ "$(scalar -c "select indisvalid from pg_index where indexrelid = to_regclass('public.embeddings_cosine')")" = f ] ||
@@ -481,14 +438,10 @@ if [ "$control" != rollback-without-rebuild ]; then
     sql -c 'create index concurrently if not exists embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
     note "negative control: the rollback ran create index ... if not exists alone, over the not-valid index"
   else
-    # The rollback the store README writes ("Retired indexes"): drop whatever graph stands, then build it again.
     sql -c 'drop index concurrently if exists public.embeddings_cosine'
     sql -c 'create index concurrently embeddings_cosine on public.embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null'
     note "the rollback dropped the graph that stood and rebuilt embeddings_cosine concurrently before the earlier build starts"
   fi
-  # The rollback's last step: the earlier build starts only once the graph reads valid, ready and live,
-  # with its migration's definition. Each flag is cast to text, which spells it true or false
-  # (format's %s of a boolean gives t or f).
   graph_state=$(scalar -c "select coalesce((select format('valid %s, ready %s, live %s, %s', i.indisvalid::text, i.indisready::text, i.indislive::text, pg_get_indexdef(i.indexrelid))
     from pg_index i where i.indexrelid = to_regclass('public.embeddings_cosine')), 'absent')")
   want_state="valid true, ready true, live true, CREATE INDEX embeddings_cosine ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)"
@@ -496,8 +449,6 @@ if [ "$control" != rollback-without-rebuild ]; then
     fail "embeddings_cosine reads ($graph_state) before the earlier build starts; the rollback starts it only once the graph reads ($want_state)"
   note "embeddings_cosine reads valid, ready and live, with its migration's definition, before the earlier build starts"
 fi
-# The corpus is tiny, so the earlier build reads it the way production's size makes it: by an index
-# where one serves, never by a whole read and sort of the table.
 sql -c "alter database $(scalar -c 'select quote_ident(current_database())') set enable_seqscan = off" \
   -c "alter database $(scalar -c 'select quote_ident(current_database())') set enable_sort = off"
 start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_DEV_EMBEDDER=1
