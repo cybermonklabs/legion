@@ -29,7 +29,6 @@ func workflow(calls ...string) string {
 
 func local(name string) string { return "./.github/workflows/" + name + ".yaml" }
 
-// Duplicate direct and nested calls must not inflate the unique-workflow count.
 func calls(own, nested int, remote ...string) map[string]string {
 	files := map[string]string{}
 	var direct []string
@@ -51,13 +50,10 @@ func calls(own, nested int, remote ...string) map[string]string {
 	return files
 }
 
-// throughAliases is a reusable workflow that calls uses with its jobs mapping, its one job and the
-// job's uses: each written as an alias, which GitHub reads as the anchored value.
 func throughAliases(uses string) string {
 	return "on: workflow_call\nenv:\n  NEXT: &next " + uses + "\nx-job: &job\n  uses: *next\nx-jobs: &jobs\n  nested: *job\njobs: *jobs\n"
 }
 
-// withW0 is files with w0.yaml replaced by contents.
 func withW0(files map[string]string, contents string) map[string]string {
 	files["w0.yaml"] = contents
 	return files
