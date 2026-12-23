@@ -126,12 +126,13 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 		want                    string
 	}{
 		{"GitHub time before recorder time", older, newer, 30, 10, "success"},
-		{"old undated failure", "", newer, 5, 15, "success"},
+		{"undated failure holds against a dated success", "", newer, 5, 15, "failure"},
+		{"dated failure beats an undated ahead-clock success", older, "", 15, 60, "failure"},
 		{"later undated failure", "", older, 30, 20, "failure"},
 		{"unusable GitHub time", "invalid", older, 30, 20, "failure"},
 		{"equal recorder times", "", older, 10, 10, "failure"},
 		{"equal GitHub and recorder times", older, older, 10, 10, "failure"},
-		{"missing GitHub times", "", "", 10, 20, "success"},
+		{"only undated marked copies have no usable result", "", "", 10, 20, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failed := record("o", "R", "failure", tc.failureAt, tc.failureStamp)
@@ -150,10 +151,40 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rollback", func(t *testing.T) {
+		passed := record("o", "R", "success", older, 10)
+		failed := record("o", "r", "failure", newer, 20)
+		run := failed.Checks[name]
+		// A record first seen while the App list is unset has no verification mark.
+		run.Verification, run.VerificationUpdatedAt = false, 0
+		failed.Checks[name] = run
+		for _, pair := range [][2]cistore.State{{passed, failed}, {failed, passed}} {
+			view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], false))
+			view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], false))
+			want := cistore.CheckRunRef{Name: name, ID: 200, AppID: 5341305, Conclusion: "failure"}
+			if !slices.Contains(windowAppRuns(view), want) {
+				t.Errorf("window after %s then %s: got %+v, want the unmarked failure", pair[0].Repo, pair[1].Repo, windowAppRuns(view))
+			}
+			folded := cistore.MergeStates(pair[:]...).Checks[name]
+			if folded.Conclusion != "failure" {
+				t.Errorf("folded record after %s then %s: got %+v, want the later failure", pair[0].Repo, pair[1].Repo, folded)
+			}
+		}
+	})
+	t.Run("lone_undated_pass", func(t *testing.T) {
+		passed := record("o", "r", "success", "", 20)
+		view := reduceWindowChecks(nil, cistore.SummaryOf(passed, true))
+		if got := windowAppRuns(view); len(got) != 1 || got[0].Conclusion != "" {
+			t.Errorf("only an undated pass: got %+v, want an unusable result", got)
+		}
+		if got := cistore.MergeStates(passed).Checks[name].Conclusion; got != "" {
+			t.Errorf("folded an undated pass as %q, want no usable conclusion", got)
+		}
+	})
 	t.Run("three_records", func(t *testing.T) {
 		a := record("o", "R", "failure", older, 30)
 		b := record("o", "r", "success", newer, 10)
-		c := record("O", "r", "failure", "", 20)
+		c := record("O", "r", "failure", "", 5)
 		for _, states := range [][3]cistore.State{{a, b, c}, {a, c, b}, {b, a, c}, {b, c, a}, {c, a, b}, {c, b, a}} {
 			view := reduceWindowChecks(nil, cistore.SummaryOf(states[0], true))
 			for _, st := range states[1:] {
