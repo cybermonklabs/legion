@@ -153,6 +153,30 @@ theorem undeliveredEvidenceFromConfiguredBoot (merge : OpaqueMerge.State) :
   · exact supported _ (throughOpen merge) ⟨rfl, rfl⟩ rfl
   · exact supported _ (throughOutside merge) ⟨rfl, rfl⟩ rfl
 
+private def outsidePublished (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := outsideRecorded merge
+  let train := s.native.finalization
+  { s with native := { s.native with
+    finalization := { train with published := put train.published key (some .landedOutsideProtected) } } }
+
+private theorem publishOutside (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (outsideRecorded merge) .dispatch (.finalization (.publish key .landedOutsideProtected))
+      (outsidePublished merge) :=
+  .finalization _ trivial (.publish _ _ _ _ rfl rfl) (by intro _ absent; cases absent)
+
+/-- Publishing the recorded outside-base outcome does not credit it as
+protected delivery. The close comparison can then retain the real outcome
+without leaving an enabled publication unpaid in its continuation. -/
+theorem outsidePublicationDoesNotCreditProtectedBase (merge : OpaqueMerge.State) :
+    ∃ before after : RuleRunner.State,
+      RuleRunner.Path Original (grantLaunchState merge 0) before ∧
+      RuleRunner.Step Original before .dispatch (.finalization (.publish key .landedOutsideProtected)) after ∧
+      after.native.finalization.published key = some .landedOutsideProtected ∧
+      (world after).dispatch.issues 0 = some (bearing .mergedOutsideProtectedBase) :=
+  ⟨outsideRecorded merge, outsidePublished merge, throughOutside merge, publishOutside merge, rfl, rfl⟩
+
+#print axioms outsidePublicationDoesNotCreditProtectedBase
+
 private def close : CloseProbe := ⟨2, ⟨0, 0⟩, 0, 0, 3, 7⟩
 private def observed (outside : Bool) : DeliveryResult :=
   if outside then .mergedOutsideProtectedBase else .open
