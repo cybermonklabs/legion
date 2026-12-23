@@ -4798,9 +4798,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return nil
 		}
 		// Accepting's architect comes back with the member's other claims, not with the workers
-		// of steps that take work. Nor is a phase its terminating fact already met started again:
-		// a root whose pull request merged into another issue's branch can still stand in merging
-		// (record.PullRequest.MergedIntoIssueBase), but its merger has no work left.
+		// of steps that take work. Nor is a phase its terminating fact already met started again.
 		var owners []workflow.OpenStepWorker
 		if len(workflow.OpenStepsOf(member)) > 0 {
 			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)

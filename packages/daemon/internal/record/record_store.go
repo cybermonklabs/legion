@@ -391,10 +391,6 @@ type Store interface {
 	// and regardless of its set, for workflow.endsSlotBinding's number-only approval lookup.
 	PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error)
 	OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
-	// PullRequestRowsOnBranch is each pull request of repo recorded on branch, whatever its state
-	// and its issue, open ones first, then the newest merge first, then in number order, repo
-	// compared without case, as rows alone.
-	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
 	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
 	// repo compared without case as PullRequestByNumber compares it, and the zero time when no clear
@@ -411,11 +407,6 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
-	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
-	// case, by issue: the stacked merges a merge of base carries on (workflow's
-	// closeOtherTasksCarriedBy).
-	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request
@@ -442,8 +433,7 @@ type Store interface {
 	// (PullRequest.Task, PullRequest.Linked). Draft, DraftAt and DraftChangedAt belong to
 	// SetPullRequestDraft, so a stale copy cannot undo a newer GitHub observation. A record that does
 	// not say merged, written onto a row that merged, writes nothing: GitHub merges a pull request
-	// once, so it was read before the merge. A merged record written onto a row that merged keeps
-	// where the row merged (MergedIntoIssueBase). It refuses a record that a list read or a row read
+	// once, so it was read before the merge. It refuses a record that a list read or a row read
 	// made, which loads none of that memory (PullRequest.SettledHeads).
 	PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error
 	// SetPullRequestDraft fences GitHub's draft observation by its updated_at, accepting an equal
@@ -509,21 +499,6 @@ type Store interface {
 	// (ReviewAssignment), and ReviewAssignmentOf reads issue's, nil where it holds none.
 	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
 	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
-	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
-	// branch its close waits for, and the merge time that branch must follow, so the pull request of
-	// each other task of the issue is left as it was: the wait is the merged row's alone, which
-	// pull_requests_stacked_check_shape (20261130100000) refuses on a row that has not merged. An
-	// empty base clears that row's wait. Replacing the pull request clears it too.
-	SetStackedCheckWait(ctx context.Context, tx pgx.Tx, issue, branch, base string, after time.Time) error
-	// ClearStackedCheckWaits clears the wait of each of issue's pull requests, whichever task's row
-	// holds it: an issue that leaves at a status other than done owes no production check.
-	ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue string) error
-	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
-	// each with the branch of the row that holds it.
-	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
-	// StackedCheckWaitsOf returns issue's standing waits on its pull requests of repo, in branch
-	// order.
-	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
@@ -1697,10 +1672,6 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
-	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
-	// asks read itself: the same wait, merge and commits. The row found is held until tx ends, as
-	// OutboxWaiting holds its own.
-	StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)

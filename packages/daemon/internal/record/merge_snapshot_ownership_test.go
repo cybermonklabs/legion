@@ -39,7 +39,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 	unknownTime := b
 	unknownTime.MergedAt = time.Time{}
 	stacked := b
-	stacked.Base, stacked.MergedIntoIssueBase = "legion/LEGION-200", true
+	stacked.Base = "legion/LEGION-200"
 
 	for _, action := range []struct {
 		name    string
@@ -89,7 +89,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			{name: "only the merge task qualifies beside newer siblings", rows: []PullRequest{c, b, a}, target: b, want: mergeOf(b)},
 			{name: "a current merge with unknown time replaces a previous snapshot", rows: []PullRequest{unknownTime}, target: unknownTime,
 				before: previous, want: mergeOf(unknownTime)},
-			{name: "a merge into another issue branch stays excluded", rows: []PullRequest{stacked}, target: stacked, before: previous, want: previous},
+			{name: "a merge into another issue's branch is the snapshot", rows: []PullRequest{stacked}, target: stacked, before: previous, want: mergeOf(stacked)},
 			{name: "plan tasks with no merging task give no fallback", noMergeTask: true, rows: []PullRequest{a}, target: a},
 			{name: "no plan keeps a sole row on another branch", noPlan: true, rows: []PullRequest{c}, target: c, want: mergeOf(c)},
 			{name: "no plan prefers the issue branch to newer rows", noPlan: true, rows: []PullRequest{c, b, a}, target: a, want: mergeOf(a)},

@@ -85,10 +85,8 @@ var rigCaseCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // caseBasePull is the open pull request of another issue whose head branch is the base branch of
 // the case's pull request, as world.json's case records it (BaseIssue, BaseNumber, BaseHead) in
-// the case's repository, into main, with no check failing that the case knows of: the label
-// daemon reads a merge into another issue's branch as no merge of the issue only when its store
-// records the pull request whose head that branch is (workflow's Engine.OtherIssueBase). It is
-// nil for a world that records none, which only a world other than merge-stacked may be. It
+// the case's repository, into main with no failing check. It is nil for a world that records none,
+// which only a world other than merge-stacked may be. It
 // refuses a record as packages/pi-legion/scripts/skill-scenarios/forward-world.ts's
 // caseBaseProblem does: one that is partial, that names the case's own issue or pull request, a
 // number below 1, a head that is no full commit id or no source, or whose base branch is empty or

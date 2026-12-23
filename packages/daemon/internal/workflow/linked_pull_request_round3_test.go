@@ -69,10 +69,9 @@ func TestTheFirstLookOfACheckOpenedWhileALinkHoldsTheCloseRunsOnceTheIssueCloses
 // LEGION-300's open #300 there. Its own #42 merges: the link holds the close. Then #6990 merges
 // onto LEGION-300's branch: nothing of LEGION-208's set holds its close any longer, and it closes.
 //
-// The fault it catches: a merge handler that, for a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), tells the architect and returns before it judges the
-// close, under which LEGION-208 waits in merging until the next boot's sweep or the next change of
-// its links.
+// The fault it catches: a merge handler that, for a merge into another issue's branch, tells the
+// architect and returns before it judges the close, under which LEGION-208 waits in merging until
+// the next boot's sweep or the next change of its links.
 func TestALinkedMergeOntoAnotherIssuesBranchJudgesTheClose(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
