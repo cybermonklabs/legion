@@ -178,8 +178,8 @@ type Service struct {
 	// claims are the claims of chain records, term markers and validation records the replica has
 	// settled (settleClaim).
 	claims settledClaims
-	// passes is the replica's applied position in the pass records of ENVOY_NOTIFICATIONS
-	// (applied), and passStarts counts each start of it by cause.
+	// passes is the replica's applied position in the leading copies of the pass records on
+	// ENVOY_CONTROL's pass subject (applied), and passStarts counts each start of it by cause.
 	passes     appliedPasses
 	passStarts *metrics.Counter
 	// landingWaits and landingSeconds are the series of the landing waits, each path's declared at
@@ -367,10 +367,7 @@ func New(cfg Config) (*Service, error) {
 	for _, reason := range []string{withheldNotInProject, withheldAmbiguousKey, withheldPrototypeKey} {
 		s.githubWithheld.Declare([2]string{"reason", reason})
 	}
-	s.passStarts = s.registry.NewCounter(PassStartsSeries, "Starts of the replica's applied position in the pass records of ENVOY_NOTIFICATIONS, by cause: start, at the first pass record the replica applies, and identity, at the first it reads under another identity of the stream.")
-	for _, cause := range []string{passCauseStart, passCauseIdentity} {
-		s.passStarts.Declare([2]string{"cause", cause})
-	}
+	s.passStarts = newPassStarts(s.registry)
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
@@ -412,7 +409,7 @@ func (r *startRefusal) Unwrap() error { return r.err }
 // Start connects the service's three clients, waits for each to connect, runs its hub check
 // (checkHub), which it runs again at each reconnect of the storage and answering connections and
 // each new dial of the pinned one, waits for each store the service reads, reports healthy, and
-// starts following the pass records of ENVOY_NOTIFICATIONS (followPasses) before it serves
+// starts following ENVOY_CONTROL's copies of the pass records (followPasses) before it serves
 // anything. Then it runs its start check once (startCheck): where Dispatch reports its native
 // removal step on and fan-out owns its partitions, it stores catch-up's served marker (writeServed)
 // while the hub check passes, and where that store stands it serves its endpoints, starts taking
@@ -910,7 +907,7 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits, every run, every sender of a dead letter's notice, the pass records' follower and
+// request's waits, every run, every sender of a dead letter's notice, the copies' follower and
 // the collection end at once (a stored read's wait answers its page with its bound ended, and a run
 // hands its request back to the durable, so another replica takes it at once), and waits for Start
 // and the start check's loop (waitAtStart) to return; then it stops the endpoints, so no new request

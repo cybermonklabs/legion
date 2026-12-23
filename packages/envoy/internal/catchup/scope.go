@@ -39,25 +39,25 @@ func (c contextScope) permits(originProject, originSubject string, originVisibil
 }
 
 // visibilities is what one request reads of its origin projects' visibility, each at most once
-// for the request, however many copies or projects ask: the newest pass record, the newest message
-// of ENVOY_NOTIFICATIONS, and each project's last successful authority read. The zero value has read
-// nothing yet.
+// for the request, however many copies or projects ask: the newest copy of the pass record, the
+// newest message of ENVOY_NOTIFICATIONS, and each project's last successful authority read. The
+// zero value has read nothing yet.
 type visibilities struct {
-	// passRead is true once the newest message of the pass subject is read: pass is the pass
-	// record it resolves to (newestPass), whose Seq is 0 where it resolves to none.
+	// passRead is true once the newest message of ENVOY_CONTROL's pass subject is read: pass is the
+	// copy it resolves to (newestPass), whose Seq is 0 where it resolves to none.
 	passRead bool
 	pass     chainLink[listenerwire.CatchupPassRecord]
 	// newestRead is true once the newest message is read: newest is when the stream stored it,
 	// and newestHeld false when the stream holds no message.
 	newestRead, newestHeld bool
 	newest                 time.Time
-	// reads is each project's last successful read, nil for a project the newest pass record
-	// names none of.
+	// reads is each project's last successful read, nil for a project the newest copy names none
+	// of.
 	reads map[string]*passRead
 }
 
-// passRead is a project's last successful authority read: when the stream stored the pass record
-// that names it.
+// passRead is a project's last successful authority read: when its stream stored the copy, or the
+// pass record, that names it.
 type passRead struct {
 	at time.Time
 }
@@ -84,17 +84,17 @@ func (s *Service) permitted(ctx context.Context, conn *bus.Client, v *visibiliti
 }
 
 // originVisibility is the visibility of originProject that a scope decision of the request v
-// belongs to passes to the predicate (contextScope.permits), with what the replica's applied pass
-// record (applied) decides of the project: R1's freshness verdict of the request's own read joined
-// with that record. The request reads the newest pass record at the leader of ENVOY_NOTIFICATIONS
-// on conn, which it applies (newestPass), and the newest message the stream holds; the read is
-// fresh where the record was stored at most visibilityFreshness, or a test's window, before that
-// message. The visibility is the one the applied record decides (passView.visibility) where the read
-// is fresh; one the applied record decides nothing of is stale, whatever the read; and every other
-// case is unknown: a copy of no project, no pass record, a line that names no visibility, as where
-// fan-out's read of the project's record failed, and a read stored longer before the newest message.
-// A project the applied record names no line for is decided, and not public. A read that fails is
-// the request's error.
+// belongs to passes to the predicate (contextScope.permits), with what the replica's applied copy
+// of the pass record (applied) decides of the project: R1's freshness verdict of the request's own
+// read joined with that copy. The request reads the newest copy at the leader of ENVOY_CONTROL on
+// conn, which it applies (newestPass), and the newest message ENVOY_NOTIFICATIONS holds; the read is
+// fresh where the copy was stored at most visibilityFreshness, or a test's window, before that
+// message. The visibility is the one the applied copy decides (passView.visibility) where the read
+// is fresh; one the applied copy decides nothing of is stale, whatever the read; and every other
+// case is unknown: a copy of no project, no copy of a pass record, a line that names no visibility,
+// as where fan-out's read of the project's record failed, and a read stored longer before the newest
+// message. A project the applied copy names no line for is decided, and not public. A read that
+// fails is the request's error.
 func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *visibilities, originProject string) (native.ProjectVisibility, passVerdict, error) {
 	if originProject == "" {
 		return native.ProjectVisibilityUnknown, passUnknown, nil
@@ -122,27 +122,27 @@ func (s *Service) originVisibility(ctx context.Context, conn *bus.Client, v *vis
 	return visibility, passDecided, nil
 }
 
-// newestPass is the newest pass record of the pass subject of ENVOY_NOTIFICATIONS, read at its
-// leader on conn once for the request v, which the replica applies as its follower does
-// (learnPass): a validation record that is the newest message passes over to the record it names.
-// Its Seq is 0 where the subject holds none, or where the newest message names none or does not
-// decode, which names no project's read and is logged.
+// newestPass is the newest copy on ENVOY_CONTROL's pass subject, read at the stream's leader on
+// conn once for the request v, which the replica applies as its follower does (learnPass): a
+// validation record that is the newest message passes over to the copy it names. Its Seq is 0 where
+// the subject holds none, or where the newest message names none or does not decode, which names no
+// project's read and is logged.
 func (s *Service) newestPass(ctx context.Context, conn *bus.Client, v *visibilities) (chainLink[listenerwire.CatchupPassRecord], error) {
 	if v.passRead {
 		return v.pass, nil
 	}
-	pass, err := s.learnPass(ctx, conn)
+	walk, err := s.learnPass(ctx, conn)
 	if err != nil {
 		return chainLink[listenerwire.CatchupPassRecord]{}, err
 	}
-	v.pass, v.passRead = pass, true
+	v.pass, v.passRead = walk.newest, true
 	return v.pass, nil
 }
 
-// lastRead is project's last successful authority read as the newest pass record names it, read
-// once for the request v, and nil when it names none: the newest pass record's own line when its
-// read there succeeded, or, when it failed, the earlier pass record its last_succeeded_seq names,
-// read at the stream's leader by its sequence. A record so named that the stream no longer holds,
+// lastRead is project's last successful authority read as the newest copy names it, read once for
+// the request v, and nil when it names none: the copy's own line when its read there succeeded, or,
+// when it failed, the earlier pass record of ENVOY_NOTIFICATIONS its last_succeeded_seq names, read
+// at that stream's leader by its sequence. A record so named that the stream no longer holds,
 // and a validation record there, which is no pass, name no read. The stored read's repository
 // authority takes a project's last read from it; a project's visibility never does
 // (originVisibility).

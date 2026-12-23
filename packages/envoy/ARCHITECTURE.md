@@ -176,6 +176,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The context-record attempts, the dead-letter records, the sender notices, the witnesses and the confirmation records go on the pinned connection.
   The witnesses and the confirmation records are stored in ENVOY_CONTROL, beside the leading copies of the pass records.
 
+- Catch-up applies a project's visibility from the leading copies of the pass records in ENVOY_CONTROL, where its witnesses and confirmation records live, never from the pass records of ENVOY_NOTIFICATIONS.
+  A replica applies the copies in stream order under one identity of ENVOY_CONTROL, and starts again from the newest copy when that identity changes, so a witness or a confirmation record names only a copy that the replica has applied.
+
 - Catch-up admits stored reads only at the rate of the leased slots `q.0` to `q.71` of `envoy_context_records` that a replica holds inside their cutoffs, and every read and write of a slot goes on the pinned connection.
 
 - Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.

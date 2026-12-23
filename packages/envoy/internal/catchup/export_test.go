@@ -122,15 +122,16 @@ type Hooks struct {
 	SocketClosed func(connection string, at time.Time)
 	SendHeld     func(ctx context.Context, msg bus.SubjectWrite)
 	FlushHeld    func(ctx context.Context, connection string)
-	// PassApplied is told of each pass record the replica applies, with the identity of
-	// ENVOY_NOTIFICATIONS it was read under and its sequence, once the replica's decisions read it.
+	// PassApplied is told of each leading copy of a pass record the replica applies, with the
+	// identity of ENVOY_CONTROL it was read under and its sequence, once the replica's decisions
+	// read it.
 	PassApplied func(identity string, seq uint64)
-	// PassReading is called by the replica's follower of the pass records before each of its reads.
+	// PassReading is called by the replica's follower of the copies before each of its reads.
 	PassReading func(ctx context.Context)
 	// ClientDialed is handed each client the replica dials, before the replica uses it.
 	ClientDialed func(client *bus.Client)
-	// PassChecked is called by a read of the pass records once the identity of ENVOY_NOTIFICATIONS
-	// it read after the read matches the one before, with that identity, before it applies.
+	// PassChecked is called by a read of the copies once the identity of ENVOY_CONTROL it read after
+	// the read matches the one before, with that identity, before it applies.
 	PassChecked func(ctx context.Context, identity string)
 	// EndpointsFlush answers the flush of the endpoints' subscriptions, once every endpoint is
 	// added, in the place of the answering connection's flush, which flush makes.
@@ -278,9 +279,9 @@ func SettleClaimForTest(ctx context.Context, s *Service, stream, subject string,
 	return s.settleClaim(ctx, storeOf(s), stream, subject, x, q)
 }
 
-// NewestPassForTest is s's read of the newest pass record for a request of its own, on its storage
-// connection (newestPass): the sequence of the message it read and of the pass record that message
-// resolves to, 0 for none.
+// NewestPassForTest is s's read of the newest copy on ENVOY_CONTROL's pass subject for a request of
+// its own, on its storage connection (newestPass): the sequence of the message it read and of the
+// copy that message resolves to, 0 for none.
 func NewestPassForTest(ctx context.Context, s *Service) (newest, seq uint64, err error) {
 	pass, err := s.newestPass(ctx, storeOf(s), &visibilities{})
 	return pass.Newest, pass.Seq, err
@@ -344,11 +345,11 @@ func SweepWatermarkForTest(s *Service, ctx context.Context, roleSubject string) 
 // (errNoSweepWatermarkReader).
 var ErrNoSweepWatermarkReader = errNoSweepWatermarkReader
 
-// PassState is a replica's applied position in the pass records of ENVOY_NOTIFICATIONS (passState);
-// the zero value has applied none.
+// PassState is a replica's applied position in the leading copies of the pass records on
+// ENVOY_CONTROL's pass subject (passState); the zero value has applied none.
 type PassState struct{ state passState }
 
-// PassApplyResult is what a replica's apply of a pass record did (applyResult).
+// PassApplyResult is what a replica's apply of a copy did (applyResult).
 type PassApplyResult = applyResult
 
 // The results of an apply.
@@ -359,29 +360,49 @@ const (
 	PassBehind    = applyBehind
 )
 
-// PassVerdict is what a replica's applied pass record decides of a project (passVerdict).
+// PassVerdict is what a replica's applied copy decides of a project (passVerdict).
 type PassVerdict = passVerdict
 
-// The verdicts of an applied pass record.
+// The verdicts of an applied copy.
 const (
 	PassDecided = passDecided
 	PassUnknown = passUnknown
 	PassStale   = passStale
 )
 
-// Apply is p's apply of the pass record rec at seq, read under identity with floor the
-// restored_through of ENVOY_NOTIFICATIONS' newest recovery record (passState.apply).
+// Apply is p's apply of the copy rec at seq, read under identity with floor the restored_through
+// of ENVOY_CONTROL's newest recovery record (passState.apply).
 func (p PassState) Apply(identity string, seq uint64, rec listenerwire.CatchupPassRecord, floor uint64) (PassState, PassApplyResult) {
 	next, result := p.state.apply(identity, seq, rec, floor)
 	return PassState{next}, result
 }
 
-// Position is the identity and the sequence of the pass record p applied last.
+// Position is the identity and the sequence of the copy p applied last.
 func (p PassState) Position() (string, uint64) { return p.state.identity, p.state.seq }
 
 // Visibility is what p decides of project (passView.visibility).
 func (p PassState) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
 	return p.state.view().visibility(project)
+}
+
+// AppliedCopy is a replica's applied copy as its decisions read it (Service.applied): the identity
+// of ENVOY_CONTROL it was read under, its sequence, 0 for none, and the copy.
+type AppliedCopy struct {
+	Identity string
+	Seq      uint64
+	Record   listenerwire.CatchupPassRecord
+	view     passView
+}
+
+// AppliedForTest is s's applied copy now.
+func AppliedForTest(s *Service) AppliedCopy {
+	view := s.applied()
+	return AppliedCopy{Identity: view.Identity, Seq: view.Seq, Record: view.Record, view: view}
+}
+
+// Visibility is what a decides of project (passView.visibility).
+func (a AppliedCopy) Visibility(project string) (native.ProjectVisibility, PassVerdict) {
+	return a.view.visibility(project)
 }
 
 // DeadLetterOperationWait is how long a permanent-refusal request waits for its dead letter and

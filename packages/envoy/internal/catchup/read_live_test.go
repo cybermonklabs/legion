@@ -565,8 +565,8 @@ func TestAnAuthorizedGitHubWorkflowCompletionIsReadWithin60Seconds(t *testing.T)
 	rc.r.writer.AuthorityRecord(owner, repo, listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
 		{Owner: owner, Repo: repo, Projects: []string{catchuptest.CopyProject}},
 	}})
-	pass := rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
-	rc.clock.set(rc.storedAt(pass).Add(60 * time.Second))
+	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+	rc.clock.set(lastCopyAt(rc.r).Add(60 * time.Second))
 	authorized := rc.reader(catchuptest.CopyProject)
 	unauthorized := rc.reader(otherProject)
 	for _, d := range deliveries {
@@ -603,7 +603,8 @@ func TestAProjectLastRead61SecondsBeforeIsRefused(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	stored := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
 	rc.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(catchuptest.CopyProject))
-	pass := rc.storedAt(rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject)))
+	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+	pass := lastCopyAt(rc.r)
 	c := rc.reader(catchuptest.CopyProject)
 	rc.clock.set(pass.Add(61 * time.Second))
 	refusedWith(t, "a read 61 seconds after the pass", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
@@ -808,10 +809,10 @@ func TestAStoredGitHubReadKeepsOnlyTheEventsOfTheRepositoriesItsKeyLists(t *test
 	}
 }
 
-// indexCase is a read case whose replica tells each pass record it applies, for the reads of a
-// repository's set in force through the authority index that the applied pass record names: the
-// subject of acme/site_io's pushes, which holds one event of that repository, and the authority
-// subject of its key.
+// indexCase is a read case whose replica tells each copy it applies, for the reads of a
+// repository's set in force through the authority index that the applied copy names: the subject
+// of acme/site_io's pushes, which holds one event of that repository, and the authority subject of
+// its key.
 type indexCase struct {
 	*readCase
 	passes  *passesApplied
@@ -829,8 +830,15 @@ func newIndexCase(t *testing.T) *indexCase {
 // set (newReadCaseOn).
 func newIndexCaseOn(t *testing.T, denyDeletes bool) *indexCase {
 	t.Helper()
+	return newIndexCaseWith(t, catchup.Hooks{}, denyDeletes)
+}
+
+// newIndexCaseWith is newIndexCaseOn with a replica of hooks, whose PassApplied the case takes.
+func newIndexCaseWith(t *testing.T, hooks catchup.Hooks, denyDeletes bool) *indexCase {
+	t.Helper()
 	passes := &passesApplied{}
-	rc := newReadCaseOn(t, replicaConfig{hooks: catchup.Hooks{PassApplied: func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }}}, denyDeletes)
+	hooks.PassApplied = func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }
+	rc := newReadCaseOn(t, replicaConfig{hooks: hooks}, denyDeletes)
 	key, err := native.RepositoryAuthoritySubject("acme", "site_io")
 	if err != nil {
 		t.Fatalf("the authority subject of acme/site_io: %v", err)
@@ -867,13 +875,12 @@ func (ic *indexCase) index(keys ...listenerwire.CatchupAuthorityIndexKey) uint64
 	return ic.r.writer.AuthorityIndex(listenerwire.CatchupAuthorityIndex{Keys: append([]listenerwire.CatchupAuthorityIndexKey{}, keys...)})
 }
 
-// pass stores a pass record that names the authority index at index and the lines, waits until
-// the replica has applied it, and returns its sequence.
-func (ic *indexCase) pass(index uint64, lines ...listenerwire.CatchupPassProject) uint64 {
+// pass stores a pass that names the authority index at index and the lines, as fan-out stores it,
+// its leading copy first, and waits until the replica has applied the copy.
+func (ic *indexCase) pass(index uint64, lines ...listenerwire.CatchupPassProject) {
 	ic.t.Helper()
-	seq := ic.r.writer.PassRecord(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, Projects: lines})
-	ic.passes.await(ic.t, "a", ic.identity, seq)
-	return seq
+	ic.r.writer.PassRecord(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, Projects: lines})
+	ic.passes.await(ic.t, "a", ic.r.writer.ControlIdentity(), ic.r.writer.LastCopy())
 }
 
 // read is c's stored read of the case's subject from its start.

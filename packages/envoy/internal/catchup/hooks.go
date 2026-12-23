@@ -132,8 +132,8 @@ type hooks struct {
 	// shortens the 72 hours to what the copies it writes carry; zero keeps native.FanoutCopyTTL.
 	retentionTTL time.Duration
 	// visibilityFreshness takes the place of visibilityFreshness in the origin-visibility rule, so
-	// a test sets the window to the stored times of the pass records and the newest message it
-	// writes, which only waiting moves; zero keeps the 60 seconds.
+	// a test sets the window to the stored times of the copies and the newest message it writes,
+	// which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
 	// pinnedURLs and answerURLs are the URLs the pinned and the answering connections dial in
 	// place of Settings.NATSURLs, so a test puts each kind of connection behind a proxy of its own.
@@ -171,11 +171,11 @@ type hooks struct {
 	sendHeld func(ctx context.Context, msg bus.SubjectWrite)
 	// flushHeld holds a sending connection's flush, named connection.
 	flushHeld func(ctx context.Context, connection string)
-	// passApplied is told of each pass record the replica applies, with the identity of
-	// ENVOY_NOTIFICATIONS it was read under and its sequence, once the replica's decisions read it.
+	// passApplied is told of each copy of a pass record the replica applies, with the identity of
+	// ENVOY_CONTROL it was read under and its sequence, once the replica's decisions read it.
 	passApplied func(identity string, seq uint64)
-	// passReading is called by the replica's follower of the pass records before each of its reads,
-	// so a test whose check reads every request a connection sends holds the follower off it.
+	// passReading is called by the replica's follower of the copies before each of its reads, so a
+	// test whose check reads every request a connection sends holds the follower off it.
 	passReading func(ctx context.Context)
 	// clientDialed is handed each client the replica dials, the pinned client's replacements
 	// among them, before the replica uses it, so a test sets the bus's recorder of conditional
@@ -206,9 +206,9 @@ type hooks struct {
 	// retryDraw draws the random number a stored-read refusal's retry interval is taken from
 	// (storedReadRefusal) in place of math/rand/v2's Uint64, so a test fixes the interval.
 	retryDraw func() uint64
-	// passChecked is called by a read of the pass records (learnPass) once the identity of
-	// ENVOY_NOTIFICATIONS it read after the read matches the one it read before, with that identity,
-	// before it applies what it read, so a test holds the read there while another read applies.
+	// passChecked is called by a read of the copies (learnPass) once the identity of ENVOY_CONTROL
+	// it read after the read matches the one it read before, with that identity, before it applies
+	// what it read, so a test holds the read there while another read applies.
 	passChecked func(ctx context.Context, identity string)
 	// endpointsFlush answers the flush of the endpoints' subscriptions once every endpoint is added
 	// (serveEndpoints) in the place of the answering connection's flush, which flush makes, so a

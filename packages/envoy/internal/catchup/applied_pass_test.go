@@ -8,13 +8,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The projects and the identities of ENVOY_NOTIFICATIONS of the apply rows.
+// The projects and the identities of ENVOY_CONTROL of the apply rows.
 const (
 	applyP       = "PROJP"
 	applyQ       = "PROJQ"
 	applyUnnamed = "PROJZ"
-	applyBefore  = "notifications-before-the-restore"
-	applyAfter   = "notifications-after-the-restore"
+	applyBefore  = "control-before-the-restore"
+	applyAfter   = "control-after-the-restore"
 )
 
 // applyLine is a pass record's line for project, read with visibility at revision.
@@ -61,16 +61,16 @@ func mustApply(t *testing.T, from catchup.PassState, identity string, seq uint64
 	return next
 }
 
-// A replica takes each pass record of one identity of ENVOY_NOTIFICATIONS in order and keeps, for
-// each project, the highest visibility revision it applied: one row for each input of the state
-// table of the apply, a record in order, a predecessor gap, a lower revision, a line with no
-// visibility, a record at or below the floor and a record of another identity, beside the first
-// record a replica reads and a record it applied already. A record in order is applied; one whose
-// predecessor is not the position is held; a line below the project's highest revision decides
-// nothing of it (stale); a line with no visibility, or none of its revision, leaves it unknown; a
-// record at or below the floor decides nothing of any project and raises no highest revision; and
-// a record of another identity starts the position again at it, whatever its sequence, keeping
-// every highest revision.
+// A replica takes each copy of one identity of ENVOY_CONTROL in order, by the copies' sequences in
+// that stream, and keeps, for each project, the highest visibility revision it applied: one row for
+// each input of the state table of the apply, a copy in order, a predecessor gap, a lower revision,
+// a line with no visibility, a copy at or below the floor and a copy of another identity, beside
+// the first copy a replica reads and a copy it applied already. A copy in order is applied; one
+// whose predecessor is not the position is held; a line below the project's highest revision
+// decides nothing of it (stale); a line with no visibility, or none of its revision, leaves it
+// unknown; a copy at or below the floor decides nothing of any project and raises no highest
+// revision; and a copy of another identity starts the position again at it, whatever its sequence,
+// keeping every highest revision.
 func TestApplyPassTakesEachRecordInOrderAndKeepsTheHighestRevision(t *testing.T) {
 	applied := mustApply(t, catchup.PassState{}, applyBefore, 10, applyRecord(4,
 		applyLine(applyP, native.ProjectVisibilityPrivate, 20), applyLine(applyQ, native.ProjectVisibilityPublic, 15)), 0, catchup.PassRestarted)

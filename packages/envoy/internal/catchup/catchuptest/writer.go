@@ -950,6 +950,25 @@ func (w *Writer) PassCopy(r listenerwire.CatchupPassRecord) uint64 {
 	return w.storePass(native.ControlPassSubject, r)
 }
 
+// LastCopy is the sequence of the newest message of native.ControlPassSubject in ENVOY_CONTROL,
+// read at its leader, 0 where the subject holds none: after PassRecord or PassCopy, the copy it
+// stored.
+func (w *Writer) LastCopy() uint64 {
+	w.t.Helper()
+	return w.lastOn(native.ControlPassSubject)
+}
+
+// RaceCopy stores r alone as a copy on native.ControlPassSubject in ENVOY_CONTROL that names
+// predecessor, 0 among them, whatever the subject holds: a copy whose write expecting predecessor
+// the stream's leader let land over a message it could not read (nats-io/nats-server#9072). The
+// rest of r takes passDecided's defaults. It returns the copy's sequence.
+func (w *Writer) RaceCopy(r listenerwire.CatchupPassRecord, predecessor uint64) uint64 {
+	w.t.Helper()
+	r = w.passDecided(r)
+	r.PredecessorSeq = predecessor
+	return w.storePass(native.ControlPassSubject, r)
+}
+
 // passDecided is r with each decided field it names none of filled in. A record that names no
 // authority index names the one the writer stored last, and fan-out's order holds: before the first
 // pass, and before the first after an authority record, the writer stores the index of each key

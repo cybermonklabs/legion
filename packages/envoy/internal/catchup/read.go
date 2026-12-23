@@ -274,7 +274,7 @@ func (s *Service) scopeOf(ctx context.Context, sid, cid string) (head, contextSc
 // project's visibility into v (permitted) on conn. A subject that reaches another session's
 // private subject (bus.ReachesPrivateStreamSubject, read with no roles) is not visible, nor is one
 // that is no notification topic. A GitHub subject is visible when its key's set in force, which the
-// replica's applied pass record names through the authority index, lists a repository the scope
+// replica's applied copy names through the authority index, lists a repository the scope
 // sees (visibleRepositories), and its read keeps the copies of those repositories alone
 // (repositoryVisible). Every other subject is visible when the scope permits its project
 // (contracts.SubjectProject), none for a subject of no project, with that project's visibility.
@@ -304,10 +304,10 @@ func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope co
 // key lists with a project the scope permits, with that project's visibility (permitted),
 // and fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
 // notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force the
-// one that the replica's applied pass record names (authoritySet), once the request's own read of
-// the newest pass record has applied it (newestPass), as the replica's follower applies it. A
-// project is fresh when the newest pass record names, for it, a successful read stored at most
-// passFreshness before the read on the service's clock (lastRead): the pass record itself when its
+// one that the replica's applied copy of the pass record names (authoritySet), once the request's
+// own read of ENVOY_CONTROL's newest copy has applied it (newestPass), as the replica's follower
+// applies it. A project is fresh when the newest copy names, for it, a successful read stored at
+// most passFreshness before the read on the service's clock (lastRead): the copy itself when its
 // read there succeeded, or the earlier pass record its failed read names as its last success. A
 // key with no set, or whose set lists no repository, sees none, and its subjects are refused alike
 // whether or not a message is stored on them.
@@ -350,15 +350,16 @@ func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, sco
 }
 
 // authoritySet is the set in force of the repository key whose authority subject is key under
-// pass, a replica's applied pass record: the authority index stored at the pass record's
+// pass, a replica's applied copy of the pass record: the authority index stored at the copy's
 // authority_index_seq, then the record that the index lists for the key, to which a validation
 // record there passes over (readChained), each read by its sequence at the leader of
 // ENVOY_NOTIFICATIONS on conn. A record found by its sequence was committed, so neither read needs
-// a proof of currency. With no pass record applied there is no index, and a key the index does not
-// list has no set: both are the empty record. A read by sequence that finds no message, a message
-// on another subject than the index's or the key's, an index that does not decode and a listed
-// sequence that resolves to no record are errors, which the read answers unavailable: never no
-// set, and never the key's newest record.
+// a proof of currency. With no copy applied there is no index, and a key the index does not list
+// has no set: both are the empty record. A read by sequence that finds no message, a message on
+// another subject than the index's or the key's, an index that does not decode and a listed
+// sequence that resolves to no record, as a validation record whose named record the stream no
+// longer holds does, are errors, which the read answers unavailable: never no set, and never the
+// key's newest record.
 func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, key string) (listenerwire.CatchupRepositoryAuthorityRecord, error) {
 	var none listenerwire.CatchupRepositoryAuthorityRecord
 	if pass.Seq == 0 {
@@ -390,7 +391,7 @@ func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passV
 	if msg.Subject != key {
 		return none, fmt.Errorf("the authority index at %d names %d for %s, a message on %s", at, seq, key, msg.Subject)
 	}
-	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, key, msg)
+	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, bus.Stream, key, msg)
 	if err != nil {
 		return none, err
 	}

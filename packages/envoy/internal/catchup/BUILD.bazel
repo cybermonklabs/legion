@@ -191,6 +191,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+        "//packages/envoy/listenerwire:test_files",  # keep
     ],
     embed = [":catchup"],
     deps = [
