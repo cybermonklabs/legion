@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // helpDir is gh 2.98.0's saved help, beside `legion gh`'s tests (cmd/legion/testdata/gh-help).
@@ -1786,7 +1787,7 @@ func TestGHPathRunsLegionGhOverTheAnswersBundle(t *testing.T) {
 	if err := testexec.WriteFile(f.host.Legion, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" \"$LEGION_GH_PATH\" \"$LEGION_GH_OWNERS_DIR\" \"$GH_CONFIG_DIR\" > '"+got+"'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(f.answer.wrapper, "auth", "git-credential", "get")
+	cmd := exec.CommandContext(testwait.Context(t), f.answer.wrapper, "auth", "git-credential", "get")
 	cmd.Env = f.answer.env(filepath.Join(f.answer.owners, "acme"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the GH_PATH wrapper: %v: %s", err, out)
