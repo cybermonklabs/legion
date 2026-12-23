@@ -7128,6 +7128,33 @@ test("bulk Snooze select hands the focus on once its write lands", async () => {
   }
 });
 
+function stubScheduler(): {
+  posted: Array<{ run: () => void; priority?: string; signal: AbortSignal }>;
+  restore: () => void;
+} {
+  const saved = Object.getOwnPropertyDescriptor(window, "scheduler");
+  const posted: Array<{ run: () => void; priority?: string; signal: AbortSignal }> = [];
+  Object.defineProperty(window, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (
+        run: () => void,
+        { priority, signal }: { priority?: string; signal: AbortSignal }
+      ) => {
+        posted.push({ priority, run, signal });
+        return Promise.resolve();
+      },
+    },
+  });
+  return {
+    posted,
+    restore: () => {
+      if (saved === undefined) Reflect.deleteProperty(window, "scheduler");
+      else Object.defineProperty(window, "scheduler", saved);
+    },
+  };
+}
+
 test("a burst selects its landing before the pane and address change", async () => {
   const narrow = widenToReadingPane();
   const rows = ["a", "b", "c", "d"].map((id, index) =>
@@ -7139,17 +7166,7 @@ test("a burst selects its landing before the pane and address change", async () 
     mockIssueReads(),
   ];
   const { unmount } = renderInbox("/?item=ask-a");
-  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
-  const posted: Array<{ run: () => void; priority: string; signal: AbortSignal }> = [];
-  Object.defineProperty(window, "scheduler", {
-    configurable: true,
-    value: {
-      postTask: (run: () => void, options: { priority: string; signal: AbortSignal }) => {
-        posted.push({ run, ...options });
-        return Promise.resolve();
-      },
-    },
-  });
+  const { posted, restore: restoreScheduler } = stubScheduler();
   try {
     const pane = within(await screen.findByTestId("inbox-pane"));
     await pane.findByTestId("ask-ask-a");
@@ -7184,8 +7201,7 @@ test("a burst selects its landing before the pane and address change", async () 
     expect(document.body).toHaveFocus();
   } finally {
     unmount();
-    if (savedScheduler === undefined) Reflect.deleteProperty(window, "scheduler");
-    else Object.defineProperty(window, "scheduler", savedScheduler);
+    restoreScheduler();
     narrow();
     for (const mock of mocks) mock.mockRestore();
   }
@@ -7227,17 +7243,7 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
   const dismiss = answerInboxDismisses();
   // The step's pane task is held here, so the drawn pane stays the earlier thread's between
   // user-event's awaited keys.
-  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
-  const posted: Array<{ run: () => void; signal: AbortSignal }> = [];
-  Object.defineProperty(window, "scheduler", {
-    configurable: true,
-    value: {
-      postTask: (run: () => void, options: { signal: AbortSignal }) => {
-        posted.push({ run, signal: options.signal });
-        return Promise.resolve();
-      },
-    },
-  });
+  const { posted, restore: restoreScheduler } = stubScheduler();
   const stopFixup = emulateChromiumFocusFixup();
   const { unmount } = renderInbox("/?group=none&item=reply%3Ac1");
   try {
@@ -7267,8 +7273,7 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
   } finally {
     disarm();
     unmount();
-    if (savedScheduler === undefined) Reflect.deleteProperty(window, "scheduler");
-    else Object.defineProperty(window, "scheduler", savedScheduler);
+    restoreScheduler();
     stopFixup();
     dismiss.mockRestore();
     restore();
