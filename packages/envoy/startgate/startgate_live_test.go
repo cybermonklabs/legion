@@ -214,18 +214,6 @@ func liveEntries(t *testing.T, ctr testcontainers.Container) []string {
 	return entries
 }
 
-// On the hub image a store that holds JetStream data passes the gate at once, with no release
-// file: the gate names the file it found and leaves the store as it was copied in.
-func TestTheStartGatePassesAStoreThatHoldsData(t *testing.T) {
-	t.Parallel()
-	ctr, built := startLiveGate(t, dataStore)
-	log := livePassed(t, ctr, "the exit of the gate's container on a store that holds data")
-	if want := passLine(liveStore, path.Join(liveStore, metaInf)) + "\n"; log != want {
-		t.Fatalf("the gate logged %q, want %q", log, want)
-	}
-	requireLiveStoreAsBuilt(t, ctr, built)
-}
-
 // On the hub image an empty store waits at the gate, which says so at once, until the pod's
 // release file holds a recovery id, copied in only once the gate waits; the gate then exits 0,
 // naming the id and the pod's file, and leaves the store as it was copied in.

@@ -6,17 +6,15 @@
 // (StartReader). It publishes recorded owner events through each producer's ordinary route
 // (Route), a case directory at a time (Case), and waits until the reader has stored every message.
 //
-// By default both servers run in containers of the test's own, on a Docker network of their own,
-// and the reader in a third, which a helper process runs for the test binary (storeimage.go). A
-// test given running servers (Options) uses those instead, as a builds Job's sidecars are, and a
-// test given a reader binary runs the reader as a subprocess. A store of two replicas
-// (Options.Replicas) runs two ClickHouse servers and one Keeper, the events database replicated
-// across both, and the reader reaches them by one name that resolves to both, as the deployment's
-// copier reaches its two replicas through a headless Service; StopServer, KillServer and
-// StartServer take one server down and bring it back.
+// Bazel starts the declared servers before the test. The fixture runs the declared Redpanda
+// Connect binary when a test needs a reader, after the migrations. The standalone Docker rig
+// uses the image helper instead. For two replicas, both servers share a Keeper and the reader
+// reaches them through one name, as it does through a headless Service in a deployment.
+// StopServer, KillServer and StartServer take one replica down and bring it back.
 package telemetrytest
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
@@ -99,14 +97,15 @@ type Options struct {
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
 	// Replicas 2 starts a store of two ClickHouse replicas and one Keeper, the deployment's shape;
-	// 0 or 1 starts one server, which embeds its Keeper. A store of two replicas runs its own
-	// servers and its reader in a container on their network, so it takes no running servers and
-	// no reader binary.
+	// 0 or 1 starts one server, which embeds its Keeper. A two-replica store uses the
+	// test's services if declared, or the image helper for the standalone rig.
 	Replicas int
 	// ClickHouseMemory caps each ClickHouse container Start runs, in bytes, and its server at 80%
 	// of that, clickhouse/legion.xml's share of its 1 GiB; 0 for those 1 GiB. A test given running
 	// servers takes theirs.
 	ClickHouseMemory int64
+
+	replicaNativePort string
 }
 
 // serverMemoryCap is clickhouse/legion.xml's cap on the server: 80% of its container's 1 GiB.
@@ -125,21 +124,22 @@ func sizedServerConfig(t testing.TB, memory int64) string {
 	return strings.Replace(serverConfig, serverMemoryCap, fmt.Sprintf("<max_server_memory_usage>%d</max_server_memory_usage>", memory*4/5), 1)
 }
 
-// EnvOptions are the Options the environment names, so every package whose tests run the store
-// reads the same settings: a running store (a builds Job's sidecars: TELEMETRY_CLICKHOUSE_URL,
-// TELEMETRY_CLICKHOUSE_NATIVE, TELEMETRY_NATS_URL), a reader binary (TELEMETRY_READER_BIN), or the
-// images a Bazel target loads (TELEMETRY_CLICKHOUSE_IMAGE, TELEMETRY_NATS_IMAGE,
-// TELEMETRY_READER_IMAGE). With none set, Start runs its own servers from the images the store
-// image helper names, and StartReader runs its reader image.
+// EnvOptions reads the server addresses and reader runfile that Bazel declares. The standalone
+// rig can give it running servers and a binary path instead, or name images for the helper.
 func EnvOptions() Options {
+	reader := os.Getenv("TELEMETRY_READER_BIN")
+	if runfile := os.Getenv("TELEMETRY_READER_RUNFILE"); runfile != "" {
+		reader = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(runfile))
+	}
 	return Options{
-		ClickHouseURL:    os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
-		ClickHouseNative: os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
-		NATSURL:          os.Getenv("TELEMETRY_NATS_URL"),
-		ReaderBinary:     os.Getenv("TELEMETRY_READER_BIN"),
-		ClickHouseImage:  os.Getenv("TELEMETRY_CLICKHOUSE_IMAGE"),
-		NATSImage:        os.Getenv("TELEMETRY_NATS_IMAGE"),
-		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
+		ClickHouseURL:     os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
+		ClickHouseNative:  os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
+		NATSURL:           os.Getenv("TELEMETRY_NATS_URL"),
+		ReaderBinary:      reader,
+		ClickHouseImage:   os.Getenv("TELEMETRY_CLICKHOUSE_IMAGE"),
+		NATSImage:         os.Getenv("TELEMETRY_NATS_IMAGE"),
+		ReaderImage:       os.Getenv("TELEMETRY_READER_IMAGE"),
+		replicaNativePort: os.Getenv("TELEMETRY_REPLICA_NATIVE_PORT"),
 	}
 }
 
@@ -152,16 +152,17 @@ func EnvOptions() Options {
 // now; and down the servers StopServer or KillServer took down and StartServer has not brought
 // back.
 type Store struct {
-	URL      string
-	NATSURL  string
-	JS       nats.JetStreamContext
-	Carried  []string
-	durables map[string]string
-	reader   readerSetup
-	running  *runningReader
-	id       string
-	servers  []helper.Server
-	down     map[string]bool
+	URL             string
+	NATSURL         string
+	JS              nats.JetStreamContext
+	Carried         []string
+	durables        map[string]string
+	reader          readerSetup
+	running         *runningReader
+	id              string
+	servers         []helper.Server
+	down            map[string]bool
+	managedReplicas bool
 
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
@@ -215,14 +216,13 @@ func startStoreContainers(t testing.TB, options Options) helper.StartReply {
 	return startContainers(t, args, "the store's servers")
 }
 
-// replicasOf is the number of ClickHouse servers options ask for. A store of two replicas runs its
-// own servers, and its reader in a container on their network, where one name resolves to every
-// server, so options that name running servers or a reader binary fail t.
+// replicasOf is the number of ClickHouse servers options ask for. The two-replica
+// container fixture cannot take the addresses of another fixture's services.
 func replicasOf(t testing.TB, options Options) int {
 	t.Helper()
 	replicas := max(options.Replicas, 1)
-	if replicas > 1 && (options.ClickHouseURL != "" || options.NATSURL != "" || options.ReaderBinary != "") {
-		t.Fatalf("a store of %d replicas runs its own servers, and its reader in a container on their network, where one name resolves to every server: it takes no running servers (%q, %q) and no reader binary (%q)", replicas, options.ClickHouseURL, options.NATSURL, options.ReaderBinary)
+	if replicas > 1 && options.replicaNativePort == "" && (options.ClickHouseURL != "" || options.NATSURL != "" || options.ReaderBinary != "") {
+		t.Fatalf("the container fixture for %d replicas cannot use outside servers or a reader binary", replicas)
 	}
 	return replicas
 }
@@ -237,7 +237,7 @@ func replicasOf(t testing.TB, options Options) int {
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	var servers helper.StartReply
-	if options.ClickHouseURL == "" || options.NATSURL == "" {
+	if options.replicaNativePort == "" && (options.ClickHouseURL == "" || options.NATSURL == "") {
 		servers = startStoreContainers(t, options)
 		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
 	}
@@ -261,14 +261,24 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 			reader.store = started.ID
 			reader.natsURL, reader.clickHouseNative = started.NetworkNATSURL, started.NetworkClickHouse
 		}
+	} else if options.replicaNativePort != "" {
+		servers = serviceReplicas(t, options)
+		clickHouse = servers[0].URL
+		reader.clickHouseNative = "localhost:" + options.replicaNativePort
 	}
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
 	}
+	for _, server := range servers {
+		client := telemetry.NewClient(server.URL, Admin)
+		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
+			if err := client.Exec(ctx, statement); err != nil {
+				t.Fatalf("clear the store on %s: %s: %v", server.Name, statement, err)
+			}
+		}
+	}
 	admin := telemetry.NewClient(clickHouse, Admin)
 	for _, statement := range []string{
-		"DROP DATABASE IF EXISTS control SYNC",
-		"DROP DATABASE IF EXISTS events SYNC",
 		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + Connect.User,
 		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
 	} {
@@ -307,7 +317,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		id:       started.ID, servers: servers, down: map[string]bool{}}
+		id:       started.ID, servers: servers, down: map[string]bool{}, managedReplicas: options.replicaNativePort != ""}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -389,17 +399,31 @@ func (s *Store) takeDown(t testing.TB, name, action string) {
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
-	actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: action})
+	if s.managedReplicas {
+		signal := "SIGTERM"
+		if action == helper.ActionKill {
+			signal = "SIGKILL"
+		}
+		serviceReplicaRequest(t, name, "kill", signal)
+	} else {
+		actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: action})
+	}
 	s.down[name] = true
 }
 
 // StartServer starts the store's server name again, on the disk it had, and returns once it
-// answers /ping, at the addresses Docker gave it at this start.
+// answers /ping. A container may answer at another bridge address after the restart.
 func (s *Store) StartServer(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)
 	if !s.down[name] {
 		t.Fatalf("start the store's server %s again: it runs", name)
+	}
+	if s.managedReplicas {
+		serviceReplicaRequest(t, name, "start", "")
+		awaitServiceReplica(t, s.server(t, name))
+		delete(s.down, name)
+		return
 	}
 	reply := actContainers(t, helper.StartArgs{Kind: helper.KindStore, Store: s.id, Server: name, Action: helper.ActionStart})
 	if len(reply.Servers) != 1 || reply.Servers[0].Name != name {
@@ -431,7 +455,7 @@ func (s *Store) server(t testing.TB, name string) helper.Server {
 func (s *Store) acted(t testing.TB, name string) {
 	t.Helper()
 	s.server(t, name)
-	if s.id == "" {
+	if s.id == "" && !s.managedReplicas {
 		t.Fatalf("the store's server %s is one it was given, which the store neither stops nor starts", name)
 	}
 }

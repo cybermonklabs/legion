@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/signlauncher_test.go
 //go:build linux
 
 package helper
@@ -23,7 +22,7 @@ func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {
 	t.Parallel()
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	r := newRig(t, state)
-	child := sleeper(t) // a real process registered as a session root
+	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 	if resp := r.call(t, Request{Op: "register"}); !resp.OK && resp.Code != CodeNoCredential {
 		t.Fatalf("register: %+v", resp)
@@ -31,7 +30,7 @@ func TestSignLauncherRefusedInsideASessionAndSignsOutside(t *testing.T) {
 	if resp := r.call(t, Request{Op: "sign-launcher", Method: "GET", URL: r.srv.Broker.URL.Raw() + "/v1/operator/machines"}); resp.Code != CodeInSession {
 		t.Fatalf("inside a session: %+v, want IN_SESSION", resp)
 	}
-	r.callerPID.Store(0) // the operator's own shell: not a registered session
+	r.callerPID.Store(0)
 	resp := r.call(t, Request{Op: "sign-launcher", Method: "GET", URL: r.srv.Broker.URL.Raw() + "/v1/operator/machines"})
 	if resp.Code != CodeNoCredential || resp.Error != noCredentialMsg {
 		t.Fatalf("outside: %+v, want NO_CREDENTIAL until a login", resp)
@@ -154,14 +153,13 @@ func TestSignLauncherRefusalPrintsNothingTheCallerSent(t *testing.T) {
 func TestSignLauncherRefusesACallerItCannotTraceOutOfEverySession(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, "")
-	child := sleeper(t) // a real process registered as a session root, so there is a walk to make
+	child := sleeper(t)
 	r.callerPID.Store(int64(child.Process.Pid))
 	if reg := r.call(t, Request{Op: "register"}); !reg.OK {
 		t.Fatalf("register: %+v", reg)
 	}
-	r.callerPID.Store(0) // the caller is this test process, which is not in the child's tree
+	r.callerPID.Store(0)
 	self := os.Getpid()
-	// Every walk leaves self for pids past any kernel's pid_max, so none meets the session root.
 	const far = 10_000_000
 	url := r.srv.Broker.URL.Raw() + "/v1/operator/machines"
 	for _, tc := range []struct {

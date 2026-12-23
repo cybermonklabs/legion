@@ -1,17 +1,7 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the run's names (work, pg_container, the ports …) are the caller's; what it sets is the caller's to read
-# Container and configuration helpers for scratch rigs. The start functions use lib/rig.sh
-# (start_held, await_start, until_true) and the caller's fail.
 
-# rig_service_wait is the seconds a container started here is given to serve: a loaded docker
-# daemon takes minutes to start one.
 rig_service_wait=300
 
-# session_environment_names prints, one a line, the exported names of an Oh My Pi session's own
-# environment that a rig's processes must not inherit: its session and profile (PI_*, OMP_*,
-# OMPCODE), its Envoy and Dispatch (ENVOY_*, DISPATCH_*), its GitHub routing (GH_CONFIG_DIR,
-# GH_TOKEN, GH_HOST, GIT_CONFIG_COUNT with its GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>) and its
-# Legion role (LEGION_*), all but the run's own inputs (LEGION_E2E_*, LEGION_OMP_PATH). The names
-# are read from the exported environment, so a variable a later release adds is named too.
 session_environment_names() {
   local name
   for name in $(compgen -e); do
@@ -23,16 +13,6 @@ session_environment_names() {
   done
 }
 
-# start_docker_postgres starts the run's Postgres, the pg_textsearch image CI's Postgres services
-# run, as the container pg_container names, with its data on a tmpfs, and makes the daemon's
-# database legion beside Dispatch's. The password reaches the container through a file of the
-# run's own that only its user reads (--env-file), not through docker's arguments, which every user
-# of the machine can read until the container starts. It sets rig_postgres_creating before the
-# create and clears it once docker answers an id, which it keeps in rig_postgres_id, so a teardown
-# removes this container and no other, and knows a create docker answered no id for; then pg_url,
-# from which a caller builds its DSNs, at the container's address on Docker's default bridge
-# network and Postgres's own port, 5432.
-#
 # The container publishes no host port: Docker's allocator chooses a published port without asking
 # the kernel whether another program holds it
 # (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md). The run's
@@ -71,13 +51,6 @@ address_answers() {
   timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
 }
 
-# start_scratch_dispatch BINARY [VAR=VALUE...] starts BINARY, a Dispatch server built with
-# -tags testhooks, on a port the kernel chose and held until it serves (lib/rig.sh's start_held),
-# on the run's Postgres, NATS and Envoy listener (pg_url, nats_host, port_nats, listener_host,
-# port_listener). Optional assignments are passed to Dispatch alone.
-# It trusts the X-Dispatch-User header. HOME and XDG_CONFIG_HOME point to a scratch home so the
-# server reads no envoy.json of the operator's; its own env sets them, not the held-port helper.
-# Its environment holds none of app_key_unsets and runs on rig_path. It sets dispatch_base.
 start_scratch_dispatch() {
   local binary=$1 dispatch_token envoy_token
   shift
@@ -101,11 +74,6 @@ start_scratch_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
-# scratch_legion_config prints the legion.yaml keys every scratch rig's daemon takes: the run's
-# project, port, store, state directory, Oh My Pi, Envoy, NATS and Dispatch, the design gate off,
-# so the architect's gate registration starts planning with no human approval, one issue admitted
-# at a time and the wake pacing off. A caller adds its own keys (its worker backends, its
-# github_apps block) and scratch_pane_env after it.
 scratch_legion_config() {
   cat <<EOF
 project: $project
@@ -137,13 +105,6 @@ instructions: $work/instructions.md
 EOF
 }
 
-# scratch_pane_env [NAME=VALUE...] prints the runtime.tmux.pane_env block that holds every plain
-# variable the run adds to its panes: the run's mark (LEGION_E2E_RUN, which the sweep reads the
-# run's processes by, run_marks, lib/process-tree.sh, and which a pane inherits from no LEGION_*
-# name of the daemon's), the four XDG base directories under the state directory, where an agent's
-# configuration, cache, data and state belong to the run rather than to the operator whose
-# environment a pane inherits, and each NAME=VALUE given. jq quotes each value as a JSON string,
-# which YAML reads as a double-quoted scalar.
 scratch_pane_env() {
   local pair
   local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")

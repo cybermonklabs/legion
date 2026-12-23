@@ -50,18 +50,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
-// images is the image of each release a request may name, as .github/ci-images.yaml copies them
-// and CI pulls them before the tests run (testnats.Image's doc): 2.15.4 is the clustered hub's
-// image, HubImage.
 var images = map[string]string{
 	"2.10.29": testnats.LegacyImage,
 	"2.15.4":  testnats.HubImage,
 }
 
-// imageOf is the image a start runs for release: the reference the variable
-// LEGION_TEST_NATS_IMAGE_<release, dots as underscores> holds when it is set, else images'. A
-// target whose images Bazel loads into Docker passes their loaded references there, so no start
-// pulls one, as Docker would for a digest reference it holds under a tag alone.
 func imageOf(release string) (string, bool) {
 	image, ok := images[release]
 	if !ok {
@@ -82,9 +75,6 @@ var (
 
 func main() { os.Exit(helper.Run(startRelease)) }
 
-// startRelease runs args' release as the package comment says: as a process of the binary serverOf
-// names for it, or else as a container through the Testcontainers NATS module. It answers after
-// the process publishes its ports or the container reports readiness.
 func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	binary, err := serverOf(args.Release)
 	if err != nil {
@@ -101,15 +91,11 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 		testcontainers.WithCmdArgs("-a", "127.0.0.1", "-p", "-1", "-m", "-1"),
 		testcontainers.WithHostConfigModifier(func(config *container.HostConfig) {
 			config.NetworkMode = "host"
-			// One CPU and 512 MiB, as every container the repository's tests start is capped on a
-			// shared host: a test server holds a few small streams.
 			config.NanoCPUs = 1_000_000_000
 			config.Memory = 512 << 20
 		}),
 		testbridge.NoPublish(),
 		testcontainers.WithLogConsumers(containerlog.To(log)),
-		// The line nats-server logs once its client and monitoring listeners are up, in v2.10 and
-		// v2.15 alike; the module's own wait is a dial of a published client port.
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
 	}
 	if args.Config != "" {

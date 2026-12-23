@@ -51,6 +51,7 @@ const (
 	weedEnv            = "TESTS3_WEED"
 	endpointEnv        = "TESTS3_ENDPOINT"
 	masterEnv          = "TESTS3_MASTER"
+	masterGetEnv       = "TESTS3_MASTER_GET"
 	filerEnv           = "TESTS3_FILER"
 	filerCollectionEnv = "TESTS3_FILER_COLLECTION"
 	logEnv             = "TESTS3_LOG"
@@ -108,6 +109,7 @@ const stopDeadline = 10 * time.Second
 type server struct {
 	endpoint, master, filer, log string
 	weed, dir                    string
+	masterGet                    string
 	collection                   string
 	ports                        []int
 }
@@ -181,7 +183,7 @@ func serverFor(t testing.TB) server {
 	if endpoint == "" {
 		t.Fatalf("%s is set but names no S3-compatible server", endpointEnv)
 	}
-	s := server{endpoint: endpoint, weed: weedPath(t), dir: t.TempDir()}
+	s := server{endpoint: endpoint, weed: toolPath(t, weedEnv), masterGet: toolPath(t, masterGetEnv), dir: t.TempDir()}
 	for _, given := range []struct {
 		name string
 		into *string
@@ -194,24 +196,22 @@ func serverFor(t testing.TB) server {
 	return s
 }
 
-// weedPath is the executable TESTS3_WEED names inside RUNFILES_DIR, else TEST_SRCDIR. An absent or
-// invalid runfiles input fails the opted-in start; it never searches PATH or installs a program.
-func weedPath(t testing.TB) string {
+func toolPath(t testing.TB, name string) string {
 	t.Helper()
-	rel, root := os.Getenv(weedEnv), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	rel, root := os.Getenv(name), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	switch {
 	case !filepath.IsLocal(filepath.FromSlash(rel)):
-		t.Fatalf("%s must name a relative path inside the test's runfiles", weedEnv)
+		t.Fatalf("%s must name a relative path inside the test's runfiles", name)
 	case root == "":
-		t.Fatalf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", weedEnv)
+		t.Fatalf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", name)
 	}
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	info, err := os.Stat(path)
 	switch {
 	case err != nil:
-		t.Fatalf("SeaweedFS's weed in the test's runfiles: %v", err)
+		t.Fatalf("%s in the test's runfiles: %v", name, err)
 	case !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0:
-		t.Fatalf("SeaweedFS's weed in the test's runfiles: %s is not an executable file", path)
+		t.Fatalf("%s in the test's runfiles: %s is not an executable file", name, path)
 	}
 	return path
 }
@@ -239,7 +239,7 @@ var portFlags = []string{
 func startWeedServer(t testing.TB) server {
 	t.Helper()
 	began := time.Now()
-	s := server{weed: weedPath(t), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
+	s := server{weed: toolPath(t, weedEnv), masterGet: toolPath(t, masterGetEnv), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
 	for i := range portFlags {
 		fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
@@ -354,7 +354,10 @@ func runWeedScriptWithin(ctx context.Context, s server, path, step, collections 
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	script := exec.CommandContext(ctx, "sh", path, step, collections, s.log, s.master, s.filer)
-	script.Env = append(os.Environ(), "PATH="+filepath.Dir(s.weed)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	script.Env = append(os.Environ(),
+		"PATH="+filepath.Dir(s.weed)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		masterGetEnv+"="+s.masterGet,
+	)
 	var output bytes.Buffer
 	script.Stdout, script.Stderr = &output, &output
 	script.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

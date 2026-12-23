@@ -83,13 +83,15 @@ var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
 // stream (listenerSender). A case of another route is logged; TestOneRecord sends it directly.
 //
 // Beyond the harness, the routes as the daemon and GitHub send them: the daemon's state message
-// under its dedupe key legion-outbox:31 is answered duplicate false both times, the stream holds
-// two envelopes of it with two event ids and the sender the route stamped, and its table holds 3
-// rows before the message of one content and a new seq and 4 after; GitHub's redelivery of a
-// delivery is answered duplicate on every topic and stores nothing. The controls: the daemon's
-// events keyed on the envelope's event_id count twice the owner rows, and on their content fewer;
-// the same body under an idempotency_key, sent twice, is a duplicate the second time and stores
-// nothing; and a topic no stream subject captures is refused 400.
+// under its timed dedupe key is stored at its first send and answered duplicate at its second,
+// since the route names a daemon outbox message by its key and a hash of its content
+// (bus.MsgIDKey), so the stream holds one envelope of it, under that id, with the sender the first
+// send's route stamped; and its table holds 3 rows before the message of one content and a new seq
+// and 4 after; GitHub's redelivery of a delivery is answered duplicate on every topic and stores
+// nothing. The controls: the daemon's events keyed on the envelope's event_id count the owner rows,
+// once each, and on their content fewer; the same body under an idempotency_key, sent twice, is a
+// duplicate the second time and stores nothing; and a topic no stream subject captures is refused
+// 400.
 //
 // The CI lane (ENVOY_CI_LANE on): the listener starts on the CI stream the store made from the
 // topology table's row and uses it as it finds it, the row's three copies the one way it differs;
@@ -102,7 +104,8 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
-	// The store's NATS in a container is dialled at its address on the store's Docker network, which
+	// Where the run gives no TELEMETRY_CLICKHOUSE_URL or no TELEMETRY_NATS_URL, the store's servers
+	// run in containers and its NATS is dialled at its address on the store's Docker network, which
 	// publishes no port (internal/eventstoreimage), and the listener's bus, and the provisioning that
 	// connects as it does, refuse a NATS off this machine's loopback without the last setting.
 	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on", bus.AllowRemoteEnvVar+"=1")
@@ -137,8 +140,8 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 	route.requireCILane(t)
 	state := counts["daemon-state"]["legion_state_events"]
 	t.Logf("daemon-state through the listener: events.legion_state_events: %d owner ids, %d keyed on the envelope's event_id, %d on the content", state.Owners, state.Envelope, state.Content)
-	if state.Owners == 0 || state.Envelope != 2*state.Owners {
-		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want twice the %d owner ids: the route mints an event_id at each publish, and a count of none reads nothing", state.Envelope, state.Owners)
+	if state.Owners == 0 || state.Envelope != state.Owners {
+		t.Errorf("control: the daemon's events keyed on the envelope's event_id count %d, want the %d owner ids, once each: the route answers a daemon message's second send of the same bytes a duplicate, so the stream holds one envelope of it, and a count of none reads nothing", state.Envelope, state.Owners)
 	}
 	if state.Content == 0 || state.Content >= state.Owners {
 		t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case's events of one content and two seqs", state.Content, state.Owners)
@@ -184,8 +187,9 @@ type routedSend struct {
 // send sends publish through the listener's route as its producer does, and reads back from the
 // stream what it holds for it: the last message on each subject the route puts the publish on
 // (telemetrytest.Publish.Messages names them), which is this send's own, or, for a duplicate, the
-// copy an earlier send stored. Stored is what the stream's count of each subject gained; Duplicate
-// is the route's answer.
+// copy an earlier send of the same file stored, found by the Nats-Msg-Id it was stored under
+// (heldUnder), since a later publish on the subject may have stored the last message there since.
+// Stored is what the stream's count of each subject gained; Duplicate is the route's answer.
 func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish telemetrytest.Publish) telemetrytest.Sent {
 	t.Helper()
 	planned, err := publish.Messages()
@@ -216,20 +220,29 @@ func (l *listenerSender) send(t testing.TB, s *telemetrytest.Store, publish tele
 		t.Fatalf("%s: the listener serves no route %s", publish.Path, publish.Route)
 	}
 	after := streamCountOn(t, s.JS, subjects)
+	var earlier *routedSend
+	if record.duplicate && sequence == 0 {
+		if earlier = l.storedSendOf(record.path); earlier == nil || len(earlier.msgIDs) != len(subjects) {
+			t.Fatalf("%s: %s answered duplicate, and no earlier send of it stored a message on each of %v", record.path, publish.Route, subjects)
+		}
+	}
 	var sent telemetrytest.Sent
-	for _, subject := range subjects {
+	for i, subject := range subjects {
 		sent.Stored += int(after[subject] - before[subject])
 		// A repository's workflow_job deliveries share one subject, so the CI lane's copy is the
 		// one at the sequence its line names: for a duplicate, the copy the stream already held.
 		var held *natsgo.RawStreamMsg
 		var err error
-		if sequence != 0 {
+		switch {
+		case sequence != 0:
 			held, err = s.JS.GetMsg(streamOf(subject), sequence)
-		} else {
+		case earlier != nil:
+			held, err = heldUnder(t, s.JS, subject, earlier.msgIDs[i])
+		default:
 			held, err = s.JS.GetLastMsg(streamOf(subject), subject)
 		}
 		if err != nil {
-			t.Fatalf("%s: read back the message on %s (sequence %d, 0 for the last): %v", record.path, subject, sequence, err)
+			t.Fatalf("%s: read back the message on %s (sequence %d, 0 for the last or a duplicate's): %v", record.path, subject, sequence, err)
 		}
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(held.Data, &envelope); err != nil {
@@ -489,48 +502,84 @@ func (l *listenerSender) sendsOf(path string) []routedSend {
 	return sends
 }
 
+// storedSendOf is the first send of the case file path that stored its messages, nil for none.
+func (l *listenerSender) storedSendOf(path string) *routedSend {
+	for i := range l.sends {
+		if l.sends[i].path == path && !l.sends[i].duplicate {
+			return &l.sends[i]
+		}
+	}
+	return nil
+}
+
+// heldUnder is the message the stream holds on subject under the Nats-Msg-Id msgID, the copy a
+// duplicate names; an error where it holds none.
+func heldUnder(t testing.TB, js natsgo.JetStreamContext, subject, msgID string) (*natsgo.RawStreamMsg, error) {
+	t.Helper()
+	if msgID == "" {
+		return nil, fmt.Errorf("the earlier send's copy on %s carries no Nats-Msg-Id, so no duplicate names it", subject)
+	}
+	for _, message := range streamMessages(t, js, streamOf(subject)) {
+		if message.Subject == subject && message.Header.Get(natsgo.MsgIdHdr) == msgID {
+			return message, nil
+		}
+	}
+	return nil, fmt.Errorf("the stream holds no message on %s under Nats-Msg-Id %q", subject, msgID)
+}
+
 // requireDaemonRoute holds the daemon's state message to its route as the daemon sends it: under
-// its dedupe key legion-outbox:31, each of its two sends is answered duplicate false and stores one
-// message; the stream holds two envelopes under that key, with two event ids and the sender the
-// route stamped, and the source the route gave them is logged, as the daemon names none
-// (publishRequest); and events.legion_state_events holds 3 rows for the project
-// before the message of one content and a new seq, and 4 after it, which the second sends keep.
+// its timed dedupe key, its first send is answered duplicate false and stores one
+// message, and its second, the same bytes, is answered duplicate and stores none, since the route
+// names a daemon outbox message by its key and a hash of its summary and payload (bus.MsgIDKey);
+// the stream holds one envelope under that key, the first send's, stored under the Nats-Msg-Id
+// that rule gives, with the sender the first send's route stamped, and the source the route gave
+// it is logged, as the daemon names none (publishRequest); and events.legion_state_events holds 3
+// rows for the project before the message of one content and a new seq, and 4 after it, which the
+// second sends keep.
 func (l *listenerSender) requireDaemonRoute(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	const subject, key = "notifications.legion.lg.state", "legion-outbox:31:1767225600000000"
 	sends := l.sendsOf(filepath.Join("daemon-state", "01-three-events.json"))
 	if len(sends) != 2 {
 		t.Fatalf("daemon-state's state message went through the listener %d times, want twice", len(sends))
 	}
-	keyed := map[string]routedSend{}
 	for i, send := range sends {
 		t.Logf("daemon-state/01-three-events.json, send %d: POST /v1/messages/publish answered duplicate %t, stored %d, event id %v, stamped sender %+v", i+1, send.duplicate, send.stored, eventIDs(send.envelopes), send.stamped)
-		if send.duplicate || send.stored != 1 || len(send.envelopes) != 1 {
-			t.Errorf("daemon-state/01-three-events.json, send %d: answered duplicate %t and stored %d of %d envelopes, want duplicate false and one stored: the route mints an event_id at each request", i+1, send.duplicate, send.stored, len(send.envelopes))
-			continue
-		}
-		keyed[send.envelopes[0].EventID] = send
 	}
-	var held []contracts.Envelope
+	first, second := sends[0], sends[1]
+	if first.duplicate || first.stored != 1 || len(first.envelopes) != 1 {
+		t.Fatalf("daemon-state/01-three-events.json, send 1: answered duplicate %t and stored %d of %d envelopes, want duplicate false and one stored", first.duplicate, first.stored, len(first.envelopes))
+	}
+	if !second.duplicate || second.stored != 0 {
+		t.Errorf("daemon-state/01-three-events.json, send 2: answered duplicate %t and stored %d, want a duplicate that stores none: the same bytes under %s are the message the first send stored", second.duplicate, second.stored, key)
+	} else if len(second.envelopes) != 1 || second.envelopes[0].EventID != first.envelopes[0].EventID {
+		t.Errorf("daemon-state/01-three-events.json, send 2: the duplicate names the stored envelopes %v, want the first send's %s", eventIDs(second.envelopes), first.envelopes[0].EventID)
+	}
+	type heldCopy struct {
+		envelope contracts.Envelope
+		msgID    string
+	}
+	var held []heldCopy
 	for _, message := range streamMessages(t, store.JS, bus.Stream) {
 		var envelope contracts.Envelope
-		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == "notifications.legion.lg.state" && envelope.DedupeKey == "legion-outbox:31" {
-			held = append(held, envelope)
+		if json.Unmarshal(message.Data, &envelope) == nil && message.Subject == subject && envelope.DedupeKey == key {
+			held = append(held, heldCopy{envelope: envelope, msgID: message.Header.Get(natsgo.MsgIdHdr)})
 		}
 	}
-	if len(held) != 2 || len(keyed) != 2 {
-		t.Errorf("the stream holds %d envelopes under the daemon's dedupe key legion-outbox:31, with event ids %v, and the two sends answered %d event ids; want two of each", len(held), eventIDs(held), len(keyed))
+	if len(held) != 1 {
+		t.Fatalf("the stream holds %d envelopes under the daemon's dedupe key %s, want the first send's one", len(held), key)
 	}
-	for _, envelope := range held {
-		send, ok := keyed[envelope.EventID]
-		if !ok {
-			t.Errorf("the stream holds envelope %s under legion-outbox:31, which neither send answered", envelope.EventID)
-			continue
-		}
-		if !reflect.DeepEqual(envelope.Sender, send.stamped) {
-			t.Errorf("the stored envelope %s carries sender %+v, want the sender the route stamped, %+v", envelope.EventID, envelope.Sender, send.stamped)
-		}
-		t.Logf("the stream holds envelope %s under legion-outbox:31: source %q, which the route gave it, and sender %+v, the one the route stamped", envelope.EventID, envelope.Source, envelope.Sender)
+	stored := held[0]
+	if stored.envelope.EventID != first.envelopes[0].EventID {
+		t.Errorf("the stream holds envelope %s under %s, want the first send's, %s", stored.envelope.EventID, key, first.envelopes[0].EventID)
 	}
+	if !reflect.DeepEqual(stored.envelope.Sender, first.stamped) {
+		t.Errorf("the stored envelope %s carries sender %+v, want the sender the first send's route stamped, %+v", stored.envelope.EventID, stored.envelope.Sender, first.stamped)
+	}
+	if want := bus.ForwardMsgID(bus.MsgIDKey(stored.envelope).String(), subject); stored.msgID != want || !strings.HasPrefix(stored.msgID, key+"#") {
+		t.Errorf("the stored envelope %s is under Nats-Msg-Id %q, want %q: its key, a hash of its content and its subject", stored.envelope.EventID, stored.msgID, want)
+	}
+	t.Logf("the stream holds envelope %s under %s, Nats-Msg-Id %s: source %q, which the route gave it, and sender %+v, the one the route stamped", stored.envelope.EventID, key, stored.msgID, stored.envelope.Source, stored.envelope.Sender)
 	seq10 := l.sendsOf(filepath.Join("daemon-state", "02-same-content-new-seq.json"))
 	if len(seq10) != 2 {
 		t.Fatalf("daemon-state's message of one content and a new seq went through the listener %d times, want twice", len(seq10))

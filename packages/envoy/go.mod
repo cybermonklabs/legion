@@ -54,7 +54,6 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
 	github.com/reearth/ygo v1.49.5
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
-	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	github.com/swaggest/jsonschema-go v0.3.78
 	github.com/swaggest/openapi-go v0.2.61
@@ -133,7 +132,6 @@ require (
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
 	github.com/ianlancetaylor/demangle v0.0.0-20251118225945-96ee0021ea0f // indirect
-	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
@@ -162,7 +160,6 @@ require (
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/shirou/gopsutil/v4 v4.26.2 // indirect
 	github.com/sirupsen/logrus v1.9.4 // indirect
-	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v0.0.1 // indirect
 	github.com/swaggest/refl v1.4.0 // indirect
@@ -246,12 +243,24 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
+// nats-server from the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server
+// 9e6ca93e: v2.15.4 with its interest-retention, file-store, WebSocket and monitoring fixes, bound
+// upstream), the release whose binary the nats-hub image (//bazel/images/nats-hub) runs: every
+// in-process server and the build below run it.
+// packages/daemon/go.mod and infra/go.mod hold the same line for their builds with no workspace,
+// and MODULE.bazel's nats_hub_server_linux_* archives are that release's binaries: move all of
+// them together. Go refuses a workspace whose modules disagree on a replace, and
+// //bazel/images/nats-hub:nats_hub_image_test fails where the three replaces disagree or the
+// image's server announces another commit.
+replace github.com/nats-io/nats-server/v2 => github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
+
 // The nats-server built at this module's pin, here, with `GOWORK=off go build
 // github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
-// scripts and the load test's stack), the natslive tests of infra/gcp and the command
-// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the version the
-// require above names and the checksums of go.sum, and no list of versions from the module proxy
-// (`go install <package>@<version>` loads the newest release's go.mod, and fails while a release is
-// on the proxy and not yet in the checksum database). This directive keeps go mod tidy from
-// dropping a checksum the command's own imports need beyond the server package's.
+// scripts, the load test's stack and packages/claude-envoy/scripts/smoke-session-title.sh), the
+// natslive tests of infra/gcp and the build packages/envoy/scripts/clickhouse-identity-rig.sh
+// names for RIG_NATS_SERVER. The build reads the module the replace above names for the version the
+// require above names, the checksums of go.sum, and no list of versions from the module proxy (`go
+// install <package>@<version>` loads the newest release's go.mod, and fails while a release is on
+// the proxy and not yet in the checksum database). This directive keeps go mod tidy from dropping
+// a checksum the command's own imports need beyond the server package's.
 tool github.com/nats-io/nats-server/v2

@@ -1,12 +1,5 @@
 //go:build natslive
 
-// The container-backed half of the rig, built only under the natslive tag. Envoy's tests run a
-// nats-server in the test process (nats.go), which needs no container runtime; what is here runs
-// a published NATS image instead, which the natslive lane uses to check the rig's helpers against
-// the server an operator deploys. Keeping it behind the tag keeps testcontainers out of every
-// other build of this package, and the guard in nats_test.go keeps it out of the rest of the
-// module.
-//
 // A server here runs on the Docker daemon's network (NetworkMode host) and binds its client port,
 // and its monitoring port where a caller opens it with -m -1, on a loopback address of its own
 // (testport.LoopbackIP) and a port the kernel chooses there (-a, -p -1); the start reads both from
@@ -41,8 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// imageConfigPath is where StartImageConfig puts a server's configuration: the path the alpine
-// images' default command reads its configuration from.
 const imageConfigPath = "/etc/nats/nats-server.conf"
 
 // The lines nats-server logs, in 2.10 and 2.15 alike, once it has bound its client port and its
@@ -103,7 +94,6 @@ func StartImageIsolated(t testing.TB, image, config string, serverArgs []string)
 	return ctr
 }
 
-// imageStoreDir is where an image server given a store of its own (ImageStore) keeps JetStream.
 const imageStoreDir = "/data"
 
 // ImageStore is a Docker volume of t's own, removed when t ends, as the options that make an image
@@ -114,7 +104,6 @@ const imageStoreDir = "/data"
 func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 	t.Helper()
 	name := "testnats-store-" + rand.Text()
-	// Registered before any container on the volume starts, so it runs after their removal.
 	t.Cleanup(func() {
 		provider, err := testcontainers.NewDockerProvider()
 		if err != nil {
@@ -136,12 +125,6 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 	}
 }
 
-// startImage runs the container StartImageConfig runs, on the daemon's network with its client
-// port on a loopback address of its own and a port the kernel chose there, and returns it with its
-// client URL, nats://<address>:<port>, once this process reached that port (reachable), before
-// any wait for the server to answer a client: each caller waits the way its configuration admits.
-// options go after its own: a volume mount, say (testcontainers.WithMounts), never a host config
-// modifier, of which a request keeps only the last and this one sets the network.
 func startImage(t testing.TB, image, config string, serverArgs []string, options ...testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, string) {
 	t.Helper()
 	args := append(append([]string(nil), serverArgs...), "-a", testport.LoopbackIP().String(), "-p", "-1")

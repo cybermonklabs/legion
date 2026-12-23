@@ -1,60 +1,8 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # the variables named below are the caller's to set or read
-# The scratch Legion deployment a stage proof on tmux runs its daemon in, which claude-backend-tmux.sh
-# and multi-task-release.sh share: its Postgres and NATS, the Oh My Pi its panes run, the proof
-# human's gh, Legion's role Apps on the key route or the proxy route, the listener and Dispatch, the
-# runtime seam lib/workflow.sh reads a pane through, and the watcher that checks every pane's
-# endpoints before it registers.
-#
-# Source this before drop_role_environment. The Dispatch start comes from rig-services.sh.
-# The functions also call lib/rig.sh, lib/process-tree.sh (through lib/rig.sh),
-# lib/dispatch-identity.sh, lib/dispatch-broker.sh, lib/workflow.sh (which sources
-# lib/github-apps.sh), packages/envoy/scripts/lib/nats-host.sh and lib/nats-server.sh, which the
-# caller sources before it calls them. The caller sets
-#   root, work, evidence, state, repo, ptoken, pin
-#   deployment_tag    the run's name in its scratch names: the Postgres user (with `_` for `-`) and
-#                     the listener's machine id
-#   deployment_label  what the run is, in the reason each broker grant of the proof human names
-#   role_issue        the Legion issue a role runs the script for, read before drop_role_environment
-#                     drops LEGION_ISSUE, or empty
-#   rig_path          the PATH the services and the daemon are given (route_proof_human_gh)
-#   timeout_hook      lib/rig.sh's hook, which assert_claim_endpoints sets around its wait
-# and reads these, which the functions here set: pg_url, port_pg, testpg_dir, rig_postgres,
-# port_nats, nats_pid, rig_nats, proof_human_bin, github_route, port_listener, listener_pid,
-# port_dispatch, dispatch_pid, dispatch_base, and omp_exe, which the caller sets once the plugins are
-# installed. The caller defines note and fail, and agent_descendant INCARNATION, the pane's agent,
-# which pane_watcher and assert_claim_endpoints read (an Oh My Pi pane's is
-# `launched "$shim" "$omp_exe"` below the shim pane_shim names).
 
 # shellcheck source-path=SCRIPTDIR source=rig-services.sh
 . "$(dirname "${BASH_SOURCE[0]}")/rig-services.sh"
 
-# ---- the caller's own environment, which no process of the run inherits ------------------------
-# drop_role_environment takes out of this shell, before anything else runs, what of its caller's own
-# environment every process the run starts would otherwise inherit, the daemon and its panes among
-# them. In every run it drops the caller's Oh My Pi session and profile (PI_*, OMP_*, OMPCODE) and its
-# NATS settings (NATS_*). An operator's own session carries its session file (PI_SESSION_FILE), its
-# config overlays (PI_CONFIG_FILES) and its session id, which a pane would take for its own, and
-# NATS_AUTH=broker, with which a pane's plugin asks the secrets broker for a NATS credential its
-# machine identity cannot prove, and exits at its claim's boot; the run gives the daemon, the
-# listener and the panes its own NATS. When LEGION_ROLE says
-# the script runs inside a role's process, as in an issue pod, it also drops the role's production
-# Envoy and Dispatch (ENVOY_*, DISPATCH_*); its GitHub routing (GH_CONFIG_DIR, GH_TOKEN, GH_HOST, and
-# GIT_CONFIG_COUNT with its GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>), whose credential helper
-# hands out the role's own App tokens; and its Legion role (LEGION_*), all but the run's own inputs
-# (LEGION_E2E_*, LEGION_OMP_PATH). A role's Oh My Pi session store (OMP_SESSION_SQL_DSN_FILE) holds
-# every agent's conversation of the deployment and its agent directory (PI_CODING_AGENT_DIR) is the
-# role's live one. Everything else stays: HOME, PATH, TMPDIR, the XDG and mise directories, the
-# secrets broker's client (AGENT_SECRETS_*), which the run's agent-secrets calls need, proxies and CA
-# files, and the Go and Bun caches; and with LEGION_ROLE unset, as in an operator's own session on a
-# devbox, its GitHub routing, since the devbox's proof human is that session's gh
-# (require_proof_human), and its Envoy and Dispatch variables: on the proxy route the daemon's token
-# command's nested agent-secrets run trades in the broker session they name, the same as the
-# daemon's own proxy run, and without them the airlock swaps no placeholder of the nested run, so
-# every git fetch of the daemon's is refused. The daemon gives no pane
-# another agent's session variables, and the watcher holds every pane's Dispatch and listener to the
-# rig. role_environment_dropped holds the names it dropped, which prerequisites notes, never their
-# values; the names are read from the exported environment, so a variable a later release adds goes
-# too.
 drop_role_environment() {
   local name role=${LEGION_ROLE+set}
   role_environment_dropped=()
@@ -69,20 +17,10 @@ drop_role_environment() {
   [ "${#role_environment_dropped[@]}" = 0 ] || unset "${role_environment_dropped[@]}"
 }
 
-# ---- the rig's Postgres and NATS, and the Oh My Pi it runs ---------------------------------------
-# start_postgres and start_nats start the rig's Postgres and NATS and stop_rig_services stops them
-# (lib/workflow.sh's db_value reads the daemon's database). Postgres is a private cluster of
-# legion-testpg's in $work and NATS the nats-server packages/envoy pins. Neither is a container: a
-# port Docker publishes is one its allocator chooses without asking the kernel
+# The rig's Postgres and NATS are no containers: a port Docker publishes is one its allocator
+# chooses without asking the kernel
 # (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md).
-# start_postgres sets pg_url, from which write_legion_config and start_dispatch build their DSNs.
 start_postgres() {
-  # legion-testpg serves exactly the port its DSN names and takes no socket the run could hold, so
-  # this port alone is picked free and let go of (lib/rig.sh's start_held says why every other one is
-  # held), right before the server binds it. The cluster's superuser is the OS user, which its
-  # pg_hba.conf rejects over TCP, so the DSN names a user of its own; and it carries no password,
-  # since legion-testpg refuses a DSN with one. The data directory is the run's, never the pod's
-  # (the default with LEGION_TESTPG_DIR unset), so the teardown stops this cluster and no other.
   testpg_dir=$work/testpg
   port_pg=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') ||
     fail "python3 could not pick a loopback port for legion-testpg's cluster"
@@ -99,9 +37,6 @@ start_postgres() {
 start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  # The release packages/envoy/go.mod pins, which Envoy and Dispatch are built and tested against,
-  # built into $work. Its port is the kernel's own pick (-p -1), read back from the line the server
-  # logs once it listens (lib/rig.sh's report_port).
   nats_version=$(GOWORK=off go -C "$root/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
     fail "go list could not read the nats-server version packages/envoy/go.mod pins"
   [ -n "$nats_version" ] || fail "go list read no nats-server version from packages/envoy/go.mod"
@@ -116,8 +51,6 @@ start_nats() {
 }
 
 stop_rig_services() {
-  # Only with the run's own directory named: with LEGION_TESTPG_DIR unset, legion-testpg stops the
-  # pod's own server. The stop is pg_ctl's fast one, waited for.
   if [ -n "$testpg_dir" ]; then
     LEGION_TESTPG_DIR="$testpg_dir" legion-testpg stop >>"$evidence/logs/postgres.log" 2>&1 ||
       printf "legion-testpg could not stop the run's Postgres in %s; see %s\n" "$testpg_dir" "$evidence/logs/postgres.log" >&2
@@ -125,13 +58,6 @@ stop_rig_services() {
   stop_tree "$nats_pid" || true
 }
 
-# resolve_omp readies the Oh My Pi every Oh My Pi pane runs. The daemon starts from this shell's
-# environment, where a set LEGION_OMP_PATH outranks legion.yaml's `mise x $pin -- omp`
-# (ResolveInvocation, packages/daemon/internal/omplaunch), so with it set the run installs nothing
-# and notes that binary and the first line of its --version: a Legion issue pod sets it to the
-# pod's own Oh My Pi and has no build of $pin installed, so an install there downloads a second
-# copy no pane runs, or fails the run where the download does. With it unset or empty, mise
-# installs $pin's build when it has none.
 resolve_omp() {
   local version
   if [ -n "${LEGION_OMP_PATH:-}" ]; then
@@ -142,32 +68,11 @@ resolve_omp() {
   mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
 }
 
-# ---- the proof human's gh ------------------------------------------------------------------------
-# single_quoted VALUE prints VALUE as one single-quoted word of a POSIX shell, each ' in it as '\''.
 single_quoted() { local q="'"; printf "'%s'" "${1//$q/$q\\$q$q}"; }
 
-# route_proof_human_gh makes the driver's own gh the proof human where the caller's is not, as in a
-# Legion issue pod: there gh acts as the pod's own role App, and no operator session routes it to
-# the proof human's App. LEGION_E2E_PROOF_HUMAN_SECRET names a broker proxy profile of that App,
-# for agent-secrets' `NAME --target owner/repo -- command` form: agent-secrets puts a placeholder,
-# never a token, in the variable named NAME and points its command's HTTPS_PROXY and CA variables at
-# the broker's proxy, which puts the App's token in place of the placeholder on calls for $repo
-# alone. The function writes a 0700 directory under $work holding an executable gh that runs the
-# real gh (first_native, past a pod's /opt/legion/bin/gh, a wrapper script that refuses GH_TOKEN)
-# under that form, with GH_TOKEN the placeholder and a 0700 GH_CONFIG_DIR of its own under $work,
-# and puts the directory first on this shell's PATH: every gh the driver and its libraries run,
-# under timeout too, is then the proof human, and require_proof_human, unchanged, holds it to that.
-# Every process under agent-secrets carries the proxy, and the daemon, its panes, the listener and
-# Dispatch keep credentials of their own, so none of them may find this gh: rig_path keeps the PATH
-# from before, which start_daemon, start_listener and start_dispatch give their service. Each value
-# the gh bakes in is single-quoted, and a profile name the check below refuses is never printed: a
-# value pasted into the wrong variable may be a secret. With the variable unset or empty the
-# driver's gh is the caller's, as on a devbox, where it is the operator's own session's.
 route_proof_human_gh() {
   local name=${LEGION_E2E_PROOF_HUMAN_SECRET:-} dir=$work/proof-human agent_secrets real_gh reason run_gh
   [ -n "$name" ] || return 0
-  # The profile's name is the variable agent-secrets sets and the gh below reads as "$NAME", so it
-  # is a shell variable's name: a leading digit would read a positional parameter instead.
   [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]{0,63}$ ]] ||
     fail "LEGION_E2E_PROOF_HUMAN_SECRET is no broker proxy profile name (its value is not printed): name one of letters, digits and underscores, at most 64, not beginning with a digit"
   agent_secrets=$(command -v agent-secrets) ||
@@ -185,16 +90,6 @@ route_proof_human_gh() {
   note "the driver's gh acts through the broker proxy profile $name (LEGION_E2E_PROOF_HUMAN_SECRET), narrowed to $repo, and runs the real gh $real_gh: $proof_human_bin/gh, on the driver's PATH alone"
 }
 
-# ---- Legion's role Apps: the key route and the proxy route ---------------------------------------
-# read_role_apps chooses how the run's roles reach GitHub (github_route) and reads that route's App
-# inputs with lib/github-apps.sh's require_app_inputs. With LEGION_E2E_REVIEW_APP_KEY_COMMAND set it
-# takes the key route and reads both roles: a key command set to an empty value is the key route's,
-# which refuses it by name, since an empty input is a command that printed nothing and not a
-# choice. With it unset it takes the proxy route and reads the implement role alone, since
-# both roles act as that App there. An input that only the key route reads is refused by name on the
-# proxy route, its value unprinted, rather than read by nothing: LEGION_E2E_REVIEW_APP_ID names a
-# second App, LEGION_E2E_IMPLEMENT_APP_SECRET a broker secret no token command of the route asks
-# for, and LEGION_E2E_REVIEW_APP_SECRET is retired.
 read_role_apps() {
   local name
   if [ -n "${LEGION_E2E_REVIEW_APP_KEY_COMMAND+set}" ]; then
@@ -210,11 +105,6 @@ read_role_apps() {
   require_app_inputs implement
 }
 
-# write_role_apps writes $work/github-apps.yaml, the github_apps block of the route read_role_apps
-# chose (lib/github-apps.sh, write_github_apps): on the key route the two Apps, the review App's key
-# resolved here into $work/app-key, which cleanup removes; on the proxy route the implement App
-# alone, with a token command whose placeholder is narrowed to $repo, and one_app_for_both_roles,
-# which gives the review role that App and has check_github_apps prove it inside a proxy run.
 write_role_apps() {
   case $github_route in
     key) write_github_apps --key-dir "$work/app-key" implement review ;;
@@ -223,13 +113,6 @@ write_role_apps() {
   esac
 }
 
-# note_github_route notes, in one line, the App and the credential of each role and of the proof
-# human, once read_app_logins has read the Apps' logins from GitHub and require_proof_human the
-# proof human's: on the proxy route the implement App for both roles, through the broker profiles
-# of a write and of a read-only request, each narrowed to $repo; on the key route each role's own
-# App, the implement App through the broker's release of its github-app secret and the review App
-# through its key; and the proof human through the broker proxy profile LEGION_E2E_PROOF_HUMAN_SECRET
-# names, narrowed to $repo (route_proof_human_gh), or through the operator's own session's gh.
 note_github_route() {
   local roles human="through the operator's own session's gh"
   [ -z "$proof_human_bin" ] ||
@@ -241,11 +124,6 @@ note_github_route() {
   note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts $human"
 }
 
-# ---- the scratch services ------------------------------------------------------------------------
-# Each serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
-# start_held); the daemon's by a keeper, so legion.yaml can name it before the daemon starts. Each
-# runs on rig_path, set by its env, so no service, and no pane of the daemon's, finds the driver's
-# proof-human gh (route_proof_human_gh).
 start_listener() {
   local token
   token=$(cat "$work/envoy-token")
@@ -258,38 +136,11 @@ start_listener() {
     curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
 }
 
-# start_dispatch [VAR=VALUE…] starts the scratch Dispatch, each VAR=VALUE a setting of the run's own
-# added to the server's environment.
 start_dispatch() {
   listener_host=127.0.0.1 start_scratch_dispatch "$work/envoy-dispatch" "$@"
 }
 
-# start_daemon [VAR=VALUE…] writes legion.yaml with the caller's write_legion_config and runs the
-# Go daemon built at $work/legion, each VAR=VALUE a setting of the caller's own added to the daemon's
-# environment (the Claude Code proof's Claude Code launch). Its port is kept, so each poll of it
-# carries a timeout: until the daemon serves, a request waits unanswered.
-# On the proxy route the daemon starts inside one run of `agent-secrets GITHUB_WRITE --target
-# $repo`, which puts the write profile's placeholder in GITHUB_WRITE, and its proxy's address
-# (HTTPS_PROXY, with the grant's proxy password in it), NO_PROXY (loopback and the cluster's own
-# names, so the rig's services and an in-cluster model gateway are reached directly) and its trust
-# variables (SSL_CERT_FILE, GIT_SSL_CAINFO, NODE_EXTRA_CA_CERTS and the rest, one bundle) in the
-# environment the daemon and every process it starts inherit, its token commands' nested runs and
-# its panes among them. agent-secrets execs its command in its own process, as env and the sh after
-# it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
-# it. A placeholder stops working when its run's grant ends. The broker hands a run the session's
-# live grant of the same profile, target and lifetime, with that grant's own end, so the run asks
-# one of eight lifetimes just under six hours, by the hour it starts in: a grant of the same lifetime
-# made eight hours before has ended, and the lib's other runs ask other lifetimes, so the grant the
-# run holds was made this hour and has at least 4 h 59 min left. airlock_grant_end says when it
-# ends, which the multi-task proof's guard ends its daemon and panes before. The sh copies the run's
-# bundle to airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the
-# daemon, since the bundle's path is known only inside the run, after legion.yaml is written, and
-# writes the run's grant to $work/airlock-grant: agent-secrets names the directory of a run's bundle
-# for its grant (<grant id>.<hash>, the hash after the last dot), the one place a run learns which
-# grant it holds. The listener and Dispatch run outside any such run.
 start_daemon() {
-  # The broker's trade environment is the daemon's alone: env sets it right before legion start,
-  # inside the proxy run below, so neither agent-secrets run sees the fake broker.
   local -a daemon=(env "${dispatch_broker_daemon_env[@]}" "$work/legion" start --config "$work/legion.yaml")
   keep_port daemon_keeper port_daemon
   write_legion_config
@@ -301,9 +152,6 @@ start_daemon() {
 grant=${GIT_SSL_CAINFO%/*} && grant=${grant##*/} && printf "%s\n" "${grant%.*}" >"$2" &&
 cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$work/airlock-grant" "${daemon[@]}")
   fi
-  # HOME, OMP_PROFILE, PATH and the caller's settings are the daemon's alone, set by its env, not
-  # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
-  # then rig_path, so it holds no proof-human gh (route_proof_human_gh).
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
@@ -314,9 +162,6 @@ cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$wor
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
 
-# airlock_grant_end prints, as seconds since the epoch, when the grant of the daemon's proxy run
-# (start_daemon) ends, from this session's live grants as the broker lists them, or prints why it
-# cannot and fails.
 airlock_grant_end() {
   local grant ends
   grant=$(<"$work/airlock-grant") || { echo "the daemon's airlock run wrote no grant to $work/airlock-grant"; return 1; }
@@ -327,7 +172,6 @@ airlock_grant_end() {
   date -d "$ends" +%s || { echo "the daemon's airlock grant $grant ends at $ends, which date cannot read"; return 1; }
 }
 
-# ---- the runtime seam: a pane's session file and its issue's workspace live on this host --------
 claim_session_file() {
   "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token" |
     jq -er --arg issue "$1" --arg role "$2" \
@@ -344,13 +188,6 @@ workspace_jj() {
   jj -R "$state/workspaces/$repo/${issue,,}" "$@"
 }
 
-# ---- the production guards -------------------------------------------------------------------
-# process_args (lib/process-tree.sh) reads a pane's command line whole, with no pipe, since it holds
-# the pane's whole system prompt (past 64 KB, with newlines).
-# read_environ PID NAME reads PID's environment once into the associative array NAME from the
-# NUL-delimited /proc/PID/environ, the first value of a repeated name winning, as getenv's does. A
-# read that fails, or an empty environment (the process has exited), prints why and fails: the
-# environment was not read, which is never the same as a clean one.
 read_environ() {
   local -n _env=$2
   local entry
@@ -367,13 +204,6 @@ read_environ() {
     [ -n "${_env[${entry%%=*}]+set}" ] || _env[${entry%%=*}]=${entry#*=}
   done
 }
-# pane_shim INCARNATION prints the pid of the pane's `legion worker-shim`, which is the pane's own
-# process: the claim locator's incarnation `<pid>:<start ticks>` (incarnation_pid), since the
-# pane's shell execs the shim (shimShellCommand, packages/daemon/internal/runtime/tmux/prompt.go)
-# rather than running it as a child. It holds that pid to the recorded start before and after it
-# reads what the process runs, and takes it as the shim only when the kernel records it running
-# the run's legion (/proc/<pid>/exe) and its first argument is `worker-shim`, never by argv[0]. It
-# prints why and fails otherwise, a pane whose shell has not yet exec'd the shim among them.
 pane_shim() {
   local pid legion seen
   local -a args=()
@@ -396,8 +226,6 @@ pane_shim() {
     return 1
   }
 }
-# claim_incarnation ISSUE ROLE prints the pane's recorded incarnation `<pid>:<start ticks>`,
-# only while that process still runs. Readers keep the whole identity through their traversal.
 claim_incarnation() {
   local inc
   inc=$(daemon_state | jq -er --arg issue "$1" --arg role "$2" \
@@ -405,13 +233,6 @@ claim_incarnation() {
   incarnation_pid "$inc" >/dev/null || return 1
   printf '%s\n' "$inc"
 }
-# endpoint_mismatch AGENT_PID checks the agent's environment, read once (read_environ), and
-# prints what it found: the first rig endpoint the agent does not carry, or a model credential
-# variable it must not carry, and returns 0; nothing, and returns 1, when the environment is clean;
-# why it could not be read, and returns 2, when it was not checked. Every agent's key is a key
-# command's, never its environment's. Beside ANTHROPIC_API_KEY, Oh My Pi reads
-# ANTHROPIC_OAUTH_TOKEN and ANTHROPIC_FOUNDRY_API_KEY, and Claude Code ANTHROPIC_AUTH_TOKEN and
-# CLAUDE_CODE_OAUTH_TOKEN.
 endpoint_mismatch() {
   local agent=$1 name want
   local -A env=()
@@ -436,9 +257,6 @@ endpoint_mismatch() {
   done
   return 1
 }
-# pane_agent_read INCARNATION sets pane_agent to the pane's agent (agent_descendant), and where the
-# pane's tree does not give one, appends why to $evidence/agent-reads-refused.txt, which
-# report_agent_reads_refused prints when the wait below runs out.
 pane_agent_read() {
   pane_agent=$(agent_descendant "$1") && return 0
   printf '%s pane %s: %s\n' "$(date -u +%FT%T.%3NZ)" "$1" "$pane_agent" >>"$evidence/agent-reads-refused.txt"
@@ -447,11 +265,6 @@ pane_agent_read() {
 report_agent_reads_refused() {
   note "the last reads of the pane's agent that found none: $(tail -n 3 "$evidence/agent-reads-refused.txt" 2>/dev/null | tr '\n' ';')"
 }
-# assert_claim_endpoints ISSUE ROLE reads the agent of ROLE's pane and fails where its environment
-# names an endpoint outside the rig (endpoint_mismatch). A read of the pane's tree that finds no
-# agent is read again for up to 30 s: in an issue pod the read found none about 3 s after the pane
-# watcher had checked that same pane's agent, as the implementer's first turn began.
-# Each refused read is kept in the evidence, and a wait that runs out names the last ones.
 assert_claim_endpoints() {
   local issue=$1 role=$2 inc agent found status=0 hook
   inc=$(claim_incarnation "$issue" "$role") || fail "$role pane on $issue has no live process locator"
@@ -468,12 +281,6 @@ assert_claim_endpoints() {
     2) fail "$role pane on $issue (agent pid $agent) was not checked: $found" ;;
   esac
 }
-# pane_watcher checks every pane the daemon launches as soon as its agent process exists, before it
-# registers and before any turn; a mismatch kills the private tmux server, and the next bounded wait
-# aborts naming the pane. An agent whose environment could not be read is not checked: the watcher
-# records why in $evidence/pane-endpoints-unchecked.txt, once per incarnation, and reads it again at
-# its next poll, so an incarnation never read stays out of pane-endpoints-checked.txt and
-# every-launch-endpoint-checked fails naming it.
 pane_watcher() {
   local claims inc issue role agent found status
   trap - EXIT ERR
@@ -513,8 +320,6 @@ unchecked_launches() {
   done
 }
 no_unchecked_launches() { [ -z "$(unchecked_launches)" ]; }
-# report_unchecked_launches notes each launched incarnation the watcher never checked, with why when
-# it recorded a reason: every-launch-endpoint-checked's timeout hook.
 report_unchecked_launches() {
   local inc why
   for inc in $(unchecked_launches); do

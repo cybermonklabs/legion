@@ -82,9 +82,10 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
 		"DISPATCH_CLICKHOUSE_SCHEMA_USER":     telemetrytest.Schema.User,
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
-		// The store's NATS in a container is dialled at its address on the store's Docker network,
-		// which publishes no port (internal/eventstoreimage), and Dispatch's bus refuses a NATS off
-		// this machine's loopback without this.
+		// Where the run gives no TELEMETRY_CLICKHOUSE_URL or no TELEMETRY_NATS_URL, the store's
+		// servers run in containers and its NATS is dialled at its address on the store's Docker
+		// network, which publishes no port (internal/eventstoreimage), and Dispatch's bus refuses a
+		// NATS off this machine's loopback without this.
 		bus.AllowRemoteEnvVar: "1",
 	}
 	boot := func(env map[string]string) *dispatchProcess {
