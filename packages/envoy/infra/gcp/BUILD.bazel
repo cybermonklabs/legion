@@ -253,6 +253,11 @@ _ROUTE_CHECK_SHARED_PARTS = {
     "gcp_natslive_routecheck_bare_connection_test": "TestRouteCheckBareConnection",
 }
 
+# A connections case stages its hub for at least 11 s, then waits on its servers' 2 s
+# authentication timer; one that first waits for another case's slot gives up, 30 s before the
+# part's deadline, before that timer fires. All four start at once, whatever the leg's GOMAXPROCS.
+_ROUTE_CHECK_PARALLEL = {"TestRouteCheckConnections": 4}
+
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
     "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
@@ -320,7 +325,7 @@ go_test_part(
         args = [
             "-test.run",
             anchored([test]),
-        ],
+        ] + (["-test.parallel=%d" % _ROUTE_CHECK_PARALLEL[test]] if test in _ROUTE_CHECK_PARALLEL else []),
         shared = True,
         tools = ["clustered_hub"],
     )
