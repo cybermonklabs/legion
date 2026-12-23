@@ -3102,9 +3102,10 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		body, _ := json.Marshal(map[string]any{"body": "answered race " + tc.name, "target": "session:" + sid, "delivery": delivery})
 		msgReq := identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
-			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name),
+			Credential: credPersonCookie, UserAgent: h.nextUserAgent("p05-ans-msg-" + role + "-" + tc.name), SettleIdentity: true,
 		}
 		// The create is held at its send on another goroutine; its window opens and closes here.
+		eph.Stack.settleIdentity(t, msgReq.Credential)
 		msgWindow := beginR4Window(t, eph.Stack.Pool, role+" answered settlement message")
 		go func() {
 			ans, observed, lines := r4NativeObservedSend(t, eph.Stack, msgReq)
