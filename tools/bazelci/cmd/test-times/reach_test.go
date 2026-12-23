@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// reachTimes is a test-times.json with two measured targets.
 const reachTimes = `{
   "head": "2222222222222222222222222222222222222222",
   "runs": {"pack": ["1"], "ordinary": [], "pair": []},
@@ -18,7 +17,6 @@ const reachTimes = `{
 }
 `
 
-// reach runs test-times reach over the fixture's labels.txt and times.json.
 func (f *fixture) reach() (int, string, string) {
 	f.t.Helper()
 	var stdout, stderr bytes.Buffer

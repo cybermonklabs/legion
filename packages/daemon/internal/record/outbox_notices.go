@@ -113,13 +113,10 @@ type Notice struct {
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (Notice.PublishKey: that row's id, and its created_at, which the copy's row takes
-	// as its own), so the listener's report of a failed forward names the original row, whichever
-	// copy failed (exceptionNotice), and the listener's role lane drops a copy that reaches the
-	// holder the original reached within its delivery caches
-	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
-	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
-	// bookkeeping: the executor publishes the notice without it.
+	// publish key (Notice.PublishKey), which names its id and created_at. A listener's report of a
+	// failed forward therefore names the same source row for each copy (exceptionNotice). A copy
+	// has its own Resends count, so the listener does not mistake its bytes for a retry of the
+	// original. ResendOf is local bookkeeping and is stripped before the publish.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
 	CatchUp *CatchUp `json:"catch_up,omitempty"`
@@ -841,10 +838,10 @@ func (n Notice) Published(id int64) (Notice, string) {
 	return n, OutboxKey(copied)
 }
 
-// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey): a
-// re-held copy goes out under the key of the row it copies, so a session that did get the first
-// forward recognises the copy. The copy's row keeps the created_at of the row it copies (the
-// daemon's reholdNotice), since that row is gone by the time its copy runs.
+// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey).
+// A re-held copy uses the source row's id and carries its created_at, since the source may be gone
+// before the copy runs. If a legacy report has no timestamp, the first copy gets its own
+// created_at from the store and subsequent copies keep that timestamp.
 func (n Notice) PublishKey(row OutboxRow) string {
 	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }

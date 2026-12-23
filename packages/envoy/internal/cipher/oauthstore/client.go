@@ -142,9 +142,6 @@ func (s *Store) exchangeClient() oauth2.Client {
 			Scopes:     []string{oauthwire.Scope, oauthwire.ScopeRead},
 		},
 		TokenExchangeSubjectTokenTypes: slices.Clone(subject),
-		// An access token, and the proxy placeholder a result entry's run (oauth.Provider.grantResult)
-		// and a person's sign-in for the approve capability (oauth.Provider.grantApprove) are
-		// answered, which is never an access token.
 		TokenExchangeRequestTokenTypes: []string{oauthwire.SubjectTokenTypeAccessToken, oauthwire.TokenTypeProxyPlaceholder},
 		TokenExchangeActorTokenTypes:   slices.Clone(actor),
 	}}

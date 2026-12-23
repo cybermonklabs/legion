@@ -288,9 +288,6 @@ valid_interruption_witness() {
 # its free credit can be M, which has no child. d-generation's fail line must carry H's row read at
 # its current generation with no running work, since the route answers 204 even for a report it
 # drops.
-# arm_why, and no common name such as why: lib/start-settings.test.ts reads every e2e script as
-# one namespace, so the checks.txt captures written into a common name would reach every other
-# script's variable of that name.
 judge_arm() {
   local arm=$1 want=$2 status=$3 checks=$4 at=0 line name verdict detail interruption current='' read_generation=''
   local cleared='(^| )row-after-old-report answered=[0-9]+ current=([0-9]+) generation=([0-9]+) state=[^ ]+ running=false( |$)'

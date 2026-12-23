@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal/api/activity.go
-index 82db50f4a4..042eb75074 100644
+index 2de05fe1856..f86f5b916f8 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -75,6 +75,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+@@ -66,6 +66,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
@@ -11,10 +11,10 @@ index 82db50f4a4..042eb75074 100644
 +		m, held, ok = s.authenticatedEarlier(req.ClaimToken, req.Secret)
 +	}
  	if !ok {
- 		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+ 		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
  		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 diff --git a/packages/daemon/internal/api/claims.go b/packages/daemon/internal/api/claims.go
-index 10fbf009c0..27f004b3a6 100644
+index 76bd8d72229..db83934543c 100644
 --- a/packages/daemon/internal/api/claims.go
 +++ b/packages/daemon/internal/api/claims.go
 @@ -14,6 +14,7 @@ import (
@@ -25,7 +25,7 @@ index 10fbf009c0..27f004b3a6 100644
  	"time"
  
  	"github.com/sjawhar/legion/daemon/internal/capabilities"
-@@ -143,6 +144,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
+@@ -159,6 +160,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
  		s.claimFailure(w, r, "register", launch.Claim, err)
  		return
  	}
@@ -34,7 +34,7 @@ index 10fbf009c0..27f004b3a6 100644
  	c := m.Claim()
  	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
  		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
-@@ -753,6 +756,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
+@@ -777,6 +780,42 @@ func (s *server) authenticated(token claim.Token, secret string) (*supervise.Mac
  	return m, held, true
  }
  

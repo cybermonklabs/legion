@@ -13,7 +13,7 @@ body: |-
     architect did not take it and the operator's commands that end the hold. The project's controller gets
     no copy. A role held on an issue of another project gets the alert alone, under the daemon's
     project key, and a daemon without the workflow writes each telling once in its log. The store
-    gains `stale_refresh_holds` (migration `20261222192846_stale_refresh_holds`, whose header holds
+    gains `stale_refresh_holds` (migration `20261223114501_stale_refresh_holds`, whose header holds
     its way back).
 time: 2026-12-15T23:56:22Z
 custom:

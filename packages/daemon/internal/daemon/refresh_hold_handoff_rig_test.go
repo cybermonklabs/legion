@@ -127,8 +127,8 @@ func (l *unheardListener) Publish(_ context.Context, topic, message string, payl
 	return "", l.answer(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (l *unheardListener) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, l.answer(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (l *unheardListener) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	return false, "", l.answer(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (l *unheardListener) answer(published outboxPublish) error {

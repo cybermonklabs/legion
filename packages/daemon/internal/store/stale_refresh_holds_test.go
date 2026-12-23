@@ -14,7 +14,7 @@ import (
 )
 
 // staleRefreshHoldsVersion is the version of the migration that adds stale_refresh_holds.
-const staleRefreshHoldsVersion = 20261222192846
+const staleRefreshHoldsVersion = 20261223114501
 
 // heldClaim is the claim whose refresh the tests hold.
 const heldClaim claim.Token = "legion-legion-legion-209-implementer"
