@@ -62,7 +62,7 @@ interface InboxOwnSend {
 
 export const InboxOwnSendContext = createContext<InboxOwnSend | null>(null);
 
-/** Only an ask form inside the Inbox's own row or pane uses the Inbox read hold. */
+/** Only a form in the Inbox's own row or pane, under its send owner, uses its read hold. */
 export function useInboxAskForm() {
   const host = useContext(InboxOwnSendContext);
   const [inInbox, setInInbox] = useState(false);
@@ -70,7 +70,7 @@ export function useInboxAskForm() {
     host,
     inInbox,
     onAttach: (form: HTMLFormElement) =>
-      setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
+      setInInbox(host !== null && form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
   };
 }
 
@@ -553,6 +553,11 @@ export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): v
   }
 }
 
+/** Includes controls whose native `form` attribute associates them with this form. */
+export function formOwnsControl(form: HTMLElement, control: Element): boolean {
+  return form.contains(control) || (control instanceof HTMLInputElement && control.form === form);
+}
+
 /** Lands, once the commit is in, the focus the reader's own Send took away with its form
  *  (`canLand`): where that Send took the row (`tookRow`), or, while the row stays in the Inbox,
  *  where a composer Send of theirs has landed, whose landing can close its composer
@@ -576,7 +581,7 @@ function landAfterOwnSend(
   viewStop: () => HTMLElement | null
 ): void {
   const lost = document.activeElement;
-  if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
+  if (lost === null || !formOwnsControl(form, lost) || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
   if (row === null) {
     queueMicrotask(() => {
@@ -615,7 +620,8 @@ export function useSendFormRef({
   // Ref cleanup can run after React has already removed an earlier sibling from the list.
   useLayoutEffect(() => {
     const form = formRef.current;
-    if (!form?.contains(document.activeElement)) return;
+    const active = document.activeElement;
+    if (form === null || active === null || !formOwnsControl(form, active)) return;
     const row = form.closest(ROW_SELECTOR);
     if (row === null) return;
     const list = row.closest(`[${LIST_ATTRIBUTE}]`);
@@ -623,20 +629,26 @@ export function useSendFormRef({
   });
   const latest = useRef({ host, onAttach, onOtherRemoval });
   latest.current = { host, onAttach, onOtherRemoval };
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return;
-    latest.current.onAttach?.(form);
-    return () => {
-      const { host, onOtherRemoval } = latest.current;
-      if (host?.canLand(form)) {
-        landAfterOwnSend(form, ordinal.current, host.viewStop);
-      } else {
-        onOtherRemoval?.(form);
-      }
-      formRef.current = null;
-      ordinal.current = undefined;
-    };
+  const landFocus = useCallback((form: HTMLFormElement) => {
+    const { host, onOtherRemoval } = latest.current;
+    if (host?.canLand(form)) {
+      landAfterOwnSend(form, ordinal.current, host.viewStop);
+    } else {
+      onOtherRemoval?.(form);
+    }
   }, []);
-  return [formRef, track] as const;
+  const track = useCallback(
+    (form: HTMLFormElement | null) => {
+      formRef.current = form;
+      if (form === null) return;
+      latest.current.onAttach?.(form);
+      return () => {
+        landFocus(form);
+        formRef.current = null;
+        ordinal.current = undefined;
+      };
+    },
+    [landFocus]
+  );
+  return [formRef, track, landFocus] as const;
 }

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one row needs a write that passes maxLength.
@@ -8,7 +8,6 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock, settle } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -21,6 +20,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
+import { installAskCardApiMocks } from "./ask-card-fixture";
 import { issueAsk } from "./inbox-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -29,30 +29,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-let whoAmI: Mock<typeof api.whoAmI>;
-let getReferences: Mock<typeof api.getReferences>;
-let getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
-
-beforeEach(() => {
-  whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-  });
-  // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
-  // nobody is subscribed here, so the card lists its followers alone.
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-});
-
-afterEach(() => {
-  whoAmI.mockRestore();
-  getReferences.mockRestore();
-  getIssueSubscribers.mockRestore();
-});
+installAskCardApiMocks();
 
 /** An open question: the one ask the decline control is drawn on. */
 function openAsk(overrides: Partial<Ask> = {}): Ask {
@@ -256,7 +233,7 @@ test("a declined ask shows Declined and the person's note, and offers no decline
   const card = within(view.container);
   try {
     const record = await card.findByTestId("ask-ask-1");
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    expect(card.getByText("Declined", { selector: "[data-ask-state]" })).toBeInTheDocument();
     expect(record.textContent).toContain("alice declined to answer");
     // The note is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     await waitFor(() => expect(record.textContent).toContain(note));
@@ -291,7 +268,7 @@ test("a decline sends the person's note and closes the question", async () => {
 
     await waitFor(() => expect(sent).toEqual([{ note }]));
     const record = await card.findByTestId("ask-ask-1");
-    expect(within(record).getByTestId("ask-resolution-badge").textContent).toBe("Declined");
+    expect(card.getByText("Declined", { selector: "[data-ask-state]" })).toBeInTheDocument();
     // The note is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads.
     await waitFor(() => expect(record.textContent).toContain(note));
     expect(card.queryByRole("dialog")).not.toBeInTheDocument();
@@ -533,7 +510,10 @@ test("a read of the thread asked before a decline answered does not put back the
     })
   );
   const card = within(view.container);
-  const badge = () => card.queryByTestId("ask-resolution-badge")?.textContent;
+  const badge = () =>
+    card.queryByText("Declined", {
+      selector: "[data-ask-state], [data-ask-state-label]",
+    })?.textContent;
   try {
     await card.findByRole("button", { name: "More actions" });
     let asked = Promise.resolve();

@@ -8,14 +8,31 @@ import type {
   CommentRead,
   CredentialPendingRow,
   InboxRow,
+  IssueDetails,
   MyRepliesResponse,
   MyReplyRow,
 } from "../../api/types";
+import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 
-/** The mocks every Inbox render needs: the signed-in login, and the credential requests waiting
- *  on it; an open ask card also reads its owner's subscribers and its backlinks. */
+/** A full issue read for a card whose row doesn't already carry the head's fields. */
+export function cardIssue(key: string): IssueDetails {
+  const split = key.lastIndexOf("-");
+  return {
+    ...issueDetails(),
+    artifacts: [],
+    key,
+    primary_artifact_id: "",
+    number: Number(key.slice(split + 1)),
+    project: key.slice(0, split),
+    title: `${key} title`,
+  };
+}
+
+/** The mocks every Inbox render needs: the reader, credentials, and the reads of a card's issue,
+ *  subscribers and backlinks. */
 export interface InboxApiMocks {
   whoAmI: Mock<typeof api.whoAmI>;
+  getIssue: Mock<typeof api.getIssue>;
   getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   getArtifactSubscribers: Mock<typeof api.getArtifactSubscribers>;
   getReferences: Mock<typeof api.getReferences>;
@@ -39,6 +56,7 @@ export function installInboxApiMocks(): InboxApiMocks {
     mocks.getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
       pending: [],
     });
+    mocks.getIssue = spyOn(api, "getIssue").mockImplementation(async (key) => cardIssue(key));
     mocks.getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
     mocks.getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
     mocks.getReferences = spyOn(api, "getReferences").mockResolvedValue({
@@ -49,6 +67,7 @@ export function installInboxApiMocks(): InboxApiMocks {
   afterEach(() => {
     mocks.whoAmI.mockRestore();
     mocks.getCredentialPending.mockRestore();
+    mocks.getIssue.mockRestore();
     mocks.getIssueSubscribers.mockRestore();
     mocks.getArtifactSubscribers.mockRestore();
     mocks.getReferences.mockRestore();

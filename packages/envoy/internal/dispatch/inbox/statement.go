@@ -544,7 +544,7 @@ func buildAskParts(ctx context.Context, b *binder, login, snoozeColumn, snoozeJo
 				where a.id = any(` + pageAsks + `)
 			), ` + refs.IssuePriorityTerms + `
 			select ` + inboxsql.AskReadColumns + `,
-			       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+			       i.key, i.title, i.status::text, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
 			       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `,
 			       ` + events.AskOpenedEventIDSQL(ctx) + `, ` + rankColumns(atCut) + `,
 			       ` + refs.ScopeColumn("ask", "a.id", visibility) + `
