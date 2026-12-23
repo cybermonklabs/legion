@@ -473,7 +473,7 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
+//nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
