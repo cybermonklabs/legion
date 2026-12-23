@@ -1166,7 +1166,7 @@ func TestPodUpdateALaunchReplacedRoundEndsBesideAStandingLaunchRecord(t *testing
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 			rig.clockAt(podUpdateBound.Add(time.Minute))
-			if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod); err != nil || !ends {
+			if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod, roundTestRepository); err != nil || !ends {
 				t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 			}
 			rig.rt.ScriptIssuePod(podUpdateIssue, "")

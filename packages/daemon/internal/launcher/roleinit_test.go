@@ -62,6 +62,9 @@ type agentPlan struct {
 	Deadline   time.Time
 }
 
+// TestRoleNamespaceProbeHelper is the probe itself: cloned into a role's namespaces, it does the
+// first thing role-init does there. A machine may allow the namespaces and refuse the mounts.
+//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleNamespaceProbeHelper(t *testing.T) {
 	dir := os.Getenv(roleProbeEnv)
@@ -79,6 +82,25 @@ func TestRoleNamespaceProbeHelper(t *testing.T) {
 	exitHelper(t)
 }
 
+// Every start of a role runs in namespaces of its own. The role reads its own gh bundle and its
+// generation's credentials at the fixed paths every role is told; the gh bundle is read-only, as
+// the roles container mounts it, so the deployment's trusted list in it is one the role reads and,
+// as its own user, can neither write, replace by a rename nor remove, from its own namespaces or a
+// further one of its own, and whose content no try changes. A change of its mode is refused there
+// too where the kernel refuses an owner's chmod through a read-only bind, as Linux does: gVisor
+// does not enforce a read-only mount on setattr, and the stage's role owns its files (the stage
+// maps one uid), so under gVisor the stage measures that (readOnlyBindChmod) and the mode row is
+// CI's Linux runner's to hold. In a pod the projected file is owned by a uid no role's namespace
+// maps, so a role's chmod of it answers EPERM there, gVisor or not; a sibling role's directory and
+// every launcher token, its own included, are gone; it reads the log of the pod's test database
+// at its fixed path, the one file from under the roles directory it sees, and can neither write
+// it nor, from a further namespace of its own, replace or remove it, and the launcher's file
+// stays a regular file; it sees and can signal only its own processes; what it writes under its
+// home and in its temporary directories lands on its own layer, invisible to the container; every
+// mount its home carried is still there; a mount the container's /tmp hides is not carried into
+// the role's, and the role sees nothing of the container's /tmp at its path; its config home is
+// its own, a copy of the pod's shared one that no sibling reads; and when the role's init exits
+// nothing of the role is left, not even a detached process that ignores SIGTERM.
 func TestARoleRunsInNamespacesOfItsOwn(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -281,6 +303,11 @@ func reported(output string) map[string]string {
 	return lines
 }
 
+// TestRoleInitStageHelper is the container the role runs in: it builds a roles directory, a fixed
+// root and a home inside a memory filesystem of its own, gives the home a mount of its own to
+// carry, starts a process outside the role's namespaces, runs role-init over that layout, and
+// reports what the container can see once the role is gone.
+//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitStageHelper(t *testing.T) {
 	encoded := os.Getenv(roleInitStageEnv)
@@ -1032,6 +1059,10 @@ func procStat(pid string) (string, string, error) {
 	return fields[0], fields[19], nil
 }
 
+// TestRoleInitAgentHelper is the worker shim's stand-in: the process role-init starts inside the
+// role's namespaces, which reports what the role can reach and leaves a detached process behind.
+// Every line it prints carries its generation's label, so the stage's two runs read apart.
+//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitAgentHelper(t *testing.T) {
 	encoded := os.Getenv(roleInitAgentEnv)
@@ -1317,6 +1348,10 @@ func fileKind(path string) string {
 	}
 }
 
+// The uncover probe can fail: over a cover a further mount namespace may remove — one made in the
+// same user namespace, so the kernel does not lock it, as the reviewer's reproduction had it — it
+// answers `uncovered`, read in the namespace where the unmount happened. A probe that read the
+// sibling from its caller's namespace, where the cover never left, answered `refused` here.
 func TestTheUncoverProbeReportsAnUnlockedCoverRemoved(t *testing.T) {
 	t.Parallel()
 	if dir := os.Getenv(uncoverControlEnv); dir != "" {
@@ -1479,6 +1514,11 @@ func writable(dir string) string {
 
 const roleCheckEnv = "LEGION_ROLE_INIT_TEST_CHECK"
 
+// The image probe's role-namespace check runs a whole role generation: it passes where role-init
+// sets the namespaces up and its shim exits 0, and refuses, naming the shim's exit, where the shim
+// fails. Its layout sits on a memory filesystem of the helper's own outside /tmp, as the probe
+// pod's sits on a volume of its own: role-init covers the roles directory after it has given the
+// role its own /tmp.
 func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 	t.Parallel()
 	if dir := os.Getenv(roleCheckEnv); dir != "" {
@@ -1530,6 +1570,13 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 	}
 }
 
+// role-init makes a mount point's place in a role's own layer without following a link the role
+// left there: a link where a directory of the path goes, naming another role's directory under the
+// roles directory (one that exists, and the sibling's own config home before the sibling made it),
+// is replaced by a directory in the role's layer and reported, and nothing appears where it
+// pointed; a link where the mount point itself goes is replaced too, for a directory's bind and for
+// a file's. A file already at a file's mount point is left as it is. An entry in the way that is
+// neither a directory nor a link is refused, and so is a target outside the root.
 func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1586,6 +1633,17 @@ func TestAMountPointsPlaceFollowsNoLinkARoleLeft(t *testing.T) {
 	}
 }
 
+// A mount point's place is decided from a handle the walk opened and read, so a component that
+// changed between the removal of the link that stood there and the making of the place is read
+// again rather than assumed: the directory replaced leaves at the component's own name is the
+// directory the walk descends, where a walk that took its own Mkdirat's refusal as the answer
+// would refuse a place it had just been given. replaced is the only thing that can put an entry
+// at that name while role-init runs — nothing of the role runs then, and no other role reaches
+// the role's layers — so the callback below stands for that window and for nothing else. The two
+// refusals are unchanged behaviour: a new link at the component's name is refused, and so is a
+// directory where a file's mount point goes. No walk here, refused or not, leaves a descriptor
+// behind.
+//
 //nolint:paralleltest // it reads every descriptor of the whole process (descriptorsKept), so a parallel test's open file would read as a descriptor the walk left behind.
 func TestAMountPointsPlaceRereadsAnEntryThatChangedUnderTheWalk(t *testing.T) {
 	dir := t.TempDir()
@@ -1694,6 +1752,11 @@ func descriptorsKept(t *testing.T, label string, before, after map[int]string) {
 	}
 }
 
+// A role's own config home is a finished copy only once it holds ownConfigHome's marker: a
+// directory at its path without the marker — a copy a generation stopped midway, or an empty
+// directory something else made there before the role's first start — is removed and copied
+// again from the pod's shared one, and so is a link at its path, which is removed without touching
+// what it named. A finished copy is the role's own from then on: what the role wrote there stays.
 func TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1743,6 +1806,14 @@ func TestAnOwnConfigHomeWithoutItsMarkerIsMadeAgain(t *testing.T) {
 	}
 }
 
+// The role's own layer over its home is mounted with userxattr, over the home as its lower layer
+// and the role's own upper and work directories. Without that option gVisor marks a renamed
+// directory opaque by writing trusted.overlay.opaque, which a task in the role's nested user
+// namespace may not write, and gVisor panics when that write is refused, which ends the pod's
+// whole sandbox. The safe negative control is this case alone: take ,userxattr out of the string
+// homeOverlayOptions returns and the case fails, naming the options the launch would mount with.
+// Never prove the option by running TestARoleRunsInNamespacesOfItsOwn against a head without it:
+// under gVisor that ends the pod's sandbox rather than failing a test.
 func TestARoleHomeLayerIsMountedWithUserxattr(t *testing.T) {
 	t.Parallel()
 	homes := filepath.Join("/roles", RoleHomesDir, "a")
@@ -1756,6 +1827,13 @@ func TestARoleHomeLayerIsMountedWithUserxattr(t *testing.T) {
 	}
 }
 
+// A refused home layer names the options the mount was tried with, userxattr among them, so the
+// operator who reads the failure is told what the launch asked the kernel for rather than that
+// the mount failed. The home here is a regular file and the upper layer does not exist, only the
+// work directory beside it: the file carries no mount, so the call reaches the mount itself,
+// which is refused for every caller on every runtime because there is no upper layer to mount.
+// Nothing is mounted and no directory is renamed. The case reads the refusal's text alone, and
+// fails when the error is nil.
 func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1785,6 +1863,16 @@ func TestARefusedRoleHomeLayerNamesTheOptionsItTried(t *testing.T) {
 	}
 }
 
+// TestTheStatusPipeReadsTheWidthItCarries pins the reading end of role-init's status pipe, which
+// is parseStatus and nothing else: every line reportStatus can write — it writes the 32 bits of a
+// syscall.WaitStatus as a decimal, so from zero to the largest of them — reads back as itself,
+// and a line holding anything but such a number is no status at all rather than one truncated
+// into a role exit that never happened. Whitespace around the number is ignored, which costs
+// nothing and asks no caller to trim what it read: both readers take the pipe whole with
+// io.ReadAll (roleinit.go:151, launcher.go:634), and the writer sends no newline of its own.
+// What the writer prints is not checked here: reportStatus lives in roleinit_linux.go, runs
+// inside the re-exec stage and writes to an inherited descriptor, so a test of it is a test of
+// that stage rather than of this function.
 func TestTheStatusPipeReadsTheWidthItCarries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1840,8 +1928,25 @@ type roleDrainPlan struct {
 	Bound  time.Duration
 }
 
-const roleDrainStaysBound = 30 * time.Second
+const roleDrainStaysBound = time.Second
 
+// A role whose shim exits on its own has its namespace signalled before it is killed: role-init
+// sends SIGTERM over the role's whole namespace once it has reported the shim's status and before
+// the kill(-1, SIGKILL) that ends the namespace, so a git or a jj the role left running finishes
+// and removes its lock rather than dying mid-write. The shim of each case here exits while a
+// descendant that catches SIGTERM is still running.
+//
+// The cases differ in what the descendant does once it has removed the file, and each reads how
+// role-init's wait loop ended from the line role-init logs on leaving the loop (endRoleProcesses),
+// never from a clock of the stage's. One descendant goes on running, so nothing but the SIGKILL
+// ends it: the loop must end at its bound, with role-init's own clock past that bound. The other
+// leaves, and the loop must end with the namespace emptied, which is what tells it from a wait
+// that sleeps its bound whatever the role does; that case also reads the file the descendant
+// removes when it is signalled: the role's namespace is gone by the time the stage looks, so a
+// file that is gone was removed before role-init exited, and one still there is a descendant that
+// was killed with no signal before it. The row reads how the loop ended and not when role-init
+// exits: a role-init that slept after its loop and before its kill would pass it. The stage's one
+// deadline is a hang guard (roleDrainReport).
 func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(roleDrainEnv); encoded != "" {
@@ -1863,7 +1968,7 @@ func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 		leaves bool
 		bound  time.Duration
 	}{
-		{"a descendant that stays is signalled before it is killed", false, testwait.Bounded(t, roleDrainStaysBound, time.Minute).Truncate(time.Millisecond)},
+		{"a descendant that stays is killed at the bound", false, roleDrainStaysBound},
 		{"a descendant that leaves ends the wait with the namespace", true, testwait.Bounded(t, 2*time.Minute, time.Minute).Truncate(time.Millisecond)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1871,7 +1976,7 @@ func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 			if report["status"] != "0" {
 				t.Fatalf("the role's status = %q, want the shim's own exit 0\n%s", report["status"], output)
 			}
-			if report["descendant"] != "absent" {
+			if tc.leaves && report["descendant"] != "absent" {
 				t.Errorf("the file the role's descendant removes on SIGTERM is %q, want it gone: the descendant was killed with no signal before it\n%s",
 					report["descendant"], output)
 			}

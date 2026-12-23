@@ -6,6 +6,7 @@ import (
 )
 
 func TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks(t *testing.T) {
+	t.Parallel()
 	var before []HeldReason
 	for _, word := range HeldReasons {
 		if HeldBefore(word, HeldDispatchBlocker) {

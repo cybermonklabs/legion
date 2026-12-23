@@ -37,6 +37,7 @@ func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task 
 }
 
 func TestPlanRowsRoundTrip(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -76,6 +77,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 }
 
 func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v1, tasks1, steps1 := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
@@ -105,6 +107,7 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 }
 
 func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
@@ -126,6 +129,7 @@ func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 }
 
 func TestAPhaseRowCarriesItsStep(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
@@ -148,6 +152,7 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 }
 
 func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -196,6 +201,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 }
 
 func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -231,6 +237,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 }
 
 func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -262,6 +269,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 }
 
 func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -303,6 +311,7 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 }
 
 func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	member, moved, issue := issueFixture("LEGION-209"), issueFixture("LEGION-210"), issueFixture("LEGION-211")
@@ -329,6 +338,7 @@ func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
 }
 
 func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	const key = "LEGION-210"
@@ -365,6 +375,7 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 }
 
 func TestDeletePlanRemovesEachOfItsTables(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	gone, goneTasks, goneSteps := ownersPlan(planIssue, 0, 2, otherOwner, planGivenAt)
@@ -399,6 +410,7 @@ func planRole(issue string, generation uint64, version int, name string) PlanRol
 }
 
 func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -477,6 +489,7 @@ func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
 }
 
 func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -496,6 +509,7 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 }
 
 func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -568,6 +582,7 @@ func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
 }
 
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -638,6 +653,7 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 }
 
 func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -689,6 +705,7 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 }
 
 func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
+	t.Parallel()
 	const why = "task a of LEGION-208 was stopped by its owner"
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
 	for _, tc := range []struct {
@@ -740,6 +757,7 @@ func (tx *queryCountingTx) Exec(ctx context.Context, sql string, args ...any) (p
 }
 
 func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -779,6 +797,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 }
 
 func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		place TaskPlace
 		want  StepPlace
@@ -794,6 +813,7 @@ func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
 }
 
 func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -842,6 +862,7 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 }
 
 func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx, records := context.Background(), NewStore()
 	const native, converted, noPlan, outside = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"
@@ -914,6 +935,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 }
 
 func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
+	t.Parallel()
 	ctx, records := context.Background(), NewStore()
 	for _, clear := range []struct {
 		name string
@@ -988,6 +1010,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 }
 
 func TestAHoldKeepsEachNewReason(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {

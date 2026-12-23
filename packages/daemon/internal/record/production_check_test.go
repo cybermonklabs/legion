@@ -6,6 +6,7 @@ import (
 )
 
 func TestCurrentLookIDNamesOnlyTheLookItWasMadeFor(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 123456000, time.UTC)
 	check := ProductionCheck{Issue: "LEGION-209", OpenedAt: opened, Looks: 3, LookOpen: true}
 	for _, tc := range []struct {
