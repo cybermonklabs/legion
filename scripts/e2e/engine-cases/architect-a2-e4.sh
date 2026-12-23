@@ -48,6 +48,22 @@ e4_ask_wait() {
     "$run_dir/architect-waits.json" >"$run_dir/ask-id"
 }
 
+e4_read_ask() {
+  local ask=$1 ref="dispatch://$issue/ask/$1" text="$run_dir/asks.txt"
+  local json="$run_dir/ask-before-answer.json"
+  architect_a2_operator read --ref "$ref" >"$text" ||
+    fail "Dispatch could not read $ref"
+  [[ $(<"$text") =~ [^[:space:]] ]] ||
+    fail "Dispatch returned no ask for $ref"
+  architect_a2_read "asks/$ask" >"$json" ||
+    fail "Dispatch could not read the recorded revision of $ref"
+  jq -e --arg ask "$ask" --arg issue "$issue" '
+    select(.id == $ask and .issue_key == $issue and .state == "open") |
+    [.question, .options[]?.label] | join(" ") | ascii_downcase |
+    contains("cedar") and contains("maple")' "$json" >/dev/null ||
+    fail "Dispatch did not return the open cedar-or-maple ask for $ref"
+}
+
 e4_ask_answered() {
   local ask=$1
   e4_record "$issue" "$run_dir/work.json" && architect_a2_waits &&
@@ -301,11 +317,8 @@ EOF
   begin e4-person-ask
   until_true 600 "the architect's exact answer wait" e4_ask_wait
   ask=$(<"$run_dir/ask-id")
-  architect_a2_operator asks --issue "$issue" >"$run_dir/asks.txt"
-  architect_a2_read "asks/$ask" >"$run_dir/ask-before-answer.json"
-  jq -e '(.ask // .) | .state == "open" and (.question | contains("cedar") and contains("maple"))' \
-    "$run_dir/ask-before-answer.json" >/dev/null
-  edited_at=$(jq -er '(.ask // .).edited_at // "null"' "$run_dir/ask-before-answer.json")
+  e4_read_ask "$ask"
+  edited_at=$(jq -er '.edited_at // "null"' "$run_dir/ask-before-answer.json")
   architect_a2_operator answer --ask "$ask" --edited-at "$edited_at" --text cedar >"$run_dir/answer.txt"
   until_true 600 "the same declared wait to wake and its answer obligation to be decided" e4_ask_answered "$ask"
   pass
