@@ -9,10 +9,10 @@ namespace Engine.V7.Contracts.Proofs.R12a.StartFork
 
 open Engine.V6 TimedFleet RuleRunner
 
-private def key : EscalationKey := ⟨0, 0⟩
-private def issue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+def key : EscalationKey := ⟨0, 0⟩
+def issue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def ticket : StartClock := ⟨key, .architect, 1⟩
-private def fault : Rules := { fleet := .skipsArchitectRecovery }
+def fault : Rules := { fleet := .skipsArchitectRecovery }
 
 private def before (merge : OpaqueMerge.State) := grantLaunchState merge 4
 private def afterSkip (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -93,7 +93,7 @@ theorem configuredStartRecoveryFork (merge : OpaqueMerge.State) :
 #print axioms configuredStartRecoveryFork
 #print axioms rebootStep
 
-private def idleAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+def idleAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   StopContinuation.clockSample (before merge) n
 
 private def suppressedAt (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
@@ -197,7 +197,7 @@ theorem suppressedStartRound (merge : OpaqueMerge.State) (clock : Nat) (sender :
 
 #print axioms suppressedStartRound
 
-private def startRoundLabel (n : Nat) : RuleRunner.Event :=
+def startRoundLabel (n : Nat) : RuleRunner.Event :=
   if n % 2 = 0 then .fleet (.start key 3) else .fleet .tick
 
 def suppressedTail (merge : OpaqueMerge.State) (sender : SenderState) : Runner fault where
@@ -227,7 +227,7 @@ theorem suppressedTailKeepsNoTicket (merge : OpaqueMerge.State) (sender : Sender
 #print axioms skippedHandlerRecurs
 #print axioms suppressedTailKeepsNoTicket
 
-private def architectStop : TerminalRequest := .stop key (.architect 0) 0 3
+def architectStop : TerminalRequest := .stop key (.architect 0) 0 3
 private def architectStopFeed : StopReceipt := ⟨key, .architect 0, 1⟩
 
 private def startStopSubmitted (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -245,9 +245,9 @@ private noncomputable def startStopApplied (merge : OpaqueMerge.State) : RuleRun
   { s with fleet := NativeTiming.applyStop s.fleet architectStopFeed
            native := { s.native with pendingInput := none } }
 
-private def startSlot : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+def startSlot : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
 
-private noncomputable def startReleased (merge : OpaqueMerge.State) : RuleRunner.State :=
+noncomputable def startReleased (merge : OpaqueMerge.State) : RuleRunner.State :=
   StopContinuation.releaseReservation (startStopApplied merge) startSlot
 
 theorem startOriginalSettlement (merge : OpaqueMerge.State) :
@@ -280,7 +280,7 @@ theorem architectStopCannotBeAuthoredWithoutStart (merge : OpaqueMerge.State) (c
 #print axioms startOriginalSettlement
 #print axioms architectStopCannotBeAuthoredWithoutStart
 
-private def grantPayload : ReplyPayload := .grant (.committed ⟨0, 2⟩)
+def grantPayload : ReplyPayload := .grant (.committed ⟨0, 2⟩)
 
 private noncomputable def recoveringState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n ≤ 8 then architectTapeState merge n else
@@ -452,7 +452,7 @@ def missedTakes (n : Nat) : Bool := !(n == 6 || n == 10 || n == 17)
 
 #print axioms missedPrefix
 
-private theorem releasedAttemptsEnded (merge : OpaqueMerge.State) {id : SessionId} {a : Attempt}
+theorem releasedAttemptsEnded (merge : OpaqueMerge.State) {id : SessionId} {a : Attempt}
     (found : (world (startReleased merge)).daemon.attempts id = some a) : a.phase = .ended := by
   let s := startStopBuffered merge
   have attempts : (world s).daemon.attempts id =
@@ -486,7 +486,7 @@ noncomputable def recoveringTail (merge : OpaqueMerge.State) : Runner Original w
         (fun _ _ found _ running => by cases running.symm.trans (releasedAttemptsEnded merge found))
         (grantAndStop grantPayload 6)
 
-private def finalMissedSender : SenderState := settleOne {} (.grant 3) grantPayload 3
+def finalMissedSender : SenderState := settleOne {} (.grant 3) grantPayload 3
 
 def missedTail (merge : OpaqueMerge.State) : Runner fault where
   state n := idleAt merge (4 + n / 2)
@@ -517,11 +517,11 @@ theorem missedClockFrame (merge : OpaqueMerge.State) (n : Nat) (after : 4 ≤ n)
     · exact ⟨(n - 4) / 2, missedLoopState merge n after loop⟩
     · exact ⟨4, by
         change missedState merge n = _
-        simp only [missedState, show ¬ n ≤ 4 by omega, ite_false, Nat.min_eq_right (by omega)]
-        rfl⟩
+        simp only [missedState, show ¬ n ≤ 4 by omega, ite_false]
+        rw [Nat.min_eq_right (show 13 ≤ n by omega)] <;> rfl⟩
   · have index : n = 16 + (n - 16) := by omega
     rw [index]
-    exact ⟨_, by simp [missedRun, missedTail]⟩
+    exact ⟨4 + (n - 16) / 2, by simp [missedRun, missedTail]⟩
 
 theorem recoveringMatched (merge : OpaqueMerge.State) :
     (∀ n ≤ 4, (recoveringRun merge).state n = (missedRun merge).state n ∧
@@ -538,7 +538,7 @@ theorem recoveringMatched (merge : OpaqueMerge.State) :
     unfold recoveringRun missedRun
     rw [left, leftSender, right, rightSender]
     simp only [recoveringPrefix, recoveringState, missedPrefix, missedState, architectTapeState, early,
-      show n ≤ 8 by omega, show n ≤ 6 by omega, show n - 13 = 0 by omega, ite_true, grantAndStop, settleOne]
+      show n ≤ 8 by omega, show n ≤ 6 by omega, show n - 13 = 0 by omega, ite_true, grantAndStop, settleOne, and_self]
   · intro n early
     obtain ⟨left, leftEvent, leftSender⟩ := good.2 n (by omega)
     obtain ⟨right, rightEvent, rightSender⟩ := bad.2 n (by omega)
@@ -553,6 +553,26 @@ theorem recoveringMatched (merge : OpaqueMerge.State) :
 #print axioms missedClockFrame
 #print axioms recoveringMatched
 
+theorem recoveringCarry (merge : OpaqueMerge.State) : (recoveringPrefix merge).ReleaseCarry := by
+  intro n early episode active _
+  change (fleet (recoveringState merge n)).release = .active episode at active
+  by_cases settled : 13 ≤ n
+  · rw [recoveringReleased merge n settled] at active
+    cases active
+  · rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | omega | cases active
+
+theorem missedCarry (merge : OpaqueMerge.State) : (missedPrefix merge).ReleaseCarry := by
+  intro n early episode active _
+  change (fleet (missedState merge n)).release = .active episode at active
+  unfold missedState at active
+  split at active
+  · rcases n with _ | _ | _ | _ | _ | n <;> first | omega | cases active
+  · cases active
+
+#print axioms recoveringCarry
+#print axioms missedCarry
+
 private def missedAt (n : Nat) : Option Input := if missedTakes n then recoveryScript n else none
 
 def recoveringInput : InputTrace := FiniteInputs.input recoveryScript {}
@@ -560,13 +580,14 @@ def missedInput : InputTrace := FairContinuation.sampleScript recoveryScript mis
 
 private theorem keepsMandatory (n : Nat) (entry : Input) (listed : recoveryScript n = some entry)
     (mandatory : ¬ ResponseInput entry) : missedTakes n = true := by
-  by_cases omit : n = 6 ∨ n = 10 ∨ n = 17
-  · rcases omit with rfl | rfl | rfl <;> cases listed <;> exact (mandatory trivial).elim
+  by_cases suppressed : n = 6 ∨ n = 10 ∨ n = 17
+  · rcases suppressed with rfl | rfl | rfl <;> cases listed <;> exact (mandatory trivial).elim
   · simp [missedTakes, show n ≠ 6 by omega, show n ≠ 10 by omega, show n ≠ 17 by omega]
 
 local macro "check_start_wire_fields" : tactic =>
   `(tactic| simp [nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
-    Input.isNativeIntake, DispatchCommand, recoveryScript, missedAt, missedTakes, FiniteInputs.launchVerdictLabel])
+    Input.isNativeIntake, DispatchCommand, recoveryScript, missedAt, missedTakes, FiniteInputs.launchVerdictLabel] <;>
+    first | (rintro entry native rfl; cases native) | exact ⟨6, by decide, rfl⟩)
 
 private def RecoveringPoint (n : Nat) : Prop :=
   FiniteInputs.WirePoint recoveryScript n (recoveringOwner n) (recoveringEvent n) (recoveringTag n)
@@ -608,10 +629,12 @@ private theorem recoveringWire (n : Nat) (early : n < 19) : RecoveringPoint n :=
 private def MissedPoint (n : Nat) : Prop :=
   FiniteInputs.WirePoint missedAt n (missedOwner n) (missedEvent n) (missedTag n)
 
+local macro "normalize_missed_wire" : tactic =>
+  `(tactic| simp [MissedPoint, missedOwner, missedEvent, missedTag, startRoundLabel, grantLaunchOwner,
+    FiniteInputs.launchEventEq, settleOnePart, settleOneEvent, settleOneTag, SenderOwner])
+
 local macro "check_missed_wire" : tactic =>
-  `(tactic| (simp [MissedPoint, missedOwner, missedEvent, missedTag, startRoundLabel, grantLaunchOwner,
-    FiniteInputs.launchEventEq, settleOnePart, settleOneEvent, settleOneTag, SenderOwner];
-    constructor <;> check_start_wire_fields))
+  `(tactic| (normalize_missed_wire; constructor <;> check_start_wire_fields))
 
 set_option linter.unusedSimpArgs false in
 private theorem missedEarlyWire (n : Nat) (early : n < 8) : MissedPoint n := by
