@@ -32,7 +32,6 @@ go_test(
         "anchor_test.go",
         "approval_wire_test.go",
         "ask_answer_test.go",
-        "block_attribute_wire_test.go",
         "canonical_login_test.go",
         "check_state_payload_test.go",
         "command_line_test.go",
@@ -58,7 +57,6 @@ go_test(
     embed = [":model"],
     deps = [
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/model/answercases",
         "//packages/envoy/internal/dispatch/text/units16cases",
     ],
