@@ -127,8 +127,8 @@ theorem architectTapeStep (merge : OpaqueMerge.State) (profile : LaunchProfile) 
       rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n))))))) <;>
         first | rfl | omega | cases handling
     subst n
-    exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
-  · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))
+    cases profile <;> exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩)
+  · cases profile <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))
 
 #print axioms architectTapeStep
 
