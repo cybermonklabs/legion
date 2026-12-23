@@ -232,7 +232,7 @@ func (ind *inductive) verify(ctx context.Context, s *session, tree string, flags
 	}
 	dir := filepath.Join(tree, ind.model.Dir)
 	args := append([]string{s.env["QUINT"], "verify", filepath.Join(dir, ind.file), "--main", ind.module}, flags...)
-	args = append(args, "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", proc.Port()), "--verbosity=3")
+	args = append(args, "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, proc.Port()), "--verbosity=3")
 	out = s.captureHeld(ctx, checker.Command{Args: args, Dir: dir, Env: s.env, Timeout: limit, Deadline: deadline})
 	if out.Problem == "" && out.Code != 0 && proc.Exited() {
 		out.Problem = fmt.Sprintf("%s exited (%s): %s", serverName(proc), proc.Exit(), proc.Tail())
