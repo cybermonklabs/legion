@@ -169,7 +169,8 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 			if lines := r.linesOf(supervise.WakeRanMessage, owed); len(lines) == 0 || lines[len(lines)-1]["paced"] != true {
 				t.Fatalf("the owed spawn's launch after the resume wrote %v, want a wake line that says paced", lines)
 			}
-			time.Sleep(time.Second)
+			r.settled(owed)
+			r.settled(idle)
 			if got := len(r.rt.launchesOf(owed)) - owedBefore; got != 1 {
 				t.Fatalf("the spawn owed a launch was launched %d times after the resume, want once", got)
 			}
@@ -223,8 +224,11 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const others, left = 8, 30 * time.Second
-			r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = others + 10 })
-			r.o.orphanSweep = time.Second
+			r := newPauseDaemonRig(t, func(cfg *config.Config) {
+				cfg.AdmissionCap = others + 10
+				cfg.ControllerWakeInterval = time.Hour
+			})
+			r.o.orphanSweep = 250 * time.Millisecond
 			P := r.issue(1)
 			worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 			pausedAt := r.clock.Now().UTC()
@@ -395,13 +399,14 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
 	}
+	trace := r.traced()
 	r.boot()
 
 	pause := r.pauseProject()
 	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
 	r.envoy.hold(worker)
-	time.Sleep(time.Second)
+	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was published %d times while the project was paused, want it held", len(sent))
 	}
@@ -459,7 +464,10 @@ func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivere
 	testwait.Eventually(t, "the held role message for the role the operator suspended to end after the resume", func() bool {
 		return r.count(`select count(*) from outbox where id = $1`, message) == 0
 	})
-	time.Sleep(time.Second)
+	if starts := r.startRows(issue, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("the held role message's end left the starts %v of %s's implementer, want none", starts, issue)
+	}
+	r.settled(worker)
 
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
@@ -586,7 +594,10 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 		state := r.claim(token).State
 		return state == supervise.StateReady || state == supervise.StateWorking || state == supervise.StateIdle
 	})
-	time.Sleep(2 * time.Second)
+	readyFact := terminalEventID(relaunched, supervise.StateReady)
+	testwait.Eventually(t, "the relaunched spawn's ready fact "+readyFact+" applied", func() bool {
+		return r.count(`select count(*) from processed_events where source = 'supervise' and event_id = $1`, readyFact) == 1
+	})
 
 	after := rowsOf()
 	if _, kept := after[theirs]; !kept {
@@ -744,7 +755,7 @@ func TestThePausesStopOfASpawnOfAnotherProjectsIssueTouchesNoRoleHoldersRowOfTha
 	before := r.outboxRows(issue)
 	r.pauseProject()
 	r.awaitState(token, supervise.StateSuspended, "the pause stops the ready spawn")
-	time.Sleep(time.Second)
+	r.settled(token)
 
 	if n, lease := holderRows(); n != 1 || lease != theirLease {
 		t.Errorf("after the pause's stop of the spawn the role_holders_publish rows keyed %s = %d with lease %q, want the other project's daemon's one row with its lease %q",

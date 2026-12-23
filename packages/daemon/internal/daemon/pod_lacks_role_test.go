@@ -241,6 +241,7 @@ type lacksRoleRig struct {
 	pods  *lacksRoleRuntime
 	issue string
 	pod   string
+	trace *rigTrace
 }
 
 const lacksRoleTask = "Check the change against its plan and report pass or fail."
@@ -272,6 +273,7 @@ func newLacksRoleRig(t *testing.T, idleMinutes int, claims ...func(*lacksRoleRig
 		string(r.implementer()), r.clock.Now().UTC()); err != nil {
 		t.Fatalf("record the implementer's activity report: %v", err)
 	}
+	r.trace = r.traced()
 	r.boot()
 	return r
 }
@@ -587,7 +589,7 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 	t.Run("an idle release", func(t *testing.T) {
 		t.Parallel()
 		r := newLacksRoleRig(t, pauseRigIdleMinutes)
-		r.advance(pauseRigIdleMinutes*time.Minute + time.Minute)
+		r.advanceTicked(r.trace, pauseRigIdleMinutes*time.Minute+time.Minute)
 		if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool {
 			_, gone := r.pods.podOf(r.issue)
 			return gone
