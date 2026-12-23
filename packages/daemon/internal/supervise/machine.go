@@ -1600,6 +1600,7 @@ type Deps struct {
 
 	PrepareEngineLaunch func(context.Context, Claim) (runtime.SessionStart, error)
 	RecordEngineReceipt func(context.Context, Claim) error
+	EngineOwnsIssue     func(context.Context, string) (bool, error)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,

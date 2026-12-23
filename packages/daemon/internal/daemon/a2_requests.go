@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"time"
+	"encoding/base32"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -14,12 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (w *workflowRuntime) engineNow() time.Time {
-	if w.clockNow != nil {
-		return w.clockNow()
-	}
-	return time.Now().UTC()
-}
+var requestClaimEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 
 func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engineevent.WorkSessionRequestedEngine) error {
 	if fact.Project != w.dispatchProject || fact.Mode != "a2" {
@@ -29,7 +24,11 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 	if err != nil {
 		return err
 	}
-	token, err := claim.AgentToken(project, fact.IssueKey, claim.Agent("request-"+fact.Payload.RequestID))
+	id, err := uuid.Parse(fact.Payload.RequestID)
+	if err != nil {
+		return err
+	}
+	token, err := claim.AgentToken(project, fact.IssueKey, claim.Agent("req-"+requestClaimEncoding.EncodeToString(id[:])))
 	if err != nil {
 		return err
 	}
@@ -42,7 +41,7 @@ func (w *workflowRuntime) applyA2SessionRequest(ctx context.Context, fact *engin
 		}
 		a := record.SessionAttempt{ID: uuid.NewString(), Issue: fact.IssueKey, Role: fact.Payload.Role,
 			RequestID: fact.Payload.RequestID, RuntimeHandle: fact.Payload.RuntimeHandle, Claim: string(token),
-			Revision: issue.Revision, RunEpoch: fact.RunEpoch, ModeEpoch: fact.ModeEpoch, IntentAt: w.engineNow()}
+			Revision: issue.Revision, RunEpoch: fact.RunEpoch, ModeEpoch: fact.ModeEpoch, IntentAt: w.clockNow()}
 		if fact.Payload.AgentKey != nil {
 			a.AgentKey = *fact.Payload.AgentKey
 		}

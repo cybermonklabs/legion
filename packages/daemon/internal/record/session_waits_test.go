@@ -18,6 +18,11 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		ModeEpoch: attempt.ModeEpoch, SessionID: "actual-session", WaitingOn: "worker report", EndsOn: []WaitPredicate{{Type: "work.obligation_opened"}},
 		Deadline: at.Add(time.Hour), DeclaredAt: at}
 	inTx(t, st, func(tx pgx.Tx) {
+		if _, err := PutEngineIssue(ctx, tx, EngineIssue{IssueKey: attempt.Issue, Project: "TEST",
+			Status: "in_progress", Revision: attempt.Revision, RunEpoch: attempt.RunEpoch,
+			Mode: "a2", ModeEpoch: attempt.ModeEpoch, AppliedEventSeq: 9}); err != nil {
+			t.Fatal(err)
+		}
 		if _, _, err := WantSessionAttempt(ctx, tx, attempt); err != nil {
 			t.Fatal(err)
 		}
@@ -46,6 +51,21 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		}
 		if woken, err := ResolveEngineWait(ctx, tx, attempt.ID, desired.ID, deadline); err != nil || woken {
 			t.Fatalf("the later timer woke a completed wait again: %v, %v", woken, err)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		if err := DeliverEngineWake(ctx, tx, desired, at); err != nil {
+			t.Fatal(err)
+		}
+		desired.ID, desired.EndsOn = "deadline-only", nil
+		if _, accepted, err := RegisterEngineWait(ctx, tx, desired); err != nil || !accepted {
+			t.Fatalf("register deadline-only wait: %v, %v", accepted, err)
+		}
+		if woken, err := ResolveEngineWait(ctx, tx, attempt.ID, desired.ID, desired.Deadline.Add(-time.Second)); err != nil || woken {
+			t.Fatalf("deadline woke too early: %v, %v", woken, err)
+		}
+		if woken, err := ResolveEngineWait(ctx, tx, attempt.ID, desired.ID, desired.Deadline); err != nil || !woken {
+			t.Fatalf("deadline did not wake the attempt: %v, %v", woken, err)
 		}
 	})
 }

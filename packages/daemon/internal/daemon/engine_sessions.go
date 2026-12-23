@@ -45,7 +45,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 			}
 			attempt, _, err = record.WantSessionAttempt(ctx, tx, record.SessionAttempt{ID: uuid.NewString(),
 				Issue: c.Issue, Revision: issue.Revision, RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch,
-				Role: string(c.Role), Claim: string(c.Token), IntentAt: w.engineNow()})
+				Role: string(c.Role), Claim: string(c.Token), IntentAt: w.clockNow()})
 			if err != nil {
 				return err
 			}
@@ -102,7 +102,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.engineNow())
+		_, _, err := record.RunSessionAttempt(ctx, tx, attempt.ID, c.Generation, c.Session, w.clockNow())
 		return err
 	})
 }
@@ -118,7 +118,7 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 	}
 	request := engineevent.EngineSessionFactRequest{
 		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(attempt.ID+":"+strconv.FormatUint(attempt.LaunchGeneration, 10)+":"+state)).String(),
-		RunEpoch: attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: issue.LastSeq,
+		RunEpoch:  attempt.RunEpoch, ModeEpoch: attempt.ModeEpoch, ExpectedRevision: issue.LastSeq,
 		AuthorityEpoch: json.RawMessage("null"), SessionAttempt: attempt.ID, Role: attempt.Role, State: state, Cause: cause,
 	}
 	if attempt.RequestID != "" {

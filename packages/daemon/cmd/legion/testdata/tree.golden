@@ -64,6 +64,8 @@ legion review-read
 legion review-read diff
 legion review-read file	--base bool
 legion review-read ls	--base bool
+legion runtime
+legion runtime resolve	--config string	--handle string
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
 legion start	--config string
