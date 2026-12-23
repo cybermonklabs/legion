@@ -646,7 +646,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	fixture := newDocumentSearchFixture(t)
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
 	ctx := context.Background()
-	// Planning does not write search items. Drain once after the fixture's last write.
 	drainSearchItems(t, ctx, fixture.database)
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {

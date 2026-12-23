@@ -16,8 +16,6 @@ import (
 
 func TestRankAcrossProjects(t *testing.T) {
 	t.Parallel()
-	// Each case opens its own database and server. The lock witnesses need no state
-	// from a neighboring case, so they do not wait for the scale fixture or for each other.
 	run := func(name string, check func(*testing.T)) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
