@@ -1074,9 +1074,6 @@ describe("dispatchToolSpecs", () => {
       ]);
     }
     expect(schema.safeParse({ ...call, body: "{}", session_id: "other" }).success).toBe(false);
-    const { description } = specFor("dispatch_handoff_write");
-    expect(description).toContain(`${DISPATCH_HANDOFF_BODY_MAX} bytes`);
-    expect(description).toContain("413 CAP_EXCEEDED");
   });
 
   test("dispatch_handoff_read takes an issue, a phase slug and an optional positive version", () => {
