@@ -406,12 +406,12 @@ const streamGoneWait = 2 * time.Minute
 // does. In a cluster only the meta leader answers an info of a stream it holds no assignment of
 // (nats-server v2.15.1 jetstream_api.go:2073-2091): another member answers nothing, and with no
 // meta leader at all, as during an election on a loaded box, a member answers only that the
-// cluster is not available. So each ask waits 5 s, and a timeout, or any other answer, is asked
-// again until streamGoneWait.
+// cluster is not available. So each ask waits pollAsk, and a timeout, or any other answer, is
+// asked again until streamGoneWait.
 func requireStreamGone(t *testing.T, js nats.JetStreamContext, stream string) {
 	t.Helper()
 	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" answered as not found", func() bool {
-		_, err := js.StreamInfo(stream, nats.MaxWait(5*time.Second))
+		_, err := js.StreamInfo(stream, nats.MaxWait(pollAsk))
 		return errors.Is(err, nats.ErrStreamNotFound)
 	})
 }

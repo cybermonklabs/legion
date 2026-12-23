@@ -98,8 +98,8 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 }
 
 // connectGranted connects to uri as the nkey user whose seed is seed, and returns the connection
-// and the asynchronous errors the server sends it, a permissions violation among them. Each caller
-// opens on the connection the JetStream context its own requests need.
+// and the asynchronous errors the server sends it, a permissions violation among them. A caller
+// that needs a JetStream context takes connectGrantedWith.
 func connectGranted(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
