@@ -377,12 +377,16 @@ func wtobV3TestWB57(t *testing.T) {
 }
 
 // wtobV3TestWB58 holds B's scheduled architecture pass's lines to their attributes, their pass_at
-// and their one finished line per pass, wherever they stand in the stream.
+// inside the life of the process that logged them and their one finished line per pass, wherever
+// they stand in the stream.
 func wtobV3TestWB58(t *testing.T) {
 	const stream = "architecture-log"
 	at := func(seconds int) string {
 		return wtobFxStart.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339Nano)
 	}
+	// The life identifierSplitScheduledPasses gives each pass line: from its process's first line
+	// of output to the read of that output.
+	life := identifierTimeWindow{Start: wtobFxStart.Add(-3 * time.Second), End: wtobFxStart.Add(30 * time.Second)}
 	line := func(seconds int, msg string, attrs ...any) r4LogEntry {
 		out := r4LogEntry{Attrs: map[string]any{"time": at(seconds), "level": "INFO", "msg": msg}}
 		for i := 0; i+1 < len(attrs); i += 2 {
@@ -393,11 +397,15 @@ func wtobV3TestWB58(t *testing.T) {
 	failed := line(0, "dispatch architecture: sync failed", "project", "P", "repo", "o/r", "error", "boom")
 	failed.Attrs["level"] = "WARN"
 	pass := at(10)
+	lived := func(e r4LogEntry) r4LogEntry {
+		e.Window = life
+		return e
+	}
 	source := func(passAt string, due, requests any) r4LogEntry {
-		return line(11, wtobWB58Source, "pass_at", passAt, "project", "P", "repo", "o/r", "due", due, "github_requests", requests)
+		return lived(line(11, wtobWB58Source, "pass_at", passAt, "project", "P", "repo", "o/r", "due", due, "github_requests", requests))
 	}
 	finished := func(passAt string, sources any) r4LogEntry {
-		return line(12, wtobWB58Finished, "pass_at", passAt, "sources", sources)
+		return lived(line(12, wtobWB58Finished, "pass_at", passAt, "sources", sources))
 	}
 	obs := func(w []r4LogEntry, b ...r4LogEntry) identifierWToBObservationCase {
 		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/arch-failure/leased-loop",
@@ -408,24 +416,36 @@ func wtobV3TestWB58(t *testing.T) {
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 	wtobFxExpect(t, "a pass of one source", true, wtobFxR4(compareWToB, recorded, wtobWB58Observation))
 	wtobFxExpect(t, "a pass of no source", true, wtobFxR4(compareWToB, obs(wLines, finished(pass, wtobFxNum(0)), failed), wtobWB58Observation))
+	// Run 20261223T060900Z-3d1195491db5-69e4, r4/architecture-failure/leased-loop: B's pass began
+	// at 06:44:03.396 and its sync logged the stream's first line at 06:44:03.441, in a process
+	// that started at about 06:44:03.14 (since_start_ms=466 at 06:44:03.604); the observation keeps
+	// the pass's lines in a stream of their own, which W's observation does not hold.
+	split := identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-failure/leased-loop",
+		W: r4Observation{Logs: map[string][]r4LogEntry{stream: wLines}},
+		B: r4Observation{Logs: map[string][]r4LogEntry{stream: wLines,
+			stream + identifierScheduledPassStream: {source(at(-1), true, wtobFxNum(1)), finished(at(-1), wtobFxNum(1))}}}}
+	wtobFxExpect(t, "a pass begun before its sync's first line, in a stream of its own", true, wtobFxR4(compareWToB, split, wtobWB58Observation))
 	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB58Observation))
 	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
 	extra := source(pass, true, wtobFxNum(1))
 	extra.Attrs["error"] = "boom"
+	unlived := source(pass, true, wtobFxNum(1))
+	unlived.Window = identifierTimeWindow{}
 	for name, tc := range map[string]struct {
 		c    identifierWToBObservationCase
 		want string
 	}{
-		"a count that does not match":               {obs(wLines, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(2))), "finished naming 2 sources"},
-		"two finished lines":                        {obs(wLines, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "holds 2 finished lines"},
-		"no finished line":                          {obs(wLines, failed, source(pass, true, wtobFxNum(1))), "holds 0 finished lines"},
-		"a pass_at before the process's first line": {obs(wLines, failed, source(at(-5), true, wtobFxNum(0)), finished(at(-5), wtobFxNum(1))), "before the process's first line"},
-		"a pass_at after its line":                  {obs(wLines, failed, source(at(20), true, wtobFxNum(0)), finished(at(20), wtobFxNum(1))), "after the line's own time"},
-		"a due that is no boolean":                  {obs(wLines, failed, source(pass, "yes", wtobFxNum(0)), finished(pass, wtobFxNum(1))), "due is"},
-		"a negative request count":                  {obs(wLines, failed, source(pass, false, wtobFxNum(-1)), finished(pass, wtobFxNum(1))), "github_requests is"},
-		"another attribute":                         {obs(wLines, failed, extra, finished(pass, wtobFxNum(1))), "holds the attributes"},
-		"the lines on W":                            {obs([]r4LogEntry{failed, source(pass, true, wtobFxNum(1))}, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "W's stream holds"},
-		"no line of the process but the pass's":     {obs(nil, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "but the pass's own bounds its pass_at"},
+		"a count that does not match":                 {obs(wLines, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(2))), "finished naming 2 sources"},
+		"two finished lines":                          {obs(wLines, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "holds 2 finished lines"},
+		"no finished line":                            {obs(wLines, failed, source(pass, true, wtobFxNum(1))), "holds 0 finished lines"},
+		"a pass_at before its process's first line":   {obs(wLines, failed, source(at(-5), true, wtobFxNum(0)), finished(at(-5), wtobFxNum(1))), "before its process's first line"},
+		"a pass_at after its process's output's read": {obs(wLines, failed, lived(line(40, wtobWB58Source, "pass_at", at(35), "project", "P", "repo", "o/r", "due", true, "github_requests", wtobFxNum(0))), finished(at(35), wtobFxNum(1))), "after its process's output was read"},
+		"a pass_at after its line":                    {obs(wLines, failed, source(at(20), true, wtobFxNum(0)), finished(at(20), wtobFxNum(1))), "after the line's own time"},
+		"a due that is no boolean":                    {obs(wLines, failed, source(pass, "yes", wtobFxNum(0)), finished(pass, wtobFxNum(1))), "due is"},
+		"a negative request count":                    {obs(wLines, failed, source(pass, false, wtobFxNum(-1)), finished(pass, wtobFxNum(1))), "github_requests is"},
+		"another attribute":                           {obs(wLines, failed, extra, finished(pass, wtobFxNum(1))), "holds the attributes"},
+		"the lines on W":                              {obs([]r4LogEntry{failed, source(pass, true, wtobFxNum(1))}, failed, source(pass, true, wtobFxNum(1)), finished(pass, wtobFxNum(1))), "W's stream holds"},
+		"a line with no process life":                 {obs(wLines, failed, unlived, finished(pass, wtobFxNum(1))), "carries no life of the process that logged it"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB58Observation))
 	}

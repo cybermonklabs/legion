@@ -624,21 +624,15 @@ func wtobWB58Scheduled(e r4LogEntry) bool {
 
 // wtobWB58Observation takes B's scheduled-pass lines out of each of an R4 observation's streams that
 // holds one, wherever they stand, where W's stream holds none: each an INFO line with exactly its
-// attributes, its pass_at not after the line's own time and not before the earliest line of B's
-// logs that is not such a line, a source line's due a boolean and github_requests a non-negative
-// integer, and each pass_at exactly one finished line, which a pass logs once
+// attributes, its pass_at not after the line's own time and inside the life of the process that
+// logged it, from that process's first line of output to its read (the line's window,
+// identifierSplitScheduledPasses), a source line's due a boolean and github_requests a
+// non-negative integer, and each pass_at exactly one finished line, which a pass logs once
 // (architecture/ticker.go:132-134 at B ccd91893), naming as sources the number of the stream's
-// source lines of its pass_at. Any other such line fails by name.
+// source lines of its pass_at. A pass starts before the lines its sync logs, so no line of the
+// observation's own streams bounds it. Any other such line fails by name.
 func wtobWB58Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	scheduled := wtobWB58Scheduled
-	var first time.Time
-	for _, stream := range slices.Sorted(maps.Keys(c.B.Logs)) {
-		for _, e := range c.B.Logs[stream] {
-			if at, err := time.Parse(time.RFC3339Nano, wtobFxText(e.Attrs["time"])); err == nil && !scheduled(e) && (first.IsZero() || at.Before(first)) {
-				first = at
-			}
-		}
-	}
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
 		if !slices.ContainsFunc(c.B.Logs[stream], scheduled) {
 			continue
@@ -672,10 +666,12 @@ func wtobWB58Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 				return fail("pass_at %q or time %v is no RFC 3339 time", passText, e.Attrs["time"])
 			case passAt.After(logged):
 				return fail("pass_at %s is after the line's own time %s", passText, logged.Format(time.RFC3339Nano))
-			case first.IsZero():
-				return fail("no line of B's logs but the pass's own bounds its pass_at %s by the process's first line", passText)
-			case passAt.Before(first):
-				return fail("pass_at %s is before the process's first line, at %s", passText, first.Format(time.RFC3339Nano))
+			case e.Window.Start.IsZero():
+				return fail("%q carries no life of the process that logged it, which bounds its pass_at %s", msg, passText)
+			case passAt.Before(e.Window.Start):
+				return fail("pass_at %s is before its process's first line, at %s", passText, e.Window.Start.Format(time.RFC3339Nano))
+			case passAt.After(e.Window.End):
+				return fail("pass_at %s is after its process's output was read, at %s", passText, e.Window.End.Format(time.RFC3339Nano))
 			}
 			if msg == wtobWB58Source {
 				if _, isBool := e.Attrs["due"].(bool); !isBool {

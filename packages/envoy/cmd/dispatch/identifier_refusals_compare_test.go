@@ -18581,6 +18581,11 @@ func identifierApplyTakeOuts(takeOuts []identifierWToBTakeOut, sides [2]*identif
 				}
 				kept = append(kept, entry)
 			}
+			// A stream of one side's lines alone, all taken out, is no stream the other side lacks.
+			if _, other := sides[1-s].logs[stream]; len(kept) == 0 && !other {
+				delete(side.logs, stream)
+				continue
+			}
 			side.logs[stream] = kept
 		}
 	}
