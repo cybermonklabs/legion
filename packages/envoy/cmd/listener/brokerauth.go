@@ -697,7 +697,8 @@ func daemonCaller(r *http.Request) bool {
 // role asks for receipts (bus.Keep.Receipts), which the listener stores, with the message's dead
 // letter, on the report subject of that daemon's project (daemonReports), so no other sender's
 // conversation is given one. A sender that names a legion-daemon: session on another credential
-// is not a daemon's, as the broker gives no other credential such a session (daemonCaller).
+// is not a daemon's: another entry's token can carry such a session, but never the broker's Legion
+// status, which daemonCaller requires.
 func daemonSendsAsItself(r *http.Request, item contracts.Envelope) bool {
 	caller, _ := brokerCaller(r)
 	return daemonCaller(r) && item.SourceSession == caller.Session

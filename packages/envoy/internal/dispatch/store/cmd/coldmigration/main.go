@@ -3,7 +3,8 @@
 // Store.Migrate from the call to its return, prints that time against --bound, and drops the
 // database.
 //
-// Why it is measured, and where: the bound is 20 s on CI's runner.
+// Why it is measured, and where: CI holds it to the bound
+// TestAColdMigrationOfTheWholeSetStaysUnderTheBound sets.
 // The store's tests build their templates from one cold migration (storetest's Open, and the store
 // package's own templates) under -race, so each of their runs pays the migration's time before the
 // tests that need the schema start. So CI times it where they run: the package's test

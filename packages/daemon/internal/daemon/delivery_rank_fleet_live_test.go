@@ -48,10 +48,9 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // version with the same statements (pgmigrate.Migration.AppliedChecksum), so a comment edit keeps
 // this true. HEAD's file of the version must also accept that file's text, its own or one a
 // replaces line names, for the steps whose earlier release migrates the database first
-// (internal/pgmigrate/doc.go, "Recording versions and identities" and "Limits of identity checking
-// and the versions command"). A migration HEAD adds after it, this change's own and main's later
-// ones (20261217064910_drop_search_items_bm25_counts, say), is a version the earlier release does
-// not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
+// (packages/envoy/internal/pgmigrate/doc.go, "Recording versions and identities" and "Limits of
+// identity checking and the versions command"). A migration HEAD adds after it is a version the
+// earlier release does not hold, and its runner leaves that row as it is (pgmigrate.Reconcile).
 // build-dispatch-build.sh also requires a commit no older than rankFloorTag.
 const rankEarlierDispatchDefault = "18d523222b3c71b95ad8f762eb41b08d54f19fa0"
 

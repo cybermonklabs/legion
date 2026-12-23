@@ -696,14 +696,8 @@ func consumerGenerationMetadata() map[string]string {
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
 // opens again one decided failed or handed_off (cancel.RecordEvent).
 //
-// That hand-back is this process's own answer: handBackOwn admits it only while the hold
-// covers the delivery subject and before stopping. If a stop starts between the checks,
-// mayHandBack requires that NATS took the drain on a live link and that the bus reads the
-// connection as up (natsConnected, bus.ConnectionUp).
-// A withheld message remains outstanding for take-over, which keeps the durable or creates it at its ack floor.
-// Outside stop the publish is attempted; a reconnecting link between attempts refuses it
-// without buffering, logs at INFO and leaves it for intakeTuning.ackWait. A reconnect attempt
-// holding nats.go's lock can delay the publish until the attempt ends.
+// That hand-back is this process's own answer: intakeDelivery.handBackOwn says when it is
+// withheld, and intakeDelivery.handBack what becomes of a withheld message.
 //
 // It is handed back a bounded number of times and then acknowledged, with an Error naming the
 // envelope and the deliveries it spent (headWriteMaxDeliveries): a message handed back with a
@@ -1261,9 +1255,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
-// CommitMessageReads is one results read's memo of the commit-message reads its attributions make
-// (attributeHead): what each read of a pull request's commits answered, its messages or its error,
-// by the repository, lowercased, and the pull request's number. Two commits of one read
+// CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
+// what each read of a pull request's commits answered, its messages or its error, by the
+// repository, lowercased, and the pull request's number. Two commits of one results read
 // whose pull requests GitHub names as the same pull request attribute it twice, and the second
 // attribution takes the first's answer, whether it read the messages or failed, rather than paging
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
@@ -1272,9 +1266,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
-// Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
-// intake's memo of its last commit read answers (headCommitMessages.commitReads).
+// Nil holds nothing and reads every time.
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

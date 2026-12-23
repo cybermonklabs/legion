@@ -200,13 +200,11 @@
 #   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
-#               the dispatch-readme source: packages/envoy/cmd/dispatch/README.md, every page of
+#               the dispatch-readme source: packages/envoy/cmd/dispatch/README.md, the pages of
 #               docs/site/src/content/docs/dispatch/server/, and the other pages and code comments
-#               its sections moved to, except the homes of its "Database migrations"
-#               section, which stay unread: the migration headers, pgmigrate's doc.go, the store
-#               README, and server/project-ownership.md, store-census.md, backfills.md,
-#               adding-a-lens-kind.md and converting-a-pre-mortem.md
-#               (dispatch_readme_homes; skipping removed-settings lists and printing each skipped line),
+#               its sections moved to, but for the homes of its "Database migrations" section,
+#               which stay unread (dispatch_readme_homes, whose comment names them; skipping
+#               removed-settings lists and printing each skipped line),
 #               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
 #               Prints every hit with its source, entry and line:
 #                 base-token-<id>, token-<id>           six bare tokens, each asserted at 51af16d8
@@ -3346,7 +3344,7 @@ run_text() {
   # cmd/dispatch. Route declarations stay out: their text reaches this driver through the API
   # index and OpenAPI sources. The homes of the README's "Database migrations" section stay
   # unread: the migration headers, which hold history, pgmigrate's doc.go, the store README, and
-  # the five server pages the case below passes over. Lists of removed settings are skipped by
+  # the server pages the case below passes over. Lists of removed settings are skipped by
   # heading/paragraph and every skipped line is printed.
   local -a dispatch_readme_homes=()
   local page

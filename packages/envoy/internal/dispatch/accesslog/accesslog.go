@@ -1101,9 +1101,8 @@ const (
 	fieldCallerKind = "caller_kind"
 
 	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
-	// personal token's owner, the service account's subject (`<issuer name>/<subject>` where the
-	// issuers are named, KindService) or the identity the broker token names (KindBrokerToken).
-	// Shared-token and anonymous callers name nobody.
+	// personal token's owner, the service account's subject (KindService) or the identity the
+	// broker token names (KindBrokerToken). Shared-token and anonymous callers name nobody.
 	fieldCaller = "caller"
 
 	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
@@ -1325,8 +1324,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	// Keep the fixed fields in the declaration order above, before every optional field;
-	// read_shape is the first optional field.
+	// Keep the fixed fields in the declaration order above, before every optional field.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,

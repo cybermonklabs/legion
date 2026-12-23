@@ -619,8 +619,10 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations(t *testing.T) {
 	}
 }
 
-// A README entry ahead of the entry that adds a migration is held to the
-// migrations up to its own commit, not to the migration a later entry adds.
+// Only the last entry of a merged range is judged against the working tree
+// (changeSteps), and TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations edits
+// the README in the last entry. Here the README entry is the first, so the
+// migrations it adds are read from base to its own commit.
 func TestMergeGroupREADMEEntryIsNotHeldToALaterEntrysMigration(t *testing.T) {
 	f := newGuardFixture(t)
 	mergedRangeRun(t)

@@ -32,7 +32,8 @@ const daemonSession = "legion-daemon:EXAMPLE"
 // not make Dispatch's own, refused 400 naming source; its keep time above Envoy's one-hour keep,
 // refused 400 naming keep_for; its keep time for another project's role, refused 403 naming
 // keep_for; and its keep time with no sender session, whose copy would end telling no one, refused
-// 404 as every such publish to a role nobody holds.
+// 404, as such a publish to a role nobody holds is while ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION is
+// unset (listenerDeps.keepRoleWithoutSourceSession).
 func TestADaemonsTokenAsksForAKeepTime(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerRig(t)

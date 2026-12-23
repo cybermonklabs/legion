@@ -2624,11 +2624,8 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 // Its lines go to logger, the caller's: the intake passes its own (intakeTuning.log), so they
 // reach whoever reads that intake's lines; the readers below, which the reconcile and the results
 // routes call, pass slog.Default(), where those callers write. The commit pages wait between their
-// tries on waits, the caller's clock (readGitHubPage). messages is the results read's memo of its
-// commit-message reads, so one read pages one pull request's commits once however many of its
-// commits name that pull request (CommitMessageReads), the intake's last read of a pull request's
-// commits for an `edited` envelope at that read's head and base (headCommitMessages.commitReads),
-// and nil for every other caller.
+// tries on waits, the caller's clock (readGitHubPage). messages is the memo the commit messages
+// are read through, or nil (CommitMessageReads).
 func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, token func() (string, error), messages *CommitMessageReads, facts attributionFacts, headRepo string, number int) (headAttributionResult, error) {
 	attributed, err := a.headAttribution(ctx, logger, pool, facts, headRepo)
 	if err != nil || !attributed.commitMessagesCanDecide() {
