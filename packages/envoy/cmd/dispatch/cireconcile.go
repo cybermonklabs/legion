@@ -80,7 +80,8 @@ func (r *registeredInstance) get() string {
 // for one interval ends on it, logs its line and leaves the heads it did not reach unread for the
 // next, so the loop's lease is never held past the pass that is due next, unless a test process
 // sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
-// pass leaves cireconcile.RequestPace between two of its requests.
+// pass leaves cireconcile.RequestPace between two of its requests, and the verify loop starts its
+// REST requests for heads cireconcile.VerifyRequestPace apart across every answer it runs at once.
 //
 // instance is the holder serve fills after registration (registeredInstance). Each pass reads
 // its current id to record its row, or records no row while the holder is empty.
@@ -134,6 +135,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		VerdictAppID: verdict,
 		Logger:       slog.Default(),
 		Pace:         cireconcile.RequestPace,
+		VerifyPace:   cireconcile.VerifyRequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
 		CIResults:    delivery.NewCIResults(database.Pool, github),
