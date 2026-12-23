@@ -8,9 +8,9 @@
 /** The data of every `customType` entry among a session's entries (`sessionManager.getBranch` or
  *  `getEntries`: a `pi.appendEntry` write is a `custom` entry holding its `data`), in the order
  *  written. An entry with no `data` is passed over. Each reader checks the data's shape itself:
- *  pi-envoy's replay ledger records (`missed-messages.ts`) and the answers messages a request sent
- *  (`session-answers-context.ts`), and the re-read messages of pi-legion's controller
- *  (`src/controller-open-records.ts`). */
+ *  pi-envoy's replay ledger records (`missed-messages.ts`) and its stale-ask stamps
+ *  (`stale-asks-stop.ts`). It reads every entry's data each time, so a reader that runs per model
+ *  request, per watch or per history page walks a `grownWalk` of `readOnce` reads instead. */
 export function customEntries(entries: readonly unknown[], customType: string): unknown[] {
   const found: unknown[] = [];
   for (const entry of entries) {

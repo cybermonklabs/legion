@@ -9,8 +9,9 @@ import {
   sideTurnStart,
   userTextMessage,
 } from "@legion/pi-shared/context-request";
-import { customEntries } from "@legion/pi-shared/custom-entry";
 import { withinBudget } from "@legion/pi-shared/daemon-client";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
+import { readOnce } from "@legion/pi-shared/read-once";
 
 /**
  * The controller's re-read: after each compaction and each restart, the first model request of
@@ -598,6 +599,26 @@ function isReread(data: unknown): data is Reread {
   );
 }
 
+/** A re-read entry's record, read once per process (`readOnce`): Oh My Pi keeps an older custom
+ *  entry's data behind an accessor that parses its stored record on each read. */
+const rereadOnce = readOnce((entry) => {
+  const data: unknown = Reflect.get(entry, "data");
+  return isReread(data) ? data : undefined;
+});
+
+/** The re-read messages a session's branch records, in branch order, walked once as it grows: its
+ *  entries' `type` and `customType` are read from memory, and only a re-read entry's record. */
+const rereadsOf = grownWalk((entry) =>
+  typeof entry === "object" &&
+  entry !== null &&
+  "type" in entry &&
+  entry.type === "custom" &&
+  "customType" in entry &&
+  entry.customType === REREAD_ENTRY
+    ? rereadOnce(entry)
+    : undefined
+);
+
 /** What one re-read needs from its host. */
 export interface RereadRequest {
   /** The messages the request is about to carry. */
@@ -646,12 +667,12 @@ function anchorOf(messages: readonly unknown[]): unknown {
 function withRereadsSent(
   messages: readonly unknown[],
   branch: readonly unknown[]
-): { rebuilt: unknown[]; present: Reread[]; recorded: Reread[] } {
+): { rebuilt: unknown[]; present: Reread[]; recorded: readonly Reread[] } {
   const lastAt = new Map<string, number>();
   for (const [index, message] of messages.entries()) {
     if (!isPerRequestMessage(message)) lastAt.set(messageKey(message), index);
   }
-  const recorded = customEntries(branch, REREAD_ENTRY).filter(isReread);
+  const recorded = rereadsOf(branch);
   const after = new Map<number, Reread[]>();
   const present: Reread[] = [];
   for (const reread of recorded) {
