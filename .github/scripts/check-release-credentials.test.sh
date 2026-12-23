@@ -9,7 +9,8 @@
 # step that runs release-push.sh;
 # a step's local composite actions are read once each per walk, and one outside the checkout is
 # refused, never read;
-# One queue covers production triggers and both pinned reusable publishers. A job condition downstream of a skippable job
+# One queue covers production triggers, including only matching full-suite status events, and
+# both pinned reusable publishers. A job condition downstream of a skippable job
 # calls `always()` and tests the result of every job whose outputs it reads; and a job of the
 # workflow_run promoter checks out nothing and admits only another branch's run of this repository
 # from a dispatch. The check is a tripwire over named patterns (the commands,
@@ -116,21 +117,16 @@ name: Release Packages
 on:
   push:
     branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**']
+  status:
   workflow_dispatch:
 permissions: {}
 concurrency:
   group: >-
     ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          github.event.workflow_run.event == 'push' &&
-          startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/'))) &&
+        (github.event_name != 'status' ||
+         (github.event.context == 'legion/full-suite' &&
+          github.event.state == 'success' &&
+          format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID)) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
@@ -294,15 +290,14 @@ jobs:
     uses: ./.github/workflows/release-tree-tested.yaml
     with:
       relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             github.event.workflow_run.event == 'push' &&
-             startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) }}
+        ${{ github.event_name != 'status' ||
+            (github.event.context == 'legion/full-suite' &&
+             github.event.state == 'success' &&
+             format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID) }}
     permissions:
       actions: read
       contents: read
+      statuses: read
   listener:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
@@ -338,6 +333,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      statuses: read
     cache-mode: none
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
@@ -1006,12 +1002,41 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "wants the tripwire last" "$(contains "$out" "job 'pi_envoy_build' runs dependency code (.*), so its last step must be the tripwire")"
 
-echo "case: a retired CI trigger must not share the production slot"
-root=$(fixture native-queue-cue)
-mutate "$root/$RELEASE" "branches: ['automation/merge-bot/**']" "branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']"
+echo "case: the release workflow still listens for completed CI runs"
+root=$(fixture retired-ci-trigger)
+mutate "$root/$RELEASE" $'  status:\n' $'  status:\n  workflow_run:\n    workflows: [CI]\n    types: [completed]\n    branches: [\'automation/merge-bot/**\']\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "requires the current push route" "$(contains "$out" 'release completion trigger must listen only for merge-train push CI')"
+check "refuses the retired trigger" "$(contains "$out" 'producer may only declare these triggers: push, status, workflow_dispatch')"
+
+echo "case: the release workflow no longer listens for statuses"
+root=$(fixture missing-status-trigger)
+mutate "$root/$RELEASE" $'  status:\n' ''
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "requires the status trigger" "$(contains "$out" 'producer may only declare these triggers: push, status, workflow_dispatch')"
+
+# Change only one of the two uses each time. A valid condition at the other site cannot make
+# the checker accept a bypass of the status cue.
+reject_status_cue_bypass() {
+  local field=$1 term=$2 root
+  echo "case: the production queue ignores the status $field"
+  root=$(fixture "queue-status-$field")
+  mutate "$root/$RELEASE" "$term" 'true' 1
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "requires the full-suite cue in the queue" "$(contains "$out" 'production concurrency must use the full-suite status cue')"
+
+  echo "case: the intake caller ignores the status $field"
+  root=$(fixture "intake-status-$field")
+  mutate "$root/$RELEASE" "$term" 'true' 2
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "requires the full-suite cue at the intake call" "$(contains "$out" 'tree_tested must use the full-suite status cue')"
+}
+reject_status_cue_bypass context "github.event.context == 'legion/full-suite'"
+reject_status_cue_bypass state "github.event.state == 'success'"
+reject_status_cue_bypass sender "format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID"
 
 echo "case: cancel a running production release"
 root=$(fixture cancel-true)
@@ -1048,6 +1073,26 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses the Environment on intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
 
+reject_intake_permissions() {
+  local name=$1 replacement=$2 root
+  echo "case: $name in the production intake caller"
+  root=$(fixture "intake-call-$name")
+  mutate "$root/$RELEASE" $'      statuses: read\n' "$replacement"
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "requires exact caller permissions" "$(contains "$out" 'tree_tested must call the same-commit intake with exactly actions, contents and statuses: read')"
+
+  echo "case: $name in the production intake job"
+  root=$(fixture "intake-job-$name")
+  mutate "$root/$TREE" $'      statuses: read\n' "$replacement"
+  run_check "$root"
+  check "exits 1" "$(is "$status" 1)"
+  check "requires exact intake permissions" "$(contains "$out" 'production intake must use exactly actions, contents and statuses: read')"
+}
+reject_intake_permissions missing-status-read ''
+reject_intake_permissions writable-statuses $'      statuses: write\n'
+reject_intake_permissions extra-read-scope $'      statuses: read\n      checks: read\n'
+
 echo "case: enable cache reads in the production intake"
 root=$(fixture intake-cache-read)
 mutate "$root/$TREE" $'    cache-mode: none\n' $'    cache-mode: read\n'
@@ -1055,9 +1100,9 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses cache access in the intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
 
-echo "case: run the CI completion head's code in the intake"
+echo "case: run the status event's commit instead of the receiving run source"
 root=$(fixture intake-head)
-mutate "$root/$TREE" 'ref: ${{ github.sha }}' 'ref: ${{ github.event.workflow_run.head_sha }}'
+mutate "$root/$TREE" 'ref: ${{ github.sha }}' 'ref: ${{ github.event.sha }}'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses a triggering-head checkout" "$(contains "$out" 'production intake checkout must pin the receiving run source')"
