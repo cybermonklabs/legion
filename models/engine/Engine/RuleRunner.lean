@@ -427,6 +427,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
       (∃ owed attempt, w.dispatch.obligations id = some owed ∧ w.dispatch.decided id = none ∧
         s.fleet.current owed.key ∧ w.currentArchitect owed.key attempt ∧
         s.nativeStampedArchitect owed.key attempt) ∧
+      (NativeDrain.world t).daemon.nudged id = some s.fleet.now ∧
       (if rules.fleet = .renudgesAfterRetention then
         w.daemon.nudged id = none ∨ RetainedNudge s limits id
       else True)
