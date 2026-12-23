@@ -974,7 +974,9 @@ private theorem repeatedFinishOnlyCurrent (merge : OpaqueMerge.State) {n episode
     | fleet actual _ _ _ _ _ _ =>
       cases actual with
       | native actual => exact scope actual
-      | staleReleaseCompletion _ _ _ _ mutant _ _ _ => cases mutant
+      | staleReleaseCompletion =>
+        have wrongFault : skipsDrain.fleet = .staleReleaseCompletion := by assumption
+        cases wrongFault
     | admission actual _ _ _ _ _ _ =>
       cases actual with
       | native actual => exact scope actual
