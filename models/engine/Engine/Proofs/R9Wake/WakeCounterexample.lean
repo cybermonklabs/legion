@@ -94,12 +94,20 @@ theorem fairWakeNeedsJointAvailability (merge : OpaqueMerge.State) :
         (fleet (r.state n)).occupied = (fleet (r.state 24)).occupied) ∧
       (∀ n ≥ 24, ¬ (RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∧
         ∀ c, (r.state n).gap = some c → c.connected = true)) ∧
+      (∀ n, (∃ m ≥ n, ∃ c, (r.state m).gap = some c ∧ c.connected = true) ∧
+        ∃ m ≥ n, RuleRunner.nativeDeciderOwns (r.state m).native.drain (timed (r.state m)) key) ∧
       (¬ JointWakeAvailability r 24 key 2) ∧
       ¬ ∃ m ≥ 24, IssueReplaced r m key ∨ LegacyWakeHandoff r 24 m key 2 ∨
         Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) := by
   refine ⟨run merge, WakeInputs.inputs, WakeRun.boots merge,
     WakeRun.temporal merge (WakeFair.tailTemporal merge), WakeInputs.causalInputs merge,
-    keepsWakeDebt merge, noJointWake merge, noJointAvailability merge, ?_⟩
+    keepsWakeDebt merge, noJointWake merge, ?_, noJointAvailability merge, ?_⟩
+  · intro n
+    obtain ⟨⟨j, afterJ, c, tracked, connected⟩, ⟨k, afterK, owned⟩⟩ :=
+      WakeTail.separateAvailabilityRecurs merge n
+    refine ⟨⟨24 + j, by omega, c, ?_, connected⟩, 24 + k, by omega, ?_⟩
+    · simpa only [suffixState] using tracked
+    · simpa only [suffixState] using owned
   refine disjointWakeCutsRefuteProgress (run merge) 24 key 2 {} ?_ ?_
     (noReplacement merge) (noLegacy merge) ?_
   · intro n late

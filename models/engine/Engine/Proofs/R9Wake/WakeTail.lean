@@ -106,6 +106,31 @@ theorem replaysRecur (merge : OpaqueMerge.State) :
     rw [zero]
     exact ⟨_, rfl⟩
 
+/-- Each side of the wake gate opens infinitely often, but at different
+samples: replay at phase one, native ownership at phase five. -/
+theorem separateAvailabilityRecurs (merge : OpaqueMerge.State) (n : Nat) :
+    (∃ m ≥ n, ∃ c, ((tail merge).state m).gap = some c ∧ c.connected = true) ∧
+    ∃ m ≥ n, RuleRunner.nativeDeciderOwns ((tail merge).state m).native.drain
+      (timed ((tail merge).state m)) WakeFirstDrain.key := by
+  constructor
+  · let m := 6 * n + 1
+    have phase : m % 6 = 1 := by dsimp [m]; omega
+    refine ⟨m, by dsimp [m]; omega, ?_⟩
+    change ∃ c, (sample (round merge (m / 6)) (m % 6)).gap = some c ∧ c.connected = true
+    rw [phase]
+    exact firstReplayConnected (round merge (m / 6))
+  · let m := 6 * n + 5
+    have phase : ¬ m % 6 < 5 := by dsimp [m]; omega
+    have f := tailFrame merge m
+    simp only [ite_eq_right phase] at f
+    have ctl := frameControl f
+    let epoch := 2 * (m / 6) + 2
+    refine ⟨m, by dsimp [m]; omega, WakeBody.rowAt epoch, ?_, rfl, rfl,
+      congrArg NativeDrain.Control.phase ctl, congrArg NativeDrain.Control.epoch ctl⟩
+    change (NativeDrain.world ((tail merge).state m).fleet).dispatch.issues 0 = _
+    rw [f.fleet]
+    exact WakeBody.bodyRow merge _ _
+
 theorem tailEvent (merge : OpaqueMerge.State) (n : Nat) :
     ∃ r : Nat, (tail merge).event n = match n % 6 with
       | 0 => .gap (.reconnect r)
@@ -121,10 +146,12 @@ theorem tailEvent (merge : OpaqueMerge.State) (n : Nat) :
 
 #print axioms tail
 #print axioms tailFrame
+#print axioms tailTracked
 #print axioms tailDisjoint
 #print axioms tailClock
 #print axioms tailEpochs
 #print axioms replaysRecur
+#print axioms separateAvailabilityRecurs
 #print axioms tailEvent
 
 end Engine.V7.Contracts.Proofs.R9.WakeTail
