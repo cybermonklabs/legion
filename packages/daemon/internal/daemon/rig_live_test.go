@@ -484,10 +484,11 @@ func (r *rig) listenerHealth() map[string]any {
 // phase's start left pending on its claim: the state admission's repair of a slotted worker
 // passes over (provider_error_retry_live_test.go's seed says why).
 type rigSeed struct {
-	issue string
-	phase phase.Phase
-	role  claim.Role
-	task  string
+	issue              string
+	phase              phase.Phase
+	role               claim.Role
+	task               string
+	repository, branch string
 }
 
 // seed records issues as the daemon holds them at its boot, before it boots: each a root handed to
@@ -505,8 +506,12 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
+			repository, branch := s.repository, s.branch
+			if repository == "" {
+				repository, branch = liveRepo, "main"
+			}
 			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
+				Key: s.issue, Repo: repository, DefaultBranch: branch, GitHubRepo: repository, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
 			}, s.phase); err != nil {

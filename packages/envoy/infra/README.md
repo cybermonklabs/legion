@@ -2237,12 +2237,18 @@ labelled issue from every credential that may write the project.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
-With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
+With it on, both issue-create APIs, external imports and the Legion daemon's outage route require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
 Holding neither scope, or `issue-create` without `person` on a credential that names another project, answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
+
+`issueCreateOutageProjects`, empty by default, renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container, its project keys separated by spaces, in every mode that runs Dispatch.
+Each project it names lets that project's proven Legion daemon open its own outage issue through `POST /api/v2/projects/{key}/legion-outages` while `issueCreateScope` is on; the daemon's broker token never holds `issue-create`, so a project it leaves out gets no outage issue under enforcement, and the daemon retries the join until the project is named.
+The grant covers that one route in that one project: the daemon's create on either issue API is still refused.
+A key that is no Dispatch project key, and a key named twice, are refused naming the input; empty leaves the variable unset, and `clusterOnly` refuses it because that mode runs no Dispatch.
+An image predating the setting ignores it.
 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
