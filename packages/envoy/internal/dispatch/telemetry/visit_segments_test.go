@@ -68,7 +68,8 @@ const visitSegmentsQuery = "SELECT stage, visit, segment, seconds, visit_seconds
 // 600 s more than the visit; the public view keeps the issue out before any snapshot, while the
 // project is private, and when its pull request's repository is private.
 func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
-	store := sharedStore.StartMigratedForData(t, telemetrytest.EnvOptions())
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
 	f, inserts := visitSegmentsFixture(t)
 	f.send(store)
 	admin := store.Client(telemetrytest.Admin)
