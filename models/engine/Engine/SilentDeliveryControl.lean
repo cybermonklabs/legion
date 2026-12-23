@@ -11,7 +11,9 @@ private def limits : NativeTiming.Limits := { replace := fun _ => 3 }
 private def before (merge : OpaqueMerge.State) : State := {
   merge
   mode := OpaqueModeDrain.initial .a2
-  native := { limits := some limits }
+  native := { limits := some limits, drain := { rows := fun issue => if issue = 0 then
+    { effects := put (fun _ => none) (.start, 8) (some ⟨8, .start, .a2, 0⟩) }
+    else {} } }
   fleet := { now := 9, fleet := { engine := { world := {
     dispatch := {
       issues := put (fun _ => none) 0 (some row)
@@ -30,14 +32,19 @@ private theorem waitingOnNoPerson (merge : OpaqueMerge.State) :
   rintro ⟨id, ask, noWait, _⟩
   cases noWait
 
+private theorem permission (rules : Rules) (merge : OpaqueMerge.State) :
+    rules.permitsSilentReplacement (before merge) key 8 :=
+  Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
+
 /-- The prior nudge is old enough, but this attempt never received duty 4. -/
 theorem noReplacementBeforeDelivery (merge : OpaqueMerge.State) (out : State) :
     ¬ Step {} (before merge) .daemon (.replaceSilent 4 8) out := by
   intro moved
-  cases moved
-  rcases ‹(_ ∨ _)› with ⟨_, receipt, _⟩ | ⟨fault, _⟩
-  · cases receipt
-  · cases fault
+  cases moved with
+  | replaceSilent _ _ _ _ _ _ _ _ _ _ _ _ due _ _ =>
+    rcases due with ⟨_, receipt, _⟩ | ⟨fault, _⟩
+    · cases receipt
+    · cases fault
 
 /-- Removing the delivery guard allows the same attempt to be replaced unread. -/
 theorem removedGuardReplacesBeforeDelivery (merge : OpaqueMerge.State) :
@@ -45,7 +52,8 @@ theorem removedGuardReplacesBeforeDelivery (merge : OpaqueMerge.State) :
       (before merge).native.duties.reads (.work 4, 8) = none ∧
       (NativeDuties.world out.fleet).daemon.attempts 8 = some ⟨key, .architect, .ended⟩ := by
   exact ⟨_, .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (current merge) ⟨rfl, rfl⟩ rfl
-    (waitingOnNoPerson merge) (Or.inr ⟨rfl, by exact (show 5 + 3 ≤ 9 by decide)⟩) rfl, rfl, rfl⟩
+    (waitingOnNoPerson merge) (Or.inr ⟨rfl, by exact (show 5 + 3 ≤ 9 by decide)⟩) rfl
+    (permission _ merge), rfl, rfl⟩
 
 private def delivered (merge : OpaqueMerge.State) : State :=
   let s := before merge
@@ -61,7 +69,7 @@ private theorem tooEarlyAfterDelivery (merge : OpaqueMerge.State) (out : State) 
     ¬ Step {} (delivered merge) .daemon (.replaceSilent 4 8) out := by
   intro move
   cases move with
-  | replaceSilent _ _ d limit nudge configured duty _ _ _ nudged _ due _ =>
+  | replaceSilent _ _ d limit nudge configured duty _ _ _ nudged _ due _ _ =>
     have sameOwed : owed = d := Option.some.inj duty
     have sameLimits : limits = limit := Option.some.inj configured
     have sameNudge : (5 : Nat) = nudge := Option.some.inj nudged
@@ -120,7 +128,7 @@ theorem deliveredSilenceCanReplace (merge : OpaqueMerge.State) :
   have waiting : ¬ (NativeDuties.world third.fleet).openPersonWait key := waitingOnNoPerson merge
   have replaced : Step {} third .daemon (.replaceSilent 4 8) _ :=
     .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (current merge) ⟨rfl, rfl⟩ rfl waiting
-      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl
+      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl (permission _ merge)
   exact ⟨first, second, third, _, tick _ rfl rfl rfl, tick _ rfl rfl rfl, tick _ rfl rfl rfl,
     rfl, replaced, rfl, rfl, rfl⟩
 
@@ -135,7 +143,7 @@ theorem deliveredSilenceReplacementRemoved (merge : OpaqueMerge.State) :
   let atLimit := ticked (ticked (ticked (delivered merge)))
   have original : Step {} atLimit .daemon (.replaceSilent 4 8) _ :=
     .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (current merge) ⟨rfl, rfl⟩ rfl (waitingOnNoPerson merge)
-      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl
+      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl (permission _ merge)
   refine ⟨atLimit, _, original, rfl, rfl, ?_⟩
   intro p next moved
   cases moved
@@ -169,21 +177,24 @@ theorem oldRuleReplacesAfterFence (merge : OpaqueMerge.State) :
       Step {} first .daemon (.fleet .tick) second ∧
       Step {} second .daemon (.fleet .tick) (elapsed merge) ∧
       Step {} (elapsed merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) ∧
-      Step {} (fenced merge) .daemon (.replaceSilent 4 8) out ∧
+      Step { replacesAfterFence := true } (fenced merge) .daemon (.replaceSilent 4 8) out ∧
       (NativeDuties.world out.fleet).dispatch.obligations 4 = some owed ∧
       (NativeDuties.world out.fleet).daemon.nudged 4 = some 5 ∧
       (NativeDuties.world out.fleet).daemon.attempts 8 = some ⟨key, .architect, .ended⟩ := by
-  have replaced : Step {} (fenced merge) .daemon (.replaceSilent 4 8) _ :=
+  have replaced : Step { replacesAfterFence := true } (fenced merge) .daemon (.replaceSilent 4 8) _ :=
     .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (fencedCurrent merge) ⟨rfl, rfl⟩ rfl (waitingOnNoPerson merge)
-      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl
+      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl (Or.inr rfl)
   exact ⟨_, _, _, intake merge, tick _ rfl rfl rfl, tick _ rfl rfl rfl, tick _ rfl rfl rfl,
     fences merge, replaced, rfl, rfl, rfl⟩
 
 theorem replacementRejectsFencedMode (merge : OpaqueMerge.State) (out : State) :
     ¬ Step {} (fenced merge) .daemon (.replaceSilent 4 8) out := by
   intro invalid
-  cases invalid
-  contradiction
+  obtain ⟨actual, found, owns, _⟩ := invalid.replacementKeepsNativeOwnership
+  have equal : owed = actual := Option.some.inj found
+  subst actual
+  obtain ⟨_, _, _, _, phase, _⟩ := owns
+  cases phase
 
 #print axioms oldRuleReplacesAfterFence
 #print axioms replacementRejectsFencedMode
