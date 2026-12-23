@@ -38,8 +38,6 @@ var subcommands = []subcommand{
 }
 
 func main() {
-	// Discard package-level slog output from conflicts.NewHandler, whose per-question
-	// error warnings and maintenance warnings include commit SHAs and worker paths.
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	log := slog.New(logging.NewCloudHandler(os.Stderr))
 

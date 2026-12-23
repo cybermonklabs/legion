@@ -463,7 +463,7 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 
-func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
+func scanIssue(row scanner) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var generation int64
@@ -627,7 +627,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(ctx, running)
+		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
@@ -668,7 +668,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(ctx, raw)
+	rows, planned, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
@@ -739,7 +739,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
 		}
-		steps, _, err := pods.DecodeRunning(ctx, raw)
+		steps, _, err := pods.DecodeRunning(raw)
 		if err != nil {
 			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
 		}
@@ -1236,7 +1236,10 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // while an unfinished state row of its project has a lower sequence: every state row carries the
 // bare project key as its issue, and takes its sequence when its transaction commits
 // (OutboxRow.StateSeq), so the project's one state lane publishes its rows strictly in sequence
-// order (OutboxLane's comment on LaneState says what a failed row holds).
+// order (OutboxLane's comment on LaneState says what a failed row holds). And a worker event row
+// waits while an older worker event row of its project is in the outbox: every worker event row
+// carries the bare project key as its issue (internal/daemon's queueWorkerEvent), so the project's
+// worker lane runs its rows one at a time, in id order among committed rows.
 //
 // The teardown rule has two halves. Before the release commits, a start waits only for an older
 // teardown row. That is what makes a wake taken after a release recorded its role's claim as
@@ -1311,10 +1314,14 @@ var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from ou
 				and ` + supervisedClaimSQL("first_message") + ` = ` + supervisedClaimSQL("outbox") + `))
 		and not (outbox.kind = any($7::text[]) and exists (select 1 from outbox earlier
 			where earlier.project = outbox.project and earlier.kind = any($7::text[]) and earlier.issue = outbox.issue and earlier.state_seq < outbox.state_seq))
+		and not (outbox.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and exists (select 1 from outbox earlier
+			where earlier.project = outbox.project and earlier.kind = ` + sqlText(string(OutboxKindWorkerEvent)) + ` and earlier.issue = outbox.issue and earlier.id < outbox.id))
 		and not (outbox.kind = ` + sqlText(string(OutboxKindAttestationRecord)) + ` and exists (select 1 from outbox attested
 			where attested.project = outbox.project and attested.kind = outbox.kind and attested.issue = outbox.issue
 			and attested.payload->'generation' = outbox.payload->'generation' and attested.payload->>'task' = outbox.payload->>'task'
 			and attested.payload->>'attester' = outbox.payload->>'attester' and attested.payload->'place' = outbox.payload->'place'
+			and coalesce(attested.payload->>'task_block_id', '') = coalesce(outbox.payload->>'task_block_id', '')
+			and coalesce(attested.payload->>'attester_block_id', '') = coalesce(outbox.payload->>'attester_block_id', '')
 			and attested.id < outbox.id))`)
 
 // startWaitsForSlot is outboxInOrder's rule for a supervise row the statement names outbox: a start

@@ -19,8 +19,8 @@ func TestACoreObligationConfigRefusalTellsTheStepOwner(t *testing.T) {
 	}
 	n := notices[0]
 	if n.Obligation == nil || *n.Obligation != owed ||
-		!strings.Contains(n.Reason, "checker") || !strings.Contains(n.Reason, "roles") {
-		t.Fatalf("configuration refusal notice = %+v; want the obligation and the refused role setting", n)
+		!strings.Contains(n.Reason, "role checker, whose model m-b") || !strings.Contains(n.Reason, "`models` setting") {
+		t.Fatalf("configuration refusal notice = %+v; want the obligation, the refused role and its unlisted model", n)
 	}
 	if posts := outboxStrings(t, pool, `select payload->>'body' from outbox where issue = $1 and kind = 'dispatch_message' and payload->>'body' like '%checker%'`, root.Key); len(posts) != 0 {
 		t.Fatalf("configuration refusal posted to the issue: %v", posts)

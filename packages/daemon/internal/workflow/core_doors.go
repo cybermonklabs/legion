@@ -27,11 +27,9 @@ import (
 // and the start is queued (started), carrying the original owed identity and its opening
 // generation. from is the phase the move left and movedBack whether it went back. agentWaitSince is
 // the moment the core's await_agent holds the start from where owed is that await's start
-// obligation, which the start keeps its wait from (keepStart), and zero otherwise. fresh, the owe's
-// Fresh (the retry of a step no run has entered asks a session of its own: the core's restartEnter),
-// starts the claim in a session of its own (record.SuperviseRequest.FreshSession). It answers
-// whether it started the step: a step whose role or model the deployment no longer defines starts
-// nothing (refuseLostStart), and its obligation stays open.
+// obligation, which the start keeps its wait from (keepStart), and zero otherwise. The core
+// sets fresh to retry a step that no run has entered in a new session. An unlisted model leaves
+// the start owed (refuseLostStart).
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 	fresh bool,
@@ -41,25 +39,26 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, err
 	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
-		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, issue, task, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
+	if movedBack && handoff.Role != "" {
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(handoff, true))); err != nil {
+			return false, err
+		}
+	}
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-// A missing role or model leaves the start obligation open. Tell the step owner when the
-// refusal is first recorded, and keep the existing controller notice.
-func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, s TaskScope, why, role string,
+// refuseLostStart leaves the start obligation open when the deployment does not list its model.
+// Tell the step owner and the controller when the refusal is first recorded.
+func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
-	setting, again := "roles", "defines the role again"
-	if s.walk.planRole(role) != nil {
-		setting, again = "models", "lists the model again"
-	}
-	refusal := fmt.Sprintf("%s; no agent starts for it until the deployment's `%s` setting %s, or the owner gives the step another role", why, setting, again)
-	e.logOnCommit(ctx, "workflow: a step's start is refused: the deployment no longer defines its role or model", "issue", issue.Key,
+	refusal := why + "; no agent starts for it until the deployment's `models` setting lists the model again, or the owner gives the step another role"
+	e.logOnCommit(ctx, "workflow: a step's start is refused: the deployment no longer lists its model", "issue", issue.Key,
 		"task", task, "role", role, "reason", refusal)
 	if owed.Kind != obligationStepKind || owed.Episode == 0 {
 		return nil
@@ -221,9 +220,8 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
 // the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
-// notices itself, so the move tells none. It answers whether it started the step: where the
-// deployment no longer defines the role or model of the step at place, the move stands and nothing
-// of the step's start runs (refuseLostStart), so its obligation stays open.
+// notices itself, so the move tells none. An unlisted model leaves the move in place and the
+// step's start owed (refuseLostStart).
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
 	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 ) (bool, error) {
@@ -247,6 +245,20 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	if err != nil {
 		return false, err
 	}
+	if movedBack {
+		// A move back a worker or the owner requested (backward) reaches here with no report, as
+		// a return the core makes on its own does; its send_back names the request's trigger.
+		sender, trigger := handoff.Role, coreTrigger(handoff, true)
+		if sender == "" && standing {
+			sender = claim.Role(left.role)
+		}
+		if handoff.Role == "" && runs.requestedBack(issue.Key, id) {
+			trigger = TriggerBackward
+		}
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), sender, from, to, string(trigger)); err != nil {
+			return false, err
+		}
+	}
 	switch {
 	case standing && wasNamed:
 		runs.ends[at] = named
@@ -257,7 +269,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, fmt.Errorf("enter task %s of %s at %v: the engine's move left it at %v", id, issue.Key, place, s.walk.Place)
 	}
 	if why, lost, refused := s.walk.lostWork(place, e.cfg.Deployment); refused {
-		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, lost, owed, obligationGeneration)
+		return false, e.refuseLostStart(ctx, tx, issue, id, why, lost, owed, obligationGeneration)
 	}
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
@@ -438,8 +450,19 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	if err != nil || pr == nil {
 		return err
 	}
+	decision.CarryReviewSource(pr.ReviewDecision)
 	pr.ReviewDecision = decision
 	return e.putPullRequest(ctx, tx, *pr)
+}
+
+// DropDismissedDecisions clears the decisions of task's review round whose review GitHub dismissed
+// (dropDismissedDecisions), when the core moves the task's step out of its attestation wait.
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	s, err := e.scopeOf(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	return e.dropDismissedDecisions(ctx, tx, s)
 }
 
 // HeadChecks is the line of each check run GitHub reported on pr's head (headChecks).

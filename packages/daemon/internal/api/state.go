@@ -849,8 +849,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
-	// the issue's plan, which no phase names, so the phase alone does not say who works the issue.
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the issue's plan,
+	// which no phase names, so the phase alone does not say who works the issue.
 	// Absent at every other phase, whose role is Legion's own step's there: each running task's
 	// TaskView.PhaseEntryRole names it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -1091,14 +1091,11 @@ type Issue struct {
 	// entry, which is the root whose architect took nothing.
 	EntryQueuedAt    *time.Time `json:"entryQueuedAt,omitempty"`
 	EntryConfirmedAt *time.Time `json:"entryConfirmedAt,omitempty"`
-	// ArchitectStalls is, for a tree's own root, every arm of the daemon's architect-stalled
-	// reading that holds for that root's architect at this read, in the order the controller is
-	// told them: `took-nothing`, `claim-unreachable` and `slow-before-gate`
-	// (record.ArchitectStallArm). It is the reading the admission pass wakes the controller from
-	// (admit.Admission.ArchitectStallArms, the same reads and the same three predicates), made in
-	// this state's own snapshot, and it carries an arm whether or not the controller was told of
-	// it: the daemon tells each arm once per run and only while a controller is registered. It is
-	// absent for a root no arm holds for and for every issue that is not a tree's root.
+	// ArchitectStalls lists the arms that hold for a tree's root in this snapshot:
+	// `took-nothing`, `claim-unreachable`, and `slow-before-gate` (record.ArchitectStallArm).
+	// Admission uses the same predicates. The state lists each arm whether or not admission
+	// logged a stall, queued a retry, or notified the architect. It omits the field for non-root
+	// issues and roots with no active arm.
 	// `legion state`'s plain line prints it and reads no arm of its own. It arrived with the two
 	// times above (contract 146), and a caller below that contract is served the issues without
 	// all three (shapeIssue, withoutEntryTimes).
@@ -1193,7 +1190,7 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// the slot of the start's claim or before the issue's plan named the role of its step; the start
 	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
@@ -1958,9 +1955,15 @@ type HandoffRecordView struct {
 // the decision on the reviewer's row; for a pull request the issue links that is not its own, the
 // decision it holds itself (record.PullRequest.ReviewDecision, dispatch://INFRA-5910 D6); and none
 // for another pull request on its task's branch that the issue does not link, which no round
-// reviews. It shows from the review that decided it until the next round opens or a new
-// generation clears it, so a request for changes stays through implementing and testing, and an
-// approval through retro and every phase after it; absent until a review in a round decides.
+// reviews. It stays until a newer deciding review replaces it, GitHub dismisses that review (but a
+// request for changes while the step waits for attestation, below), a push leaves a linked pull
+// request's decision on other code than its head, the next round opens, or a new generation clears
+// it. A push or a reopen that brings the pull request to the head of a review submitted on it,
+// which a review copied from another pull request at the head it left held back, puts that review's
+// decision in its place, none for a review GitHub dismissed. While a step waits for attestation, a
+// dismissed approval goes at once, and a dismissed request for changes stays so the reviewer's
+// handoff can still be recorded, until the step leaves that wait. A request for changes can stay
+// through implementing and testing, and an approval through retro and later phases.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
 // a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
 // root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
