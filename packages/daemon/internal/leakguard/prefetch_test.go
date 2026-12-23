@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// readsNewObjects is a stand-in shared check that reads, through one git cat-file --batch, every
-// object each pushed commit reaches that base does not, as the real check reads the objects a
-// push adds, and clears the push. In a blobless clone each file it reads that the clone lacks is
-// fetched as it reads it, unless the guard fetched it before the check ran.
 func readsNewObjects(base string) string {
 	return `while read -r _ sha _ _; do
   git rev-list --objects --no-object-names "$sha" --not ` + base + ` | git cat-file --batch >/dev/null || exit 2
@@ -27,25 +23,12 @@ exit 0
 `
 }
 
-// prefetchPush is the push the blobless-clone tests read: four commits over the base the
-// destination holds. The first changes six files, adding to one of them a line the rules refuse,
-// and puts a regular file in place of a symbolic link, both of one blob, which git's rename
-// detection does not pair, so the read reads the regular file. The second renames a file and
-// changes a line of it, which the read compares with the file it renames, and renames another
-// file as it is, which the read reads nothing of. The third, on a side branch, changes the first
-// file, and the fourth merges the two and resolves that file to a line of its own. The promisor is
-// a bare repository that serves a blobless clone and a fetch of an object by its id; the
-// destination, another, holds the base alone.
 type prefetchPush struct {
 	fixture                     fixturegit.Runner
 	root, promisor, destination string
 	base, head                  string
-	// blobs are the files the read reads, sorted: the files of the base and of each commit of the
-	// push, but for unread.
-	blobs []string
-	// unread are a file of a commit before the base, which the destination holds, and the file
-	// the second commit renames as it is: files no read reads.
-	unread []string
+	blobs                       []string
+	unread                      []string
 }
 
 func newPrefetchPush(t *testing.T) *prefetchPush {
@@ -137,9 +120,6 @@ func newPrefetchPush(t *testing.T) *prefetchPush {
 	return p
 }
 
-// clone makes a clone of the promisor with no checkout, blobless where filter is set, whose remote
-// is named remote, and then names for that remote's fetches a stand-in upload-pack, which writes a
-// line to fetches for each fetch and runs before what it then runs, prelude, the real one.
 func (p *prefetchPush) clone(t *testing.T, filter bool, remote, prelude string) (repo, fetches string) {
 	t.Helper()
 	repo = filepath.Join(t.TempDir(), "repo")
@@ -147,7 +127,6 @@ func (p *prefetchPush) clone(t *testing.T, filter bool, remote, prelude string) 
 	if filter {
 		argv = append(argv, "--filter=blob:none")
 	}
-	// The clone and the fetches of its reads both use file transport, which the fixture allows.
 	p.fixture.Run(p.root, append(argv, "file://"+p.promisor, repo)...)
 	noAutoMaintenance(p.fixture, "git", repo)
 	bin := t.TempDir()
@@ -158,8 +137,6 @@ func (p *prefetchPush) clone(t *testing.T, filter bool, remote, prelude string) 
 	return repo, fetches
 }
 
-// lacked is how many of ids repo does not hold, as the guard's listing reads it with lazy fetch off
-// (Guard.lackedObjects).
 func (p *prefetchPush) lacked(t *testing.T, repo string, ids ...string) int {
 	t.Helper()
 	lacked, err := New(Options{Env: p.fixture.Env}).lackedObjects(t.Context(), repo, ids)
@@ -169,16 +146,12 @@ func (p *prefetchPush) lacked(t *testing.T, repo string, ids ...string) int {
 	return len(lacked)
 }
 
-// prefetchRun is one read of the push: the refusal's lines, what the guard wrote on its standard
-// error, and every git a recording git on its PATH ran, the guard's own among them.
 type prefetchRun struct {
 	lines  []string
 	stderr string
 	calls  []gitCall
 }
 
-// push reads the push from repo through a guard whose shared check is check, and checks that it
-// is refused for the line the rules refuse, and for nothing else.
 func (p *prefetchPush) push(t *testing.T, repo, check string) prefetchRun {
 	t.Helper()
 	bin, calls := t.TempDir(), filepath.Join(t.TempDir(), "calls")
@@ -198,8 +171,6 @@ func (p *prefetchPush) push(t *testing.T, repo, check string) prefetchRun {
 	return prefetchRun{lines: lines, stderr: stderr.String(), calls: gitCalls(t, calls)}
 }
 
-// guardRuns are the calls of calls that the guard ran with its pins (gitPins) whose subcommand is
-// sub: a git the shared check or another git starts carries no pins.
 func guardRuns(calls []gitCall, sub string) []gitCall {
 	var runs []gitCall
 	for _, call := range calls {
@@ -213,25 +184,6 @@ func guardRuns(calls []gitCall, sub string) []gitCall {
 	return runs
 }
 
-// A push from a blobless clone (`git clone --filter=blob:none`) is read with one fetch from the
-// clone's promisor remote, where git would fetch each file the guard's read and the shared check's
-// read ask for alone, and is refused in the same words as from a full clone (prefetchPush). The
-// shared check is a stand-in that reads every object the push adds (readsNewObjects), and
-// the guard fetches before it runs, so its reads find each file present. The promisor's
-// upload-pack is a stand-in that counts each fetch, whoever starts it.
-//
-//   - Its control: in another blobless clone, a cat-file --batch of two files the clone lacks
-//     fetches twice, one fetch a file, so the counter sees each fetch git makes for a read.
-//   - A full clone makes no fetch, and the guard runs one git config for this, which finds no
-//     promisor remote, and no other git a read does not run: no git fetch, and one diff-tree for
-//     each commit it reads. It writes nothing on its standard error.
-//   - The blobless clone, whose remote is named upstream rather than origin, the remote the push
-//     names, lacks every file of the push before it is read. The read makes one fetch, from
-//     upstream, whose standard input holds every file the read reads and no other, so the files
-//     no read reads, one of a commit before the base and one a commit renames as it is, stay
-//     missing, and the clone lacks none of the push's files after it. The guard writes nothing on
-//     its standard error.
-//   - The same push read again from it fetches nothing.
 func TestAPushFromABloblessCloneIsReadWithOneFetch(t *testing.T) {
 	t.Parallel()
 	p := newPrefetchPush(t)
@@ -300,7 +252,6 @@ func TestAPushFromABloblessCloneIsReadWithOneFetch(t *testing.T) {
 	}
 }
 
-// linesOf is each of ids as a line.
 func linesOf(ids []string) []string {
 	lines := make([]string, len(ids))
 	for i, id := range ids {
@@ -309,10 +260,6 @@ func linesOf(ids []string) []string {
 	return lines
 }
 
-// Where the one fetch fails, the guard writes one line that says so and decides nothing more: the
-// reads then fetch each file the clone lacks as they reach it, and the push is refused for the line
-// the rules refuse, as it is where the fetch succeeds. The promisor's stand-in upload-pack fails
-// its first call, the guard's fetch, and serves every later one.
 func TestAFetchThatFailsLeavesEachFileToTheRead(t *testing.T) {
 	t.Parallel()
 	p := newPrefetchPush(t)
@@ -332,9 +279,6 @@ func TestAFetchThatFailsLeavesEachFileToTheRead(t *testing.T) {
 	}
 }
 
-// Under GIT_NO_LAZY_FETCH git fetches no object a read lacks, and the guard fetches none either:
-// in a blobless clone it runs no git config and no git fetch, nothing reaches the promisor, and
-// the read refuses the push as a setup failure that names the file cat-file answers missing.
 func TestAPushUnderNoLazyFetchFetchesNothing(t *testing.T) {
 	t.Parallel()
 	p := newPrefetchPush(t)
@@ -360,15 +304,6 @@ func TestAPushUnderNoLazyFetchFetchesNothing(t *testing.T) {
 	}
 }
 
-// The shared check fetches the destination's default-branch tip into the clone where the clone
-// lacks it, before it reads the push, and the guard's read of the push counts that tip as held,
-// although in a partial clone the guard lists the push before the shared check runs
-// (Guard.relistPush). The destination's main is A-B-C with v1 at A, and B adds a line the rules
-// refuse; the clone, made when main was B, lacks C; the push is a new branch, B-W, whose W is
-// clean. With a stand-in shared check that fetches the destination's main, B is the
-// destination's and the push passes, from a blobless clone as from a full one. Its control: with a
-// stand-in that fetches nothing, the clone holds no tip that reaches B, and the push is refused
-// for B's line, so the case can fail.
 func TestAPushListedBeforeTheSharedCheckCountsTheTipItFetches(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -404,8 +339,6 @@ func TestAPushListedBeforeTheSharedCheckCountsTheTipItFetches(t *testing.T) {
 git fetch --quiet --no-tags "$2" refs/heads/main || exit 2
 exit 0
 `
-	// push makes a clone of the promisor at B, blobless where filter is set, adds W on a new
-	// branch, and reads the push through a guard whose shared check is check.
 	push := func(t *testing.T, filter bool, check string) error {
 		t.Helper()
 		repo := filepath.Join(t.TempDir(), "repo")
@@ -443,14 +376,6 @@ exit 0
 	}
 }
 
-// A push from a shallow clone of a fork's parent, relisted after the shared check
-// (Guard.relistPush), stops where its first listing stopped. The parent's main is the base and
-// four commits; the clone, two deep, lacks the base, which is the fork's main. The push is one
-// clean commit W on the parent's main, which the parent's tips reach. The stand-in shared check
-// fetches the fork's main, as the real check fetches the destination's default branch, so the
-// clone holds one more of the destination's tips after it. The push passes from a blobless clone
-// as from a clone that is not partial: a walk without the parent's exclusions would reach the
-// shallow boundary and refuse the push as one past it.
 func TestARelistAfterTheSharedCheckStopsWhereTheFirstListingStopped(t *testing.T) {
 	t.Parallel()
 	for _, filter := range []bool{false, true} {

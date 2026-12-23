@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// hashGateFixture is one file of packages/contracts/fixtures/hash-gate, the wire contract of
-// Dispatch's hash gate (R1 of dispatch://INFRA-6065), as its bytes.
 func hashGateFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "hash-gate", name))
@@ -42,16 +40,7 @@ func withApproval(t *testing.T, body []byte, change func(approval map[string]any
 	return changed
 }
 
-// The artifact read takes Dispatch's verdict on an approval from the hash-gate fixtures through
-// the real client: an approval stands (Stands) by digest_owed where Dispatch sends it, whatever
-// the approved version, and by today's rule (ApprovedLatest) where it sends none, so an absent
-// digest_owed and a false one read apart. An approval whose digest Dispatch owes does not stand,
-// though Dispatch shows it approved (artifact-owed.json). The fixtures hold no read of a Dispatch
-// that sends no digest field, so version mode reads artifact.json with neither current_sha256 nor
-// digest_owed, approved at its latest version, and the read the client's own tests serve
-// (approvedAtLatestBody).
 func TestHashGateApprovalReadsTheVerdict(t *testing.T) {
-	// standingDigest is artifact.json's current_sha256, the latest version's digest.
 	const standingDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	standing := hashGateFixture(t, "artifact.json")
 	bodies := map[string][]byte{

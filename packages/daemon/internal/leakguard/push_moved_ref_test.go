@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// checkedPush is the pre-push hook's order: every check, then one source reread.
 func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 	t.Helper()
 	if err := guard.Push(bound(t), req); err != nil {
@@ -22,18 +21,11 @@ func checkedPush(t *testing.T, guard *Guard, req PushRequest) error {
 	return guard.RecheckPushRefs(bound(t), req)
 }
 
-// A source that moves while the shared check reads the push is refused on every path the guard
-// takes, with no rules, to a private and to a public destination. The refusal names the source as
-// a setup failure names it, bounded (shownText), the object it named when checked and the one it
-// names now, and says nothing was sent and to push again. A branch whose name is longer than that
-// bound is shown cut, not whole. A source git's push matches no ref for, HEAD, moves when the check
-// makes a ref that git's push then matches it to, a weak one (refs/remotes/HEAD/HEAD) included.
 func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		ref  string
-		// made is the ref the check moves or makes, ref where it is empty.
+		name       string
+		ref        string
 		made       string
 		rules      bool
 		visibility Visibility
@@ -87,19 +79,6 @@ func TestPushRefMovedDuringSharedCheck(t *testing.T) {
 	}
 }
 
-// The reread of each source after the checks, as git's push resolves it: a ref that still names
-// the checked object clears; a deletion is not read, even outside a repository; a full or
-// abbreviated object name clears, the full one beside a refs/<object name> ref at another commit,
-// which git's push does not match; a name a branch and a remote-tracking ref match, a strong and a
-// weak match, reads the branch, the one git's push sends, and clears. Each source the reread
-// refuses is a setup failure that names the source and its cause: a ref that no longer exists,
-// which no ref matches and which names no object, by the object read that failed; a name two
-// strong refs match and a name two weak ones match, which git's push refuses as ambiguous, by the
-// words that the source matches more than one ref. The two weak matches are refs/remotes/pair and
-// refs/remotes/pair/HEAD, which no ref update makes together, since the one's name is a directory
-// of the other's, but which git reads from a packed-refs file that holds both
-// (fixturegit.PackTwoWeakRefs). A git that does not read that file, as with the reftable ref
-// store, matches no ref to that name, and the cause tells that refusal from the ambiguity.
 func TestPushRereadsEachSourceShape(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()
@@ -118,10 +97,8 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	guard := New(Options{Check: leakguardtest.Write(t, t.TempDir(), passes), Env: fixtureenv.Isolated(t.TempDir())})
 	for _, tc := range []struct {
 		name, ref, oid string
-		// cause is the start of the failure under the setup failure the reread refuses the source
-		// as, and "" for a source it clears.
-		cause  string
-		noRepo bool
+		cause          string
+		noRepo         bool
 	}{
 		{"unmoved ref", "refs/heads/main", sha, "", false},
 		{"deleted ref", "refs/heads/missing", noSHA, "", true},
@@ -152,16 +129,6 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	}
 }
 
-// The reread of a source runs each of its gits under the push's own locale, as git's push resolves
-// the source: git matches a `^{/regex}` by LC_CTYPE, so a reread under another locale can name
-// another commit than the one git sends. The test reads the locale each git is handed, from a git
-// first on the guard's PATH that records the locale variables it was given, LC_ALL (which, when not
-// empty, decides every locale category), LC_CTYPE and LANG, and then runs the real git, rather than
-// a regex's answer, which depends on how a git and its libc were built. Each subtest's push holds
-// one locale variable, LC_ALL at C.UTF-8, LC_ALL at C, or LC_CTYPE alone at C.UTF-8, so a reread
-// that sets a locale of its own fails one of them. Only the names are read, so no locale need be
-// installed. The source names no ref, so the reread also reads it as an object name, the read that
-// matches the regex, and the test requires that read among the gits recorded.
 func TestPushRereadsASourceUnderThePushsOwnLocale(t *testing.T) {
 	t.Parallel()
 	const source = "HEAD^{/^checked}"

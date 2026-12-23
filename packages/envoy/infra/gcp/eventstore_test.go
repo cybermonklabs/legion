@@ -33,14 +33,8 @@ const (
 	eventStoreProviderOf = "urn:pulumi:s::p::" + eventStoreType + "$" + kubernetesProviderType + "::event-store-kubernetes::"
 )
 
-// eventStoreResolvedSeedInputs are gcp:EventStore's string Inputs, which may come from another
-// resource and so are checked for a seed once they resolve, not by the resolver.
 var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls", "backup.bucket"}
 
-// eventStoreKubernetesTypes are what the default store registers on its own Kubernetes provider:
-// its StorageClass, the config.d and scripts ConfigMaps and the users.d Secret, the headless
-// Service, the server's NetworkPolicy and StatefulSet, and the reader's ConfigMap, Secret,
-// Deployment and NetworkPolicy.
 var eventStoreKubernetesTypes = []string{
 	eventStoreClassType, configMapType, configMapType, kubeSecretType, serviceType, networkPolicyType, eventStoreStateful,
 	configMapType, kubeSecretType, deploymentType, networkPolicyType,
@@ -59,8 +53,6 @@ func eventStoreArgs() *gcp.EventStoreArgs {
 	}
 }
 
-// runEventStore constructs a store named example-store from args under the mocks, with the random
-// provider a consumer's program gives it.
 func runEventStore(t *testing.T, args *gcp.EventStoreArgs) (*pulumitest.Mocks, error) {
 	t.Helper()
 	return runEventStoreNamed(t, "example-store", args, newRandomProvider)
@@ -72,8 +64,6 @@ func runEventStoreNamed(t *testing.T, name string, args *gcp.EventStoreArgs, pro
 	return m, runEventStoreOn(m, name, args, providers...)
 }
 
-// runEventStoreOn is runEventStoreNamed on mocks the caller owns, so a test can change what they
-// compute.
 func runEventStoreOn(m *pulumitest.Mocks, name string, args *gcp.EventStoreArgs, providers ...func(*pulumi.Context) (pulumi.ProviderResource, error)) error {
 	return m.Run(func(ctx *pulumi.Context) error {
 		var opts []pulumi.ResourceOption
@@ -96,15 +86,11 @@ func runDefaultEventStore(t *testing.T) *pulumitest.Mocks {
 	return m
 }
 
-// podTemplateOf is the pod template of the workload of type typ named name, every wrapper off.
 func podTemplateOf(t *testing.T, m *pulumitest.Mocks, typ, name string) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.Named(t, typ, name).Inputs["spec"].ObjectValue()["template"]).(map[string]any)
 }
 
-// requireTemplateGolden pins a pod template whole, but for each annotation that digests a file
-// package eventstore renders, which the golden names by the file and this checks against it, so a
-// change to a file's text, which its own golden pins, leaves these goldens as they are.
 func requireTemplateGolden(t *testing.T, template map[string]any, golden string, files ...templateFile) {
 	t.Helper()
 	annotations := template["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -128,35 +114,23 @@ func requireTemplateGolden(t *testing.T, template map[string]any, golden string,
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
 
-// templateFile is a file package eventstore renders whose SHA-256 a pod annotation holds, for
-// requireTemplateGolden, beside the files every store renders.
 type templateFile struct{ annotation, name, text string }
 
-// This golden is the component's declaration: every resource the default inputs register, with
-// the name and the parent each is given.
 func TestEventStoreRegistrationsMatchTheGolden(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, readGolden(t, "event-store-registrations.golden"), dispatchRegistrations(runDefaultEventStore(t)))
 }
 
-// The server's pod runs ClickHouse on the image's entrypoint beside the access-sync sidecar, both
-// as the image's clickhouse user, with config.d and users.d mounted whole and the data on the
-// claim; the annotations roll it on a config.d or script change.
 func TestEventStoreServerPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	requireTemplateGolden(t, podTemplateOf(t, runDefaultEventStore(t), eventStoreStateful, "event-store"), "event-store-server-pod.golden")
 }
 
-// The reader's pod runs Redpanda Connect on telemetry's nkey configuration, with the seed mounted
-// from the consumer's Secret, legion_connect's password from the component's, and no token.
 func TestEventStoreReaderPodMatchesGolden(t *testing.T) {
 	t.Parallel()
 	requireTemplateGolden(t, podTemplateOf(t, runDefaultEventStore(t), deploymentType, "event-store-reader"), "event-store-reader-pod.golden")
 }
 
-// Each object holds what package eventstore renders, its goldens' (eventstore/testdata): config.d,
-// the access-sync script and the reader's configuration as plain data, and users.d, for the
-// passwords the component generated, and legion_connect's password, as secrets.
 func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	t.Parallel()
 	m := runDefaultEventStore(t)
@@ -167,7 +141,6 @@ func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	require.Equal(t, map[string]any{"access-sync.sh": eventstore.AccessSync()}, data(configMapType, "event-store-scripts", "data"))
 	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderConfig()}, data(configMapType, "event-store-reader", "data"))
 
-	// The mocks give each RandomPassword the result <name>-result.
 	secretValue := func(name, key string) string {
 		data, secret := pulumitest.Plain(m.Named(t, kubeSecretType, name).Inputs["stringData"])
 		require.True(t, secret, "%s's data is a secret", name)
@@ -188,9 +161,6 @@ func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	require.Len(t, registrationsOf(m, randomPasswordType), 4)
 }
 
-// The StatefulSet is protected, so a change that would replace it fails the preview; it waits on
-// every object its pod mounts and on the StorageClass; and its one claim, diskSizeGb on that
-// class, is retained when the StatefulSet is deleted or scaled down.
 func TestEventStoreStatefulSetIsProtectedAndKeepsItsClaim(t *testing.T) {
 	t.Parallel()
 	m := runDefaultEventStore(t)
@@ -222,9 +192,6 @@ func TestEventStoreStatefulSetIsProtectedAndKeepsItsClaim(t *testing.T) {
 	}}, spec["volumeClaimTemplates"])
 }
 
-// Without storageClassName the component declares its own class, pd-balanced, reclaim policy
-// Retain, bound once the pod is scheduled and expandable, named for the namespace and the store,
-// since a class is the cluster's; with it, the claim names that class and none is declared.
 func TestEventStoreDeclaresItsOwnStorageClassOnlyWithoutOne(t *testing.T) {
 	t.Parallel()
 	class := inputsOf(runDefaultEventStore(t).One(t, eventStoreClassType))
@@ -250,8 +217,6 @@ func TestEventStoreDeclaresItsOwnStorageClassOnlyWithoutOne(t *testing.T) {
 	require.Equal(t, map[string]any{"requests": map[string]any{"storage": "250Gi"}}, claim["resources"])
 }
 
-// The server's pods admit the HTTP and native ports from every pod of each client namespace and
-// the native port from the reader alone; the reader's pods admit nothing.
 func TestEventStoreNetworkPolicies(t *testing.T) {
 	t.Parallel()
 	args := eventStoreArgs()
@@ -281,8 +246,6 @@ func TestEventStoreNetworkPolicies(t *testing.T) {
 	require.Equal(t, podTemplateOf(t, m, deploymentType, "event-store-reader")["metadata"].(map[string]any)["labels"], reader["podSelector"].(map[string]any)["matchLabels"])
 }
 
-// The store builds its own Kubernetes provider, its child, from kubeconfig, kept secret, with
-// server-side apply and mutable ConfigMaps and Secrets, and every Kubernetes child runs on it.
 func TestEventStoreBuildsItsOwnKubernetesProvider(t *testing.T) {
 	t.Parallel()
 	m := runDefaultEventStore(t)
@@ -306,14 +269,6 @@ func TestEventStoreBuildsItsOwnKubernetesProvider(t *testing.T) {
 	require.ElementsMatch(t, eventStoreKubernetesTypes, kube)
 }
 
-// A users.xml change is an update of the Secret event-store-users alone. pulumi-kubernetes v4.35.0
-// plans a change of a Secret's data as a replacement unless its provider makes Secrets mutable
-// (provider/pkg/provider/diff.go), and a replacement under the Secret's fixed name deletes it
-// first, under the running server, which mounts it as users.d. So the store's provider makes them
-// mutable, and neither Secret asks for a replacement of its own; new passwords, which change
-// users.xml and the reader's Secret, then leave the server's StatefulSet as it was, since the
-// server reloads users.d with no restart, while the reader's pod template follows its Secret's
-// resourceVersion.
 func TestEventStoreUpdatesItsSecretsInPlace(t *testing.T) {
 	t.Parallel()
 	before := runDefaultEventStore(t)
@@ -346,8 +301,6 @@ func TestEventStoreUpdatesItsSecretsInPlace(t *testing.T) {
 		"a users.xml change leaves the server's StatefulSet as it was")
 }
 
-// The passwords are random resources, so the store requires the consumer's random provider, and
-// refuses before it registers anything when none is given.
 func TestEventStoreRequiresTheRandomProviderBeforeRegistering(t *testing.T) {
 	t.Parallel()
 	m, err := runEventStoreNamed(t, "example-store", eventStoreArgs())
@@ -355,8 +308,6 @@ func TestEventStoreRequiresTheRandomProviderBeforeRegistering(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// eventStoreRefusal is one invalid input: edit makes it of eventStoreArgs, and the resolver
-// refuses it as a core.InputError naming input, its message holding each of err.
 type eventStoreRefusal struct {
 	name  string
 	edit  func(*gcp.EventStoreArgs)
@@ -364,12 +315,10 @@ type eventStoreRefusal struct {
 	err   []string
 }
 
-// The resolver refuses every invalid plain input, naming it, with no engine.
 func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 	t.Parallel()
 	type A = gcp.EventStoreArgs
 	str := pulumi.StringRef
-	// slashedKey is a key no Secret may hold.
 	const slashedKey = "nats" + "/" + "seed"
 	rows := []eventStoreRefusal{
 		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
@@ -443,7 +392,6 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		})
 	}
 	require.NoError(t, gcp.ResolveEventStore(eventStoreArgs()))
-	// The remedies the refusals give resolve.
 	for name, edit := range map[string]func(*A){
 		"replicas 2":                     func(a *A) { a.Replicas = pulumi.IntRef(2) },
 		"replicas 3":                     func(a *A) { a.Replicas = pulumi.IntRef(3) },
@@ -458,7 +406,6 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 	}
 }
 
-// The constructor refuses an invalid input naming the component, before it registers anything.
 func TestEventStoreRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	t.Parallel()
 	args := eventStoreArgs()
@@ -468,8 +415,6 @@ func TestEventStoreRefusesAnInvalidInputBeforeRegistering(t *testing.T) {
 	require.Equal(t, []string{randomProviderType}, m.Types(), "nothing registered but the program's own provider")
 }
 
-// NewEventStore quotes the name in every refusal and registers the component under it, so a seed
-// there is refused first, before anything registers.
 func TestEventStoreRefusesASeedInTheComponentName(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -482,8 +427,6 @@ func TestEventStoreRefusesASeedInTheComponentName(t *testing.T) {
 	require.Equal(t, []string{randomProviderType}, m.Types(), "nothing registered but the program's own provider")
 }
 
-// eventStoreSeedRows are a seed in each plain string input: path names the input in the
-// refusal's message, and the refusal's input is the input itself, a list by its own name.
 func eventStoreSeedRows() []struct {
 	path string
 	edit func(*gcp.EventStoreArgs, string)
@@ -510,7 +453,6 @@ func eventStoreSeedRows() []struct {
 	}
 }
 
-// backupOf is a's backup, made with a schedule and a location first if a has none.
 func backupOf(a *gcp.EventStoreArgs) *gcp.EventStoreBackupArgs {
 	if a.Backup == nil {
 		a.Backup = &gcp.EventStoreBackupArgs{Schedule: "25 3 * * *", Location: pulumi.StringRef("us-central1")}
@@ -518,8 +460,6 @@ func backupOf(a *gcp.EventStoreArgs) *gcp.EventStoreBackupArgs {
 	return a.Backup
 }
 
-// A seed in any plain string input is refused naming the input by its path, never its value,
-// before any other refusal of that input could quote it.
 func TestEventStoreRefusesASeedInAnyPlainInput(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -535,8 +475,6 @@ func TestEventStoreRefusesASeedInAnyPlainInput(t *testing.T) {
 	}
 }
 
-// Every string input has a seed row, or is an Input checked once it resolves, so a new input
-// cannot go unchecked; an object input's fields each by their path.
 func TestEventStoreHasASeedRowForEveryStringInput(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -565,9 +503,6 @@ func TestEventStoreHasASeedRowForEveryStringInput(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
-// natsUrls may come from another resource, so it is checked once it resolves: a URL the reader
-// cannot take fails the update naming the component and natsUrls, never quoting the URL, and no
-// reader is registered with it.
 func TestEventStoreRefusesAnInvalidNatsUrlOnceItResolves(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -591,7 +526,6 @@ func TestEventStoreRefusesAnInvalidNatsUrlOnceItResolves(t *testing.T) {
 	}
 }
 
-// eventStoreConstructInputs are eventStoreArgs' plain fields, as a consumer sends them.
 func eventStoreConstructInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"namespace":          property.New("event-store"),
@@ -611,8 +545,6 @@ func constructEventStore(t *testing.T, inputs map[string]property.Value, dryRun 
 	return m, resp, err
 }
 
-// requireEventStoreOutputs requires Construct's state to hold the store's plain outputs, known,
-// and its passwords as secrets.
 func requireEventStoreOutputs(t *testing.T, resp p.ConstructResponse) {
 	t.Helper()
 	for key, value := range map[string]string{
@@ -636,10 +568,6 @@ func requireEventStoreOutputs(t *testing.T, resp p.ConstructResponse) {
 	}
 }
 
-// The plugin's Construct copies a consumer's inputs into EventStoreArgs. kubeconfig and natsUrls
-// are the inputs a consumer takes from its own resources (the cluster's kubeconfig, the hub's
-// serviceUrl), so they arrive as another resource's outputs, and reach the provider and the
-// reader.
 func TestConstructTakesTheEventStoreKubeconfigAndNatsUrlsFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := eventStoreConstructInputs()
@@ -659,8 +587,6 @@ func TestConstructTakesTheEventStoreKubeconfigAndNatsUrlsFromAnotherResource(t *
 	}
 }
 
-// At preview kubeconfig and natsUrls may be unknown (the cluster and the hub are created in the
-// same update): the resolver judges them by being set, and the plain outputs stay known.
 func TestConstructTakesAnUnknownEventStoreKubeconfigAndNatsUrlsUnderPreview(t *testing.T) {
 	t.Parallel()
 	inputs := eventStoreConstructInputs()
@@ -671,8 +597,6 @@ func TestConstructTakesAnUnknownEventStoreKubeconfigAndNatsUrlsUnderPreview(t *t
 	requireEventStoreOutputs(t, resp)
 }
 
-// A plain field is for a literal: Construct refuses one whose input carries a dependency, before
-// the store registers anything, the integer one too.
 func TestConstructRefusesAnEventStorePlainFieldFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	for input, value := range map[string]property.Value{
@@ -692,9 +616,6 @@ func TestConstructRefusesAnEventStorePlainFieldFromAnotherResource(t *testing.T)
 	}
 }
 
-// kubeconfig is read only once it resolves, through the rule gcp:Dispatch's credentials run: a
-// blank kubeconfig and one holding an nkey seed fail the update naming kubeconfig and never the
-// value, and no provider is built from it.
 func TestConstructRefusesABlankOrSeededEventStoreKubeconfig(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// githubUseFixture is a fixture of github_rate messages declared as streams (c-github-use's,
-// testdata/github-use/fixture.json): each stream is one process's messages for one scope, one a
-// minute from First for Minutes minutes, numbered from 1, each listing every caller of Callers
-// with the calls of its Calls rows that cover the minute, the windows and holds declared at the
-// minute, and none of the minutes Removed, whose seq is then missing; a minute of Retired, one of
-// Removed, goes on its scope's retired CI-lane subject in place of the stream's.
 type githubUseFixture struct {
 	Installation struct {
 		ID      uint64 `json:"id"`
@@ -25,20 +19,18 @@ type githubUseFixture struct {
 	Streams []githubUseStream `json:"streams"`
 }
 
-// githubUseStream is one process's messages for one scope (githubUseFixture).
 type githubUseStream struct {
-	Name       string `json:"name"`
-	Program    string `json:"program"`
-	Deployment string `json:"deployment"`
-	Project    string `json:"project"`
-	Process    string `json:"process"`
-	Started    string `json:"started"`
-	// Scope is installation, app or none.
-	Scope   string   `json:"scope"`
-	First   string   `json:"first"`
-	Minutes int      `json:"minutes"`
-	Callers []string `json:"callers"`
-	Calls   []struct {
+	Name       string   `json:"name"`
+	Program    string   `json:"program"`
+	Deployment string   `json:"deployment"`
+	Project    string   `json:"project"`
+	Process    string   `json:"process"`
+	Started    string   `json:"started"`
+	Scope      string   `json:"scope"`
+	First      string   `json:"first"`
+	Minutes    int      `json:"minutes"`
+	Callers    []string `json:"callers"`
+	Calls      []struct {
 		Caller string `json:"caller"`
 		From   int    `json:"from"`
 		To     int    `json:"to"`
@@ -57,9 +49,6 @@ type githubUseStream struct {
 	Retired []int `json:"retired"`
 }
 
-// LoadGithubUseFixture reads the fixture at path and answers its messages as github-rate
-// publishes, stream by stream, each in minute order, the removed minutes left out but for the
-// retired ones, each on its scope's retired subject, notifications.ci.<scope>.<id>.github_rate.
 func LoadGithubUseFixture(path string) ([]Publish, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -106,13 +95,10 @@ func LoadGithubUseFixture(path string) ([]Publish, error) {
 	return publishes, nil
 }
 
-// githubRateTime is t as a github_rate message writes a time: RFC 3339 in UTC with Z, as Go's
-// time.Time marshals after UTC.
 func githubRateTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-// message is the stream's message at minute.
 func (s githubUseStream) message(fixture githubUseFixture, first time.Time, minute int) githubRatePayload {
 	readAt := first.Add(time.Duration(minute) * time.Minute)
 	message := githubRatePayload{
@@ -156,8 +142,6 @@ func (s githubUseStream) message(fixture githubUseFixture, first time.Time, minu
 	return message
 }
 
-// githubRatePayload is a github_rate message's payload: an id the message does not name is null,
-// a first message's previous_read_at is null, and leaving is always present.
 type githubRatePayload struct {
 	ScopeKind        string             `json:"scope_kind"`
 	ScopeID          string             `json:"scope_id"`
