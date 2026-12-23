@@ -2446,6 +2446,7 @@ func includes(selector, value string) bool {
 // list where it names none. ok is false where it names more than listenerwire.MaxSessionQueryIDs
 // distinct ids, which the route refuses.
 func sessionQueryIDs(selector string) (ids []string, ok bool) {
+	ids = []string{}
 	seen := map[string]struct{}{}
 	for field := range strings.SplitSeq(selector, ",") {
 		id := strings.TrimSpace(field)
@@ -2508,9 +2509,6 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			list = func(include ...session.ListOption) ([]session.ListEntry, error) {
 				return sessions.ListByIDs(ids, include...)
 			}
-			if ids == nil {
-				ids = []string{}
-			}
 			readRoles = func() (map[string][]string, error) { return registry.RolesOf(ids) }
 		}
 		include := sessionsListing
@@ -2550,7 +2548,8 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
 				continue
 			}
-			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
+			projects := entryScope(entry.SessionEntry)
+			hidden, err := hold.hidesScope(projects)
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -2576,10 +2575,8 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 				privateProjectsUnknownRefusal().write(w)
 				return
 			}
-			if showProjects {
-				if scope := entryScope(entry.SessionEntry); scope.known {
-					info.Projects = new(append([]string{}, scope.projects...))
-				}
+			if showProjects && projects.known {
+				info.Projects = new(append([]string{}, projects.projects...))
 			}
 			result = append(result, info)
 		}
@@ -2589,40 +2586,11 @@ func sessionsHandler(registry *store.Registry, sessions *session.SessionRegistry
 				writeBusUnavailable(w, err)
 				return
 			}
-			index := make(map[string]int, len(result))
-			for i := range result {
-				index[result[i].SessionID] = i
+			result, err = mergeSuspendedRows(result, marked, scope, hold, titleFilter, showProjects, dirFilter == "")
+			if err != nil {
+				writePrivateHoldError(w, err)
+				return
 			}
-			for _, mark := range marked {
-				info := mark.info
-				if scope != nil && !slices.ContainsFunc(mark.scope.projects, func(project string) bool {
-					return slices.Contains(scope.projects, project)
-				}) {
-					continue
-				}
-				hidden, err := hold.hidesScope(mark.scope)
-				if err != nil {
-					writePrivateHoldError(w, err)
-					return
-				}
-				if hidden || !strings.Contains(info.Title, titleFilter) {
-					continue
-				}
-				if showProjects {
-					info.Projects = &mark.scope.projects
-				}
-				if i, found := index[info.SessionID]; found {
-					result[i] = info
-					continue
-				}
-				if dirFilter != "" {
-					continue
-				}
-				result = append(result, info)
-			}
-			slices.SortFunc(result, func(a, b listenerwire.SessionInfo) int {
-				return strings.Compare(a.SessionID, b.SessionID)
-			})
 		}
 		writeJSON(w, http.StatusOK, result)
 	}

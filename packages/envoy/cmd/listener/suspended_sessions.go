@@ -12,6 +12,7 @@ import (
 	nats "github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -33,7 +34,7 @@ type sessionListingOptions struct {
 
 type sessionMarkStore struct {
 	keys    func(context.Context, string, string) ([]string, error)
-	request native.SessionMarkRequest
+	request bus.SessionMarkRequest
 }
 
 func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRegistration, error) {
@@ -45,7 +46,7 @@ func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRe
 		if err != nil {
 			return nil, err
 		}
-		ids = make([]string, 0, len(keys))
+		ids = keys[:0]
 		for _, key := range keys {
 			if id, ok := strings.CutPrefix(key, native.SessionMarkKeyPrefix); ok {
 				ids = append(ids, id)
@@ -63,7 +64,7 @@ func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRe
 			break
 		}
 		group.Go(func() error {
-			data, err := native.ReadSessionMark(readCtx, s.request, id)
+			data, err := bus.ReadSessionMark(readCtx, s.request, id)
 			if err != nil {
 				return err
 			}
@@ -80,6 +81,45 @@ func (s sessionMarkStore) list(ctx context.Context, ids []string) ([]suspendedRe
 		return nil, err
 	}
 	return slices.DeleteFunc(rows, func(row suspendedRegistration) bool { return !row.scope.known }), nil
+}
+
+// The registration list arrives sorted by session ID. A replacement keeps its position.
+// Only the registration rows have directory data. A directory filter may replace one of those
+// rows with its mark, but cannot add a session that the registration list did not match.
+func mergeSuspendedRows(rows []listenerwire.SessionInfo, marked []suspendedRegistration, scope *edgeScope, hold *privateHold, titleFilter string, showProjects, allowNewRows bool) ([]listenerwire.SessionInfo, error) {
+	registered := len(rows)
+	for _, mark := range marked {
+		info := mark.info
+		if scope != nil && !slices.ContainsFunc(mark.scope.projects, func(project string) bool {
+			return slices.Contains(scope.projects, project)
+		}) {
+			continue
+		}
+		hidden, err := hold.hidesScope(mark.scope)
+		if err != nil {
+			return nil, err
+		}
+		if hidden || !strings.Contains(info.Title, titleFilter) {
+			continue
+		}
+		if showProjects {
+			info.Projects = &mark.scope.projects
+		}
+		i, found := slices.BinarySearchFunc(rows[:registered], info.SessionID, compareSessionID)
+		if found {
+			rows[i] = info
+		} else if allowNewRows {
+			rows = append(rows, info)
+		}
+	}
+	if len(rows) > registered {
+		slices.SortFunc(rows, func(a, b listenerwire.SessionInfo) int { return compareSessionID(a, b.SessionID) })
+	}
+	return rows, nil
+}
+
+func compareSessionID(info listenerwire.SessionInfo, id string) int {
+	return strings.Compare(info.SessionID, id)
 }
 
 func decodeSuspendedRegistration(id string, data []byte) suspendedRegistration {

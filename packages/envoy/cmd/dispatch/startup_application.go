@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -65,10 +64,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}
 	if natsClient != nil {
 		if boot.SuspendedRoster {
-			request := natsClient.APIRequester().RequestWithContext
-			built.SessionSuspendedSince = func(ctx context.Context, id string) (string, error) {
-				return native.ReadSessionSuspendedSince(ctx, request, id)
-			}
+			built.SessionSuspendedSince = natsClient.SessionSuspendedSince
 		}
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}

@@ -132,16 +132,19 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !s.requireAuthenticated(w, r) {
 		return nil, false
 	}
-	listed, ok := s.rosterSessions(w, r)
+	listed, hidden, ok := s.rosterSessions(w, r)
 	if !ok {
 		return nil, false
 	}
-	if len(listed) == 0 {
+	// The roster's list is every read's, so filter and sort one copy.
+	sessions := slices.Clone(listed)
+	if hidden != nil {
+		sessions = slices.DeleteFunc(sessions, hidden)
+	}
+	if len(sessions) == 0 {
 		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
 		return []agentResponse{}, true
 	}
-	// The roster's list is every read's, so the sort orders a copy of it.
-	sessions := slices.Clone(listed)
 	sort.SliceStable(sessions, func(left, right int) bool {
 		if sessions[left].LastSeen != sessions[right].LastSeen {
 			return sessions[left].LastSeen > sessions[right].LastSeen
@@ -202,18 +205,18 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	return rows, true
 }
 
-// rosterSessions returns the shared listener roster in the listener's order. Callers must copy
-// it before sorting or changing it.
-func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+// rosterSessions returns the shared listener roster in the listener's order and, where needed,
+// a predicate for rows the viewer must not see. Callers must copy the roster before changing it.
+func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, func(envoy.Session) bool, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return nil, nil, false
 	}
 
 	roster, err := s.readRouteRoster(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, nil, false
 	}
 	if !roster.answered && s.lifetime.Err() != nil {
 		// The shared fetch uses the process lifetime, so its failure during shutdown says
@@ -225,20 +228,17 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 		// Retry-After instead of reporting the listener as unreachable.
 		if roster.reason == model.RouteReasonRefilling {
 			writeEnvoyRefilling(w, r, roster.retryAfter)
-			return nil, false
+			return nil, nil, false
 		}
 		s.writeEnvoyError(w, r, roster.err)
-		return nil, false
+		return nil, nil, false
 	}
 	hidden, err := s.hiddenRosterSession(r, roster.sessions)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return nil, false
+		return nil, nil, false
 	}
-	if hidden == nil {
-		return roster.sessions, true
-	}
-	return slices.DeleteFunc(slices.Clone(roster.sessions), hidden), true
+	return roster.sessions, hidden, true
 }
 
 func (s *server) hiddenRosterSession(r *http.Request, sessions []envoy.Session) (func(envoy.Session) bool, error) {
@@ -301,7 +301,7 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessions, ok := s.rosterSessions(w, r)
+	sessions, hidden, ok := s.rosterSessions(w, r)
 	if !ok {
 		return
 	}
@@ -320,6 +320,9 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	rows := []agentStateRow{}
 	for _, session := range sessions {
 		if _, named := ids[session.SessionID]; !named && !slices.ContainsFunc(session.Roles, holdsNamedRole) {
+			continue
+		}
+		if hidden != nil && hidden(session) {
 			continue
 		}
 		row := agentStateRow{

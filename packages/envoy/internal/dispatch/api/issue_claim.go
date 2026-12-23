@@ -187,10 +187,6 @@ type holderLiveness struct {
 // cycle rather than deciding from a snapshot that does not describe the holder.
 var errHolderUnjudged = errors.New("claim holder was not covered by the liveness snapshot")
 
-// fetchHolderLiveness reads the holder's own registration, and looks for a standing mark when
-// the registration is no longer live. Only this lookup decides a claim write; the issue page
-// uses the shared roster, whose listener answer can be up to five seconds older.
-//
 // It must be called with nothing held: it is a cross-service HTTP call of up to five seconds,
 // and each process's pool is bounded (store.sharedPoolSize), so a connection held across it is
 // one fewer for that process's other requests, and a row lock held across it stalls every

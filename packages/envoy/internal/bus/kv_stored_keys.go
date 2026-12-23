@@ -273,15 +273,7 @@ func (c *Client) StoredBucketKeys(ctx context.Context, bucket, keys string) ([]s
 		defer cancel()
 	}
 	return storedKeys(subjectsPrefix(bucket), 0, func(offset int) (subjectsPage, error) {
-		subject, request, err := subjectsRequest(bucket, keys, offset)
-		if err != nil {
-			return subjectsPage{}, err
-		}
-		answer, err := c.requestConfirmed(ctx, subject, request)
-		if err != nil {
-			return subjectsPage{}, err
-		}
-		return decodeSubjectsPage(answer.Data)
+		return readSubjectsPage(ctx, c.requestConfirmed, bucket, keys, offset)
 	})
 }
 
@@ -315,16 +307,20 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 // request went out on, ErrRequestLostWithConnection, where nats.go's own request would wait out
 // ctx for an answer the drop lost. The helper names the answer's error (namedOn), once.
 func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
-	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
+	if kv.owner != nil {
+		return readSubjectsPage(ctx, kv.owner.requestConfirmed, kv.Bucket(), keys, offset)
+	}
+	return readSubjectsPage(ctx, func(ctx context.Context, subject string, request []byte) (*nats.Msg, error) {
+		return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
+	}, kv.Bucket(), keys, offset)
+}
+
+func readSubjectsPage(ctx context.Context, request func(context.Context, string, []byte) (*nats.Msg, error), bucket, keys string, offset int) (subjectsPage, error) {
+	subject, body, err := subjectsRequest(bucket, keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	var answer *nats.Msg
-	if kv.owner != nil {
-		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
-	} else {
-		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
-	}
+	answer, err := request(ctx, subject, body)
 	if err != nil {
 		return subjectsPage{}, err
 	}

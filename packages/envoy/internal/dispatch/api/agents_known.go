@@ -94,8 +94,6 @@ const knownSessionIDMax = text.MaxTargetBytes
 // the id. A page asks once for every such reference it holds (knownSessionsStatement reads them
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
-// For scoped rows, the same viewer check as the agents list decides whether the title is visible.
-//
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
 // included), a value that is no session id by text.IsSessionID, the rule every route that takes a
