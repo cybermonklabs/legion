@@ -453,24 +453,23 @@ theorem proposedCarryStopsWithoutSuccessor (merge : OpaqueMerge.State) :
 
 private abbrev nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 4)))
 
-private theorem quietNudge {s : State} (owed : OwedRecord)
+private def nudgeOutput (s : State) (stamp : Nat) : State :=
+  let next := NativeTiming.mapDaemon s.fleet fun d => { d with nudged := put d.nudged 4 (some stamp) }
+  { s with fleet := next, native := s.native.captureFleet s.fleet nudgeLabel next }
+
+private theorem sampledNudge {s : State} (owed : OwedRecord) (stamp : Nat)
     (stored : (NativeDuties.world s.fleet).dispatch.obligations 4 = some owed)
     (pending : (NativeDuties.world s.fleet).dispatch.decided 4 = none)
     (fresh : (NativeDuties.world s.fleet).daemon.nudged 4 = none)
     (running : (NativeDuties.world s.fleet).daemon.attempts 3 =
       some ⟨owed.key, .architect, .running⟩)
-    (due : owed.deadline ≤ s.fleet.now)
-    (untracked : s.gap = none) (unattached : s.modeIssue = none)
-    (permitted : ∀ t, Rules.permitsNativeFleet {} s nudgeLabel t) :
-    ∃ t, Step {} s .daemon (.fleet nudgeLabel) t ∧
-      (NativeDuties.world t.fleet).daemon.nudged 4 = some s.fleet.now := by
-  let w := NativeDuties.world s.fleet
-  let after := { w with daemon := { w.daemon with nudged := put w.daemon.nudged 4 (some s.fleet.now) } }
-  let next := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := after } }
-  let t := s.fleet.afterBase (.engine (.engine (.nudgeArchitect 4))) next
+    (due : owed.deadline ≤ stamp) (untracked : s.gap = none) (unattached : s.modeIssue = none)
+    (permitted : Rules.permitsNativeFleet {} s nudgeLabel (nudgeOutput s stamp).fleet) :
+    Step {} s .daemon (.fleet nudgeLabel) (nudgeOutput s stamp) := by
+  let t := (nudgeOutput s stamp).fleet
   have move : TimedFleet.Step s.fleet .daemon nudgeLabel t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.nudgeArchitect _ 4 s.fleet.now owed 3 stored pending due fresh running) rfl) trivial trivial)
+      (.nudgeArchitect _ 4 stamp owed 3 stored pending due fresh running) rfl) trivial trivial)
       trivial trivial
   have keep : s.keepsMode t := by
     intro i bound
@@ -485,8 +484,31 @@ private theorem quietNudge {s : State} (owed : OwedRecord)
         cases kind <;> cases impossible
       · rintro _ ⟨kind, _⟩ impossible
         cases kind <;> cases impossible
-  exact ⟨_, .fleet s (.native move) (State.keepsModeAtOfKeepsMode keep)
-    untracked trivial (Or.inl rfl) (permitted t) drain, rfl⟩
+  exact .fleet s (.native move) (State.keepsModeAtOfKeepsMode keep)
+    untracked trivial (Or.inl rfl) permitted drain
+
+private def clockTick (s : State) : State :=
+  let next : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := next, native := s.native.captureFleet s.fleet .tick next }
+
+private theorem takesClockTick (s : State) (cfg : ∃ limits, s.native.limits = some limits)
+    (quiet : s.native.pendingInput = none) (free : s.gap = none) (unattached : s.modeIssue = none) :
+    Step {} s .daemon (.fleet .tick) (clockTick s) := by
+  obtain ⟨limits, configured⟩ := cfg
+  have gate : Rules.permitsDrainFleet {} s .tick (clockTick s).fleet := by
+    unfold Rules.permitsDrainFleet
+    rw [configured]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  refine .fleet s (.native (.tick s.fleet)) (State.keepsModeAtOfKeepsMode ?_)
+    free trivial (Or.inl rfl) ?_ gate
+  · intro _ h
+    rw [unattached] at h
+    cases h
+  · simp [Rules.permitsNativeFleet, configured, Rules.allowsNormal, quiet]
 
 private theorem reachablePrefix (merge : OpaqueMerge.State) (n : Nat) (beforeEnd : n ≤ 10) :
     Path {} (Contracts.Proofs.R9.dutyDepartureState merge 0) (Contracts.Proofs.R9.dutyDepartureState merge n) := by
@@ -513,17 +535,8 @@ theorem fenceRejectsOldArchitectNudge (merge : OpaqueMerge.State) :
       (∀ t, ¬ Step {} fenced .daemon (.fleet nudgeLabel) t) ∧
       (∀ f, ¬ Rules.permitsNativeGap {} fenced (.fleet nudgeLabel) f) := by
   let s := Contracts.Proofs.R9.dutyDepartureState merge 10
-  let next : TimedFleet.State := { s.fleet with now := s.fleet.now + 1 }
-  let due : State := { s with fleet := next, native := s.native.captureFleet s.fleet .tick next }
-  have gate : Rules.permitsDrainFleet {} s .tick next := by
-    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
-    · rintro _ ⟨kind, _⟩ _ impossible
-      cases kind <;> cases impossible
-    · rintro _ ⟨kind, _⟩ impossible
-      cases kind <;> cases impossible
-  have tick : Step {} s .daemon (.fleet .tick) due :=
-    .fleet s (.native (.tick s.fleet)) (by intro _ h; cases h)
-      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ gate
+  let due := clockTick s
+  have tick := takesClockTick s ⟨{}, rfl⟩ rfl rfl rfl
   let issue := ((NativeDuties.world due.fleet).dispatch.issues 0).getD row
   have fence := Step.drain (rules := {}) due rfl
     (.fence _ _ 0 issue .a2 .a1 rfl (show Process.running ≠ .crashed by decide) rfl rfl rfl (by decide))
@@ -531,9 +544,10 @@ theorem fenceRejectsOldArchitectNudge (merge : OpaqueMerge.State) :
   let fenced := stepTarget fence
   have owner : due.nativeStampedArchitect key 3 :=
     ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
-  obtain ⟨active, activeStep, wrote⟩ := quietNudge (s := due) ⟨key, 0, 1⟩
-    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl fun _ =>
-      ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, trivial⟩
+  let active := nudgeOutput due 1
+  have activeStep := sampledNudge (s := due) ⟨key, 0, 1⟩ 1
+    rfl rfl rfl rfl (Nat.le_refl 1) rfl rfl
+    ⟨trivial, ⟨⟨key, 0, 1⟩, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, rfl, trivial⟩
   have blocked : ∀ f, ¬ Rules.permitsNativeFleet {} fenced nudgeLabel f := by
     intro f guard
     obtain ⟨_, ⟨owed, _, stored, _, _, _, owns⟩, _⟩ := guard
@@ -543,10 +557,100 @@ theorem fenceRejectsOldArchitectNudge (merge : OpaqueMerge.State) :
     have draining : (fenced.native.drain.ledger fenced.fleet 0).phase = .draining .a2 .a1 := rfl
     exact OpaqueModeDrain.Phase.noConfusion (draining.symm.trans native)
   refine ⟨due, fenced, active, .next (reachablePrefix merge 10 (by decide)) tick, fence,
-    activeStep, wrote, rfl, rfl, rfl, ?_, blocked⟩
+    activeStep, rfl, rfl, rfl, rfl, ?_, blocked⟩
   intro t step
   cases step <;> exact blocked _ (by assumption)
 
+private abbrev clockOwed : OwedRecord := ⟨key, 0, 1⟩
+
+private def workRead (s : State) : State :=
+  let next := { s.native.duties with reads := put s.native.duties.reads (.work 4, 3) (some key) }
+  { s with native := s.native.captureDutyInput next s.native.finalization (.work 4) 3 s.fleet.now }
+
+private theorem readAtSource (merge : OpaqueMerge.State) :
+    let s := Contracts.Proofs.R9.dutyDepartureState merge 10
+    Step {} s .daemon (.dutyInput (.work 4) 3) (workRead s) := by
+  let s := Contracts.Proofs.R9.dutyDepartureState merge 10
+  let issue := ((NativeDuties.world s.fleet).dispatch.issues 0).getD row
+  let next := { s.native.duties with reads := put s.native.duties.reads (.work 4, 3) (some key) }
+  have move : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon
+      (.delivery (.work 4) 3) next s.fleet s.native.finalization :=
+    .delivery _ _ _ _ _ key ⟨clockOwed, rfl, rfl, rfl⟩ ⟨issue, rfl, rfl, Or.inl rfl⟩
+      ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
+  refine .dutyInput s (.deliver move) (by intro _ absent; cases absent) (Or.inr ?_)
+  intro other found _
+  have same : key = other := Option.some.inj found
+  subst other
+  exact Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+
+private theorem nudgeStepSample {s t : State} {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits)
+    (move : Step {} s .daemon (.fleet nudgeLabel) t) :
+    (NativeDuties.world t.fleet).daemon.nudged 4 = some s.fleet.now := by
+  have sampled {after : TimedFleet.State}
+      (gate : Rules.permitsNativeFleet {} s nudgeLabel after) :
+      (NativeDuties.world after).daemon.nudged 4 = some s.fleet.now := by
+    rw [Rules.permitsNativeFleet, configured] at gate
+    exact gate.2.2.1
+  cases move <;> exact sampled (by assumption)
+
+/-- Even on the plain and tracked routes, a future nudge stamp cannot make
+the same reachable work row look due at the earlier sample. -/
+theorem futureNudgeStampRejected (merge : OpaqueMerge.State) :
+    let s := Contracts.Proofs.R9.dutyDepartureState merge 10
+    let t := nudgeOutput s 1
+    Path {} (grantLaunchState merge 0) s ∧ s.fleet.now < clockOwed.deadline ∧
+      ¬ Step {} s .daemon (.fleet nudgeLabel) t ∧
+      ¬ Rules.permitsNativeGap {} s (.fleet nudgeLabel) t.fleet := by
+  let s := Contracts.Proofs.R9.dutyDepartureState merge 10
+  let t := nudgeOutput s 1
+  have blocked : ¬ Rules.permitsNativeFleet {} s nudgeLabel t.fleet := by
+    intro gate
+    have impossible : (some 1 : Option Nat) = some 0 := gate.2.2.1
+    cases impossible
+  refine ⟨reachablePrefix merge 10 (by decide), Nat.zero_lt_succ 0, ?_, blocked⟩
+  intro move
+  have impossible : (some 1 : Option Nat) = some 0 := nudgeStepSample rfl move
+  cases impossible
+
+/-- The real sample is two, and the old read at zero cannot shorten the
+replacement grace after this nudge. The earlier stamp is rejected. -/
+theorem sampledNudgeKeepsReplacementGrace (merge : OpaqueMerge.State) :
+    ∃ due nudged,
+      Path {} (grantLaunchState merge 0) due ∧ due.fleet.now = 2 ∧
+      due.native.firstDeliveryAt (.work 4, 3) = some 0 ∧
+      ¬ Step {} due .daemon (.fleet nudgeLabel) (nudgeOutput due 1) ∧
+      Step {} due .daemon (.fleet nudgeLabel) nudged ∧
+      nudged.fleet.now = due.fleet.now ∧
+      (NativeDuties.world nudged.fleet).dispatch.obligations 4 = some clockOwed ∧
+      (NativeDuties.world nudged.fleet).daemon.nudged 4 = some 2 ∧
+      ∀ out, ¬ Step {} nudged .daemon (.replaceSilent 4 3) out := by
+  let s := Contracts.Proofs.R9.dutyDepartureState merge 10
+  let first := clockTick (workRead s)
+  let due := clockTick first
+  let issue := ((NativeDuties.world due.fleet).dispatch.issues 0).getD row
+  let nudged := nudgeOutput due 2
+  have gate : Rules.permitsNativeFleet {} due nudgeLabel nudged.fleet :=
+    ⟨trivial, ⟨clockOwed, 3, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
+      ⟨rfl, rfl⟩, ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩, rfl, trivial⟩
+  have edge := sampledNudge clockOwed 2 rfl rfl rfl rfl (show 1 ≤ 2 by decide) rfl rfl gate
+  refine ⟨due, nudged, .next (.next (.next (reachablePrefix merge 10 (by decide))
+    (readAtSource merge)) (takesClockTick _ ⟨{}, rfl⟩ rfl rfl rfl))
+      (takesClockTick first ⟨{}, rfl⟩ rfl rfl rfl), rfl, rfl, ?_, edge, rfl, rfl, rfl, ?_⟩
+  · intro move
+    have impossible : (some 1 : Option Nat) = some 2 := nudgeStepSample rfl move
+    cases impossible
+  · intro out move
+    obtain ⟨_, limit, stamp, read, configured, _, _, shown, _, _, sampled, elapsed⟩ :=
+      move.replacedDeliveredDuty
+    have sameLimit : limit = {} := Option.some.inj (configured.symm.trans rfl)
+    have sameStamp : stamp = 2 := Option.some.inj (shown.symm.trans rfl)
+    have sameRead : read = 0 := Option.some.inj (sampled.symm.trans rfl)
+    subst limit stamp read
+    exact (by decide : ¬ max 2 0 + 1 ≤ 2) elapsed
+
+#print axioms futureNudgeStampRejected
+#print axioms sampledNudgeKeepsReplacementGrace
 #print axioms fenceRejectsOldArchitectNudge
 
 #print axioms proposedCarryStopsWithoutSuccessor
