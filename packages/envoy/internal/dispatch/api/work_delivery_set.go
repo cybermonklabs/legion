@@ -79,7 +79,6 @@ func workBindingConflict() (engineevent.EngineHTTPAnswer, error) {
 }
 
 func bindWorkPullRequests(ctx context.Context, tx pgx.Tx, issue string, bindings []engineevent.EngineDeliveryPullRequest, updateCarrier bool) (bool, error) {
-	// Different issues can name the same pull requests. Take their uniqueness locks in one order.
 	slices.SortFunc(bindings, func(a, b engineevent.EngineDeliveryPullRequest) int {
 		if order := cmp.Compare(a.Repo, b.Repo); order != 0 {
 			return order

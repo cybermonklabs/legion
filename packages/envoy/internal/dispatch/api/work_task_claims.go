@@ -157,8 +157,6 @@ func workRequestTaskIssue(ctx context.Context, tx pgx.Tx, issue engineIssue, act
 		denied.result = engineevent.EngineRequestWorkClaimRefusalResult{Condition: new("prerequisites_not_done")}
 		return nil, denied, nil
 	}
-	// A qualified claim executes the source's original task, so it reads the source
-	// project's gates even when the source is a child and the enclosing issue is approved.
 	batch := &pgx.Batch{}
 	gates := queueApprovalGatesFrom(ctx, batch, []string{source}, inboxsql.WorkSourceApprovalQueries)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {

@@ -477,22 +477,11 @@ func (s *server) createStoredMessage(
 
 func (s *server) finishStoredMessage(ctx context.Context, message *model.Message, written storedMessageWrite) error {
 	s.publish(ctx, written.event)
-	// Publishing stores the event's body tree. Store the full body only if the event cut it.
 	if written.event.Payload.(model.MessageEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(ctx, message.ID, message.Body)
 	}
 	if message.Target != nil {
-		// The send keeps the request's values (its transaction tracking) and drops its
-		// cancellation: a connection cut after the commit - a closed tab, a front door's pod
-		// roll - must not take the send with it, and nor must a deploy: http.Server.Shutdown
-		// waits for this handler, so the send finishes inside the drain, and the listener
-		// client's receipt timeout bounds it there.
 		sending := context.WithoutCancel(ctx)
-		// Bound to attempt 1, never the unbound send, so this request cannot open a second
-		// attempt beside one the delivery sweep or a person's Retry already took. Another sender
-		// owning attempt 1 - a repeat of a keyed send that found this message committed
-		// (sendHeldMessageOn) among them - means the message's delivery is under way there: the
-		// message is stored, so it is answered with the attempts as that sender has left them.
 		attempt, err := s.deliverMessageResuming(sending, *message, written.delivery, message.Author, &written.thread, 1)
 		switch {
 		case errors.Is(err, errAttemptNotPending):
