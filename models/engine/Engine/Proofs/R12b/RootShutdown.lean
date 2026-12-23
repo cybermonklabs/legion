@@ -106,7 +106,10 @@ theorem commitStop {rules s} (ctx : Context rules s) :
   have accepted : TerminalCommit request (world a) (world (stopped s)) :=
     .stop _ key (.person 0) 0 3 working found rfl (Or.inl rfl) rfl rfl (fun _ h => by cases h)
   have actual : TimedFleet.Step a.fleet .dispatch answer f :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.accept _ 4 request _ pending fresh accepted) trivial) trivial trivial
+    .base a.fleet .dispatch (.terminal (.answer 4)) f.fleet
+      (.terminal a.fleet.fleet .dispatch (.answer 4) f.fleet
+        (.accept a.fleet.fleet.terminal 4 request (world (stopped s)) pending fresh accepted) trivial)
+      trivial trivial
   have limits : a.native.limits = some {} := ctx.limits
   have quiet : a.native.pendingInput = none := ctx.unbuffered
   apply lift actual ctx.unattached ctx.ungapped limits ctx.mode (.inl ctx.parent) trivial
@@ -133,8 +136,14 @@ theorem takeStop {rules s} (ctx : Context rules s) :
     RuleRunner.Step rules (stopped s) .daemon (.ingress (.stopFeed receipt)) (buffered s) :=
   .ingress _ _ ctx.unbuffered
 
-theorem applyStop {rules : Rules} (s : RuleRunner.State) :
-    RuleRunner.Step rules (buffered s) .daemon (.applyStop receipt) (retired s) := .applyStop _ _ rfl
+theorem applyStop {rules s} (ctx : Context rules s) :
+    RuleRunner.Step rules (buffered s) .daemon (.applyStop receipt) (retired s) := by
+  have noGap : (buffered s).gap = none := ctx.ungapped
+  have gap : rules.stopGap (buffered s) = none := by simp [RuleRunner.Rules.stopGap, noGap]
+  have view : rules.stopFromView (buffered s) receipt = receipt := by
+    simp [RuleRunner.Rules.stopFromView, gap]
+  have move := RuleRunner.Step.applyStop (rules := rules) (buffered s) receipt rfl
+  simpa only [retired, view, gap, noGap] using move
 
 theorem stoppedRow (s : RuleRunner.State) : (world (stopped s)).dispatch.issues 0 = some parked := by
   simp [stopped, capture, World.stopFamily, put, key, parked]
@@ -146,12 +155,14 @@ theorem releasesObsoleteSlot {rules s} (ctx : Context rules s) (held : res ∈ (
   have stopped : (world old).dispatch.issues 0 = some parked := stoppedRow s
   have obsolete : parked.key 0 ≠ key := by decide
   have actual : TimedFleet.Step old.fleet .daemon release next :=
-    .base _ _ _ _ (.admission _ _ _ _ (.release _ res held (Or.inr ⟨parked, stopped, Or.inl obsolete⟩))
-      trivial trivial) trivial trivial
+    .base old.fleet .daemon (.admission (.release 3)) next.fleet
+      (.admission old.fleet.fleet .daemon (.release 3) next.fleet
+        (.release old.fleet.fleet.admission res held (Or.inr ⟨parked, stopped, Or.inl obsolete⟩)) trivial trivial)
+      trivial trivial
   have config : old.native.limits = some {} := ctx.limits
   have quiet : old.native.pendingInput = none := rfl
   apply lift actual ctx.unattached ctx.ungapped config ctx.mode (.inl ctx.parent) trivial
-  · simp [RuleRunner.Rules.permitsNativeFleet, config, release, res, RuleRunner.Rules.allowsNormal,
+  · simp [RuleRunner.Rules.permitsNativeFleet, config, release, RuleRunner.Rules.allowsNormal,
       quiet, ctx.ordinaryRelease]
   · refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued

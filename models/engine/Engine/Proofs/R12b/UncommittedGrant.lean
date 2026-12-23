@@ -458,12 +458,16 @@ private def mail : Nat → SenderState
   | _ => {}
 
 private def afterOwner (faulty : Bool) : Nat → Part
+  | 0 | 1 => .dispatch
+  | 3 => if faulty then .daemon else .dispatch
   | 8 => if faulty then .dispatch else .daemon
   | 9 => .agent
   | 10 | 14 | 17 => .dispatch
-  | n => if n < 8 then owner faulty n else .daemon
+  | _ => .daemon
 
-private def afterEvent (faulty : Bool) : Nat → RuleRunner.Event
+private def afterEvent (faulty : Bool) (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => event faulty n
   | 8 => if faulty then .fleet grantLabel else .fleet .tick
   | 9 => .fleet RootShutdown.submit
   | 10 => .fleet RootShutdown.answer
@@ -476,7 +480,7 @@ private def afterEvent (faulty : Bool) : Nat → RuleRunner.Event
   | 17 => .sender (.offer stopRef)
   | 18 => .sender (.arrive stopRef)
   | 19 => .sender (.receive stopRef)
-  | n => if n < 8 then event faulty n else .fleet .tick
+  | _ => .fleet .tick
 
 private def signal : Nat → Option SenderAction
   | 14 => some (.offer grantRef)
@@ -505,7 +509,8 @@ private def shutdownPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix 
           (by cases faulty <;> exact (show True from trivial))
       | exact CloseMail.normalLocalStep (RootShutdown.takeStop (shutdownContext merge faulty))
           (by cases faulty <;> exact (show True from trivial))
-      | exact ⟨RootShutdown.applyStop _, rfl, by cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
+      | exact ⟨RootShutdown.applyStop (shutdownContext merge faulty), rfl,
+          by cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
       | exact CloseMail.normalLocalStep (releaseSlot merge faulty) (by cases faulty <;> exact (show True from trivial))
       | (cases faulty
          · exact CloseMail.normalLocalStep (tickOriginal merge) (show True from trivial)
@@ -848,9 +853,10 @@ theorem certifiedUncommittedGrant : r12_16_uncommittedGrant rules := by
   · intro safe
     have held := (safe.2.2.1 7 3 key .architect bTurn.1 bTurn.2).2
     rw [b7] at held
-    obtain ⟨res, found, _, direct | ⟨_, committed⟩⟩ := held
+    obtain ⟨res, found, _, licensed⟩ := held
     have same : res = reservation := List.mem_singleton.mp found
     subst res
+    rcases licensed with direct | ⟨_, committed⟩
     · cases direct
     · cases committed
 

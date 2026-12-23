@@ -9,10 +9,10 @@ private def issue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def ask : PersonAsk := ⟨key, 0, .issueProgress⟩
 private def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
 private def stamp : OpaqueModeDrain.Effect := ⟨2, .personAsk, .a2, 0⟩
-private def authorEvent : TimedFleet.Event := .base (.engine (.engine (.authorAsk 2 3)))
-private def commitEvent : TimedFleet.Event := .base (.engine (.engine (.commitAsk 2)))
-private def declareEvent : TimedFleet.Event := .base (.engine (.engine (.declarePersonWait 0 2 3)))
-private def registerEvent : TimedFleet.Event := .base (.engine (.engine (.acceptPersonWait 0)))
+def authorEvent : TimedFleet.Event := .base (.engine (.engine (.authorAsk 2 3)))
+def commitEvent : TimedFleet.Event := .base (.engine (.engine (.commitAsk 2)))
+def declareEvent : TimedFleet.Event := .base (.engine (.engine (.declarePersonWait 0 2 3)))
+def registerEvent : TimedFleet.Event := .base (.engine (.engine (.acceptPersonWait 0)))
 
 def rules (faulty : Bool) : Rules := if faulty then dropsWakeRules else Original
 
@@ -514,12 +514,26 @@ def releaseSample (merge : OpaqueMerge.State) (faulty : Bool) : Nat → RuleRunn
   | 13 => afterWaitFork merge faulty
   | n => bootSample merge n
 
-def releaseOwner (n : Nat) : Part := if n < 11 then bootOwner n else .daemon
+def releaseOwner : Nat → Part
+  | 0 | 1 | 3 | 9 => .dispatch
+  | 8 | 10 => .agent
+  | _ => .daemon
 
 def releaseEvent (faulty : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet (.base (.engine (.engine (.create 0))))
+  | 1 => .eligibility RuleRunner.grantLaunchVerdict
+  | 2 => .fleet (.base (.admission (.reserve 3)))
+  | 3 => .fleet (.base (.admission (.reply 3)))
+  | 4 => .fleet (.start key 3)
+  | 5 => .fleet (.send 3)
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet authorEvent
+  | 9 => .fleet commitEvent
+  | 10 => .fleet declareEvent
   | 11 => .fleet registerEvent
   | 12 => .fleet (if faulty then releaseLabel else .tick)
-  | n => bootEvent n
+  | _ => .fleet .tick
 
 private theorem releaseStep (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (bound : n < 13) :
     RuleRunner.Step (releaseRule faulty) (releaseSample merge faulty n) (releaseOwner n)

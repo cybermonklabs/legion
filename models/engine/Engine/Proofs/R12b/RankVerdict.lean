@@ -1,9 +1,10 @@
 import Engine.Proofs.R12b.BlockerFork
 import Engine.Proofs.R12b.AdmissionCertificate
+import Engine.Proofs.R12a2.CloseMail
 
 namespace Engine.V7.Proofs.R12b.RankVerdict
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet Contracts.Proofs.R12a2
 
 noncomputable section
 
@@ -359,7 +360,8 @@ private theorem stopsHigh (faulty : Bool) :
     stopWaitingPreservesReservation (selectedRules faulty) (reserved faulty) 0 todo (.person 0)
       (by cases faulty <;> rfl) rfl rfl (by cases faulty <;> rfl) (by cases faulty <;> rfl)
       (by cases faulty <;> rfl)
-  exact exactState ▸ edge
+  subst t
+  exact edge
 
 private theorem stopsLow (faulty : Bool) :
     RuleRunner.Step (selectedRules faulty) (parkFirst faulty) .dispatch (.fleet (stopLabel 1)) (parkBoth faulty) := by
@@ -367,7 +369,8 @@ private theorem stopsLow (faulty : Bool) :
     stopWaitingPreservesReservation (selectedRules faulty) (parkFirst faulty) 1 landedIssue (.person 0)
       (by cases faulty <;> rfl) rfl rfl (by cases faulty <;> rfl) (by cases faulty <;> rfl)
       (by cases faulty <;> rfl)
-  exact exactState ▸ edge
+  subst t
+  exact edge
 
 private theorem answersGrant (faulty : Bool) :
     RuleRunner.Step (selectedRules faulty) (parkBoth faulty) .dispatch (.fleet (refusalEdge 3)) (denied faulty) := by
@@ -384,7 +387,8 @@ private theorem answersGrant (faulty : Bool) :
   cases reply
   have id : res.id = 3 := rfl
   rw [id] at edge
-  exact exactState ▸ edge
+  subst t
+  exact edge
 
 private theorem releasesHolding (faulty : Bool) :
     RuleRunner.Step (selectedRules faulty) (denied faulty) .daemon
@@ -394,7 +398,8 @@ private theorem releasesHolding (faulty : Bool) :
       .noCurrentEligibility (by cases faulty <;> exact List.mem_cons_self ..)
       (by cases faulty <;> rfl) (by cases faulty <;> decide)
       (by cases faulty <;> rfl) (by cases faulty <;> rfl) (by cases faulty <;> rfl)
-  exact exactState ▸ edge
+  subst t
+  exact edge
 
 private def publishLabel : RuleRunner.Event := .finalization (.publish delivery .landedProtected)
 private def settled (faulty : Bool) :=
@@ -408,28 +413,15 @@ private theorem publishesDelivery (faulty : Bool) :
 
 private def grantRef : RuleRunner.RequestRef := .grant 3
 private def reply : RuleRunner.ReplyPayload := .grant (.refused .noCurrentEligibility)
-private def offered : RuleRunner.SenderState := { offered := put (fun _ => none) grantRef (some ()) }
-private def arrived : RuleRunner.SenderState := { offered with arrived := put offered.arrived grantRef (some ()) }
-private def received : RuleRunner.SenderState := {
-  arrived with
-  reply := put arrived.reply grantRef (some reply)
-  offered := put arrived.offered grantRef none
-  arrived := put arrived.arrived grantRef none }
+private def offered := CloseMail.offered {} grantRef
+private def arrived := CloseMail.arrived {} grantRef
+private def received := CloseMail.received {} grantRef reply
 
-private theorem nonWork : ∀ id, grantRef ≠ .work id := fun _ h => by cases h
-
-private theorem offersReply (faulty : Bool) :
-    RuleRunner.SenderStep (settled faulty) {} .dispatch (.offer grantRef) offered := by
-  cases faulty <;> exact .offer _ _ nonWork (by intro h; cases h) (by intro h; cases h) rfl rfl
-
-private theorem takesReply (faulty : Bool) :
-    RuleRunner.SenderStep (settled faulty) offered .daemon (.arrive grantRef) arrived :=
-  .arrive _ _ nonWork (by simp [offered, put]) rfl rfl
-
-private theorem receivesReply (faulty : Bool) :
-    RuleRunner.SenderStep (settled faulty) arrived .daemon (.receive grantRef) received := by
-  cases faulty <;> exact .receive _ _ reply nonWork (by intro h; cases h) rfl rfl
-    (by simp [arrived, offered, put]) (by simp [arrived, put])
+private def exchange (faulty : Bool) :=
+  CloseMail.exchange (rules := selectedRules faulty) (s := settled faulty)
+    (before := {}) (req := grantRef) (reply := reply) (fun _ h => by cases h)
+    (by cases faulty <;> intro h <;> cases h) (by cases faulty <;> rfl)
+    (CloseMail.vacantEmpty grantRef) (by cases faulty <;> rfl)
 
 private def settledState (faulty : Bool) : Nat → RuleRunner.State
   | 12 => parkFirst faulty
@@ -452,11 +444,13 @@ private def settledSignal : Nat → Option RuleRunner.SenderAction
   | _ => none
 
 private def settledOwner : Nat → Part
-  | 11 | 12 | 13 | 15 | 16 => .dispatch
-  | 14 | 17 | 18 => .daemon
-  | n => if n < 11 then owner n else .daemon
+  | 7 => .agent
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 9 | 11 | 12 | 13 | 15 | 16 => .dispatch
+  | _ => .daemon
 
-private def settledEvent : Nat → RuleRunner.Event
+private def settledEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 => event n
   | 11 => .fleet (stopLabel 0)
   | 12 => .fleet (stopLabel 1)
   | 13 => .fleet (refusalEdge 3)
@@ -465,7 +459,7 @@ private def settledEvent : Nat → RuleRunner.Event
   | 16 => .sender (.offer grantRef)
   | 17 => .sender (.arrive grantRef)
   | 18 => .sender (.receive grantRef)
-  | n => if n < 11 then event n else .fleet .tick
+  | _ => .fleet .tick
 
 def settledPrefix (faulty : Bool) : FairContinuation.Prefix (selectedRules faulty) 19 where
   state := settledState faulty
@@ -475,17 +469,26 @@ def settledPrefix (faulty : Bool) : FairContinuation.Prefix (selectedRules fault
   senderEvent := settledSignal
   valid n within := by
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
-    all_goals first
-      | exact (reservationPrefix faulty).valid _ (by decide)
-      | exact ⟨stopsHigh faulty, rfl, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨stopsLow faulty, rfl, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨answersGrant faulty, rfl, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨releasesHolding faulty, rfl, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨publishesDelivery faulty, rfl, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨rfl, ⟨rfl, offersReply faulty⟩, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨rfl, ⟨rfl, takesReply faulty⟩, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | exact ⟨rfl, ⟨rfl, receivesReply faulty⟩, by cases faulty <;> exact Or.inr (Or.inl trivial)⟩
-      | omega
+    · exact (reservationPrefix faulty).valid 0 (by decide)
+    · exact (reservationPrefix faulty).valid 1 (by decide)
+    · exact (reservationPrefix faulty).valid 2 (by decide)
+    · exact (reservationPrefix faulty).valid 3 (by decide)
+    · exact (reservationPrefix faulty).valid 4 (by decide)
+    · exact (reservationPrefix faulty).valid 5 (by decide)
+    · exact (reservationPrefix faulty).valid 6 (by decide)
+    · exact (reservationPrefix faulty).valid 7 (by decide)
+    · exact (reservationPrefix faulty).valid 8 (by decide)
+    · exact (reservationPrefix faulty).valid 9 (by decide)
+    · exact (reservationPrefix faulty).valid 10 (by decide)
+    · exact CloseMail.normalLocalStep (stopsHigh faulty) (by cases faulty <;> exact (show True from trivial))
+    · exact CloseMail.normalLocalStep (stopsLow faulty) (by cases faulty <;> exact (show True from trivial))
+    · exact CloseMail.normalLocalStep (answersGrant faulty) (by cases faulty <;> exact (show True from trivial))
+    · exact CloseMail.normalLocalStep (releasesHolding faulty) (by cases faulty <;> exact (show True from trivial))
+    · exact CloseMail.normalLocalStep (publishesDelivery faulty) (by cases faulty <;> exact (show True from trivial))
+    · exact (exchange faulty).1
+    · exact (exchange faulty).2.1
+    · exact (exchange faulty).2.2
+    · omega
 
 private theorem noCandidate (faulty : Bool) (i : IssueId) (x : Issue) (route : Admission.Route) :
     ¬ (fleet (settled faulty)).admission.candidate i x route := by
@@ -546,8 +549,9 @@ theorem rankCutQuiet (faulty : Bool) : Settled.CutQuiet (settled faulty) receive
   have exactDelivery (table : NativeFinalization.DeliveryKey → Option NativeFinalization.Result)
       (empty : ∀ k, table k = none) (key : NativeFinalization.DeliveryKey) (result : NativeFinalization.Result)
       (found : put table delivery (some .landedProtected) key = some result) : key = delivery := by
-    by_contra different
-    simp [put, different, empty] at found
+    by_cases same : key = delivery
+    · exact same
+    · simp [put, same, empty] at found
   refine {
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
     ready := ?_, noReleaseActor := ?_, ended := ?_, noCandidate := noCandidate faulty,
