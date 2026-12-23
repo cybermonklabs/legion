@@ -81,6 +81,22 @@ private structure QuietFleet (f : TimedFleet.State) : Prop where
   noParentDecision : ∀ k, f.fleet.engine.decisions k = none
   noOwed : ∀ k, f.fleet.engine.owed k = none
 
+private structure QuietWork (f : TimedFleet.State) : Prop where
+  noParent : ∀ i, f.fleet.engine.world.dispatch.parents i = none
+  noWorkRequest : ∀ id, f.fleet.workRequests id = none
+  noObligation : ∀ id, f.fleet.engine.world.dispatch.obligations id = none
+  noReport : ∀ id, f.fleet.engine.world.agents.reports id = none
+  noAsk : ∀ id, f.fleet.engine.world.agents.personAskIntents id = none
+  noWait : ∀ i, f.fleet.engine.world.daemon.personWaits i = none
+  noPending : ∀ k, f.fleet.engine.pending k = none
+  noChoice : ∀ k, f.fleet.engine.parentChoices k = none
+  noParentDecision : ∀ k, f.fleet.engine.decisions k = none
+  noOwed : ∀ k, f.fleet.engine.owed k = none
+
+private theorem QuietFleet.work {f : TimedFleet.State} (quiet : QuietFleet f) : QuietWork f :=
+  ⟨quiet.noParent, quiet.noWorkRequest, quiet.noObligation, quiet.noReport, quiet.noAsk,
+    quiet.noWait, quiet.noPending, quiet.noChoice, quiet.noParentDecision, quiet.noOwed⟩
+
 private theorem quietTail (merge : OpaqueMerge.State) (n : Nat) : QuietFleet (timed ((alternatingSettledTail merge).state n)) := by
   let f := timed ((alternatingSettledTail merge).state n)
   have facts := alternatingCutFacts merge n
@@ -136,7 +152,7 @@ private theorem noAdmission {f : TimedFleet.State} {part : Part} {e : Admission.
       exact bad rfl
 
 private theorem noTimedEngine {f : TimedFleet.State} {part : Part} {e : Engine.V7.Action} {t : Engine.V7.State}
-    (quiet : QuietFleet f) (service : ServiceTag (.base (.engine e)))
+    (quiet : QuietWork f) (service : ServiceTag (.base (.engine e)))
     (move : Engine.V7.Step f.fleet.engine part e t) : False := by
   cases move <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
   case engine =>
@@ -162,7 +178,7 @@ private theorem noTimedEngine {f : TimedFleet.State} {part : Part} {e : Engine.V
   case stopForChild => exact vacant (quiet.noChoice _) (by assumption)
 
 private theorem noWorkExchange {f : TimedFleet.State} {part : Part} {e : WorkAction} {t : WorkState}
-    (quiet : QuietFleet f) (service : ServiceTag (.base (.work e))) (move : WorkStep f.fleet.work part e t) : False := by
+    (quiet : QuietWork f) (service : ServiceTag (.base (.work e))) (move : WorkStep f.fleet.work part e t) : False := by
   cases move <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
   case enqueue =>
     expose_names
@@ -181,8 +197,8 @@ private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFle
   case base =>
     cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
     case admission => exact noAdmission quiet service (by assumption)
-    case engine => exact noTimedEngine quiet service (by assumption)
-    case work => exact noWorkExchange quiet service (by assumption)
+    case engine => exact noTimedEngine quiet.work service (by assumption)
+    case work => exact noWorkExchange quiet.work service (by assumption)
     case terminal =>
       cases ‹TerminalStep _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
       all_goals exact vacant (quiet.noTerminalRequest _) (by assumption)
@@ -307,5 +323,141 @@ theorem fairAlternationCanLackJointAvailability (merge : OpaqueMerge.State) :
 
 #print axioms alternatingTailTemporal
 #print axioms alternatingTemporal
+
+private theorem retirementQuietWork (merge : OpaqueMerge.State) (n : Nat) :
+    QuietWork (timed ((retirementIdleTail merge).state n)) := by
+  let f := timed ((retirementIdleTail merge).state n)
+  let base : TimedFleet.State := { f with fleet := retirementIdleFleet merge }
+  have noParents (i : Nat) : base.fleet.engine.world.dispatch.parents i = none := by
+    change put (fun _ => none) 0 none i = none
+    simp [put]
+  have same : base = f := by
+    change { f with fleet := retirementIdleFleet merge } = f
+    rw [← retirementFleetFrame merge n]
+  have quiet : QuietWork base := ⟨noParents, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  change QuietWork f
+  rw [← same]
+  exact quiet
+
+private theorem retirementNoAdmission (merge : OpaqueMerge.State) (n : Nat) {p e t}
+    (service : ServiceTag (.base (.admission e)))
+    (move : Admission.Step (fleet ((retirementIdleTail merge).state n)).admission p e t) : False := by
+  let f := fleet ((retirementIdleTail merge).state n)
+  have frame : f = retirementIdleFleet merge := retirementFleetFrame merge n
+  cases move <;> simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
+  case reserve =>
+    expose_names
+    change f.admission.candidate i x route at eligible
+    rw [frame] at eligible
+    exact retirementFleetCannotReserve merge i x route eligible
+  case answer =>
+    expose_names
+    change f.grants id = some r at sent
+    rw [frame] at sent
+    have exactId : id = 3 := by
+      apply Classical.byContradiction
+      intro different
+      change put (fun _ => none) 3 _ id = some r at sent
+      simp [put, different] at sent
+    subst id
+    change f.grantReplies 3 = none at unanswered
+    rw [frame] at unanswered
+    cases unanswered
+  case release =>
+    expose_names
+    change r ∈ f.occupied at held
+    rw [frame] at held
+    cases held
+
+private theorem retirementTerminalAlreadyAnswered (merge : OpaqueMerge.State) (n id : Nat) (req : TerminalRequest)
+    (sent : (fleet ((retirementIdleTail merge).state n)).finalRequests id = some req)
+    (waiting : (fleet ((retirementIdleTail merge).state n)).finalReplies id = none) : False := by
+  rw [retirementFleetFrame] at sent waiting
+  have same : id = 2 := by
+    apply Classical.byContradiction
+    intro other
+    change put (fun _ => none) 2 _ id = some req at sent
+    simp [put, other] at sent
+  subst id
+  cases waiting
+
+private theorem retirementNoTimedMove (merge : OpaqueMerge.State) (n : Nat) {t : TimedFleet.State} {p e}
+    (service : ServiceTag e)
+    (step : TimedFleet.Step (timed ((retirementIdleTail merge).state n)) p e t) : False := by
+  let f := timed ((retirementIdleTail merge).state n)
+  have frame : f.fleet = retirementIdleFleet merge := retirementFleetFrame merge n
+  have quiet := retirementQuietWork merge n
+  cases step <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
+  case base =>
+    cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
+    case admission => exact retirementNoAdmission merge n service (by assumption)
+    case engine => exact noTimedEngine quiet service (by assumption)
+    case work => exact noWorkExchange quiet service (by assumption)
+    case terminal =>
+      cases ‹TerminalStep _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
+      all_goals exact retirementTerminalAlreadyAnswered merge n _ _ (by assumption) (by assumption)
+  case worker =>
+    cases ‹Fleet.Step _ _ _ _›
+    expose_names
+    obtain ⟨res, held, _⟩ := gate.2
+    change res ∈ f.fleet.occupied at held
+    rw [frame] at held
+    cases held
+  case send | timeout | retire => exact retirementIdleNoPending merge n _ _ (by assumption)
+  case finishRelease =>
+    cases ‹Fleet.Step _ _ _ _›
+    have ready : f.fleet.release = .ready 2 := by rw [frame]; rfl
+    cases ready.symm.trans (by assumption : f.fleet.release = .active _)
+
+private theorem retirementTimedFamily (merge : OpaqueMerge.State) {p selects}
+    (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :
+    Services (retirementIdleTail merge) p selects := by
+  intro n recurring
+  obtain ⟨m, _, label, _, selected, step, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (retirementIdleTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at step
+  obtain ⟨event, seen, tag⟩ := matched label selected
+  exact (retirementNoTimedMove merge m tag (onlyTimedGap (retirementIdleHasGap merge m) step seen tag)).elim
+
+theorem retirementIdleTemporal (merge : OpaqueMerge.State) : Temporal (retirementIdleTail merge) := by
+  apply FairContinuation.temporalOfServices
+    (retirementIdleNativeServices merge (retirementTimedFamily merge)) (retirementIdleScopedServices merge)
+  · intro p action _
+    exact retirementIdleSenderServices merge p action
+  · exact retirementIdleDutyServices merge
+  · intro n
+    exact (retirementIdleNoAttachment merge n).trans (retirementIdleNoAttachment merge 0).symm
+  · exact retirementIdleClockRuns merge
+  · exact retirementIdleServicesReleaseOperator merge
+
+theorem retirementCounterexampleTemporal (merge : OpaqueMerge.State) :
+    Temporal (retirementCounterexampleRun merge) :=
+  (retirementPrefix merge).temporalJoin _ rfl rfl rfl (retirementPrefixCarriesRelease merge)
+    ((retirementCleanup merge).temporalJoin _ rfl rfl rfl (retirementCleanupCarriesRelease merge)
+      (retirementIdleTemporal merge))
+
+theorem retirementCounterexampleRefutesReleaseGap (merge : OpaqueMerge.State) (input : InputTrace) :
+    ¬ ReleaseGap (retirementCounterexampleRun merge) (project (retirementCounterexampleRun merge) input) :=
+  retirementPrefixRefutesReleaseGap merge input _ rfl rfl rfl
+
+theorem fairRetirementRefutesStagedReleaseGap (merge : OpaqueMerge.State) :
+    ∃ (r : Runner Original) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+      ¬ ReleaseGap r (project r input) :=
+  ⟨retirementCounterexampleRun merge, retirementCounterexampleInputs merge,
+    retirementCounterexampleBoot merge, retirementCounterexampleCausal merge,
+    retirementCounterexampleTemporal merge, retirementCounterexampleRefutesReleaseGap merge _⟩
+
+theorem notCertifiedStagedReleaseGap : ¬ CertifiedOriginal Temporal (fun r b => ReleaseGap r b) := by
+  intro certified
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  obtain ⟨r, input, boot, causal, temporal, missing⟩ := fairRetirementRefutesStagedReleaseGap merge
+  exact missing (certified r input boot causal temporal)
+
+#print axioms fairRetirementRefutesStagedReleaseGap
+#print axioms notCertifiedStagedReleaseGap
+#print axioms retirementIdleTemporal
+#print axioms retirementCounterexampleTemporal
+#print axioms retirementCounterexampleRefutesReleaseGap
 
 end Engine.V7.Contracts.Proofs.R9A

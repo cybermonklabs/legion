@@ -843,6 +843,8 @@ private theorem joinedFixtureLabel (merge : OpaqueMerge.State) (n : Nat) :
 private def entryFor : RuleRunner.Event → Option Input
   | .gap (.fleet (.base (.engine (.engine (.create i))))) =>
     some (.dispatch (.base (.engine (.engine (.create i)))))
+  | .gap (.fleet (.base (.terminal (.submit id)))) =>
+    some (.agent (.base (.terminal (.submit id))))
   | .gap (.fleet (.beginRelease n)) => some (.releaseBegin n)
   | .releaseEndInput n => some (.releaseEnd n)
   | .gap .disconnect => some .disconnect
@@ -861,7 +863,7 @@ private structure BoundaryFacts (p : Part) (event : RuleRunner.Event)
   endRecorded : ∀ id, entryFor event = some (.releaseEnd id) ↔ event = .releaseEndInput id
   noWireLoss : ∀ id, event ≠ .request (.lose id)
   disconnectRecorded : event = .gap .disconnect → entryFor event = some .disconnect
-  notAgent : p ≠ .agent
+  agentRecorded : ∀ e, tag = none → p = .agent → timedEvent event = some e → entryFor event = some (.agent e)
   arrivedRecorded : ∀ ref, tag = some (.arrive ref) → entryFor event = some (.senderAccepted ref)
   arrivedOnly : ∀ ref, entryFor event = some (.senderAccepted ref) → tag = some (.arrive ref)
   noReplyLoss : ∀ ref, tag ≠ some (.lose ref)
@@ -893,15 +895,13 @@ private theorem arrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} {req : 
 private def alternatingInputs (merge : OpaqueMerge.State) : InputTrace :=
   FairContinuation.sampleScript (fun n => entryFor ((joinedAlternation merge).event n)) (fun _ => true) {}
 
-/-- The constructed tape consumes exactly its raw events, including each
-disconnect in the tail and the grant arrival in the prefix. -/
-theorem alternatingCausalInputs (merge : OpaqueMerge.State) :
-    CausalInputs (joinedAlternation merge) (alternatingInputs merge) := by
-  let r := joinedAlternation merge
-  let input := alternatingInputs merge
-  have atEntry (n : Nat) : input.at n = entryFor (r.event n) := by
-    simp [input, alternatingInputs, r]
-  have fact (n : Nat) := fixtureBoundary (joinedFixtureLabel merge n)
+private theorem sampledCausalInputs (r : Runner Original)
+    (fact : ∀ n, BoundaryFacts (r.owner n) (r.event n) (r.senderEvent n))
+    (cfg : (r.state 0).native.limits = some {})
+    (reply : ∀ n req, r.senderEvent n = some (.arrive req) → RuleRunner.DurableReply (r.state n) req ≠ none) :
+    CausalInputs r (FairContinuation.sampleScript (fun n => entryFor (r.event n)) (fun _ => true) {}) := by
+  let input := FairContinuation.sampleScript (fun n => entryFor (r.event n)) (fun _ => true) {}
+  have atEntry (n : Nat) : input.at n = entryFor (r.event n) := by simp [input]
   refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     FairContinuation.sampleScriptDelivers (by intro _ _ _ _; rfl),
     FairContinuation.sampleScriptListed, FairContinuation.sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
@@ -934,8 +934,9 @@ theorem alternatingCausalInputs (merge : OpaqueMerge.State) :
   · intro n seen
     rw [atEntry]
     exact (fact n).disconnectRecorded seen
-  · intro n _ _ byAgent _
-    exact ((fact n).notAgent byAgent).elim
+  · intro n e tag byAgent actual
+    rw [atEntry]
+    exact (fact n).agentRecorded e tag byAgent actual
   · intro n req seen
     rw [atEntry]
     exact (fact n).arrivedRecorded req seen
@@ -948,15 +949,24 @@ theorem alternatingCausalInputs (merge : OpaqueMerge.State) :
   · intro n e owner seen what
     rw [atEntry]
     exact (fact n).dispatchRecorded e owner seen what
-  · rfl
+  · exact cfg
   · intro n id ready
     exact ((fact n).noReady id).2 ready |>.elim
   · intro n stop raw
     exact ((fact n).noStopFeed stop).2 raw |>.elim
   · intro n req accepted
     rw [atEntry] at accepted
-    obtain ⟨rfl, rfl⟩ := arrivedGrantAtFive merge ((fact n).arrivedOnly req accepted)
-    exact ⟨5, Nat.le_refl _, by intro impossible; cases impossible⟩
+    exact ⟨n, Nat.le_refl _, reply n req ((fact n).arrivedOnly req accepted)⟩
+
+/-- The constructed tape consumes exactly its raw events, including each
+disconnect in the tail and the grant arrival in the prefix. -/
+theorem alternatingCausalInputs (merge : OpaqueMerge.State) :
+    CausalInputs (joinedAlternation merge) (alternatingInputs merge) := by
+  apply sampledCausalInputs _ (fun n => fixtureBoundary (joinedFixtureLabel merge n)) rfl
+  intro n req accepted
+  obtain ⟨rfl, rfl⟩ := arrivedGrantAtFive merge accepted
+  intro impossible
+  cases impossible
 
 private theorem joinedCycleFleet (merge : OpaqueMerge.State) (k : Nat) :
     fleet ((joinedAlternation merge).state (11 + k)) = fleet (released merge) := by
@@ -2433,7 +2443,8 @@ noncomputable def retirementPrefix (merge : OpaqueMerge.State) : FairContinuatio
         by_cases last : n = 6
         · subst n; rfl
         · simp [retirementPrefixState, show n+1 < 7 by omega]
-      simpa only [retirementPrefixState, retirementPrefixEvent, early, ite_true, same, alternatingPrefix] using
+      rw [same]
+      simpa only [retirementPrefixState, retirementPrefixEvent, early, ite_true] using
         (alternatingPrefix merge).valid n (by omega)
     · have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
           (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
@@ -2527,6 +2538,7 @@ theorem retirementPrefixRefutesReleaseGap (merge : OpaqueMerge.State) (input : I
     intro n recurrence
     obtain ⟨m, after, runnable⟩ := recurrence (max n 14) (Nat.le_max_left _ _)
     exact (runnable.2.2 (Or.inl (retirementPrefixOldKeyNeverCurrent r stopped m (by omega)))).elim
+  change ¬ ReleaseGap r (project r input)
   intro claimed
   obtain ⟨m, ⟨since, stays⟩, exits⟩ := (claimed.2 11 1 firstEnded opened).2.2 3 pendingTicket pending owes joint
   have laterPause : (fleet (r.state 15)).release = .active 2 := rfl
@@ -2648,5 +2660,559 @@ theorem retirementCleanupCarriesRelease (merge : OpaqueMerge.State) : (retiremen
 
 #print axioms retirementCleanup
 #print axioms retirementCleanupCarriesRelease
+
+private abbrev retirementCursor (merge : OpaqueMerge.State) : GapControls.Cursor :=
+  published (grantCursor merge) .dispatch
+
+private noncomputable def retirementIdleState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => retirementClean merge
+  | n+1 => tickedState (retirementIdleState merge n) (retirementCursor merge)
+
+private theorem retirementIdleControls (merge : OpaqueMerge.State) (n : Nat) :
+    let s := retirementIdleState merge n
+    s.gap = some (retirementCursor merge) ∧ s.modeIssue = none ∧
+      s.native.limits = some ({} : Limits) ∧ s.native.pendingInput = none ∧
+      s.native.drain.control = (fun _ => none) := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  | succ n ih =>
+    let s := retirementIdleState merge n
+    let f := { s.fleet with now := s.fleet.now + 1 }
+    obtain ⟨_, attached, configured, waiting, drain⟩ := ih
+    have quiet : (s.native.captureFleet s.fleet .tick f).pendingInput = s.native.pendingInput := by
+      have same := gapKeepsQuiet s (.fleet .tick) f
+      simpa only [RuleRunner.NativeState.captureGap, configured] using same
+    have keepLimits : (s.native.captureFleet s.fleet .tick f).limits = s.native.limits := by
+      have same := RuleRunner.NativeState.captureGapKeepsLimits s.native s.fleet f (.fleet .tick)
+      simpa only [RuleRunner.NativeState.captureGap, configured] using same
+    have keepDrain : (s.native.captureFleet s.fleet .tick f).drain.control = s.native.drain.control := by
+      have same := gapKeepsControl s (.fleet .tick) f
+      simpa only [RuleRunner.NativeState.captureGap, configured] using same
+    exact ⟨rfl, attached, keepLimits.trans configured, quiet.trans waiting, keepDrain.trans drain⟩
+
+noncomputable def retirementIdleTail (merge : OpaqueMerge.State) : Runner Original where
+  state := retirementIdleState merge
+  sender := fun _ => retirementRead
+  owner := fun _ => .daemon
+  event := fun _ => .gap (.fleet .tick)
+  senderEvent := fun _ => none
+  valid n := by
+    obtain ⟨tracked, mode, cfg, quiet, _⟩ := retirementIdleControls merge n
+    have configured : (retirementIdleState merge n).native.limits.isSome = true := by rw [cfg]; rfl
+    exact ⟨tickEdge tracked mode configured quiet rfl, rfl, quietAllows quiet⟩
+
+private theorem retirementIdleFleetFrame (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((retirementIdleTail merge).state n) = fleet (retirementClean merge) := by
+  induction n with
+  | zero => rfl
+  | succ n ih => exact ih
+
+private theorem retirementIdleFiles (merge : OpaqueMerge.State) (n : Nat) :
+    quietFiles ((retirementIdleTail merge).state n) = quietFiles (retirementClean merge) := by
+  induction n with
+  | zero => rfl
+  | succ n ih => exact (quietTickFiles (retirementIdleState merge n) (retirementCursor merge)).trans ih
+
+private theorem retirementIdleClock (merge : OpaqueMerge.State) : ClockRuns (retirementIdleTail merge) := by
+  have clock (n : Nat) : (timed ((retirementIdleTail merge).state n)).now = n := by
+    induction n with
+    | zero => rfl
+    | succ n ih =>
+      change (timed ((retirementIdleTail merge).state n)).now + 1 = n+1
+      exact congrArg (· + 1) ih
+  intro n due
+  refine ⟨max n due, Nat.le_max_left _ _, ?_⟩
+  rw [clock]
+  exact Nat.le_max_right _ _
+
+private theorem retirementIdleReleaseOperator (merge : OpaqueMerge.State) :
+    ReleaseOperatorService (retirementIdleTail merge) := by
+  intro n episode active _
+  have ready : (fleet ((retirementIdleTail merge).state n)).release = .ready 2 := by
+    rw [retirementIdleFleetFrame]
+    rfl
+  cases ready.symm.trans active
+
+#print axioms retirementIdleTail
+
+private theorem retirementIdleEnded (merge : OpaqueMerge.State) (n id : Nat) (attempt : Attempt)
+    (known : (world ((retirementIdleTail merge).state n)).daemon.attempts id = some attempt) :
+    attempt.phase = .ended := by
+  change (fleet ((retirementIdleTail merge).state n)).engine.world.daemon.attempts id = _ at known
+  rw [retirementIdleFleetFrame] at known
+  by_cases exactId : id = 3
+  · subst id
+    have same : (⟨root, .architect, .ended⟩ : Attempt) = attempt := Option.some.inj known
+    subst attempt
+    rfl
+  · change put (put (fun _ => none) 3 _) 3 _ id = _ at known
+    simp [put, exactId] at known
+
+theorem retirementIdleNoPending (merge : OpaqueMerge.State) (n id : Nat) (ticket : StartClock)
+    (pending : ((retirementIdleTail merge).state n).fleet.pending id ticket) : False := by
+  cases retirementIdleEnded merge n id _ pending.2.2
+
+private theorem retirementIdleNoCurrent (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey)
+    (current : ((retirementIdleTail merge).state n).fleet.current key) : False := by
+  obtain ⟨row, found, keyed, active⟩ := current
+  change (fleet ((retirementIdleTail merge).state n)).engine.world.dispatch.issues key.issue = _ at found
+  rw [retirementIdleFleetFrame] at found
+  exact gapStoppedNoCurrent merge key ⟨row, found, keyed, active⟩
+
+private theorem retirementIdleOldMode (merge : OpaqueMerge.State) (n issue : Nat) :
+    let s := (retirementIdleTail merge).state n
+    (s.native.drain.ledger s.fleet issue).process = .running ∧
+      ∃ mode, (s.native.drain.ledger s.fleet issue).phase = .active mode := by
+  let s := (retirementIdleTail merge).state n
+  have noControl : s.native.drain.control issue = none :=
+    congrFun (retirementIdleControls merge n).2.2.2.2 issue
+  unfold NativeDrain.State.ledger
+  change ((s.native.drain.control issue).getD _).process = .running ∧
+    ∃ mode, ((s.native.drain.control issue).getD _).phase = .active mode
+  rw [noControl]
+  cases (world s).dispatch.issues issue <;> exact ⟨rfl, _, rfl⟩
+
+private theorem retirementIdleNoDrain (merge : OpaqueMerge.State) (n i : Nat) :
+    ¬ NativeDrain.InDrain ((retirementIdleTail merge).state n).native.drain ((retirementIdleTail merge).state n).fleet i := by
+  obtain ⟨_, active⟩ := (retirementIdleOldMode merge n i).2
+  rintro ⟨_, _, _, draining⟩
+  cases active.symm.trans draining
+
+private theorem retirementIdleAbsent {p selects} (merge : OpaqueMerge.State)
+    (unavailable : ∀ n e t, selects e → RuleRunner.Step Original ((retirementIdleTail merge).state n) p e t → False) :
+    Services (retirementIdleTail merge) p selects := by
+  intro n recurring
+  obtain ⟨m, _, e, t, selected, step, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (retirementIdleTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at step
+  exact (unavailable m e t selected step).elim
+
+private theorem retirementIdleRequest (merge : OpaqueMerge.State) (p : Part) (event : RequestTransport.Event) :
+    Services (retirementIdleTail merge) p (· = .request event) := by
+  apply retirementIdleAbsent merge
+  rintro n _ _ rfl step
+  have absent : ((retirementIdleTail merge).state n).request = none :=
+    congrArg QuietFiles.request (retirementIdleFiles merge n)
+  cases step
+  expose_names
+  cases absent.symm.trans tracked
+
+private theorem retirementIdleArchitect (merge : OpaqueMerge.State) (key : EscalationKey) :
+    Services (retirementIdleTail merge) .daemon (fun label => ∃ id, timedEvent label = some (.start key id)) := by
+  apply retirementIdleAbsent merge
+  rintro n event t ⟨id, seen⟩ step
+  let s := (retirementIdleTail merge).state n
+  have tracked : s.gap = some (retirementCursor merge) := (retirementIdleControls merge n).1
+  rcases architectStartRoute seen with rfl | rfl
+  · cases step <;>
+      (have absent : s.gap = none := by assumption
+       cases tracked.symm.trans absent)
+  · cases step
+    cases ‹GapControls.Step _ _ _ _ _›
+    cases ‹TimedFleet.Step _ _ _ _›
+    cases ‹Fleet.Step _ _ _ _›
+    have gate : s.fleet.fleet.engineGate (.retryArchitect key id) := by assumption
+    obtain ⟨res, held, _⟩ := gate.2
+    change res ∈ (fleet s).occupied at held
+    rw [show fleet s = _ from retirementIdleFleetFrame merge n] at held
+    cases held
+
+theorem retirementIdleNativeServices (merge : OpaqueMerge.State)
+    (timedService : ∀ {p selects}, (∀ label, selects label →
+      ∃ e, timedEvent label = some e ∧
+        (DaemonHandler e ∨ DispatchHandler e ∨ (∃ id, e = .base (.engine (.engine (.commitAsk id)))) ∨
+          (∃ id duty, e = .base (.work (.enqueue id duty))))) →
+      Services (retirementIdleTail merge) p selects)
+    {p selects} (need : FairContinuation.NativeNeed p selects) : Services (retirementIdleTail merge) p selects := by
+  cases need with
+  | daemonTimed event tag => exact timedService (fun _ selected => ⟨event, selected, Or.inl tag⟩)
+  | dispatchTimed event tag => exact timedService (fun _ selected => ⟨event, selected, Or.inr (Or.inl tag)⟩)
+  | start key => exact retirementIdleArchitect merge key
+  | enqueue duty => exact timedService (by rintro _ ⟨id, e⟩; exact ⟨_, e, Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩))⟩)
+  | commitAsk id => exact timedService (fun _ e => ⟨_, e, Or.inr (Or.inr (Or.inl ⟨id, rfl⟩))⟩)
+  | retry id => exact retirementIdleRequest merge .daemon (.retry id)
+  | receive id => exact retirementIdleRequest merge .daemon (.receive id)
+  | publishReply id => exact retirementIdleRequest merge .dispatch (.publish id)
+  | reconnect =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ ⟨mark, rfl⟩ move
+    have expected := (retirementIdleControls merge n).1
+    cases move
+    expose_names
+    have same := Option.some.inj (tracked.symm.trans expected)
+    subst cursor
+    cases ‹GapControls.Step _ _ _ _ _›
+    · have gap : (retirementCursor merge).connected = false ∨
+          (retirementCursor merge).acknowledged + 1 < (retirementCursor merge).published := by assumption
+      change true = false ∨ 4 < 4 at gap
+      rcases gap with impossible | impossible
+      · cases impossible
+      · exact (Nat.lt_irrefl _) impossible
+    · contradiction
+  | drainBoot i =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    have running := (retirementIdleOldMode merge n i).1
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    cases running.symm.trans (by assumption : _ = .crashed)
+  | expire id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    obtain ⟨_, ticket, pending, _⟩ := move.queueExpiry
+    exact retirementIdleNoPending merge n id ticket pending
+  | attachedBoot =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    have unattached := (retirementIdleControls merge n).2.1
+    cases move
+    cases unattached.symm.trans (by assumption : _ = some _)
+  | recoverReady id | retireReady id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    have absent : ((retirementIdleTail merge).state n).native.savedReady id = none :=
+      congrArg (fun f : QuietFiles => f.saved id) (retirementIdleFiles merge n)
+    cases move
+    cases absent.symm.trans (by assumption : _ = some _)
+  | cancel i id | authorizeCancel i id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact retirementIdleNoDrain merge n i (by assumption)
+  | choice key =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    cases move
+    exact retirementIdleNoCurrent merge n key (‹NativeChoice.idleScope _ _›.1)
+  | workerDue id since | workerExhaust id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    cases retirementIdleEnded merge n id _ (by assumption : (world _).daemon.attempts id = some ⟨_, .worker, .running⟩)
+  | workerSource id since =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    cases move
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    cases retirementIdleEnded merge n id _ (by assumption : (world _).daemon.attempts id = some ⟨_, .worker, .running⟩)
+  | retire id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    obtain ⟨_, attempt, _, known, _, _, live, _⟩ := move.retireOlderEffect
+    exact live (retirementIdleEnded merge n id attempt known)
+  | endObsolete id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    obtain ⟨attempt, _, _, actual, _, running, _, _⟩ := ‹(GapControls.Cursor.withFleet _ _).olderAttempt _ id›
+    cases (retirementIdleEnded merge n id attempt actual).symm.trans running
+  | silent owed id =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    cases move
+    obtain ⟨_, known⟩ := ‹(world _).currentArchitect _ id›
+    cases retirementIdleEnded merge n id _ known
+  | finalized key outcome =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have absent : ((retirementIdleTail merge).state n).native.finalization.outcomes key = none :=
+      congrArg (fun f : QuietFiles => f.finalization.outcomes key) (retirementIdleFiles merge n)
+    cases move
+    · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      cases absent.symm.trans (by assumption)
+    · simp [RuleRunner.Rules.creditsWrongDelivery] at *
+    · contradiction
+  | publishFinal key outcome =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ rfl move
+    have absent : ((retirementIdleTail merge).state n).native.finalization.recorded key = none :=
+      congrArg (fun f : QuietFiles => f.finalization.recorded key) (retirementIdleFiles merge n)
+    cases move
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption)
+  | session id sequence =>
+    apply retirementIdleAbsent merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have absent : ((retirementIdleTail merge).state n).native.duties.failures id = none :=
+      congrArg (fun f : QuietFiles => f.duties.failures id) (retirementIdleFiles merge n)
+    cases move
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption)
+
+#print axioms retirementIdleNoPending
+#print axioms retirementIdleNativeServices
+
+def retirementIdleFleet (merge : OpaqueMerge.State) : Fleet.State := fleet (retirementClean merge)
+
+theorem retirementFleetFrame (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((retirementIdleTail merge).state n) = retirementIdleFleet merge := retirementIdleFleetFrame merge n
+
+theorem retirementIdleHasGap (merge : OpaqueMerge.State) (n : Nat) :
+    ∃ c, ((retirementIdleTail merge).state n).gap = some c :=
+  ⟨_, (retirementIdleControls merge n).1⟩
+
+theorem retirementIdleNoAttachment (merge : OpaqueMerge.State) (n : Nat) :
+    ((retirementIdleTail merge).state n).modeIssue = none := (retirementIdleControls merge n).2.1
+
+theorem retirementIdleClockRuns (merge : OpaqueMerge.State) : ClockRuns (retirementIdleTail merge) :=
+  retirementIdleClock merge
+
+theorem retirementIdleServicesReleaseOperator (merge : OpaqueMerge.State) :
+    ReleaseOperatorService (retirementIdleTail merge) := retirementIdleReleaseOperator merge
+
+theorem retirementIdleScopedServices (merge : OpaqueMerge.State) {selects}
+    (need : FairContinuation.ScopedNeed selects) : ServicesAt (retirementIdleTail merge) .dispatch selects := by
+  intro n recurring
+  obtain ⟨m, _, event, _, selected, move, _⟩ := recurring n (Nat.le_refl _)
+  let s := (retirementIdleTail merge).state m
+  have policy : (retirementIdleTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exfalso
+  cases need with
+  | conclusion i ep =>
+    change (∃ target, event = .drain (.finishSwitch i ep target)) ∨
+      event = .drain (.abortSwitch i ep) ∨ (s.modeIssue = some i ∧ _) at selected
+    rcases selected with ⟨target, exactEvent⟩ | exactEvent | ⟨attached, _⟩
+    · exact noStepWithoutDrain (retirementIdleOldMode merge m i).2 (Or.inl ⟨target, exactEvent⟩) move
+    · exact noStepWithoutDrain (retirementIdleOldMode merge m i).2 (Or.inr exactEvent) move
+    · cases (retirementIdleNoAttachment merge m).symm.trans attached
+  | nativeDisposition i ep addr source =>
+    obtain ⟨⟨_, _, draining⟩, _⟩ := selected
+    obtain ⟨_, active⟩ := (retirementIdleOldMode merge m i).2
+    cases active.symm.trans draining
+  | attachedDisposition i ep source =>
+    cases (retirementIdleNoAttachment merge m).symm.trans selected.1
+  | dutyDisposition i ep duty =>
+    obtain ⟨record, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨_, active⟩ := (retirementIdleOldMode merge m i).2
+    cases active.symm.trans draining
+  | rejectDecision obligation decision =>
+    obtain ⟨guard, _⟩ := selected
+    obtain ⟨owed, row, known, _⟩ := guard.1
+    change (fleet s).engine.world.dispatch.obligations obligation = some owed at known
+    rw [retirementIdleFleetFrame] at known
+    cases known
+
+private theorem retirementReadNotOffered (req : RuleRunner.RequestRef) : retirementRead.offered req = none := by
+  by_cases same : req = retirementReply
+  · subst req; rfl
+  · have noneAt := settledAtGrant req
+    simpa [retirementRead, retirementArrived, retirementOffered, put, same] using noneAt
+
+private theorem retirementIdleRecorded (merge : OpaqueMerge.State) (n : Nat) (req : RuleRunner.RequestRef)
+    (known : RuleRunner.RequestRecorded ((retirementIdleTail merge).state n) req) :
+    req = grantRef ∨ req = retirementReply := by
+  let s := (retirementIdleTail merge).state n
+  have frame : fleet s = fleet (retirementClean merge) := retirementIdleFleetFrame merge n
+  cases req with
+  | grant id =>
+    change (fleet s).grants id ≠ none at known
+    rw [frame] at known
+    by_cases exactId : id = 3
+    · subst id; exact Or.inl rfl
+    · change put (fun _ => none) 3 _ id ≠ none at known
+      exact (known (by simp [put, exactId])).elim
+  | terminal id =>
+    change (fleet s).finalRequests id ≠ none at known
+    rw [frame] at known
+    by_cases exactId : id = 2
+    · subst id; exact Or.inr rfl
+    · change put (fun _ => none) 2 _ id ≠ none at known
+      exact (known (by simp [put, exactId])).elim
+  | work id =>
+    change (fleet s).workRequests id ≠ none at known
+    rw [frame] at known
+    exact (known rfl).elim
+  | parent id =>
+    change (fleet s).engine.pending id ≠ none at known
+    rw [frame] at known
+    exact (known rfl).elim
+
+theorem retirementIdleSenderServices (merge : OpaqueMerge.State) (p : Part) (action : RuleRunner.SenderAction) :
+    SenderService (retirementIdleTail merge) p action := by
+  intro n recurring
+  obtain ⟨m, _, next, step, _⟩ := recurring n (Nat.le_refl _)
+  let s := (retirementIdleTail merge).state m
+  change RuleRunner.SenderStep s retirementRead p action next at step
+  have blocked (req : RuleRunner.RequestRef) (known : RuleRunner.RequestRecorded s req)
+      (fresh : retirementRead.reply req = none) : False := by
+    rcases retirementIdleRecorded merge m req known with rfl | rfl <;> cases fresh
+  cases step <;> first
+  | exact (blocked _ (by assumption) (by assumption)).elim
+  | (have absent := retirementReadNotOffered ‹RuleRunner.RequestRef›
+     have impossible : none = some () := absent.symm.trans ‹retirementRead.offered _ = some ()›
+     cases impossible)
+
+theorem retirementIdleDutyServices (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) (id : SessionId) :
+    DutyService (retirementIdleTail merge) duty id := by
+  intro n recurring
+  obtain ⟨m, _, ⟨_, _, _, step, _⟩, _⟩ := recurring n (Nat.le_refl _)
+  obtain ⟨_, _, key, _, _, reader, _, _, after, _⟩ := step.deliveryExactly
+  have worldAfter := (congrArg NativeDuties.world after).trans
+    (NativeDuties.deliver_current ((retirementIdleTail merge).state m).fleet duty id)
+  rw [worldAfter] at reader
+  have ended := retirementIdleEnded merge m id ⟨key, .architect, .running⟩ reader.2
+  cases ended
+
+#print axioms retirementIdleFleet
+#print axioms retirementFleetFrame
+#print axioms retirementIdleHasGap
+#print axioms retirementIdleNoAttachment
+#print axioms retirementIdleClockRuns
+#print axioms retirementIdleServicesReleaseOperator
+#print axioms retirementIdleScopedServices
+#print axioms retirementIdleSenderServices
+#print axioms retirementIdleDutyServices
+
+theorem retirementFleetCannotReserve (merge : OpaqueMerge.State) (i : IssueId) (row : Issue) (route : Admission.Route)
+    (eligible : (retirementIdleFleet merge).admission.candidate i row route) : False := by
+  have known := eligible.1.1
+  by_cases exactIssue : i = 0
+  · subst i
+    have exactRow : (gapStopRow.withStop root (.person 0)) = row := Option.some.inj known
+    subst row
+    have slotRoute := eligible.2.1
+    cases route
+    · cases slotRoute
+    · rcases slotRoute with bad | bad | bad | bad <;> cases bad
+  · change ((world (gapStopRequested merge)).stopFamily root gapStopRow (.person 0)).dispatch.issues i =
+      some row at known
+    have absent : (world (gapStopRequested merge)).dispatch.issues i = none := by
+      change put (put (fun _ => none) 0 _) 0 _ i = none
+      simp [put, exactIssue]
+    simp [World.stopFamily, root, put, exactIssue, absent] at known
+
+#print axioms retirementFleetCannotReserve
+
+private noncomputable def retirementSuffix (merge : OpaqueMerge.State) : Runner Original :=
+  (retirementCleanup merge).join (retirementIdleTail merge) rfl rfl rfl
+
+noncomputable def retirementCounterexampleRun (merge : OpaqueMerge.State) : Runner Original :=
+  (retirementPrefix merge).join (retirementSuffix merge) rfl rfl rfl
+
+private inductive RetirementLabel : Part → RuleRunner.Event → Option RuleRunner.SenderAction → Prop where
+  | ordinary {p e tag} (known : FixtureLabel p e tag) : RetirementLabel p e tag
+  | authored : RetirementLabel .daemon (.gap (.fleet (.start root 3))) none
+  | submitted : RetirementLabel .agent (.gap (.fleet (.base (.terminal (.submit 2))))) none
+  | answered : RetirementLabel .dispatch (.gap (.fleet (.base (.terminal (.answer 2))))) none
+  | begin : RetirementLabel .daemon (.gap (.fleet (.beginRelease 2))) none
+  | retire : RetirementLabel .daemon (.retireOlder 3) none
+  | endRecorded : RetirementLabel .daemon (.releaseEndInput 2) none
+  | finish : RetirementLabel .daemon (.gap (.fleet (.finishRelease 2))) none
+  | free : RetirementLabel .daemon (.gap (.fleet (.base (.admission (.release 3))))) none
+  | offer : RetirementLabel .dispatch (.sender (.offer retirementReply)) (some (.offer retirementReply))
+  | arrive : RetirementLabel .agent (.sender (.arrive retirementReply)) (some (.arrive retirementReply))
+  | receive : RetirementLabel .agent (.sender (.receive retirementReply)) (some (.receive retirementReply))
+
+private theorem retirementSuffixLabel (merge : OpaqueMerge.State) (n : Nat) :
+    let r := retirementSuffix merge
+    RetirementLabel (r.owner n) (r.event n) (r.senderEvent n) := by
+  let p := retirementCleanup merge
+  let t := retirementIdleTail merge
+  change RetirementLabel ((p.join t rfl rfl rfl).owner n) ((p.join t rfl rfl rfl).event n)
+    ((p.join t rfl rfl rfl).senderEvent n)
+  by_cases early : n < 6
+  · have exactCut := ((p.joinBefore t rfl rfl rfl).2 n early)
+    rw [exactCut.1, exactCut.2.1, exactCut.2.2]
+    rcases n with _ | _ | _ | _ | _ | _ | rest
+    · exact .endRecorded
+    · exact .finish
+    · exact .free
+    · exact .offer
+    · exact .arrive
+    · exact .receive
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail]
+    exact .ordinary .tick
+
+private theorem retirementLabel (merge : OpaqueMerge.State) (n : Nat) :
+    let r := retirementCounterexampleRun merge
+    RetirementLabel (r.owner n) (r.event n) (r.senderEvent n) := by
+  let p := retirementPrefix merge
+  let t := retirementSuffix merge
+  change RetirementLabel ((p.join t rfl rfl rfl).owner n) ((p.join t rfl rfl rfl).event n)
+    ((p.join t rfl rfl rfl).senderEvent n)
+  by_cases early : n < 16
+  · have exactCut := ((p.joinBefore t rfl rfl rfl).2 n early)
+    rw [exactCut.1, exactCut.2.1, exactCut.2.2]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact .ordinary .create
+    · exact .ordinary (.eligible _)
+    · exact .ordinary .reserve
+    · exact .ordinary .grant
+    · exact .ordinary .offer
+    · exact .ordinary .arrive
+    · exact .ordinary .receive
+    · exact .ordinary (.reconnect 3)
+    · exact .authored
+    · exact .ordinary .begin
+    · exact .ordinary .rawEnd
+    · exact .ordinary .finish
+    · exact .submitted
+    · exact .answered
+    · exact .begin
+    · exact .retire
+    · omega
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail]
+    exact retirementSuffixLabel merge k
+
+private theorem retirementBoundary {p event tag} (label : RetirementLabel p event tag) :
+    BoundaryFacts p event tag := by
+  cases label <;> try exact fixtureBoundary (by assumption)
+  all_goals constructor <;>
+    simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+      RuleRunner.EligibilityVerdict.event, DispatchCommand]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem retirementReplyArrived (merge : OpaqueMerge.State) (n : Nat) (req : RuleRunner.RequestRef)
+    (taken : (retirementCounterexampleRun merge).senderEvent n = some (.arrive req)) :
+    (n = 5 ∧ req = grantRef) ∨ (n = 20 ∧ req = retirementReply) := by
+  let p := retirementPrefix merge
+  let q := retirementCleanup merge
+  let t := retirementIdleTail merge
+  change (p.join (q.join t rfl rfl rfl) rfl rfl rfl).senderEvent n = _ at taken
+  by_cases early : n < 16
+  · rw [((p.joinBefore (q.join t rfl rfl rfl) rfl rfl rfl).2 n early).2.2] at taken
+    change prefixSenderEvent n = _ at taken
+    rcases n with _ | _ | _ | _ | _ | _ | rest
+    all_goals first | exact Or.inl ⟨rfl, (RuleRunner.SenderAction.arrive.inj (Option.some.inj taken)).symm⟩ | cases taken
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+    rw [p.joinSenderEventAtTail] at taken
+    by_cases cleanup : k < 6
+    · rw [((q.joinBefore t rfl rfl rfl).2 k cleanup).2.2] at taken
+      rcases k with _ | _ | _ | _ | _ | _ | rest
+      all_goals first | omega | exact Or.inr ⟨rfl, (RuleRunner.SenderAction.arrive.inj (Option.some.inj taken)).symm⟩ | cases taken
+    · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt cleanup)
+      rw [q.joinSenderEventAtTail] at taken
+      cases taken
+
+noncomputable def retirementCounterexampleInputs (merge : OpaqueMerge.State) : InputTrace :=
+  FairContinuation.sampleScript (fun n => entryFor ((retirementCounterexampleRun merge).event n)) (fun _ => true) {}
+
+theorem retirementCounterexampleCausal (merge : OpaqueMerge.State) :
+    CausalInputs (retirementCounterexampleRun merge) (retirementCounterexampleInputs merge) := by
+  apply sampledCausalInputs _ (fun n => retirementBoundary (retirementLabel merge n)) rfl
+  intro n req accepted
+  rcases retirementReplyArrived merge n req accepted with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;>
+    intro impossible <;> cases impossible
+
+theorem retirementCounterexampleBoot (merge : OpaqueMerge.State) : Boots (retirementCounterexampleRun merge) := by
+  refine ⟨⟨1, 1, 1, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
+  · intro cursor tracked
+    exact (Option.some.inj tracked).symm
+  · intro cursor impossible
+    cases impossible
+
+#print axioms retirementCounterexampleRun
+#print axioms retirementCounterexampleInputs
+#print axioms retirementCounterexampleCausal
+#print axioms retirementCounterexampleBoot
 
 end Engine.V7.Contracts.Proofs.R9A
