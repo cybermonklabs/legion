@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,15 +33,43 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir, err := os.MkdirTemp("", "baseline-sources-*")
+	os.Exit(runBaselineTests(m))
+}
+
+func runBaselineTests(m *testing.M) int {
+	dir, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "baseline-sources-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "make the shared source builds' directory: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	embeddedSources.dir = dir
-	code := testwait.Run(m)
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	defer os.RemoveAll(dir)
+	if history := os.Getenv("BASELINE_HISTORY"); history != "" {
+		if err := useBaselineHistory(history, dir); err != nil {
+			fmt.Fprintf(os.Stderr, "prepare the baseline history fixture: %v\n", err)
+			return 1
+		}
+	}
+	return testwait.Run(m)
+}
+
+func useBaselineHistory(history, scratch string) error {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) || !filepath.IsLocal(history) {
+		return fmt.Errorf("BASELINE_HISTORY must name a runfile under TEST_SRCDIR")
+	}
+	history = filepath.Join(root, history)
+	archive, err := os.Open(filepath.Join(history, "repo.tar"))
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	if err := extractTar(archive, scratch); err != nil {
+		return err
+	}
+	embeddedHistoryRepo = filepath.Join(scratch, "repo")
+	proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
+	return os.Setenv("GOPROXY", proxy.String())
 }
 
 // testServer is the server the target's postgres service starts (bazel/go/services.bzl), read

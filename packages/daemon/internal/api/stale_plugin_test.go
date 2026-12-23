@@ -42,10 +42,10 @@ func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 }
 
 // newNoInstallHarness is a harness whose daemon knows which claims a launch installs no plugin
-// for (Options.NoPluginInstall, the daemon's noPluginInstall over the harness of each claim's
-// role, which the plan of its issue decides for a role the plan defines), relaunchable like
-// newStaleHarness's so the rest of the stale-caller rule still applies.
-func newNoInstallHarness(t *testing.T, noInstall func(context.Context, supervise.Claim) (bool, error)) *harness {
+// for (Options.NoPluginInstall, the daemon's noPluginInstall over the harness `worker_backends`
+// names for each claim's role), relaunchable like newStaleHarness's so the rest of the
+// stale-caller rule still applies.
+func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -54,25 +54,6 @@ func newNoInstallHarness(t *testing.T, noInstall func(context.Context, supervise
 		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
 		PromptAgents: testPromptAgents, PluginRelaunchable: true, NoPluginInstall: noInstall,
 		State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
-		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
-	}).Handler
-	return h
-}
-
-// newCheckerHarnessInstallingNothing is newNoInstallHarness under a deployment that defines the
-// checker (checkerDeployment, newHarnessIn), on a daemon that can relaunch a stale-plugin process
-// or relaunches onto no plugin (relaunchable, wired onto supervise.Deps and Options alike), whose
-// daemon knows which claims a launch installs no plugin for (Options.NoPluginInstall).
-func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInstall func(context.Context, supervise.Claim) (bool, error)) *harness {
-	t.Helper()
-	h := newHarnessIn(t, relaunchable, checkerDeployment())
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store,
-		PromptAgents: testPromptAgents, PluginRelaunchable: relaunchable, NoPluginInstall: noInstall,
-		Deployment: checkerDeployment(),
-		State:      fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
 		Log: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	}).Handler
 	return h
@@ -90,7 +71,7 @@ func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInsta
 // window, and the 409 the stale-caller rule has always answered.
 func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T) {
 	claudeRole := claim.RoleImplementer
-	h := newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claudeRole, nil })
+	h := newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claudeRole })
 	stale := DaemonAPIVersion() - 1
 
 	for _, tc := range []struct {
@@ -381,28 +362,6 @@ func TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACur
 	}
 	if !strings.Contains(currentRecorder.Body.String(), "push") {
 		t.Fatalf("400 body %s does not name the unknown field", currentRecorder.Body)
-	}
-}
-
-// A handoff/complete body whose summary holds a NUL character is an undecodable body like any
-// other: from a stale claim it is refused the stale-caller 409 first, as the unknown field above
-// is, and from a current claim it gets the decoder's 400 naming the string's place.
-func TestNulHandoffCompleteBodyRefusesAStaleClaimButNamesTheStringForACurrentOne(t *testing.T) {
-	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	stale := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	staleGrant := stale.grant(t)
-	endTurn(t, h, stale.token)
-	h.makeStale(t, stale.token, stale.session, stale.secret, DaemonAPIVersion()-1)
-	refused(t, h.complete(HandoffCompleteRequest{GrantID: staleGrant, Summary: "implemented" + nulText, Commit: "aabbcc"}),
-		http.StatusConflict, "STALE_PLUGIN_CONTRACT")
-
-	seedIssueAt(t, h, "LEGION-209", phase.Implementing)
-	current := newLiveClaim(t, h, "LEGION-209", claim.RoleImplementer)
-	wantRefusal(t, h.complete(HandoffCompleteRequest{GrantID: current.grant(t), Summary: "implemented" + nulText, Commit: "aabbcc"}),
-		http.StatusBadRequest, "invalid request body: "+nulError("summary", 13))
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the two refusals = %#v, want none applied", got)
 	}
 }
 

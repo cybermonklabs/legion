@@ -52,7 +52,6 @@ const from = "2026-10-01T00:00:00.000Z";
 const to = "2026-10-02T00:00:00.000Z";
 const human = { kind: "user", id: "alice" } as const;
 
-/** The four events of an author's correction of a post. */
 type PostCorrection = Extract<
   DispatchEvent,
   { readonly type: "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted" }
@@ -64,17 +63,11 @@ function humanReply(seq: number) {
   return written;
 }
 
-/** The human's reply numbered `seq` once its author deleted it at `at`, as a read of the log
- * gives each of its events (`attachPostMarks` in `api/events.go`): the routing fields its
- * comment.created carried, the ask it replied to among them, with the delete's marks where the
- * body was. */
 function withdrawnReply(seq: number, at: number) {
   const { body: _withdrawn, ...routing } = humanReply(seq).payload;
   return { ...routing, deleted_at: recordedAt(at), deleted_by: human };
 }
 
-/** A message the human posted on the issue, which no ask names, edited at 8 and deleted at 9: a
- * read of each of its events gives the delete's marks where the body was. */
 const withdrawnMessage = {
   id: "message-1",
   issue_key: ISSUE,
@@ -159,10 +152,6 @@ describe("ask census", () => {
       standaloneQuestions: 0,
       approvalRequests: 9,
     });
-    // Each request made again opened a new row before #1671, so every arrival is an ask.opened. A
-    // human's thread reply is a turn; a session's is not. One turn each of LEGION-464's and
-    // ACME-418's is a human's reply on a decision block in the spec; LEGION-462's block was
-    // answered before its first request, so it is no turn.
     expect(
       recordedRounds.issues.flatMap((issue) =>
         summarizeApprovalRounds(issue.events, issue.asks).map((round) => ({
@@ -350,10 +339,6 @@ describe("ask census", () => {
     ]);
   });
 
-  // A reply its author deleted since is read back with no body, and a read of an edited one gives
-  // the time of its edit: each is still the turn the human took. An edit or a delete of a reply,
-  // and of a message on the issue, is no turn of its own, so a round that the corrections leave
-  // within budget is not flagged.
   test("a reply its author deleted is still a turn, and no edit or delete is one", () => {
     const asWritten = [
       opened(1, 1),
@@ -391,15 +376,10 @@ describe("ask census", () => {
       exceedsHumanTurnBudget: false,
     };
     expect(summarizeApprovalRounds(asRead, [])).toEqual([round]);
-    // The same round as it was written, with no correction: the count a reader made before them.
     expect(summarizeApprovalRounds(asWritten, [])).toEqual([round]);
   });
 
   test("reads every issue when the whole run outlasts one client's deadline", async () => {
-    // The run is on Bun's fake clock, which holds each client's deadline (its AbortSignal.timeout)
-    // too. The stub holds every request until the row has moved the clock a step, so an issue's
-    // two reads take two steps, about a fifth of a deadline, and six waves of ISSUE_CONCURRENCY
-    // issues take twelve, longer than one.
     const stepMs = 6_500;
     const read: string[] = [];
     const pending: (() => void)[] = [];

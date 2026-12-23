@@ -53,7 +53,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		}
 	}
 	head := openAPILiveBinary(t, "ISSUE_CREATE_DISPATCH_BIN")
-	base := openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
+	var base string
+	if os.Getenv("ISSUE_CREATE_SCOPE_CASE") == "" {
+		base = openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
+	}
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
 	source := testcheckout.Dir(t)
 	root := filepath.Clean(filepath.Join(source, "../../../.."))
@@ -168,6 +171,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
 		RoleSubjectFile: roleFile, ControllerEnrollment: controllerEnrollment,
 		ControllerSubjectFile: controllerFile, Proxy: proxy.URL,
+		ScopeCase: os.Getenv("ISSUE_CREATE_SCOPE_CASE"),
 	}
 	secrets := []string{apiToken, registrarToken, podEnrollment, podSubject, controllerEnrollment, controllerSubject, cookieClientSecret}
 	secrets = issueCreateDSNSecrets(secrets, databaseURL, brokerDatabase)
@@ -236,6 +240,15 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
 		config.Cookie = cookie.Name + "=" + cookie.Value
 		return p
+	}
+	if config.ScopeCase != "" {
+		startBroker(t, "on")
+		start(t, head, "on", "on")
+		receiverClient(t, &config, "scope-seed")
+		if !t.Failed() {
+			receiverClient(t, &config, "scope-matrix")
+		}
+		return
 	}
 	baseBroker := startBroker(t, "base")
 	old := start(t, base, "unset", "base")
@@ -446,6 +459,7 @@ type receiverClientConfig struct {
 	ControllerEnrollment  string `json:"controllerEnrollment"`
 	ControllerSubjectFile string `json:"controllerSubjectFile"`
 	Setting               string `json:"setting,omitempty"`
+	ScopeCase             string `json:"scopeCase,omitempty"`
 }
 
 // receiverPod is one pod of the shared worker account, by the name and uid its tokens carry.

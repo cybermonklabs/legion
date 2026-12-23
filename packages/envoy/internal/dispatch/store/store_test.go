@@ -330,6 +330,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments",
 		"messages",
 		"message_deliveries",
+		"delivery_intents",
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
@@ -430,6 +431,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_post_text_changes",
 		"comment_deliveries_session",
 		"message_deliveries_session_taken",
+		"delivery_intents_attempt",
+		"delivery_intents_dedupe_id",
+		"delivery_intents_pending",
+		"delivery_intents_event_id",
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",
@@ -570,6 +575,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_deliveries_reply_id_fkey",
 		"message_deliveries_delivery_check",
 		"message_deliveries_state_check",
+		"delivery_intents_pkey",
+		"delivery_intents_post_kind_check",
+		"delivery_intents_reason_check",
+		"delivery_intents_state_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -1324,7 +1333,7 @@ var shipped struct {
 	err        error
 }
 
-func shippedMigrations(t *testing.T) []pgmigrate.Migration {
+func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	t.Helper()
 	shipped.once.Do(func() { shipped.migrations, shipped.err = pgmigrate.Load(migrationFiles, "migrations") })
 	if shipped.err != nil {
@@ -1395,7 +1404,9 @@ func newTemplateLadder(migrations func(t *testing.T) []pgmigrate.Migration) *tem
 // search indexes (atHead). openMigratedTestStore clones one of its templates for each test that
 // starts from a migrated schema. TestMain drops its templates (dropAll).
 var migratedTemplates = func() *templateLadder {
-	ladder := newTemplateLadder(shippedMigrations)
+	ladder := newTemplateLadder(func(t *testing.T) []pgmigrate.Migration {
+		return shippedMigrations(t)
+	})
 	ladder.atHead = func(t *testing.T, database *Store) {
 		t.Helper()
 		if _, err := database.BuildSearchIndexes(context.Background()); err != nil {
