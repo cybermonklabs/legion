@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 	"gopkg.in/yaml.v3"
 )
@@ -313,7 +312,7 @@ func earlierBashComparisons(t *testing.T, bash string, scripts []string) []byte 
 		writeFile(t, output, record)
 		return compares
 	}
-	data, err := os.ReadFile(testcheckout.In(t, "testdata/ci-files/earlier-bash.txt"))
+	data, err := os.ReadFile("testdata/ci-files/earlier-bash.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
