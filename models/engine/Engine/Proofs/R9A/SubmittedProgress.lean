@@ -43,7 +43,7 @@ private theorem permanentUnsentKeepsCurrent (r : Runner Original) (service : Tem
 private abbrev drainLedger (r : Runner Original) (ticket : StartClock) (m : Nat) :=
   (r.state m).native.drain.ledger (timed (r.state m)) ticket.key.issue
 
-private theorem openDrainEpochPersists (r : Runner Original) {limits : Limits}
+theorem openDrainEpochPersists (r : Runner Original) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock) (effect : OpaqueModeDrain.Effect)
     (current : ∀ m ≥ n, (timed (r.state m)).current ticket.key)
     (openRow : ∀ m ≥ n, NativeDrain.Uncommitted (r.state m).native.drain ticket.key.issue (.start, id) effect)
@@ -66,24 +66,31 @@ private theorem openDrainEpochPersists (r : Runner Original) {limits : Limits}
     · exact ⟨unchanged.trans carried.1, epoch.trans carried.2⟩
     · cases carried.1.symm.trans active
 
+theorem unsentHasOpenStampAtCut (r : Runner Original) (input : InputTrace) (boot : Boots r) {limits : Limits}
+    (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
+    (written : StartWritten r n id ticket) (m : Nat) (after : n < m)
+    (stays : ∀ j, n < j → j ≤ m → PendingStart (r.state j) id ticket) :
+    NativeDrain.Uncommitted (r.state m).native.drain ticket.key.issue (.start, id)
+      ⟨id, .start, .a2, (project r input).attemptMode id⟩ := by
+  obtain ⟨row, _, _, epoch, born⟩ := nativeStartStampWasWritten r input cfg n id ticket written
+  have effects := nativeAddressPersists r (n+1) m ticket.key.issue (.start, id) after (by intro _ impossible; cases impossible)
+  have stamped := effects.1 _ born
+  have ⟨unreceived, clean⟩ := unsentStartAddressRemainsOpen r boot m ticket.key.issue id (by
+    intro j bound
+    by_cases earlier : j ≤ n
+    · have vacant := noTicketBeforeAuthorship r n id written.1 j earlier
+      exact ⟨unusedTicketNeverSent r boot j id vacant, Or.inl vacant⟩
+    · have ready := stays j (Nat.lt_of_not_ge earlier) bound
+      exact ⟨ready.2.1, Or.inr ⟨ticket, ⟨ready.1, ready.2.2⟩, rfl⟩⟩)
+  rw [epoch]
+  exact ⟨⟨stamped, rfl, clean, by intro impossible; cases impossible⟩, unreceived⟩
+
 private theorem foreverUnsentHasOpenStamp (r : Runner Original) (input : InputTrace) (boot : Boots r) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
     (written : StartWritten r n id ticket) (stays : ∀ m > n, PendingStart (r.state m) id ticket) :
     ∀ m > n, NativeDrain.Uncommitted (r.state m).native.drain ticket.key.issue (.start, id)
-      ⟨id, .start, .a2, (project r input).attemptMode id⟩ := by
-  obtain ⟨row, _, _, epoch, born⟩ := nativeStartStampWasWritten r input cfg n id ticket written
-  intro m after
-  have effects := nativeAddressPersists r (n+1) m ticket.key.issue (.start, id) after (by intro _ impossible; cases impossible)
-  have stamped := effects.1 _ born
-  have ⟨unreceived, clean⟩ := unsentStartAddressRemainsOpen r boot m ticket.key.issue id (by
-    intro j _
-    by_cases earlier : j ≤ n
-    · have vacant := noTicketBeforeAuthorship r n id written.1 j earlier
-      exact ⟨unusedTicketNeverSent r boot j id vacant, Or.inl vacant⟩
-    · have ready := stays j (Nat.lt_of_not_ge earlier)
-      exact ⟨ready.2.1, Or.inr ⟨ticket, ⟨ready.1, ready.2.2⟩, rfl⟩⟩)
-  rw [epoch]
-  exact ⟨⟨stamped, rfl, clean, by intro impossible; cases impossible⟩, unreceived⟩
+      ⟨id, .start, .a2, (project r input).attemptMode id⟩ :=
+  fun m after => unsentHasOpenStampAtCut r input boot cfg n id ticket written m after (fun j past _ => stays j past)
 
 /-- An authored start cannot stay in the unsent queue. On an unchanged
 mode epoch its exact recurring runnable opportunities send that ticket.
@@ -185,6 +192,8 @@ theorem submittedStartLeavesQueue (r : Runner Original) (input : InputTrace) (bo
         exact ⟨live, phase, activeEpoch, rfl, by simp [NativeDrain.issueMode, a2]⟩)
     cases (pending (m+1) (by omega)).2.1.symm.trans sent.2.1
 
+#print axioms openDrainEpochPersists
+#print axioms unsentHasOpenStampAtCut
 #print axioms submittedStartLeavesQueue
 
 end Engine.V7.Contracts.Proofs.R9A
