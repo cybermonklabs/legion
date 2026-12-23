@@ -161,9 +161,10 @@ python3 instruction_analysis.py review-unseen report --directory "$RUN" --limit 
 Set the transcript-store configuration and the analysis gateway URL and identity before
 running the review. The source reader makes consecutive overlapping windows. The default
 200,000-byte limit bounds the encoded source rows in a request, not the model's context.
-The windows keep the original row coordinates and group a call, its result, and the
-assistant's response when they fit. A field withheld by the credential filter leaves the
-session unknown. The review can miss evidence that does not fit together.
+The windows keep the original row coordinates, including those of embedded subagent
+messages. They group a call, its result, and the assistant's response when they fit.
+A field withheld by the credential filter leaves the session unknown. The review can
+miss evidence that does not fit together.
 
 The quote check requires literal text outside redacted spans. A separate serving model
 must confirm the contradiction. A rejected quote or unresolved decision leaves that kind

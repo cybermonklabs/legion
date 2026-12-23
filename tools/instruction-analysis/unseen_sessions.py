@@ -245,7 +245,12 @@ def _normalize(rows, key, lo, hi, expected):
         if not isinstance(source_role, str):
             raise _SessionError('invalid_rows')
         kind = source['kind']
-        # The store emits toolResult for Omp and tool_result for other journals.
+        # Harbor prefixes embedded roles with subagent names, which may contain colons.
+        if source_role.startswith('subagent:'):
+            scope, _, nested_role = source_role.rpartition(':')
+            if scope != 'subagent':
+                source_role = nested_role
+        # Omp writes toolResult; other journal parsers write tool_result.
         if ((kind == 'assistant' and source_role != 'assistant')
                 or (kind == 'tool_result' and source_role not in ('toolResult', 'tool_result'))):
             raise _SessionError('invalid_rows')

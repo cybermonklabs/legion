@@ -33,7 +33,7 @@ class FakeGateway(BaseHTTPRequestHandler):
 
     def observe(self):
         self.server.calls.append((self.command, self.path, self.headers.get('Authorization'), self.headers.get('X-Api-Key')))
-        self.server.versions.append(self.headers.get('Anthropic-Version'))
+        self.server.versions.append(self.headers.get_all('Anthropic-Version'))
 
     def do_POST(self):
         self.observe()
@@ -97,7 +97,7 @@ class SDKAcceptance(unittest.TestCase):
                                             ('GET', ITEM, f'Bearer {TOKEN}', None),
                                             ('GET', ITEM, f'Bearer {TOKEN}', None),
                                             ('GET', ITEM + '/results', f'Bearer {TOKEN}', None)])
-            self.assertEqual(server.versions, ['2023-06-01'] * 4)
+            self.assertEqual(server.versions, [['2023-06-01']] * 4)
             self.assertNotIn(TOKEN, trace.read_text())
             self.assertNotIn(PROMPT, trace.read_text())
 

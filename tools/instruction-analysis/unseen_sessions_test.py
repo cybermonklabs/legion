@@ -164,6 +164,13 @@ class LoadSessionTest(unittest.TestCase):
         self.assertIsNone(result['reason'])
         self.assertEqual([row['role'] for row in result['rows']], ['tool', 'assistant'])
 
+    def test_harbor_subagent_roles_remain_citable(self):
+        output = message(3, 'tool_result', 'Check failed.', role='subagent:helper:tool_result')
+        assistant = message(8, 'assistant', 'Check passed.', role='subagent:[redacted:fixture]:assistant')
+        result, _ = self.load([output, assistant])
+        self.assertIsNone(result['reason'])
+        self.assertEqual([(row['line'], row['role']) for row in result['rows']], [(3, 'tool'), (8, 'assistant')])
+
 
     def test_unreadable_absent_and_partial_sessions_stay_unknown(self):
         from sources import SourceError
@@ -185,6 +192,8 @@ class LoadSessionTest(unittest.TestCase):
             (message(3, 'tool_result', None), 'invalid_rows'),
             (message(3, 'tool_result', 'Failed.', role='user'), 'invalid_rows'),
             (message(9, 'assistant', 'Passed.', role='user'), 'invalid_rows'),
+            (message(3, 'tool_result', 'Failed.', role='subagent:helper:user:harbor'), 'invalid_rows'),
+            (message(9, 'assistant', 'Passed.', role='subagent:assistant'), 'invalid_rows'),
         ]:
             with self.subTest(row=row):
                 self.assertEqual(self.load([row, assistant])[0], dict(rows=[], reason=reason))
