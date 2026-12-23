@@ -1,6 +1,6 @@
 // Package api holds stale entries of keyedwrite's censuses: writeComment renamed (the plant),
-// persistSuggestions and mentionSender.serve gone, deliverResolvedCommentMention no longer
-// reached, messageDeliveryRoute reading through no pool statement, loadMessage sending nothing
+// persistSuggestions gone, commitRetryIntent no longer reached, retryCommentMention reading
+// through no pool statement, loadMessage sending nothing
 // through an interface, writeNearCopyCheck handed the pool, lockInboxReadOwners calling no lock it
 // is handed, writeMarksIn handing its lock in place rather than in a variable,
 // resolveBroadcastSessions starting no goroutine, and route declarations whose method, pattern,
@@ -89,10 +89,10 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	s.optionalActor(ctx)
 	s.writeAComment(ctx)
-	s.recordCommentDeliveryResolution(ctx)
+	queueLatestEventDeliveryIntent(ctx, s)
 	s.createStoredMessage(ctx)
 	s.recordPendingMessageDelivery(ctx)
-	s.messageDeliveryRoute(ctx)
+	s.retryCommentMention(ctx)
 	s.resolveBroadcastSessions(ctx)
 	s.loadMessage(ctx)
 	s.writeNearCopyCheck(ctx, s.pool)
@@ -102,15 +102,15 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) writeAComment(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) deliverResolvedCommentMention(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func (s *server) commitRetryIntent(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) recordCommentDeliveryResolution(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func queueLatestEventDeliveryIntent(ctx context.Context, s *server) { insertDeliveryIntentTx(ctx, s) }
 
 func (s *server) createStoredMessage(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
 func (s *server) recordPendingMessageDelivery(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
-func (s *server) messageDeliveryRoute(ctx context.Context) { _ = s.pool.Begin(ctx) }
+func (s *server) retryCommentMention(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
 func (s *server) resolveBroadcastSessions(ctx context.Context) { _ = s.pool.Begin(ctx) }
 
@@ -133,5 +133,7 @@ func lockInboxReadOwners(ctx context.Context, q store.OwnerLocker) {
 	_ = store.LockOwners(ctx, q)
 }
 
-// Deliver is the one caller of deliverResolvedCommentMention, which no keyed route reaches.
-func Deliver(s *server) { s.deliverResolvedCommentMention(context.Background()) }
+// Deliver is the one caller of commitRetryIntent, which no keyed route reaches.
+func Deliver(s *server) { s.commitRetryIntent(context.Background()) }
+
+func insertDeliveryIntentTx(ctx context.Context, s *server) { _ = s.pool.Begin(ctx) }
