@@ -243,7 +243,6 @@ type window struct {
 
 type rankSources struct {
 	judged, holds []int
-	unreadLenders []int
 }
 
 func newWindow(s Snapshot) *window {
@@ -251,7 +250,7 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
@@ -291,12 +290,21 @@ func newWindow(s Snapshot) *window {
 		}
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
-		w.sources[i].judged = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
 	}
+	w.refreshRanks()
+	return w
+}
+
+func (w *window) refreshRanks() {
+	w.sources = make([]rankSources, len(w.prs))
+	w.runSources = make([][]int, len(w.prs))
+	for i := range w.prs {
+		w.sources[i].judged = []int{i}
+	}
 	w.lend()
-	for i := range prs {
+	for i := range w.prs {
 		for _, layer := range w.chain[i] {
 			if !w.readiness[layer].Ready {
 				continue
@@ -308,7 +316,6 @@ func newWindow(s Snapshot) *window {
 			}
 		}
 	}
-	return w
 }
 
 // layersByHeadRef indexes prs by head branch: each pull request that keeps a HeadRef, the layer a
@@ -345,17 +352,12 @@ func layersByHeadRef(prs []PullRequest) map[string]int {
 // each unfinished issue that waits on it included.
 func (w *window) lend() {
 	for u := range w.prs {
-		switch {
-		case w.readyOnDefault(u):
-			run := w.stackRun(u)
-			for _, layer := range run[:max(len(run)-1, 0)] {
-				w.sources[layer].judged = append(w.sources[layer].judged, u)
-			}
-		case w.mayLendUnreadRank(u):
-			run := w.stackRun(u)
-			for _, layer := range run[:max(len(run)-1, 0)] {
-				w.sources[layer].unreadLenders = append(w.sources[layer].unreadLenders, u)
-			}
+		if !w.readyOnDefault(u) {
+			continue
+		}
+		run := w.stackRun(u)
+		for _, layer := range run[:max(len(run)-1, 0)] {
+			w.sources[layer].judged = append(w.sources[layer].judged, u)
 		}
 	}
 	for i, sources := range w.sources {
@@ -577,7 +579,7 @@ func (w *window) queued(i int) bool {
 }
 
 func (w *window) readyOnDefault(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
+	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 func (w *window) rankReady(i int) bool {
 	return w.readiness[i].Ready && w.priority[i] == rankEligible
@@ -764,14 +766,14 @@ func (w *window) askQueueHead(i, x, q int) bool {
 // state as not read. A queue-unread pull request whose QueueHead is not empty and differs from its
 // Head, from the subject's head and from layer x's head also gets a second question protecting
 // QueueHead (askQueueHead).
-func (w *window) questions(i int, runRanks, loans []int) []question {
+func (w *window) questions(i int) []question {
 	if w.queued(i) || !w.trunkKnown[i] || w.chain[i] == nil {
 		return nil
 	}
 	var asked []question
 	below := ""
 	for _, x := range w.chain[i] {
-		ranks := w.layerRanks(x, runRanks, loans)
+		ranks := w.layerRanks(x, w.runSources[i])
 		for q := range w.prs {
 			byRank, ok := w.ask(i, x, q, ranks)
 			if !ok {
@@ -798,92 +800,11 @@ func (w *window) questions(i int, runRanks, loans []int) []question {
 	return asked
 }
 
-// runRanks is the effective ranks of the run's read-ready and assumed-ready layers.
-func (w *window) runRanks(i int, ready, loans []int) []int {
-	ranks := w.runSources[i]
-	if len(loans) != 0 {
-		for _, layer := range w.chain[i] {
-			if w.readiness[layer].Ready || slices.Contains(ready, layer) {
-				ranks = w.borrowedRanks(ranks, w.sources[layer].unreadLenders, loans)
-			}
-		}
-	}
-	copied := false
-	for _, layer := range ready {
-		for _, source := range w.sources[layer].judged {
-			if slices.Contains(ranks, source) {
-				continue
-			}
-			if !copied {
-				buf := make([]int, len(ranks), len(ranks)+len(ready))
-				copy(buf, ranks)
-				ranks, copied = buf, true
-			}
-			ranks = append(ranks, source)
-		}
-	}
-	return ranks
-}
-
-func (w *window) layerRanks(x int, runRanks, loans []int) []int {
+func (w *window) layerRanks(x int, runRanks []int) []int {
 	if len(runRanks) == 0 {
-		sources := w.sources[x]
-		return w.borrowedRanks(sources.judged, sources.unreadLenders, loans)
+		return w.sources[x].judged
 	}
 	return runRanks
-}
-
-// borrowedRanks does not change the stored ranks: a loan counts only in its completion.
-func (w *window) borrowedRanks(ranks, lenders, loans []int) []int {
-	copied := false
-	for _, lender := range lenders {
-		if !slices.Contains(loans, lender) || slices.Contains(ranks, lender) {
-			continue
-		}
-		if !copied {
-			buf := make([]int, len(ranks), len(ranks)+len(loans))
-			copy(buf, ranks)
-			ranks, copied = buf, true
-		}
-		ranks = append(ranks, lender)
-	}
-	return ranks
-}
-
-// maxUnreadLayers is the most layers below a pull request whose readiness was not read that judge
-// completes: past it, too many sets of them would be judged, and the pull request is Not judged.
-const maxUnreadLayers = 4
-
-// unreadLowerLayers lists the layers below i that might be ready.
-func (w *window) unreadLowerLayers(i int) (layers []int) {
-	if w.chain[i] == nil {
-		return nil
-	}
-	for _, layer := range w.chain[i][:len(w.chain[i])-1] {
-		if w.unreadLayer[layer].Unread != "" {
-			layers = append(layers, layer)
-		}
-	}
-	return layers
-}
-
-// eachReadySet visits all lower-layer completions. When the subject could also be ready,
-// it supplies each completion with the subject counted ready.
-func (w *window) eachReadySet(i int, layers []int, visit func(ready, withSubject []int)) {
-	var buf [maxUnreadLayers + 1]int
-	for mask := range 1 << len(layers) {
-		ready := buf[:0]
-		for k, layer := range layers {
-			if mask&(1<<k) != 0 {
-				ready = append(ready, layer)
-			}
-		}
-		var withSubject []int
-		if w.strictQueueUnread[i] || w.unreadLayer[i].Unread != "" {
-			withSubject = append(ready, i)
-		}
-		visit(ready, withSubject)
-	}
 }
 
 // countsAgainstRun is whether q counts against layer x of i's run: one rank q counts at counts
@@ -896,7 +817,7 @@ func (w *window) countsAgainstRun(q int, ranks []int) bool {
 	sources := w.sources[q]
 	return slices.ContainsFunc(sources.judged, func(s int) bool {
 		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
-	}) || slices.ContainsFunc(sources.unreadLenders, func(s int) bool { return w.rankCouldHold(s, ranks) })
+	})
 }
 
 func (w *window) rankCouldHold(source int, ranks []int) bool {
@@ -933,44 +854,13 @@ func (w *window) addUnreadRanks(f *facts, places []int) {
 	}
 }
 
-// Needed is every conflict question Evaluate reads for s, for holders and unread pull requests
-// alike, with each set of unread layers judge counts ready (eachReadySet), each once, at s.BaseSHA.
+// Needed is the union of conflict questions of the possible readings of the snapshot.
 func Needed(s Snapshot) []conflicts.Question {
 	return newWindow(s).needed()
 }
 
 func (w *window) needed() []conflicts.Question {
-	seen := map[conflicts.Question]bool{}
-	var needed []conflicts.Question
-	for i := range w.prs {
-		if !w.subject(i) {
-			continue
-		}
-		askRun := func(ready []int) {
-			for _, q := range w.questions(i, w.runRanks(i, ready, nil), nil) {
-				if q.noHead {
-					continue
-				}
-				c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
-				if !seen[c] {
-					seen[c] = true
-					needed = append(needed, c)
-				}
-			}
-		}
-		layers := w.unreadLowerLayers(i)
-		if len(layers) > maxUnreadLayers {
-			askRun(nil)
-		} else {
-			w.eachReadySet(i, layers, func(ready, withSubject []int) {
-				askRun(ready)
-				if len(withSubject) > 0 {
-					askRun(withSubject)
-				}
-			})
-		}
-	}
-	return needed
+	return w.completionQuestions()
 }
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
@@ -981,6 +871,7 @@ type judgement struct {
 	holders       []Holder
 	unread        facts
 	subjectUnread bool
+	unanswered    bool
 	wait          CapWait
 	lowerLayer    int
 }
@@ -1036,63 +927,6 @@ func (w *window) unreadFact(q int) (string, string) {
 	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
 }
 
-// judge is subject i's verdict before subjects at a shared head are combined. A subject of a
-// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
-// with the repository's unread-since text first so the title remains stable. A repository not
-// read yet is Not judged within the bound; a queued subject stays queued either way. A verdict
-// holds for every completion of the unread lower layers' readiness and of the subject's own
-// unread readiness when it could be ready. If the verdicts differ, or more than four lower
-// layers have unread readiness, the subject is Not judged.
-func (w *window) judge(i int, a Answers, baseConflicts map[landingChange]bool, loans []int) judgement {
-	j := w.judgeRun(i, a, baseConflicts, nil, loans)
-	if j.kind == Queued || j.kind == GivesWay {
-		return j
-	}
-	layers := w.unreadLowerLayers(i)
-	if len(layers) == 0 && !w.strictQueueUnread[i] && w.unreadLayer[i].Unread == "" {
-		return j
-	}
-	agree := len(layers) <= maxUnreadLayers
-	ownChanges := false
-	var subjectReadyKind VerdictKind
-	if agree {
-		w.eachReadySet(i, layers, func(ready, withSubject []int) {
-			kind := j.kind
-			if len(ready) != 0 {
-				next := w.judgeRun(i, a, baseConflicts, ready, loans)
-				kind = next.kind
-				agree = agree && kind == j.kind
-				j.unread.merge(next.unread)
-			}
-			if len(withSubject) != 0 {
-				next := w.judgeRun(i, a, baseConflicts, withSubject, loans)
-				if len(ready) == 0 {
-					subjectReadyKind = next.kind
-				} else {
-					agree = agree && next.kind == subjectReadyKind
-				}
-				ownChanges = ownChanges || next.kind != kind
-				j.unread.merge(next.unread)
-			}
-		})
-	}
-	if !agree || ownChanges {
-		j.kind, j.holders = NotJudged, nil
-		j.subjectUnread = j.subjectUnread || ownChanges
-		if !agree {
-			for _, layer := range layers {
-				j.unread.add(w.lenderFact(layer))
-			}
-		}
-		if ownChanges {
-			r := w.unreadLayer[i]
-			j.unread.add(r.Unread, r.Cause)
-		}
-	}
-	slices.SortFunc(j.unread.names, compareFacts)
-	return j
-}
-
 // compareFacts uses text order except for pull request numbers after '#'.
 func compareFacts(a, b string) int {
 	for a != b {
@@ -1127,8 +961,8 @@ func factNumberEnd(s string) int {
 // A change that conflicts with the base does so regardless of the head the question protects.
 type landingChange struct{ below, head string }
 
-// judgeRun is judge's verdict of subject i with the layers ready counted ready.
-func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool, ready, loans []int) judgement {
+// judgeRun judges the subject against one reading of the facts.
+func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
@@ -1159,10 +993,10 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause)
 	subjectUnread := len(unread.names) > 0
-	runRanks := w.runRanks(i, ready, loans)
-	asked := w.questions(i, runRanks, loans)
+	asked := w.questions(i)
 	var holders []Holder
 	baseConflict := false
+	unanswered := false
 	if len(baseConflicts) > 0 {
 		below := ""
 		for _, x := range w.chain[i] {
@@ -1187,8 +1021,10 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
+				unanswered = true
 			} else {
 				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "")
+				unanswered = true
 			}
 		case answer.Verdict == conflicts.VerdictConflict:
 			// A confirmed merge-queue holder and a member of a group in flight hold at any rank, and a
@@ -1197,7 +1033,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			// queue place was not read); a ready holder at the run's effective rank, another issue's
 			// that shares it, holds nothing. Else a rank not read, or the holder's state not read, is
 			// what is missing.
-			ranks := w.layerRanks(q.x, runRanks, loans)
+			ranks := w.layerRanks(q.x, w.runSources[i])
 			if !q.queueHead && (w.queueHolder(q.q) || w.inFlight(q.q) || w.holder(q.q) && q.byRank && w.outranks(q.q, ranks)) {
 				if !w.s.GiveWay {
 					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
@@ -1212,11 +1048,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 						unread.add(w.carryFact(lender), "")
 					}
 				}
-				for _, lender := range w.sources[q.q].unreadLenders {
-					if w.rankCouldHold(lender, ranks) {
-						unread.add(w.lenderFact(lender))
-					}
-				}
 			}
 			if w.holderUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
@@ -1226,10 +1057,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	switch {
 	case w.s.GiveWay:
 		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
+	case unanswered:
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: true, unanswered: true}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
-		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread}
+		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread, unanswered: unanswered}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
 	}
@@ -1263,6 +1096,10 @@ func Evaluate(s Snapshot, a Answers) Evaluation {
 }
 
 func (w *window) evaluate(a Answers) Evaluation {
+	return w.evaluateCompletions(a)
+}
+
+func (w *window) readJudgements(a Answers) ([]headJudgement, []Admission) {
 	var heads []string
 	at := map[string][]int{}
 	for i, p := range w.prs {
@@ -1287,8 +1124,11 @@ func (w *window) evaluate(a Answers) Evaluation {
 	for k, head := range heads {
 		judged[k] = w.judgeHead(head, at[head], a, baseConflicts)
 	}
-	admissions := w.admit(judged)
-	verdicts := make([]HeadVerdict, 0, len(heads)+len(w.s.MergeGroups))
+	return judged, w.admit(judged)
+}
+
+func (w *window) renderPass(judged []headJudgement, admissions []Admission) Evaluation {
+	verdicts := make([]HeadVerdict, 0, len(judged)+len(w.s.MergeGroups))
 	for _, h := range judged {
 		verdicts = append(verdicts, w.render(h))
 	}
@@ -1314,89 +1154,11 @@ type headJudgement struct {
 
 // judgeHead is the verdict of head, at which the subjects members are, in number order.
 func (w *window) judgeHead(head string, members []int, a Answers, baseConflicts map[landingChange]bool) headJudgement {
-	judge := func(loans []int) headJudgement {
-		own := make([]judgement, len(members))
-		for k, i := range members {
-			// A lender in the run is governed by the run's own readiness completions.
-			active := loans
-			if slices.ContainsFunc(loans, func(l int) bool { return slices.Contains(w.chain[i], l) }) {
-				active = slices.DeleteFunc(slices.Clone(loans), func(l int) bool { return slices.Contains(w.chain[i], l) })
-			}
-			own[k] = w.judge(i, a, baseConflicts, active)
-		}
-		return w.combineHead(head, members, own, w.tops(members, loans))
+	own := make([]judgement, len(members))
+	for k, i := range members {
+		own[k] = w.judgeRun(i, a, baseConflicts)
 	}
-	h := judge(nil)
-	if h.queued >= 0 || w.s.GiveWay {
-		return h
-	}
-	var lenders []int
-	for _, i := range members {
-		for _, x := range w.chain[i] {
-			for _, l := range w.sources[x].unreadLenders {
-				if !slices.Contains(w.chain[i], l) && !slices.Contains(lenders, l) && w.rankCouldHold(l, w.sources[x].judged) {
-					lenders = append(lenders, l)
-				}
-			}
-		}
-	}
-	if len(lenders) == 0 {
-		return h
-	}
-	var changed []facts
-	compare := func(loans []int) {
-		next := judge(loans)
-		for k, base := range h.judged {
-			if base.kind == next.judged[k].kind {
-				continue
-			}
-			if changed == nil {
-				changed = make([]facts, len(members))
-			}
-			for _, l := range loans {
-				changed[k].add(w.lenderFact(l))
-			}
-		}
-	}
-	// For an unshared head, loans only add ranks to a run: checking its highest
-	// possible ranks finds any change to an existing pass or hold.
-	switch {
-	case len(members) == 1:
-		compare(lenders)
-	case len(lenders) <= maxUnreadLayers:
-		eachLoanCompletion(lenders, compare)
-	default:
-		// Past the limit no set of loans is judged, as past maxUnreadLayers below a pull request.
-		changed = make([]facts, len(members))
-		for k := range members {
-			for _, l := range lenders {
-				changed[k].add(w.lenderFact(l))
-			}
-		}
-	}
-	for k, f := range changed {
-		if len(f.names) > 0 {
-			f.merge(h.judged[k].unread)
-			slices.SortFunc(f.names, compareFacts)
-			h.judged[k] = judgement{kind: NotJudged, unread: f}
-		}
-	}
-	return h
-}
-
-// eachLoanCompletion visits the nonempty subsets without copying the selection at each step.
-func eachLoanCompletion(lenders []int, visit func([]int)) {
-	selected := make([]int, 0, len(lenders))
-	var choose func(int)
-	choose = func(start int) {
-		for k := start; k < len(lenders); k++ {
-			selected = append(selected, lenders[k])
-			visit(selected)
-			choose(k + 1)
-			selected = selected[:len(selected)-1]
-		}
-	}
-	choose(0)
+	return w.combineHead(head, members, own, w.tops(members))
 }
 
 func (w *window) combineHead(head string, members []int, own []judgement, tops []int) headJudgement {
@@ -1483,15 +1245,15 @@ func (w *window) render(h headJudgement) HeadVerdict {
 // at the head is above (outranks): the subjects of the highest effective rank, at which the head
 // is judged, every one of them where several issues share it. A rank not read is above none and
 // below none.
-func (w *window) tops(members, loans []int) []int {
+func (w *window) tops(members []int) []int {
 	var tops []int
 	for k, i := range members {
 		if !w.readiness[i].Ready {
 			continue
 		}
-		ranks := w.borrowedRanks(w.sources[i].judged, w.sources[i].unreadLenders, loans)
+		ranks := w.sources[i].judged
 		above := slices.ContainsFunc(members, func(j int) bool {
-			return w.readiness[j].Ready && w.ranksAbove(w.borrowedRanks(w.sources[j].judged, w.sources[j].unreadLenders, loans), ranks, compareEffective)
+			return w.readiness[j].Ready && w.ranksAbove(w.sources[j].judged, ranks, compareEffective)
 		})
 		if !above {
 			tops = append(tops, k)

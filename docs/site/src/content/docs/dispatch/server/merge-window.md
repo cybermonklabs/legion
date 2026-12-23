@@ -396,22 +396,21 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
-A pull request's own verdict holds for every way it and the lower layers of its run could turn out to be ready or not ready, where their readiness could not be read.
-If those outcomes give different verdicts, or if more than four lower layers may be ready but were not read, the pull request is not judged and names the unread facts.
+The window replays each assignment of the unread facts relevant to a verdict through the same rules as a fully read snapshot.
+A fact is relevant if it can affect the subject's run, a possible conflicting holder, or a candidate that can contend for the same scarce queue places. A rank on a head that cannot enter the queue and cannot affect a hold does not count.
+One assignment supplies one value to each distinct fact. The window keeps a pass or wait only if all assignments agree. If they disagree, it reports Not judged on the facts that change the outcome.
+The window tries at most four relevant unread facts and sixteen assignments for a subject. If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
+Without a queue cap, a request still needs its own rank and approval facts to post a new successful check; replay can still show what those unread facts mean for other requests.
 A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
 A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
 A layer that a read fact keeps from being ready is no such layer: a required check that has not passed at its head, a request for changes that stands, too few approvals, a set of code owners that no approval meets, an approval check that has not passed at its head, or no approval at all; and so is a draft whose state was read, while a draft flag beside a state not read counts for nothing here, since a read of the state that fails leaves the flag of the last one.
-Under the merge bot's strict head checks, an otherwise ready pull request with no successful required check can still be ready if it is queued.
-If its queue place was not read, the window judges its run both with and without its rank as a ready layer.
-If that changes the verdict, the pull request is not judged and names the unread queue place.
-If both outcomes agree, the verdict stands and a free head can still keep its published check under the queue cap.
+Under strict head checks, a pull request with no successful required check is still ready if it is queued.
+If its queue place is unread, the window tries queued and not queued rather than changing the result of the check.
+A queue place read at a different head does not establish a place for the current head.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
-If an unread fact decides whether the upper layer lends its rank, the window checks whether that rank changes a hold, a landing run's verdict, or the verdict chosen at a shared head.
-The queue cap also checks whether the rank changes who gets a scarce place.
-When the outcome depends on the loan, the window reports Not judged and names the unread fact.
-For a shared head the window tests at most four unread lenders in combination.
-With more than four, it reports Not judged for every member of that head and names the lenders' unread facts.
+In a replay, a lender's readiness and rank come from the same assignment as the verdict of its own head.
+An unread rank is tried at distinct positions relative to read ranks and other unread ranks, including ties. These positions represent every comparison the window can make without inventing an issue.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
@@ -425,16 +424,9 @@ Each of them is logged by its head's verdict: where another pull request at that
 A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free, a wait for the cap or a wait for a layer below it, never held or not judged), and the queue record and GitHub's facts are read.
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
-The cap counts each uncharged member of a head that is Not judged as a possible candidate, even if another member is on its way into the queue.
-In an allocation where such a moving head passes, its remaining members take their places before ranked candidates.
-A pull request that the recorded queue already names does not take a second place.
-With a place for every candidate, possible ones included, each known candidate is freed if its lower layers can enter; no rank is compared.
-Otherwise the cap tries combinations of possible heads, unread rank loans, and distinct unread ranks that could affect the allocation, up to four in total.
-In each combination, it puts each unread rank at the top or drops it independently of the other ranks. A candidate counts at its highest remaining rank.
-It also tries an unread readiness time as earliest and as missing.
-A head whose lower layer cannot enter in any allocation does not count toward the limit.
-It keeps a known candidate's pass or wait only if all the allocations agree that it passes or waits.
-If they disagree, or there are more than four to consider, the cap reports Not judged on the unread facts instead.
+When a head might pass in a replay, its uncharged members can take places. The recorded queue still counts a member only once.
+The replay applies the ordinary cap order, including stack prerequisites and the places taken before ranked candidates.
+It also considers unread readiness times at positions where the order of equal-rank candidates can change.
 With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
 At equal rank, the earlier recorded readiness time goes first.
 In review mode this is when the required reviews stood, and in check mode it is when the trusted approval check completed.

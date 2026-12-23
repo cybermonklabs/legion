@@ -226,12 +226,15 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				}
 			}
 			for n, got := range capOutcomes(s, c.edges) {
+				if got == capPass && possible[n] != capPass && oracle.wrongPass < 3 {
+					t.Logf("trial %d snapshot: %+v", iter, c)
+				}
 				oracle.check(t, iter, n, got, possible[n], false)
 			}
 		}
 		oracle.report(t, true)
 	})
-	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads"} {
+	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := randv2.New(randv2.NewPCG(19019, 92841))
 			var oracle capOracle
@@ -256,10 +259,10 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				}
 				// These families have no way to change the subject's allocation. The bounded
 				// stack sampler can still leave a verdict unread on other facts, such as a draft.
-				requireJudged := scenario == "recorded entries" || scenario == "impossible heads"
+				requireJudged := scenario == "recorded entries" || scenario == "impossible heads" || scenario == "rank-only candidates"
 				oracle.check(t, iter, subject, got, want, requireJudged)
 			}
-			oracle.report(t, scenario != "recorded entries" && scenario != "impossible heads")
+			oracle.report(t, scenario != "recorded entries" && scenario != "impossible heads" && scenario != "rank-only candidates")
 		})
 	}
 }
@@ -350,6 +353,13 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 		return read, completions
 	case "impossible heads":
 		limit := 1 + r.IntN(2)
+		if low {
+			unread := mergewindow.DeliveryRank{Unread: "the Dispatch issue of #12"}
+			return capBlockedRankSnapshot(limit, 10, unread, owners), []mergewindow.Snapshot{
+				capBlockedRankSnapshot(limit, 10, issueAt("ACME", 1), capReady.apply),
+				capBlockedRankSnapshot(limit, 10, issueAt("ACME", 100), changesRequested),
+			}
+		}
 		snapshot := func(edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
 			prs := []mergewindow.PullRequest{
 				pull(1, issueAt("ACME", 5), layerOf(9, "main"), capNoApproval.apply),
@@ -363,6 +373,35 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 		}
 		// The missing approval of #1 makes every upper impossible in any completion.
 		return snapshot(owners), []mergewindow.Snapshot{snapshot(capReady.apply), snapshot(changesRequested)}
+	case "rank-only candidates":
+		limit := 1
+		if low {
+			limit = 3
+		}
+		snapshot := func(lender mergewindow.DeliveryRank) mergewindow.Snapshot {
+			return capped(limit, nil,
+				pull(30, issueAt("ACME", rank-1), layerOf(7, "main")),
+				pull(31, lender, layerOf(7, "b30")),
+				known(10),
+			)
+		}
+		return snapshot(mergewindow.DeliveryRank{Unread: "the Dispatch issue of #31"}), []mergewindow.Snapshot{
+			snapshot(issueAt("ACME", 1)), snapshot(issueAt("ACME", 100)),
+		}
 	}
 	panic("unknown queue cap fixture")
+}
+
+func capBlockedRankSnapshot(limit, subject int, lender mergewindow.DeliveryRank, edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+	prs := []mergewindow.PullRequest{
+		pull(1, issueAt("ACME", 10), layerOf(9, "main"), capNoApproval.apply),
+		pull(11, issueAt("ACME", 15), layerOf(9, "b1")),
+		pull(12, lender, layerOf(9, "b11")),
+		pull(21, issueAt("ACME", 40)),
+		pull(subject, issueAt("ACME", 50)),
+	}
+	for n := 31; n <= 34; n++ {
+		prs = append(prs, pull(n, issueAt("ACME", 60+n), edit))
+	}
+	return capped(limit, nil, prs...)
 }

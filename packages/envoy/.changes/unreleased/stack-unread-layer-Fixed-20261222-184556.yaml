@@ -1,36 +1,14 @@
 kind: Fixed
 body: |-
-  The merge window's verdict of a pull request in a stack now holds whatever the readiness of
-  each lower layer of its run that may be ready but whose readiness was not read turns out to be.
-  The window judges the run with each set of those layers counted ready; where any of those
-  verdicts differs from the one with none of them ready, the pull request is Not judged on those
-  layers' unread facts (with more than four such layers, it is Not judged). Before, such a layer
-  counted as not ready, so a pull request above it could be judged free at its own rank where the
-  layer, ready, judges the run at its rank and a higher-ranked pull request holds it, and could be
-  held where the layer, ready, frees it. A verdict every readiness of the layer gives, a hold, a
-  pass or a conflict with the base, does not change, and a layer that a read fact keeps from being
-  ready (a required check or an approval check that has not passed at its head, a request for
-  changes that stands, too few approvals, a set of code owners no approval meets) changes nothing.
-  A draft flag beside a state not read does not settle a lower layer's readiness, since a read of
-  the state that fails leaves the flag of the last read.
+  The merge window now replays each assignment of relevant unread facts through the ordinary
+  verdict and queue-cap rules. It keeps a pass or wait only if the assignments agree. When
+  they disagree, it reports Not judged and names the deciding facts. A blocked candidate's
+  rank does not count if it cannot affect a conflict or a queue place. More than four relevant
+  unread facts or sixteen assignments leave the verdict Not judged without a partial replay.
 
-  The window likewise judges a pull request that could itself be ready with and without
-  its own rank when its readiness was not read.
-  Under strict head checks, the window also judges an otherwise ready pull request with
-  and without its own rank when a required check has no successful run and its queue place
-  was not read. It names the unread queue place only if those outcomes disagree.
-  An unread rank loan from an upper layer leaves an outcome Not judged if it changes a
-  hold, a landing run's verdict, the choice at a shared head, or who gets a scarce queue place.
-  For a shared head, the window tests at most four unread lenders together.
-  The queue cap considers both unread rank loans and Not judged heads without a place
-  already counted. It keeps a pass or wait only if every allocation agrees. Beyond
-  four loans, possible heads and distinct unread ranks in total, it names the facts
-  instead of replaying the allocations. It tries each unread rank independently at the
-  top or drops it, and tries an unread readiness time as earliest and as missing.
-  A head may take a place for an unread member even if another member is on its way
-  into the queue, but a member the recorded queue names takes no additional place.
-  A known base conflict applies even to a request whose own run did not ask that question;
-  it no longer takes a place under the queue cap.
+  A lender's rank, readiness and queue place are consistent across all requests in an
+  assignment. A known queue entry still keeps its successful check. A base conflict found
+  for a change applies to every run that lands that change on the same base and lower layer.
 time: 2026-12-22T18:45:56Z
 custom:
     Issue: stack-unread-layer
