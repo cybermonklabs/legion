@@ -2544,6 +2544,14 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 
 	written := scene.writtenCount()
 	stopped := publisher.signal(t, syscall.SIGSTOP)
+	// Control: leave the stopped publisher's database hold live.
+	keptLive, err := pair.database.Pool.Exec(testwait.Context(t), `
+		update duty_holds set expires_at = now() + interval '1 hour'
+		where name = 'dispatch-outbox'
+	`)
+	if err != nil || keptLive.RowsAffected() != 1 {
+		t.Fatalf("plant the live publisher hold: rows=%d err=%v", keptLive.RowsAffected(), err)
+	}
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
