@@ -2572,27 +2572,32 @@ type podDrift struct {
 
 func (s *supervision) groupDrift(ctx context.Context, issue string, group []supervise.Claim, pod string, waiting []record.WaitingStart) podDrift {
 	var reasons runtime.DriftReasons
-	pending := false
+	unread, pending := false, false
+	// A failed read does not end the loop: each stored read starts the refresh of its own claim's
+	// answer, so a walk that reads every claim leaves each one's next answer fresh.
 	for _, c := range group {
 		loc := podLocator(c)
 		if loc == nil {
 			continue
 		}
 		drift, err := s.runtime.PodDrift(ctx, runtime.Known{Claim: c.Token, Locator: loc})
-		if errors.Is(err, runtime.ErrPodGone) {
+		switch {
+		case errors.Is(err, runtime.ErrPodGone):
 			return podDrift{reading: podGone}
-		}
-		if errors.Is(err, runtime.ErrReadPending) {
+		case errors.Is(err, runtime.ErrReadPending):
 			pending = true
-			continue
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("supervise: read whether this issue's pod has drifted", "issue", issue, "claim", c.Token, "error", err)
+		case err != nil:
+			if ctx.Err() != nil {
+				return podDrift{reading: podUnread}
 			}
-			return podDrift{reading: podUnread}
+			s.log.Error("supervise: read whether this issue's pod has drifted", "issue", issue, "claim", c.Token, "error", err)
+			unread = true
+		default:
+			reasons = reasons.Union(drift...)
 		}
-		reasons = reasons.Union(drift...)
+	}
+	if unread {
+		return podDrift{reading: podUnread}
 	}
 	if pending {
 		s.log.Info("supervise: the drift of this issue's pod waits on a read the runtime makes off the walk; nothing of its round is decided until that read lands, which asks for a walk",

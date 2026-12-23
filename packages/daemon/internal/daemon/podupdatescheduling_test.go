@@ -230,6 +230,75 @@ func TestPodUpdateAskDeliveryReadFailureDoesNotHoldReplacement(t *testing.T) {
 	})
 }
 
+// staleDriftRuntime answers each claim's first drift read under stored reads with the error the
+// claim's read cached while the API server did not answer, as the sandbox runtime answers a slot's
+// last answer and starts its next read. The API server answers again, so that read refreshes the
+// claim's answer, and the claim's next stored read is fresh.
+type staleDriftRuntime struct {
+	*fake.Runtime
+	mu    sync.Mutex
+	stale map[claim.Token]error
+}
+
+func (r *staleDriftRuntime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+	if _, stored := runtime.StoredReads(ctx); stored {
+		r.mu.Lock()
+		err := r.stale[k.Claim]
+		delete(r.stale, k.Claim)
+		r.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return r.Runtime.PodDrift(ctx, k)
+}
+
+// Once the API server answers again, the walk that meets each claim's cached failed read refreshes
+// every one of them, so the next walk decides the round already past its bound. The walk that
+// meets the cached failures reads the pod as unread: it decides nothing and tells the controller
+// of the round. The negative control is groupDrift returning at the first claim's failed read,
+// which refreshes one claim a walk: the second walk then meets the next claim's cached failure and
+// replaces nothing.
+func TestPodUpdateCachedClaimFailuresRecoverForTheNextWalk(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
+	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]), readyWorker(roles[2]))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	for _, role := range roles {
+		rig.awaitRound(role, podUpdateRound)
+	}
+	rig.settleAll()
+	rig.clockAt(podUpdateBound.Add(time.Minute))
+	stale := &staleDriftRuntime{Runtime: rig.rt, stale: map[claim.Token]error{}}
+	for _, role := range roles {
+		stale.stale[rig.tokens[role]] = fmt.Errorf("the API server did not answer the read of the %s's Secrets", role)
+	}
+	rig.s.runtime = stale
+	walk := func() {
+		rig.s.walkAndStart(rig.ctx, rig.snapshot(), make(chan struct{}, 1), func(op func()) { op() }, true)
+	}
+	const decided = "supervise: pod update replacement decided"
+
+	walk()
+	if calls, lines := rig.replacements(), loggedLines(t, rig.logs.String(), decided); len(calls) != 0 || len(lines) != 0 {
+		t.Fatalf("the walk that met the cached failed reads replaced the pod %d times and decided %+v, want nothing decided", len(calls), lines)
+	}
+	if notices := rig.notices(); len(notices) != 1 || notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
+		t.Fatalf("the walk that met the cached failed reads told the controller %+v, want the unread round %s once", notices, podUpdateRound)
+	}
+	rig.settleAll()
+
+	walk()
+	if calls := rig.replacements(); len(calls) != 1 {
+		t.Fatalf("the walk after the cached failed reads replaced the pod %d times, want once: the walk before it refreshes every claim's read", len(calls))
+	}
+	lines := loggedLines(t, rig.logs.String(), decided)
+	if len(lines) != 1 || lines[0]["atTheBound"] != true || lines[0]["effectiveBound"] != podUpdateBound.Format(time.RFC3339Nano) {
+		t.Fatalf("the walk after the cached failed reads decided %+v, want one replacement at the round's bound %s", lines, podUpdateBound)
+	}
+}
+
 type blockedSchedulingRuntime struct {
 	*fake.Runtime
 	held          claim.Token
@@ -564,8 +633,9 @@ func (sc *seamCase) toldMarkLands(what string) {
 //     the machine's own (supervise's deferRefusal), made at its reread timer. A walk after release
 //     writes the mark.
 //   - pendingsecret: A's drift read waits on a read off the walk (runtime.ErrReadPending), so A's
-//     round is decided nothing, told nothing and stays open. The read's answer asks for a walk
-//     (runtime.WithStoredReads' landed), which replaces A's pod.
+//     round is decided nothing, told nothing and stays open. Before the bounds, a walk first finds
+//     the read pending, and the ask-only pass after it asks A's ready architect once. The read's
+//     answer asks for a walk (runtime.WithStoredReads' landed), which replaces A's pod.
 //   - request: a controller request for C holds the walk's turn inside its read of C's pod's
 //     repository, and gives the turn back at its bound (decideRequestedPodUpdate's waits) with a
 //     busy answer and no round opened, so the walk runs.
@@ -573,7 +643,8 @@ func (sc *seamCase) toldMarkLands(what string) {
 // The negative controls take the bound away, one row each: markRound waiting for the lock (lock),
 // markRound without its owed-write check (owedwrite), the refusal settled at the mark's own unlock
 // (refusedmark), the walk read without runtime.WithStoredReads (pendingsecret), and the request
-// deciding under its own context (request). Each fails its row on B's decision. Two more take away
+// deciding under its own context (request). Each fails its row on B's decision, but pendingsecret's
+// fails sooner, on the walk before the bounds, which then waits on A's read. Two more take away
 // what a seam owes: deferRefusal arming no reread timer fails refusedmark on A's machine reading its
 // claim, and a walk whose landed asks for no walk fails pendingsecret on that walk.
 func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
@@ -581,6 +652,9 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 	const fleetIssueC = "LEGION-421"
 	for _, row := range []struct {
 		name string
+		// beforeBound runs before C drifts and before the clock passes the bounds of A's and B's
+		// rounds, which the first walk opened.
+		beforeBound func(sc *seamCase)
 		// seam holds the row's seam and answers its release.
 		seam func(sc *seamCase) func()
 		// tells is whether the walk past the bounds tells the controller of A's round.
@@ -661,8 +735,44 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 		},
 		{
 			name: "pendingsecret",
-			seam: func(sc *seamCase) func() {
+			beforeBound: func(sc *seamCase) {
 				sc.rt.pending = sc.a
+				c := sc.rig.claimOf(fleetIssueA, claim.RoleArchitect)
+				if c.State != supervise.StateReady || c.UpdateOpenedAt == nil || c.UpdateTaskedAt != nil ||
+					sc.rig.clock.Now().After(c.UpdateOpenedAt.Add(2*time.Minute)) || len(sc.rig.askRowsOf(fleetIssueA, claim.RoleArchitect)) != 0 {
+					sc.t.Fatalf("setup: A's architect is not ready and unasked within two minutes of its round's opening: %+v", c)
+				}
+				claims, err := sc.rig.sup.EveryClaimOfProject(sc.rig.ctx)
+				if err != nil {
+					sc.t.Fatalf("read the claims for the walk before the bounds: %v", err)
+				}
+				ctx, cancel := context.WithCancel(sc.rig.ctx)
+				walked := make(chan struct{})
+				sc.t.Cleanup(func() {
+					cancel()
+					<-walked
+				})
+				go func() {
+					defer close(walked)
+					sc.rig.s.walkAndStart(ctx, claims, sc.rewalk, func(op func()) { op() }, true)
+				}()
+				testwait.Receive(sc.t, "the walk before the bounds to end while A's drift read is pending", walked)
+				sc.rig.s.settlePodUpdateAsks(sc.rig.ctx, claims)
+				if asks := sc.rig.askRowsOf(fleetIssueA, claim.RoleArchitect); len(asks) != 1 {
+					sc.t.Fatalf("the ask pass before the bounds asked A's architect %d times while its pod's drift read is pending, want once", len(asks))
+				}
+				if c := sc.rig.claimOf(fleetIssueA, claim.RoleArchitect); c.UpdateRound != sc.rig.round(fleetIssueA) || c.UpdateToldAt != nil {
+					sc.t.Fatalf("A's architect is in round %q, told at %v, after the walk that found its drift read pending, want the round %s open and untold",
+						c.UpdateRound, c.UpdateToldAt, sc.rig.round(fleetIssueA))
+				}
+				if calls := sc.rig.replacementsOf(sc.rig.pods[fleetIssueA]); len(calls) != 0 {
+					sc.t.Fatalf("the walk before the bounds replaced A's pod %d times while its drift read is pending, want never", len(calls))
+				}
+				if told := sc.updateStalledOf(); len(told) != 0 {
+					sc.t.Fatalf("the walk before the bounds told the controller of the rounds of %v, want none", told)
+				}
+			},
+			seam: func(sc *seamCase) func() {
 				return sync.OnceFunc(func() {
 					close(sc.rt.release)
 					sc.rt.answer()
@@ -725,6 +835,9 @@ func TestThePodUpdateSchedulerWaitsOnNoSeam(t *testing.T) {
 			rig.awaitRounds("the first walk", fleetIssueA, fleetIssueB)
 			sc.rt = &seamRuntime{Runtime: rig.rt, release: make(chan struct{}), entered: make(chan struct{})}
 			rig.s.runtime = sc.rt
+			if row.beforeBound != nil {
+				row.beforeBound(sc)
+			}
 			rig.drifts(fleetIssueC, limitDrift)
 			rig.clock.advance(podUpdateGrace + time.Minute)
 			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
