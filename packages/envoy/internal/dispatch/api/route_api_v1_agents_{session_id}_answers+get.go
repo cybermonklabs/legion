@@ -27,6 +27,8 @@ var _ = declareRoute(routeDecl{
 		"removed names by kind and id each such item the caller may read that the session reached but the list no longer renders; cursor is the next read's. " +
 		"An item that changed through no event naming it, such as its issue's title or its document's name, keeps what the session last read until it reads the whole list again, and so does one whose event, written more than 72 hours before the cursor by an older build, gained its recipient row only after the read that answered the cursor, " +
 		"or whose delivery, made more than 72 hours before the cursor, settled only after that read. " +
+		"While two builds serve, an after read can also miss a row the catch-up pass adds after the read for a session an older build's outbox reached, and a change below a cursor the older build answered; " +
+		"it names one read late a delivery whose write began before the cursor's event. A full read lists the session's items as they stand. " +
 		"after beside since or max_chars, a second after, or an after no read answered is 400 INVALID_QUERY; a cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again.",
 	Handler:   (*server).listSessionAnswers,
 	Successor: successorIs(http.MethodGet, "/agents/{session_id}/answers"),

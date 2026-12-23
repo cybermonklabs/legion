@@ -222,8 +222,6 @@ type eventRecipient struct {
 	Place     int    `json:"-"`
 }
 
-// decodeRecipients reads eventRecipientsSQL's array of rows into recipients, and nothing where the
-// event has no row.
 func decodeRecipients(raw []byte, recipients *[]eventRecipient) error {
 	if raw == nil {
 		return nil

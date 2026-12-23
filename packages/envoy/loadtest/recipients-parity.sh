@@ -50,11 +50,14 @@
 # pod ends at. A figure starts only where the time left holds its six runs by the normal estimates
 # (writes 23,400 s, answers 28,080 s), and each run only where the time left holds it (writes
 # 3,960 s, answers 4,680 s); a figure stopped part way runs again from its first run, under new step
-# names, in the next Job. $LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F x 10000>.json
-# records each figure's steps and whether its six ran, so a finished figure is skipped. It exits 3
-# where the rest go in a further Job, and 4 where a figure it started first cannot finish in this
-# Job, which goes to the architect rather than to another Job. Each finished figure's verdict
-# (`loadgen recipients-parity -remeasure`) goes into <out>/latency-<figure>.txt.
+# names, in the next Job. An answers run whose polls-limits.sh exits non-zero after its polls step
+# gave a verdict (an over-limit sample) is kept, and one that exits before stops the script. Each
+# figure's verdict (`loadgen recipients-parity -remeasure`) goes into <out>/latency-<figure>.txt
+# and into $LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F x 10000>.json beside its
+# steps, so a judged figure is not measured again; a comparison that gives no verdict stops the
+# script and leaves the figure unjudged. It exits 3 where the rest go in a further Job, 4 where a
+# figure it started first cannot finish in this Job, which goes to the architect rather than to
+# another Job, and once every figure is judged, 0 where each passes and 1 where one fails.
 #
 # LOADTEST_REPLAY_ISSUE defaults to INFRA-639, whose file artifacts the parts are (run-step.sh
 # --replay requires it). Postgres is reached through common.sh (pg_tool, as sql_dispatch reaches
@@ -273,16 +276,18 @@ compare() {
 # --- the latency figures measured again ---------------------------------------------------------------
 
 latency_runs() {
-  local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each first="" i side now name dir
-  local -a bases heads
+  local state=$records/latency-${base:0:12}-${head:0:12}-f$f4.json figure need each first="" i side now name dir rc verdict sample report
+  local -a bases heads failed=()
   [ -f "$state" ] || printf '{}\n' >"$state"
   for figure in ${figures//,/ }; do
     case $figure in
       writes) need=23400 each=3960 ;;
       answers) need=28080 each=4680 ;;
     esac
-    if [ "$(jq -r --arg f "$figure" '.[$f].done // false' "$state")" = true ]; then
-      note "figure $figure: its six runs finished in an earlier Job ($state); skipped"
+    verdict=$(jq -r --arg f "$figure" '.[$f].verdict // empty' "$state")
+    if [ -n "$verdict" ]; then
+      note "figure $figure: judged $verdict in an earlier Job ($state); not measured again"
+      [ "$verdict" = pass ] || failed+=("$figure")
       continue
     fi
     now=$EPOCHSECONDS
@@ -291,7 +296,7 @@ latency_runs() {
       exit 3
     fi
     first=${first:-$figure}
-    json_set "$state" '.[$f] = {done: false, base: [], head: []}' --arg f "$figure"
+    json_set "$state" '.[$f] = {base: [], head: [], verdict: null}' --arg f "$figure"
     bases=() heads=()
     for i in 1 2 3; do
       for side in base head; do
@@ -315,25 +320,39 @@ latency_runs() {
           dir=$STEP_DIR
         else
           name=$(first_free "$out/answers-$side")
-          LOADTEST_REUSE_SEED=1 "$here/polls-limits.sh" "$base" "$head" "$name" --step "$side"
+          rc=0
+          LOADTEST_REUSE_SEED=1 "$here/polls-limits.sh" "$base" "$head" "$name" --step "$side" || rc=$?
           dir=$name/$side-polls
+          if ((rc != 0)); then
+            sample=$(grep -m 1 "^$side-polls: " "$name/verdicts.txt" 2>/dev/null) ||
+              die "figure answers: polls-limits.sh exited $rc before its $side-polls step gave a verdict (its message above says why); the figure stays unjudged"
+            note "figure answers: polls-limits.sh exited $rc after its sample's verdict ($sample); the sample is kept for the comparison of the six runs"
+          fi
         fi
         if [ "$side" = base ]; then bases+=("$dir"); else heads+=("$dir"); fi
         json_set "$state" '.[$f][$s] += [$d]' --arg f "$figure" --arg s "$side" --arg d "$dir"
       done
     done
-    json_set "$state" '.[$f].done = true' --arg f "$figure"
-    local rc=0
+    report=$out/latency-$figure.txt
+    rc=0
     "$stack" loadgen recipients-parity -remeasure "$figure" -remeasure-base "$(
       IFS=,
       printf '%s' "${bases[*]}"
     )" -remeasure-head "$(
       IFS=,
       printf '%s' "${heads[*]}"
-    )" >"$out/latency-$figure.txt" || rc=$?
-    cat -- "$out/latency-$figure.txt"
-    note "figure $figure measured again: exit $rc ($out/latency-$figure.txt)"
+    )" >"$report" || rc=$?
+    cat -- "$report"
+    case $rc/$(tail -n 1 -- "$report") in
+      0/PASS) verdict=pass ;;
+      [1-9]*/FAIL*) verdict=fail ;;
+      *) die "figure $figure: the comparison of its six runs gave no verdict (exit $rc, $report); the figure stays unjudged, and a further run measures it again" ;;
+    esac
+    json_set "$state" '.[$f].verdict = $v' --arg f "$figure" --arg v "$verdict"
+    note "figure $figure measured again: $verdict ($report)"
+    [ "$verdict" = pass ] || failed+=("$figure")
   done
+  ((${#failed[@]} == 0)) || die "the head fails the figures measured again: ${failed[*]} (<out>/latency-<figure>.txt in $out)"
 }
 
 # json_set FILE FILTER [JQ_ARGS...]: rewrite FILE through jq FILTER.

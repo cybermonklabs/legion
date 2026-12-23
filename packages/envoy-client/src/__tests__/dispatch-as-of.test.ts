@@ -626,7 +626,7 @@ const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 /** The keys of `ABSENT_FIELD_WORDS` this reader still words after `AbsentFields` stopped naming
  *  them: the server of the release before still leaves them out at a cut while both serve, so the
  *  clients deployed then keep reading its answers. Remove a key once no serving release names it. */
-const OLDER_SERVER_WORDS = ["/items", "/total"];
+const OLDER_SERVER_WORDS = ["/items"];
 
 describe("the words of the Left out at line", () => {
   // If this test fails because it is brittle, delete it.

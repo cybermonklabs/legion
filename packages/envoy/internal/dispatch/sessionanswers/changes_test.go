@@ -51,10 +51,11 @@ func (f *answersFixture) newest(t *testing.T) int64 {
 	return newest
 }
 
-// position is the reader's position at the newest event, as a full read leaves it.
+// position is the reader's position at the newest event, as a full read over the week an after
+// read renders leaves it.
 func (f *answersFixture) position(t *testing.T) Position {
 	t.Helper()
-	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t))
+	position, err := PositionAt(context.Background(), f.database.Pool, f.newest(t), answersReader, time.Now().Add(-7*24*time.Hour))
 	if err != nil {
 		t.Fatalf("read the position at the newest event: %v", err)
 	}
@@ -358,9 +359,9 @@ func TestAnAfterReadNamesAMentionWhoseIntentSettledWithNoReceiptRemoved(t *testi
 }
 
 // A Retry commits its attempt's delivery intent with no event that names the comment, so no after
-// read walks to it, yet the full read lists the mention from that commit (the control). The
-// position an after read takes while the intent is pending keeps its time (Position.Unsettled),
-// so the after read from that position names the comment as the full read renders it.
+// read walks to it, yet the full read lists the mention from that commit (the control). An after
+// read reads the session's intents created after its cursor's event, so the first after read from
+// a position taken before the Retry names the comment as the full read renders it.
 func TestAnAfterReadCarriesAMentionARetryLeftPending(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -395,8 +396,37 @@ func TestAnAfterReadCarriesAMentionARetryLeftPending(t *testing.T) {
 	}
 
 	first := f.changesSince(t, answersReader, cursor)
-	second := f.changesSince(t, answersReader, first.Next)
-	f.requireChanged(t, answersReader, second.Changed, ref)
+	f.requireChanged(t, answersReader, first.Changed, ref)
+}
+
+// Another session's intent that stays pending, as a Retry waiting out the relay's back-off does,
+// is no source of the reader's list, so it keeps no part of the reader's position unsettled: an
+// after read of the reader from its newest position, with nothing new for the reader, names
+// nothing and answers the same position.
+func TestAnotherSessionsPendingRetryAddsNothingToAnAfterRead(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	other := noiseSession(3)
+	target := "session:" + other
+	at := time.Now().Add(-2 * time.Hour)
+	mention := f.mentionedComment("AN-3", "@session-noise-03, the shard is stuck.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at)
+		values ($1, $2, 1, 'steer', 'pending', $3)
+	`, mention.ID, target, at)
+	f.intent("comment", mention.ID, target, other, "mention", "steer", "pending", at, nil)
+	f.exec(`update delivery_intents set attempt_count = 5, next_attempt_at = now() + interval '1 hour' where post_id = $1`, mention.ID)
+	f.send()
+	cursor := f.position(t)
+
+	change := f.changesSince(t, answersReader, cursor)
+	if len(change.Changed) != 0 || len(change.Removed) != 0 {
+		t.Fatalf("the reader's after read names %v changed and %v removed, want nothing for another session's pending retry", change.Changed, change.Removed)
+	}
+	if change.Next != cursor {
+		t.Fatalf("the reader's after read answers position %+v, want the cursor's %+v", change.Next, cursor)
+	}
 }
 
 // A person's event the outbox has not published for longer than Window, whose rows may still grow,
@@ -663,6 +693,100 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 				continue
 			}
 			readsTheTouchedItemsByID(t, plan.plan, subject)
+		}
+	}
+}
+
+// intentsIndex is the index an after read reads a session's delivery intents through: by their
+// target, then their created_at.
+const intentsIndex = "delivery_intents_session_target"
+
+// readsTheSessionsIntentsByTheirIndex holds plan to reading delivery_intents only through
+// intentsIndex, under an index condition that names the target and bounds created_at from below,
+// so the read takes the session's own intents from a time on and no other session's. Each failure
+// names subject and prints the plan through t.Errorf, which is what a control reads
+// (explaintest.RequireControlFails).
+func readsTheSessionsIntentsByTheirIndex(t testing.TB, plan json.RawMessage, subject string) {
+	t.Helper()
+	reads := 0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == "" || node.Relation != "delivery_intents" && !strings.HasPrefix(node.Index, "delivery_intents") {
+			continue
+		}
+		reads++
+		if node.Index != intentsIndex || !explaintest.CondNamesFirstKey(node.IndexCond, "target") || !strings.Contains(node.IndexCond, "created_at >=") {
+			t.Errorf("%s reads delivery_intents by %s on `%s`, want a read of %s whose condition names the target and bounds created_at from below:\n%s",
+				subject, node, node.IndexCond, intentsIndex, plan)
+		}
+	}
+	if reads == 0 {
+		t.Errorf("%s reads delivery_intents through no index:\n%s", subject, plan)
+	}
+}
+
+// An after read reads the session's delivery intents by that session and from a time on, never
+// the pending intents of every session: the position's read of the session's pending intents
+// (positionQuery) and the walk's read of the intents created from its floor on (touchedQuery) each
+// read delivery_intents through intentsIndex alone, by an index condition that names the target
+// and bounds created_at from below (readsTheSessionsIntentsByTheirIndex), under the generic plan
+// and under the plan for their values, both run, with sequential scans off and 400 pending intents
+// of 20 other sessions in the table. The control is a position that reads every session's pending
+// intents, through which one session's long-pending intent would widen every session's after
+// read: the same check must fail on it.
+func TestAnAfterReadReadsTheSessionsIntentsThroughTheirIndex(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	ctx := context.Background()
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, created_at)
+		select 'comment', gen_random_uuid(), 'session:' || s.session, 1, s.session, 'mention', 'steer', gen_random_uuid()::text,
+		       now() - make_interval(mins => n)
+		from generate_series(1, 400) n
+		cross join lateral (select 'session-noise-' || lpad((n % 20)::text, 2, '0') as session) s
+	`)
+	f.send()
+	if _, err := f.database.Pool.Exec(ctx, `analyze delivery_intents`); err != nil {
+		t.Fatalf("analyze delivery_intents: %v", err)
+	}
+	connection, err := f.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	newest, since := f.newest(t), time.Now().Add(-7*24*time.Hour)
+	position := []any{newest, answersReader, since}
+	everySession := strings.Replace(positionQuery,
+		"where i.target = 'session:' || $2 and i.created_at >= $3::timestamptz - interval '1 hour'",
+		"where i.state = 'pending' and i.target like 'session:%' and $2::text is not null and $3::timestamptz is not null", 1)
+	if everySession == positionQuery {
+		t.Fatal("the control's text names no read of the session's pending intents to replace")
+	}
+	for number, text := range []struct {
+		name, statement string
+		arguments       []any
+		control         bool
+	}{
+		{"the position's read", positionQuery, position, false},
+		{"the walk", touchedQuery, []any{newest, newest, since, since.Add(-time.Hour), answersReader}, false},
+		{"a position that reads every session's pending intents", everySession, position, true},
+	} {
+		parameters, literals := benchtime.PreparedArguments(t, text.name, text.arguments...)
+		for _, plan := range []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the generic plan", explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("after_read_intents_%d", number),
+				text.statement, parameters, literals, "set local enable_seqscan = off")},
+			{"the plan for its values", explaintest.AnalyzedPlanUnder(t, ctx, f.database.Pool, text.statement,
+				[]string{"set local enable_seqscan = off"}, text.arguments...)},
+		} {
+			subject := fmt.Sprintf("%s under %s", text.name, plan.name)
+			if text.control {
+				explaintest.RequireControlFails(t, subject, "the control", "a read of every session's pending intents from a read of the session's",
+					plan.plan, func(t testing.TB) { readsTheSessionsIntentsByTheirIndex(t, plan.plan, subject) })
+				continue
+			}
+			readsTheSessionsIntentsByTheirIndex(t, plan.plan, subject)
 		}
 	}
 }

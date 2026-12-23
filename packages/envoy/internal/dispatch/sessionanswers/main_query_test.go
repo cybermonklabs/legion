@@ -1,11 +1,9 @@
 package sessionanswers
 
-// mainQuery is the whole text that query sent at commit 8c455a1c7d2295215abf17352fd4df537f3bcd32,
-// whose S1 reads published_destinations, with every constant written out as it was at that
-// commit: $1 the session, $2 the window's start, $3 the session's topic and $4 the viewer. It is
-// the oracle of the tests that hold the read to main's rows, held letter for letter. A text built
-// from the package's own constants would move with them, and the two sides would then agree
-// however the read changed.
+// mainQuery is the oracle of the tests that hold the read to main's rows, bound as mainsArguments
+// binds it. It is a text of its own, with no constant of the package in it: a text built from the
+// package's own constants would move with them, and the two sides would then agree however the
+// read changed.
 const mainQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution
@@ -265,11 +263,8 @@ const mainQuery = `
 	  and (case when coalesce(i.project_key, ar.project_key) is null then ar.session_id is not null
 		else /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (coalesce(i.project_key, ar.project_key))), false) end) order by at desc, id desc`
 
-// mainCutQuery is the whole text that cutQuery sent at the same commit, mainQuery at a cut: $4 the
-// cut and $5 the viewer, with every constant written out as it was at that commit. It is the
-// oracle at a cut of TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill, held letter for letter
-// as mainQuery is. Main's read at a cut ran it only where its read of the publication evidence
-// found every event of S1 published by the cut, as each oracle read there finds them.
+// mainCutQuery is mainQuery at a cut, $4 the cut and $5 the viewer: the oracle at a cut of
+// TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill, a text of its own for the same reason.
 const mainCutQuery = `
 	with reached_by_destination as (
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution

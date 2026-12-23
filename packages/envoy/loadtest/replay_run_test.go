@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"log"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,9 @@ import (
 // polls until no replayed event lacks its publish and no delivery row is pending for its quiet
 // period on end, and then ends with nothing unpublished or pending in its record; a poll that sees
 // work again starts the quiet period over; a wait that never sees it done ends at its bound, its
-// record counting what is unpublished and pending, and its log naming each unpublished event.
+// record counting what is unpublished and pending, and its log naming each unpublished event; a
+// poll that blocks past the bound ends the wait at the bound, never quiet, and a connection that
+// blocks past it ends the wait unread.
 func TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound(t *testing.T) {
 	var logged bytes.Buffer
 	rr := &replayRun{lg: log.New(&logged, "", 0), outboxPoll: time.Millisecond, outboxQuiet: 20 * time.Millisecond, outboxBound: 10 * time.Second}
@@ -51,11 +54,69 @@ func TestRecipientsParityOutboxWaitEndsWhenAllIsPublishedOrAtItsBound(t *testing
 		t.Fatalf("a wait that ended at its bound logged %q; want each unpublished event's id", text)
 	}
 
+	// The first poll finds the outbox done; the second blocks until its context ends, and would
+	// find it done again long after the bound.
+	rr = &replayRun{lg: log.New(&logged, "", 0), outboxPoll: time.Millisecond, outboxQuiet: 20 * time.Millisecond, outboxBound: 50 * time.Millisecond}
+	polls = 0
+	blocked := func(ctx context.Context) (replayOutboxPoll, error) {
+		polls++
+		if polls == 1 {
+			return clear, nil
+		}
+		select {
+		case <-ctx.Done():
+			return replayOutboxPoll{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+			return clear, nil
+		}
+	}
+	started = time.Now()
+	if rec = rr.waitOutbox(context.Background(), blocked); rec.Ended != replayOutboxBound || time.Since(started) > time.Second {
+		t.Fatalf("a wait whose poll blocked past its 50 ms bound: %+v after %v; want it ended at the bound, not quiet", rec, time.Since(started))
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	rr = &replayRun{lg: log.New(&logged, "", 0), outboxPoll: time.Millisecond, outboxQuiet: time.Second, outboxBound: time.Minute}
 	if rec = rr.waitOutbox(ctx, func(context.Context) (replayOutboxPoll, error) { return stuck, nil }); rec.Ended != replayOutboxStopped {
 		t.Fatalf("a wait whose step stopped: %+v; want it ended stopped", rec)
+	}
+
+	// A server that accepts the connection and never answers it.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		var held []net.Conn
+		defer func() {
+			for _, c := range held {
+				c.Close()
+			}
+		}()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			held = append(held, c)
+		}
+	}()
+	rr = &replayRun{lg: log.New(&logged, "", 0), pg: "postgres://loadtest@" + ln.Addr().String() + "/dispatch?sslmode=disable",
+		outboxPoll: time.Millisecond, outboxQuiet: 20 * time.Millisecond, outboxBound: 50 * time.Millisecond}
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		rr.waitStackOutbox(context.Background())
+	}()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a wait whose connection never answered was still connecting 5 s after its 50 ms bound")
+	}
+	if rr.meta.OutboxWait == nil || rr.meta.OutboxWait.Ended != replayOutboxUnread {
+		t.Fatalf("a wait whose connection never answered recorded %+v; want it ended unread", rr.meta.OutboxWait)
 	}
 }
 

@@ -329,11 +329,12 @@ const recipientsCatchUpInterval = 5 * time.Second
 // boot's own pass (openDatabase) is the only one before the process serves. Each pass reads only
 // what was published above the cursor, or above the end of the process's previous read while no
 // cursor exists, and the unpublished events that already hold a session subject: so an event a
-// process of the build before this one publishes, while it holds the outbox, after a rollback and
-// a roll forward, or from a process the live list no longer shows, gets its rows by the first tick
-// after every transaction open at its publish has ended. A pass logs one line where it wrote rows
-// or a hidden transaction start kept its cursor waiting, and one where it failed, after which the
-// next tick tries again; the store logs an event it skipped.
+// process of the build before this one publishes, while it holds the outbox, after a rollback and a
+// roll forward, or from a process the live list no longer shows, gets its rows by the first tick
+// that starts the store's catch-up margin (a second) or more after every transaction open at its
+// publish has ended. A pass logs one line where it wrote rows or a hidden transaction start kept
+// its cursor waiting, and one where it failed, after which the next tick tries again; the store
+// logs an event it skipped.
 func runRecipientsCatchUp(ctx context.Context, db *store.Store) {
 	ticks := time.NewTicker(recipientsCatchUpInterval)
 	defer ticks.Stop()

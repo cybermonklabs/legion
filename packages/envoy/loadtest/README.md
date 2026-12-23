@@ -2624,7 +2624,7 @@ The flags of `loadgen run -source replay`:
 | `-replay-from`, `-replay-to` | `0`, `39m` | The sub-window, from 22:55:00: events with from <= offset < to. |
 | `-replay-roster` | `762` | Sessions registered with the listener: the bundle's roster ids it accepts as a session key, then `ses-replay-<n>`. |
 | `-replay-keys-file` | (none) | Replay only the issues the file lists (as `replay-seed -keys-file`). |
-| `-replay-outbox-wait` | `0` | After the drain, while the roster's sessions still run (a role's copy waits for its holder to answer), the wait of at most this long for Dispatch's outbox: every 2 s, on its own connection to the stack's database, it reads the events above `replay_seed_max_event_id` with no `published_at` and the `pending` rows of `delivery_intents`, `comment_deliveries` and `message_deliveries` (each that the build has), and ends once all are none for 30 s on end, or at the bound, logging each event still unpublished. `meta.json` `replay.outbox_wait` records it (The record, below). `0` waits for nothing. |
+| `-replay-outbox-wait` | `0` | After the drain, while the roster's sessions still run (a role's copy waits for its holder to answer), the wait of at most this long for Dispatch's outbox: every 2 s, on its own connection to the stack's database, it reads the events above `replay_seed_max_event_id` with no `published_at` and the `pending` rows of `delivery_intents`, `comment_deliveries` and `message_deliveries` (each that the build has), and ends once all are none for 30 s on end, or at the bound, logging each event still unpublished. The bound covers the connection and every read: a read still running at the bound is cut off and the wait ends `bound`, even where that read would have found the outbox done, and a connection still opening at the bound ends it `unread`. `meta.json` `replay.outbox_wait` records it (The record, below). `0` waits for nothing. |
 
 With `-source replay`, `-events 0 -requests 0` are required, `-sessions` is refused (the roster is
 the sessions), `-duration` is ignored and set to to - from, the warm-up stays, and `-live` defaults
@@ -3056,13 +3056,18 @@ head, base, head, base, head; Measuring a change, above), `answers` by six `poll
 directory of its own under `<out>`. `--deadline` is the Unix second the Job's pod ends at. A figure
 starts only where the time left holds its six runs by the normal estimates (`writes` 23,400 s,
 `answers` 28,080 s), and each run only where the time left holds it (3,960 s and 4,680 s).
+An `answers` run whose `polls-limits.sh` exits non-zero after its polls step wrote its verdict to
+`verdicts.txt` (a sample over its limit) is kept for the comparison; one that exits before that
+verdict stops the script. Each figure's verdict (`-remeasure`) goes into
+`<out>/latency-<figure>.txt`, and
 `$LOADTEST_ROOT/parity/latency-<base sha12>-<head sha12>-f<F × 10,000>.json` records each
-figure's step directories and whether its six ran, so a later Job of the same manifest on the same
-PVC skips a finished figure, and runs a figure stopped part way again from its first run, under new
-names, since a comparison holds only between runs interleaved in one session. It exits 3 where the
-rest go in a further Job, and 4 where a figure it started first cannot finish in its Job: that goes
-to the work's architect, not to another Job. Each finished figure's verdict (`-remeasure`) goes into
-`<out>/latency-<figure>.txt`.
+figure's step directories and its verdict, so a later Job of the same manifest on the same PVC
+measures no judged figure again (its verdict still counts), and runs a figure stopped part way, or
+one whose comparison gave no verdict, again from its first run, under new names, since a
+comparison holds only between runs interleaved in one session. A comparison that gives no verdict
+stops the script. It exits 3 where the rest go in a further Job, and 4 where a figure it started
+first cannot finish in its Job: that goes to the work's architect, not to another Job. Once every
+figure is judged, it exits 0 where each passes and 1 where one fails.
 
 **Templates and times.** `replay-prepare` keeps three templates (`REPLAY_KEEP=3`), so the base's,
 the head's and a scratch head's fit, and a fourth evicts the least recently used. A head's prepare

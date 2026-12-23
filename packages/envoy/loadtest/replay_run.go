@@ -226,8 +226,13 @@ type replayOutboxWait struct {
 
 func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) (replayOutboxPoll, error)) *replayOutboxWait {
 	rec := &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), PendingRows: map[string]int{}}
-	start := time.Now()
-	end := start.Add(rr.outboxBound)
+	end := time.Now().Add(rr.outboxBound)
+	if d, ok := ctx.Deadline(); ok && d.Before(end) {
+		end = d
+	}
+	start := end.Add(-rr.outboxBound)
+	ctx, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
 	var last replayOutboxPoll
 	var quietSince time.Time
 	for {
@@ -248,12 +253,13 @@ func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) 
 			last = poll
 			quietSince = time.Time{}
 		}
-		if !quietSince.IsZero() && now.Sub(quietSince) >= rr.outboxQuiet {
-			rec.Ended = replayOutboxQuiet
-			break
-		}
+		// A poll that returns after the bound says nothing of the outbox within it.
 		if !now.Before(end) {
 			rec.Ended = replayOutboxBound
+			break
+		}
+		if !quietSince.IsZero() && now.Sub(quietSince) >= rr.outboxQuiet {
+			rec.Ended = replayOutboxQuiet
 			break
 		}
 		next := now.Add(rr.outboxPoll)
@@ -262,6 +268,9 @@ func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) 
 		}
 		if !sleepUntil(ctx, next) {
 			rec.Ended = replayOutboxStopped
+			if !time.Now().Before(end) {
+				rec.Ended = replayOutboxBound
+			}
 			break
 		}
 	}
@@ -282,6 +291,8 @@ func (rr *replayRun) waitOutbox(ctx context.Context, read func(context.Context) 
 }
 
 func (rr *replayRun) waitStackOutbox(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, rr.outboxBound)
+	defer cancel()
 	conn, err := pgx.Connect(ctx, rr.pg)
 	if err != nil {
 		rr.meta.OutboxWait = &replayOutboxWait{BoundS: rr.outboxBound.Seconds(), Ended: replayOutboxUnread, PendingRows: map[string]int{}}
