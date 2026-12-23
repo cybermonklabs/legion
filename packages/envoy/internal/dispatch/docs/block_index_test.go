@@ -631,8 +631,9 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	if service.srv.GetDoc(opened) == nil || !settlementMark(opened).Equal(mark) {
 		t.Fatalf("opening the room of %s left none resident or moved its settlement mark", opened)
 	}
-	if _, err := database.Pool.Exec(ctx, `update document_block_versions set version = 1, store_owed_at = null where artifact_id = $1`, indexedElsewhere); err != nil {
-		t.Fatalf("index %s elsewhere: %v", indexedElsewhere, err)
+	other := newSeamService(t, testServiceDeps(database))
+	if indexed, _, _, err := other.indexOwedDocument(ctx, owedDocument{id: indexedElsewhere, version: 1}, nil); err != nil || !indexed {
+		t.Fatalf("index %s elsewhere: indexed=%t (%v)", indexedElsewhere, indexed, err)
 	}
 
 	if third := tick(); third.Documents != 3 || third.LiveAhead != 0 || third.OwedDocuments != 0 {
