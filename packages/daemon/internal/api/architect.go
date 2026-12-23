@@ -2230,10 +2230,10 @@ const keyedSendAttempts = 3
 //   - refused otherwise: Dispatch's refusal, the request's set-back retired, since no attempt under
 //     its key ever lands;
 //   - committed (KEY_COMMITTED): the issue's event log after the request's sequence decides, since
-//     a close commits its documents' settlement before its status; a status change of the daemon's
-//     there is the write landing, and none, or a read of the log or of the issue after it that
-//     fails, leaves the request unsettled (errUnsettled, naming which of the three), its set-back
-//     standing;
+//     the answer says a transaction of the key's request committed and not which one, so the
+//     status may not be among them; a status change of the daemon's there is the write landing,
+//     and none, or a read of the log or of the issue after it that fails, leaves the request
+//     unsettled (errUnsettled, naming which of the three), its set-back standing;
 //   - unsettled after keyedSendAttempts sends of the same request under its key: errUnsettled, its
 //     set-back left standing for the outbox to settle.
 func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch.Issue) (dispatch.Issue, int64, dispatch.Issue, error) {
@@ -2269,9 +2269,8 @@ func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch
 					return false, fmt.Errorf("%w: %v", errUnsettled, err)
 				case dispatch.Committed:
 					// A status change of the daemon's after the request's sequence is the write landing. With
-					// none, the key's request committed something else first (a close's settlement of its
-					// documents), and its status may still commit: the set-back stands, for the outbox's fence
-					// to settle.
+					// none, what the key's request committed may not be its status, so the set-back stands,
+					// for the outbox's fence to settle.
 					if written, err = s.committedStatus(ctx, write); err != nil {
 						return false, fmt.Errorf("%w: %v", errUnsettled, err)
 					}

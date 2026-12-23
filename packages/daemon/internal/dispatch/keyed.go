@@ -44,9 +44,8 @@ const (
 	// under the key ever will.
 	Refused
 	// Committed is KEY_COMMITTED: a transaction of the key's request committed and its answer was
-	// lost. The request's status write may or may not be among what committed: a close settles its
-	// documents in a transaction of its own before its status's (Dispatch's issue_patch.go), so the
-	// caller reads the issue's event log to tell.
+	// lost. It does not say which transaction, so the request's status write may not be among what
+	// committed, and the caller reads the issue's event log to tell.
 	Committed
 )
 
