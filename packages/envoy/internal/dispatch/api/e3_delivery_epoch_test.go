@@ -40,7 +40,6 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 
 	watchTimeline := func() <-chan model.Actor {
 		seen := make(chan model.Actor, 1)
-		// This waiting-list query is part of the timeline population, not the hub's freshness or access reads.
 		gate.Arm(func(query pgx.TraceQueryStartData) bool {
 			return strings.Contains(query.SQL, "where pr.repo = $1 and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
 		}, func(ctx context.Context, _ *pgx.Conn) {
@@ -92,7 +91,6 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 	assertViewer("committed grant", &viewer, true)
 
 	updated := watchTimeline()
-	// Keep the original subscription: a new subscribe would resolve the viewer at admission.
 	second := hubPR(2, now.Add(-2*time.Hour))
 	second.IssueKey = &issue
 	upsertPR(t, database, second)

@@ -39,7 +39,6 @@ func TestDocumentAdmissionRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 
 	ready := make(chan struct{}, 1)
-	// Wait past the server's initial invalidation on LISTEN, so it cannot stand in for the notice.
 	notices.hub.OnConnected(func() { signalOnce(ready) })
 	notices.run(t)
 	testwait.Receive(t, "the server to start listening for access notices", ready)
@@ -66,8 +65,6 @@ func TestDocumentAdmissionRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
 		return forRoom(query, "select coalesce(a.project_key, ''), coalesce(p.visibility")
 	}, func(context.Context, *pgx.Conn) {
-		// The sight gate has resolved the viewer. Keep the upgrade at the room-project
-		// guard while a separate pool commits the change and the notice expires that viewer.
 		gate.Arm(func(query pgx.TraceQueryStartData) bool {
 			return forRoom(query, "select coalesce(i.closed_at is null, true)")
 		}, func(ctx context.Context, _ *pgx.Conn) {

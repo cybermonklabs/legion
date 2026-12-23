@@ -38,8 +38,6 @@ type deliveryLiveConn interface {
 	Send(frame any) bool
 }
 
-// deliverySubscription carries the authenticated caller and the projects
-// checked by the Legion board's existing guard (Visible).
 type deliverySubscription struct {
 	Sub         string
 	View        DeliveryLiveView
@@ -444,8 +442,6 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor, epoch <-chan struct{
 	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
 		return
 	}
-	// The key names grants, not credentials. The viewer contains only scalar
-	// fields and strings, all of which JSON encodes without error.
 	key, _ := json.Marshal(viewer)
 	spec.key += "\x00" + string(key)
 	spec.reader, spec.readerEpoch = &reader, epoch
@@ -521,7 +517,6 @@ func seesAll(sees, visible []string) bool {
 }
 
 // moveLegionSubLocked moves sub, a sub of a legion view whose caller still sees its project, to the
-// view of the same board read for the projects that caller sees now: the view held under
 // that key, or a new one, which answers the sub a snapshot as a fresh subscribe is answered.
 func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
 	spec := sub.view.spec

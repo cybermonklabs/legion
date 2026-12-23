@@ -57,7 +57,6 @@ const (
 	// liveEventsBuffer is how many relayed events one events subscription may fall behind before
 	// the relay's stream drops it: 64. A dropped subscription subscribes to the relay again and
 	// catches up what it missed from the event log, within the replay's bounds
-	// (resumeEvents).
 	liveEventsBuffer = 64
 )
 
@@ -198,7 +197,6 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	// A subscription that falls liveEventsBuffer events behind is dropped by the relay's stream,
 	// which closes its channel while the generation runs on (Stream.Publish). The loop reads what
 	// the channel still holds, subscribes again and catches up from the log what it missed after
-	// after (resumeEvents), then goes on live on the new subscription. A backlog past the
 	// replay's bounds ends the subscription instead: the page subscribes again from the last id
 	// it applied, which resolves its position as any resume does.
 	//
@@ -280,9 +278,6 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, events []relayedEven
 	return true
 }
 
-// refresh repairs only the frames the writer discarded, not the still-queued
-// relay events or the unread part of a replay. Combining those ranges could
-// exceed the replay limit even though the original replay fit.
 func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 	for {
 		select {
@@ -325,8 +320,6 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 
 func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
 	last := frames[len(frames)-1]
-	// Check the last row's identity in the read itself. A reset between the
-	// notification and this query must not match new events against old IDs.
 	rows, err := d.server.readEventRows(d.ctx, model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
@@ -338,8 +331,6 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 	if len(rows) != len(frames) {
 		return errSocketEventLogChanged
 	}
-	// Keep the encoding the client would have received before the notice.
-	// An event's read-time decorations can change without changing its ID.
 	for i, event := range rows {
 		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
 			return errSocketEventLogChanged
@@ -351,7 +342,6 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 var errSocketEventLogChanged = errors.New("the event log changed while recovering socket frames")
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
-// overflow (resumeEvents): the events to send, whether they are everything the page lacks
 // (complete), the id its events_start names (start), the id at or below which the live loop
 // skips an event (after), and what the replay's reads counted of the backlog (lag), for the
 // lines that log a catch-up or an end.
@@ -493,11 +483,6 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
 	}
 	lag := replayLag{events: lagExactly(behind)}
-	// The socket reader is carried on ctx. Keep the existing author-independent
-	// rendering of the shared feed: an ask reserved for its author carries no detail here.
-	// The prior cursor check and this read are separate statements. Bind the
-	// replay to its old head in the same snapshot as the rows, even if a
-	// reset has already reused some of their IDs.
 	missed, err := s.readEventRows(ctx, model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
@@ -527,8 +512,6 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, publi
 	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
 }
 
-// resumeEvents hands over to a new relay subscription and replays what it missed
-// after the last retained event (resolveEventReplay). The new subscription is made before the
 // caller cancels the dropped one, so the generation runs on between them. A catch-up that is not
 // complete (past the replay's bounds, or from a log reset meanwhile) or that failed answers why in
 // end, whose reason is empty for one that caught up: the subscription then ends, and its page

@@ -143,9 +143,8 @@ type streamedLiveSub struct {
 // Every frame it queues carries it, so the writer passes over the frames of a subscription that
 // has stopped: none of them follows what replaced it.
 type liveSubscriptionStream struct {
-	socket  *liveSocket
-	stopped atomic.Bool
-	// Only the writer touches progress. An eventCursorBarrier reads it in queue order.
+	socket   *liveSocket
+	stopped  atomic.Bool
 	progress eventWriteProgress
 }
 
@@ -160,8 +159,6 @@ type eventWriteProgress struct {
 	dropped []LiveEventFrame
 }
 
-// eventCursorBarrier takes the writer's cursor and the frames it discarded
-// before the barrier, after any write already in flight finishes.
 type eventCursorBarrier chan eventWriteProgress
 
 func flushEventWrites(ctx context.Context, stream liveStreamer) (eventWriteProgress, bool) {
@@ -258,7 +255,6 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		var readerEpoch <-chan struct{}
 		var err error
 		if kind == legionBoardView {
-			// The board's admission reads the current grants independently of cached views.
 			readerEpoch = s.socketAccess.Epoch()
 			caller = socket.caller
 			var viewer model.Viewer
