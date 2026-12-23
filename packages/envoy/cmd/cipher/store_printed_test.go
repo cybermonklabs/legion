@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/store_printed_test.go
-//
-// What the secret forms print of the store's own answer and of the broker's settings. A store's
-// refusal carries a message the store writes what it likes in, an echo of what the call sent among
-// it: AWS's ValidationException quotes the field it refused, and Secret Manager's status message
-// is the server's text. The broker's settings are text whoever answered AGENT_SECRETS_URL wrote,
-// and beside an address that carries a credential that text can repeat it. So a refusal names the
-// call and the code the store answered, and a settings field prints as the broker's address lets
-// its answer print (cipheraddr.Address.Words).
 package main
 
 import (
@@ -137,9 +128,6 @@ func TestAStoresRefusalPrintsItsCodeNeverItsMessage(t *testing.T) {
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.says}, forbidden...)
 		})
 	}
-	// A create's cleanup deletes the empty secret it made (deleteOutright's DeleteSecret), which
-	// needs secretmanager.secrets.delete: its refusal names that permission, through the
-	// interceptor every Secret Manager call goes through.
 	t.Run("GCP Secret Manager, a refused DeleteSecret", func(t *testing.T) {
 		refused := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 			return status.Error(codes.PermissionDenied, "Permission 'secretmanager.secrets.delete' denied on resource 'projects/100000000001/secrets/x'; echo: "+planted)

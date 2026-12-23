@@ -454,7 +454,7 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			}
 			name := claim.Agent(stored)
 			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
-			if pods.ClaimNameReserved(ctx, name, claim.Role(role)) {
+			if pods.ClaimNameReserved(name, claim.Role(role)) {
 				continue
 			}
 			agents[name] = claim.Role(role)

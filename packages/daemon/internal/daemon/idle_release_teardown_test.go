@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The teardown of an idle release (outbox.releaseIssue): the answer it acts on, and a teardown
-// whose step fails after the runtime took the pod, which runs again and finishes. The rig is
-// idle_release_test.go's.
-
 // The teardown acts on the answer the runtime took under its pod lock, not on the one this row
 // read before it. The two differ: the release's rows run on the issue's lifecycle lane, and a
 // notice or a hook prompt runs on a lane of its own, so the wake one of those makes can
@@ -39,8 +35,6 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// Under the pod lock, before the store is asked: a re-admission moved the issue's run on,
-	// which is a close's business and not a release's.
 	rig.rt.beforeAuthorize = func() {
 		if _, err := rig.pool.Exec(ctx, `update issues set generation = 2 where key = $1`, rig.issue.Key); err != nil {
 			t.Errorf("move the issue's generation on: %v", err)
@@ -71,9 +65,6 @@ func TestATeardownTheRuntimeFindsUnauthorizedCancelsTheRelease(t *testing.T) {
 	}
 }
 
-// clearRefusedOnce is the daemon's tree store with the teardown's last step refused once: the
-// first ClearIssueRelease answers an error, as a store that lost its connection would, and every
-// later one runs.
 type clearRefusedOnce struct {
 	outboxTrees
 	refused *bool
@@ -235,12 +226,8 @@ func TestATeardownWhoseRecordFailsOnceFinishesOnItsNextAttempt(t *testing.T) {
 	}
 }
 
-// teardownInterleavings are what can come between two attempts of a release's teardown, each of
-// which cancels a release that no read of the runtime has committed: an operator's takeover of a
-// claim of the pod, and a start of another role queued, which gives the pod work.
 var teardownInterleavings = []struct {
-	name string
-	// between is what happens between the two attempts of the teardown.
+	name    string
 	between func(t *testing.T, rig *idleRig)
 }{
 	{name: "an operator took a claim over", between: func(t *testing.T, rig *idleRig) {
@@ -254,8 +241,6 @@ var teardownInterleavings = []struct {
 	}},
 }
 
-// heldTeardown runs the rig's idle release up to its teardown and answers the teardown's row. The
-// row is held back an hour, so the drain leaves it, and the test runs each of its attempts itself.
 func (r *idleRig) heldTeardown(t *testing.T) record.OutboxRow {
 	t.Helper()
 	ctx := context.Background()
@@ -274,10 +259,6 @@ func (r *idleRig) heldTeardown(t *testing.T) record.OutboxRow {
 	return teardown
 }
 
-// refusePodReleaseRecordOnce makes the database refuse the next record of a release: a trigger
-// on pod_releases raises an error at the first insert, so the record's transaction
-// (store.Store.RecordPodRelease) rolls back. The trigger counts on a sequence, which no rollback
-// takes back, so every later insert goes through.
 func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	for _, statement := range []string{
@@ -310,11 +291,12 @@ func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 //
 //   - (a) is the test. The next attempt runs at the bound. It logs one ERROR line naming the issue,
 //     the release and the record's error, records no release, clears the mark and finishes its
-//     row. The wake's resume pairs with no release, keeps the release it saw as the issue's newest,
-//     and is dated to the give-up. Its start is the role's one start: the role's next wake closes
-//     no resume and takes none, and the drain resumes the role once. The control of that absence
-//     follows it: once a later release of the issue is recorded, the same wake closes the resume
-//     and takes its own.
+//     row. The worker lane still gets the release's one release event, of the implementer's session
+//     and the pod the teardown took, as a record would queue it. The wake's resume pairs with no
+//     release, keeps the release it saw as the issue's newest, and is dated to the give-up. Its
+//     start is the role's one start: the role's next wake closes no resume and takes none, and the
+//     drain resumes the role once. The control of that absence follows it: once a later release of
+//     the issue is recorded, the same wake closes the resume and takes its own.
 //   - (a2) is the test of the give-up's order. The next attempt runs at the bound and gives up on
 //     the record, and the end of the pod's hold under a pause (outbox.podDeleted), its next step,
 //     fails once (podEndFaults). The settle is the teardown's last write, in the transaction that
@@ -322,31 +304,34 @@ func refusePodReleaseRecordOnce(t *testing.T, pool *store.Pool) {
 //     no ERROR line, the mark stands, and the resume and the start are as the wake left them. The
 //     attempt after it, a minute later and still past the bound, gives up again and ends as (a)
 //     does, with the one ERROR line of the whole run.
+//   - (a3) is the test of a give-up whose release events cannot be queued either: a trigger on the
+//     outbox refuses every worker event. The attempt at the bound gives up and ends as (a) does,
+//     but for the lane, which holds no release event, and a second ERROR line, which names the
+//     issue, the release, the pod and the queue's error.
 //   - (b) is the control of (a) and (a2). The next attempt runs a second before the bound. It fails
 //     as the first did: it logs its row's failure and no line of a give-up, the mark stands, the
-//     row stays, the resume and the start are as the wake left them, and the role is not resumed
-//     in the pod the teardown took.
+//     row stays, the resume and the start are as the wake left them, the lane holds no release
+//     event, and the role is not resumed in the pod the teardown took.
 func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 	t.Parallel()
-	// holdEndRefused is the error of podEndFaults' refused end of the pod's hold.
 	const holdEndRefused = "the pause's hold on the pod cannot be read"
 	for _, tc := range []struct {
-		name string
-		// next is when the next attempt runs, after the release's mark.
-		next time.Duration
-		// givesUp is whether that attempt gives up on the record.
-		givesUp bool
-		// holdEndFails is whether that attempt's end of the pod's hold fails once, so the attempt
-		// a minute after it is the one that finishes.
-		holdEndFails bool
+		name          string
+		next          time.Duration
+		givesUp       bool
+		holdEndFails  bool
+		eventsRefused bool
 	}{
 		{name: "(a) the test: the attempt at the bound gives up on the record", next: workflow.WakeHeldForRelease, givesUp: true},
 		{name: "(a2) the test: an attempt at the bound whose next step fails writes nothing of the give-up, and the attempt after it gives up",
 			next: workflow.WakeHeldForRelease, givesUp: true, holdEndFails: true},
+		{name: "(a3) the test: a give-up whose release events cannot be queued logs it and still finishes",
+			next: workflow.WakeHeldForRelease, givesUp: true, eventsRefused: true},
 		{name: "(b) the control: an attempt a second before the bound fails", next: workflow.WakeHeldForRelease - time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
+			rig.publishWorkerEvents()
 			ctx := context.Background()
 			var logs syncBuffer
 			rig.runner.log = jsonLogger(&logs)
@@ -364,9 +349,6 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 				t.Fatalf("read the release's mark: %v", err)
 			}
 
-			// The settlement's wake, taken after the release recorded the claim released and before
-			// its teardown: its resume reads the earlier release, and its start waits for the
-			// teardown row (record's outboxInOrder).
 			takenAt := time.Now().UTC().Truncate(time.Microsecond)
 			if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, takenAt, 0); err != nil || !taken {
 				t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
@@ -385,11 +367,6 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 			woken := wokenResume{release: earlier, seen: earlier, at: takenAt, clock: takenAt}
 			resumes := len(rig.rt.CallsOf("Resume"))
 
-			// attempt runs the teardown row once, with the outbox's clock at after past the mark, and
-			// answers the lines that run logged. These rows run their own attempts, not
-			// teardownGivesUp's two: each checks the first attempt's own lines and state before the
-			// next attempt, (b) runs that next attempt a second before the bound, and (a2) changes
-			// the store between the two and runs a third.
 			attempt := func(after time.Duration) string {
 				t.Helper()
 				rig.runner.now = func() time.Time { return markedAt.Add(after) }
@@ -400,10 +377,6 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 				}
 				return logs.String()[before:]
 			}
-			// failing checks a teardown whose attempts all failed: the row kept with that many
-			// attempts, its failure logged once naming cause, the mark standing, no line of a
-			// give-up, no record of the release, the wake's resume and its start as the wake left
-			// them, and the role not resumed.
 			failing := func(attempts int, logged, cause string) {
 				t.Helper()
 				var kept int
@@ -430,18 +403,23 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 					t.Fatalf("the claim = %s by %s after %d resumes; want it released and not resumed in the pod the teardown took",
 						got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes)
 				}
+				if published, queued := rig.releaseEvents(t); len(published)+len(queued) != 0 {
+					t.Fatalf("release events published %+v and queued %+v, want none: no record and no give-up", published, queued)
+				}
 			}
 
 			failing(1, attempt(workflow.WakeHeldForRelease-time.Minute), podReleasesRefused)
 			if tc.holdEndFails {
 				rig.runner.trees = &podEndFaults{outboxTrees: rig.st}
 			}
+			if tc.eventsRefused {
+				refuseWorkerEvents(t, rig.pool)
+			}
 			logged := attempt(tc.next)
 			if !tc.givesUp {
 				failing(2, logged, podReleasesRefused)
 				return
 			}
-			// gaveUp is when the attempt that gives up runs, which is the time the settle writes.
 			gaveUp := markedAt.Add(tc.next)
 			if tc.holdEndFails {
 				failing(2, logged, holdEndRefused)
@@ -450,11 +428,23 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 			}
 
 			errorLines := loggedLines(t, logged, `"level":"ERROR"`)
-			if len(errorLines) != 1 || !strings.HasPrefix(fmt.Sprint(errorLines[0]["msg"]), idleRigRecordGivenUp) ||
+			wantErrors := 1
+			if tc.eventsRefused {
+				wantErrors = 2
+			}
+			if len(errorLines) != wantErrors || !strings.HasPrefix(fmt.Sprint(errorLines[0]["msg"]), idleRigRecordGivenUp) ||
 				errorLines[0]["issue"] != rig.issue.Key || errorLines[0]["release"] != float64(mark) ||
 				!strings.Contains(fmt.Sprint(errorLines[0]["error"]), podReleasesRefused) {
-				t.Fatalf("the attempt that gave up logged the ERROR lines %v; want one, %q, naming issue %s, release %d and the record's error %q",
-					errorLines, idleRigRecordGivenUp, rig.issue.Key, mark, podReleasesRefused)
+				t.Fatalf("the attempt that gave up logged the ERROR lines %v; want %d, the first %q, naming issue %s, release %d and the record's error %q",
+					errorLines, wantErrors, idleRigRecordGivenUp, rig.issue.Key, mark, podReleasesRefused)
+			}
+			if tc.eventsRefused {
+				if line := errorLines[1]; !strings.HasPrefix(fmt.Sprint(line["msg"]), idleRigReleaseEventsUnqueued) ||
+					line["issue"] != rig.issue.Key || line["release"] != float64(mark) || line["pod"] != releasedPodUID ||
+					!strings.Contains(fmt.Sprint(line["error"]), workerEventsRefused) {
+					t.Fatalf("the attempt's second ERROR line is %v; want %q, naming issue %s, release %d, pod %s and the queue's error %q",
+						line, idleRigReleaseEventsUnqueued, rig.issue.Key, mark, releasedPodUID, workerEventsRefused)
+				}
 			}
 			if given := loggedMessages(t, logs.String(), idleRigRecordGivenUp); len(given) != 1 {
 				t.Fatalf("the teardown logged %v, want the one ERROR line of the attempt that gave up", given)
@@ -467,6 +457,17 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 				rig.issue.Key).Scan(&rows); err != nil || rows != 0 || rig.marked(t) {
 				t.Fatalf("after the attempt that gave up the teardown rows = %d (%v) and the mark stands = %t; want the row finished and the mark cleared",
 					rows, err, rig.marked(t))
+			}
+			published, queued := rig.releaseEvents(t)
+			if tc.eventsRefused {
+				if len(published)+len(queued) != 0 {
+					t.Fatalf("release events published %+v and queued %+v, want none: the outbox refused them", published, queued)
+				}
+				if _, err := rig.pool.Exec(ctx, `drop trigger refuse_worker_events on outbox`); err != nil {
+					t.Fatalf("let the worker lane be written again: %v", err)
+				}
+			} else {
+				rig.wantOneReleaseEvent(t, slices.Concat(published, queued))
 			}
 			if releases := rig.records(t).Releases; len(releases) != 1 || releases[0].ID != earlier {
 				t.Fatalf("releases = %+v, want the earlier release %d alone: the give-up writes no pod release", releases, earlier)
@@ -481,9 +482,6 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 				t.Fatalf("the role's next wake before its start ran closed a resume = %t and took a wake = %t; want neither: the wake's start is the role's one start",
 					closed, taken)
 			}
-			// The drain runs the wake's start, which resumes the role once, in the new pod. The
-			// start then waits to hand the role its task, since the rig's implementer still holds
-			// its phase's task, so it can stay queued; it resumes nothing again.
 			rig.drain(t)
 			if got := rig.machine.Claim(); got.Released() || len(rig.rt.CallsOf("Resume")) != resumes+1 || rig.implementerStarts(t) > 1 {
 				t.Fatalf("the claim after the drain = %s by %s after %d resumes, with %d starts queued; want it resumed once, by the wake's one start",
@@ -495,9 +493,6 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 			}
 			rig.wantImplementerResume(t, settled)
 
-			// The control of the absence above: a later release of the issue is recorded, so the
-			// pod the resume waits for went away again, and the same wake closes the resume and
-			// takes its own.
 			if _, err := rig.pool.Exec(ctx, `drop trigger refuse_pod_release_records on pod_releases`); err != nil {
 				t.Fatalf("let a later release be recorded: %v", err)
 			}
@@ -534,7 +529,6 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 	ctx := context.Background()
 	rig.runner.backstop = time.Hour
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	// The workspace check runs first, alone: the release's stop and its teardown wait.
 	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() + interval '1 hour' where issue = $1
 		and (kind = 'issue_release' or (kind = 'supervise' and payload->>'op' = 'release'))`, rig.issue.Key); err != nil {
 		t.Fatalf("hold the release's stop and teardown back: %v", err)
@@ -568,8 +562,6 @@ func TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords(t *tes
 			rig.marked(t), records.Releases)
 	}
 
-	// The backstop the teardown armed comes due, and the daemon's pass applies it to the
-	// workflow's engine, handed the store's pod tables as the daemon's is.
 	tables, err := rig.st.PodRecordsOf("legion")
 	if err != nil {
 		t.Fatalf("read the pod tables: %v", err)
@@ -640,7 +632,6 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 	if kind, role := rig.releaseMark(t); kind != "unowned" || role != "" {
 		t.Fatalf("the mark = kind %q for role %q, want the release of a pod no claim can use", kind, role)
 	}
-	// The launcher's check runs first, alone, and finds the disk clean: the teardown waits.
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	rig.teardownGivesUp(t)
@@ -657,8 +648,6 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 			id, open, err, stale)
 	}
 
-	// The listener's report of a message to the architect's role topic, applied as the daemon
-	// applies it, to the workflow's engine handed the store's pod tables as the daemon's is.
 	tables, err := rig.st.PodRecordsOf("legion")
 	if err != nil {
 		t.Fatalf("read the pod tables: %v", err)
@@ -684,16 +673,10 @@ func TestAWakeAfterAReleaseThatGaveUpClosesTheResumeItLeftOpenAndTakesItsOwn(t *
 	}
 }
 
-// idleRigRecordGivenUp is the start of the ERROR line a teardown logs when it gives up on a record
-// of its release that could not be written (outbox.settleGivenUp).
 const idleRigRecordGivenUp = "outbox: the record of a release could not be written within 15 minutes of its mark"
 
-// podReleasesRefused is the error the trigger of refusePodReleaseRecords raises.
 const podReleasesRefused = "pod_releases refuses every record"
 
-// refusePodReleaseRecords makes the database refuse every record of a release: a trigger on
-// pod_releases raises podReleasesRefused at each insert, so each record's transaction
-// (store.Store.RecordPodRelease) rolls back.
 func refusePodReleaseRecords(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	for _, statement := range []string{
@@ -710,10 +693,26 @@ func refusePodReleaseRecords(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// teardownGivesUp runs the rig's teardown row until it gives up on the release's record: it
-// refuses every record of the release (refusePodReleaseRecords), then runs the row a minute before
-// workflow.WakeHeldForRelease after the release's mark, where it fails, and at that bound, where
-// it gives up. It answers the mark's time (issue_releases.marked_at).
+const idleRigReleaseEventsUnqueued = "outbox: the worker lane's release events of a release whose record could not be written could not be queued either"
+
+const workerEventsRefused = "the outbox refuses every worker event"
+
+func refuseWorkerEvents(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	for _, statement := range []string{
+		`create function refuse_worker_events() returns trigger language plpgsql as $$
+		begin
+			raise exception '` + workerEventsRefused + `';
+		end $$`,
+		`create trigger refuse_worker_events before insert on outbox
+			for each row when (new.kind = 'worker_event') execute function refuse_worker_events()`,
+	} {
+		if _, err := pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("refuse every worker event: %v", err)
+		}
+	}
+}
+
 func (r *idleRig) teardownGivesUp(t *testing.T) time.Time {
 	t.Helper()
 	ctx := context.Background()
@@ -732,15 +731,11 @@ func (r *idleRig) teardownGivesUp(t *testing.T) time.Time {
 	return markedAt
 }
 
-// wokenResume is what a test reads of the implementer's resume: the release it pairs with, the
-// newest release it saw (pod_resumes.seen_release), its time and its stuck clock.
 type wokenResume struct {
 	release, seen int64
 	at, clock     time.Time
 }
 
-// wantImplementerResume checks that the implementer has one resume, open and with no first turn,
-// and that it is want.
 func (r *idleRig) wantImplementerResume(t *testing.T, want wokenResume) {
 	t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select release_id, seen_release, at, clock_at,
@@ -770,7 +765,6 @@ func (r *idleRig) wantImplementerResume(t *testing.T, want wokenResume) {
 	}
 }
 
-// implementerStarts is how many starts of the implementer the outbox holds.
 func (r *idleRig) implementerStarts(t *testing.T) int {
 	t.Helper()
 	var starts int
@@ -781,14 +775,6 @@ func (r *idleRig) implementerStarts(t *testing.T) int {
 	return starts
 }
 
-// implementerWake takes a backstop's wake of the implementer at at as the workflow's wake takes
-// one (wakeReleased): in one transaction, the pause that holds it (PauseOfWake), the close of a
-// resume whose pod went away (ClosePodGoneResume) and the take (TakePodWake). It answers the
-// close's two answers and whether the take took the wake. closed is whether the close closed a
-// resume. newest is 0 where it closed none; where a recorded release closed it, it is the issue's
-// newest recorded release, and where a give-up alone closed it, the resume's own seen release,
-// which is 0 for an issue with no recorded release. So a row reads a close from closed, and
-// compares newest only with a release it recorded.
 func (r *idleRig) implementerWake(t *testing.T, at time.Time) (newest int64, closed, taken bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -812,9 +798,6 @@ func (r *idleRig) implementerWake(t *testing.T, at time.Time) (newest int64, clo
 	return newest, closed, taken
 }
 
-// restarted is the rig's daemon after a restart: a supervisor that restores every claim the store
-// holds, as the boot does (supervisor.restore), on the same store and runtime, and an outbox
-// runner over it that holds nothing of what the daemon before it did.
 func (r *idleRig) restarted(t *testing.T) *outbox {
 	t.Helper()
 	ctx := context.Background()
@@ -836,14 +819,8 @@ func (r *idleRig) restarted(t *testing.T) *outbox {
 	}
 }
 
-// idleRigReadPodGone is the start of the line a teardown logs when it cancels a release because
-// the runtime no longer holds the pod the release was marked over, which its check read
-// (outbox.releaseIssue's authorize).
 const idleRigReadPodGone = "outbox: the pod the release was marked over is no longer the issue's pod"
 
-// teardownRow is the issue's teardown row as the outbox holds it: the pod it takes or nothing
-// (record.IssueRelease.PodUID), its attempts, and whether it is queued at all, since a row that
-// finished is gone.
 func (r *idleRig) teardownRow(t *testing.T) (pod string, attempts int, queued bool) {
 	t.Helper()
 	err := r.pool.QueryRow(context.Background(), `select coalesce(payload->>'podUid', ''), attempts from outbox
@@ -879,7 +856,6 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 	rig.rt.failsAfterAuthorize = 1
 	rig.rt.mu.Unlock()
 	rig.w.releaseUnownedPods(ctx)
-	// The launcher's check runs first, alone: the teardown waits, and the test runs its attempts.
 	holdTeardownBack(t, rig)
 	rig.drain(t)
 	if pod, _, queued := rig.teardownRow(t); !queued || pod != "pod-a" || launcherReads(rig) != 1 {
@@ -887,8 +863,6 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 			pod, queued, launcherReads(rig))
 	}
 
-	// The first attempt: the runtime's read commits the release, and the runtime takes pod-a and
-	// fails after its first write.
 	teardownDueAgain(t, rig, false)
 	if err := rig.runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the teardown's first attempt: %v", err)
@@ -904,7 +878,6 @@ func TestACommittedTeardownRetriedAfterItTookItsReadPodFinishes(t *testing.T) {
 		t.Fatalf("after the first attempt the runtime took %d pods, the mark is committed = %t and notes %q, and the releases = %+v; want pod-a taken once, the mark committed and noting %q, and no record",
 			taken, committed, note, rig.records(t).Releases, store.TeardownReached)
 	}
-	// The runtime took pod-a: it holds no Sandbox of the issue now, and answers no pod for it.
 	rig.rt.mu.Lock()
 	rig.rt.sandboxGone = true
 	rig.rt.mu.Unlock()
@@ -952,22 +925,17 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 	rig := newIdleRig(t)
 	ctx := context.Background()
 	rig.rt.failsAfterAuthorize = 1
-	// The implementer's start as a re-admission writes it for an issue that holds no slot: it
-	// waits for the slot, and it keeps the phase's task the claim holds (outbox_suspended_start_test.go).
 	owed := record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleImplementer,
 		Generation: rig.issue.Generation, Phase: rig.issue.Phase, Task: "Continue. Reason: the tree came back.",
 		ResumeTask: true, NeedsSlot: true}
 	enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, rig.issue.Key, owed, time.Now().UTC()))
 	resumes := len(rig.rt.CallsOf("Resume"))
 
-	// The release marks over the start, checks the workspace and stops the implementer.
 	teardown := rig.heldTeardown(t)
 	if starts := rig.implementerStarts(t); starts != 1 {
 		t.Fatalf("the implementer's queued starts after the release's stop = %d, want the one waiting for its slot", starts)
 	}
 
-	// The teardown's first attempt, run by its lane: the runtime's read commits the release, and the
-	// runtime takes the pod and fails after it, so the row backs off.
 	teardownDueAgain(t, rig, false)
 	if err := rig.runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the teardown's first attempt: %v", err)
@@ -984,8 +952,6 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 			taken, committed, attempts, nextAt, rig.runner.now())
 	}
 
-	// The issue's slot comes while the teardown backs off: the start is due, and older than the
-	// teardown row.
 	holdSlot(t, rig.pool, rig.issue.Key)
 	rig.drain(t)
 	if got := rig.machine.Claim(); !got.Released() || len(rig.rt.CallsOf("Resume")) != resumes || rig.implementerStarts(t) != 1 {
@@ -993,7 +959,6 @@ func TestACommittedTeardownHoldsAnOlderStartUntilItFinishes(t *testing.T) {
 			got.State, got.SuspendedBy, len(rig.rt.CallsOf("Resume"))-resumes, rig.implementerStarts(t))
 	}
 
-	// The retry asks the runtime again; at that ask, no start of the role has resumed it.
 	var resumedAtRetry atomic.Int32
 	resumedAtRetry.Store(-1)
 	rig.rt.mu.Lock()

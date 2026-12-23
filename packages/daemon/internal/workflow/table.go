@@ -19,7 +19,7 @@ const (
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
 	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
-	// the deployment or the issue's plan defines: its verdict pass moves the task on, and fail
+	// the issue's plan defines: its verdict pass moves the task on, and fail
 	// sends the work back.
 	TriggerStepPassed        TriggerKind = "step_passed"
 	TriggerStepFailed        TriggerKind = "step_failed"
@@ -78,8 +78,6 @@ type Row struct {
 
 func allow(Snapshot) bool { return true }
 
-// hasOpenOrMergedPR is the guard of the implementer's move on: a completion moves an issue only on
-// a pull request that is open or merged (Snapshot).
 func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
 
 // Table is the table of today's line, phase.Order: every row an issue with no plan rows walks
@@ -87,12 +85,6 @@ func hasOpenOrMergedPR(s Snapshot) bool { return s.HasOpenOrMergedPR }
 // issue's line, row for row (TestAWalkWithNoPlanRowsMovesByTodaysTable).
 var Table = TableOf(phase.Order)
 
-// stepRows are the rows each phase of a line carries on its own role's trigger, in the table's
-// order: the step's move on to the next phase of the line (to ""), whichever phase the line puts
-// there, and the three returns, the tester's fail, a review's request for changes and the fail of
-// a step that runs as step, to implementing. A phase the line does not hold carries none of them,
-// and a phase the line holds at two places carries them at each. Retro's move on is to merging,
-// the phase after it in every line.
 var stepRows = []struct {
 	from    phase.Phase
 	trigger TriggerKind
@@ -124,7 +116,7 @@ var stepRows = []struct {
 // first step of the type implementation before it (Walk.returnTarget), or to the earlier step its
 // completion names (StoredTableOf), and a failed step with neither stops its task. Each row carries
 // the places of its two positions (placeAt), so a line that holds a phase at two places, two steps
-// of roles the deployment defines, has a row for each; the merge's row and verifying's close are
+// of roles the issue's plan defines, has a row for each; the merge's row and verifying's close are
 // each at the merge, where the merge leaves the task done. In verifying the task stays where it
 // stands, done: at its merge after a merge, or where the end of a next change with no pull request
 // left it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays
@@ -142,8 +134,6 @@ func TableOf(line []phase.Phase) []Row {
 				continue
 			}
 			if step.to == "" && at+1 == len(line) {
-				// The last step of a task that does not merge (plan.Line): its pass leaves the
-				// task done at that step.
 				here := placeAt(line, at)
 				rows = append(rows, Row{From: from, Trigger: step.trigger, Guard: step.guard, To: phase.Done, FromPlace: here,
 					ToPlace: here, Effects: []EffectKind{EffectNotice}})
@@ -160,9 +150,6 @@ func TableOf(line []phase.Phase) []Row {
 				ToPlace: placeAt(line, next), Effects: effectsInto(to)})
 		}
 	}
-	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
-	// GitHub's merge of the pull request as the phase's own terminating fact, where the line holds
-	// the merge: the line of the task that merges.
 	if slices.Contains(line, phase.Merging) {
 		merge := record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,
@@ -213,8 +200,6 @@ func StoredTableOf(line []phase.Phase) []Row {
 	return rows
 }
 
-// placeAt is where a task stands at position at of line: the retro or the merge at place 0, and
-// any other phase at the step of place at+1, since the steps stand first on every line.
 func placeAt(line []phase.Phase, at int) record.TaskPlace {
 	switch line[at] {
 	case phase.Retro:
@@ -225,8 +210,6 @@ func placeAt(line []phase.Phase, at int) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}
 }
 
-// effectsInto is what a row into to does beyond the move: it starts to's role and tells the
-// architect, except into accepting, whose role is the architect, which no row starts.
 func effectsInto(to phase.Phase) []EffectKind {
 	if to == phase.Accepting {
 		return []EffectKind{EffectNotice}
@@ -234,19 +217,6 @@ func effectsInto(to phase.Phase) []EffectKind {
 	return []EffectKind{EffectStart, EffectNotice}
 }
 
-// backwardRows is the edge from every position of line back to each position of line before it,
-// by the line's own order: each phase of the line paired with every phase before it in the line,
-// in that order, each row with the places of its two positions (placeAt). A line in today's order
-// (a subsequence of phase.Order) so gets the pairs of phase.BackwardPairs whose two phases it
-// holds, in that list's order, and TableOf(phase.Order) stays Table row for row; a line in another
-// order goes back by its own order, so the line `implementing reviewing testing` moves back from
-// testing to reviewing, and not from reviewing to testing, which is its move on
-// (TestBackwardRowsOfEachLineAreItsOwnPairs), and the line of two steps that run as step moves
-// back from the second to the first, step-step. Like every other row, each writes the status of
-// the phase it enters, so a move back into planning writes in_progress, the status an issue shows
-// while Legion works it, rather than leaving Dispatch showing the phase the issue left. No phase
-// of a line waits for a merge somebody else makes, so no pair is carried by a row above instead
-// (dispatch://INFRA-714).
 func backwardRows(line []phase.Phase) []Row {
 	rows := make([]Row, 0, len(line)*(len(line)-1)/2)
 	for at, from := range line {
@@ -271,17 +241,9 @@ func PhaseStatus(to phase.Phase) string {
 	return phaseStatus[to]
 }
 
-// phaseStatus holds an entry for every phase of phase.All, which TestEveryPhaseHasAStatusEntry
-// holds it to. A phase missing from it would write no status at all, which is a wrong status
-// shown for as long as the issue stands there, not a failure anything would report.
 var phaseStatus = map[phase.Phase]string{
-	// The issue waits before its first phase, and a status written here would take a root waiting
-	// in the admission line out of that line.
-	phase.Admitted: "",
-	// The root keeps the status of the phase it waits in.
-	phase.AwaitingPerson: "",
-	// A parent waiting on its open children shows in_progress, as a child first shows that Legion
-	// works it: it holds no slot, but its work is under way, not stopped (dispatch://INFRA-3320 R11).
+	phase.Admitted:         "",
+	phase.AwaitingPerson:   "",
 	phase.AwaitingChildren: "in_progress",
 	phase.Planning:         "in_progress",
 	phase.Implementing:     "in_progress",
@@ -291,10 +253,7 @@ var phaseStatus = map[phase.Phase]string{
 	phase.Accepting:        "needs_review",
 	phase.Retro:            "retro",
 	phase.Merging:          "retro",
-	// The issue's work merged and its close waits for the checks of its goal: Dispatch's own word for
-	// testing on a production-like surface.
-	phase.Verifying: "testing",
-	phase.Done:      "done",
-	// The issue waits on an unfinished Dispatch issue and runs nothing.
-	phase.Held: "",
+	phase.Verifying:        "testing",
+	phase.Done:             "done",
+	phase.Held:             "",
 }

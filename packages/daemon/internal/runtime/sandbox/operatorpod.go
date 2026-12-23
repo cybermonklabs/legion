@@ -39,8 +39,7 @@ import (
 // the pod's launcher, which installs it once for the pod before any role starts
 // (launchers.serveLeakCheck); it is the image's pin and no deployment's to move;
 // PATH, which the runtime sets as well; and USER, the runtime user's name, legion, which the
-// skill-scenario rig's scripts read. TestImageEnvIsWhatTheWorkerImageSets holds the list to
-// the Dockerfile.
+// skill-scenario rig's scripts read. The list follows the Dockerfile's last stage by hand.
 var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "USER"}
 
 // setter is who sets a variable a worker's Oh My Pi starts with, and whether the operator's pod
@@ -226,9 +225,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // providers Secret's key that holds the session database's URL (Store.DSNSecretKey, which the
 // postgres store alone has: under cloudsql-iam each pod signs in as itself, or as the service
 // account it impersonates, and mounts no session key at all), which the shim would export into Oh
-// My Pi's environment under the provider key's name. issueRoles are the roles of an issue pod of
-// the deployment, Legion's six and each role of `roles` in any order: their own volumes and the
-// controller's, whose launchers a pod of the deployment can run, the operator's may not name.
+// My Pi's environment under the provider key's name. issueRoles are the roles of an issue pod,
+// Legion's six in any order: their own volumes and the controller's, whose launchers a pod of the
+// deployment can run, the operator's may not name.
 // launchSecrets are the secrets every launch's
 // spec carries, by name, and providersSecrets those of them the providers Secret carries, none of
 // which may be the session database's URL key. exchange is what the deployment's pods trade
@@ -353,9 +352,9 @@ func CheckPod(pod Pod, issueRoles []claim.Role, providerKeys map[string]string, 
 // hold such a name, so the daemon takes it with a warning, and register_plan refuses each plan
 // whose agent would take it (plan.Validate, over the volume names config.Config.Deployment hands
 // it). A role's own slot volume gets no warning, since CheckPod refuses it for each role a
-// launcher runs, and neither does the slot volume of an agent of a role no deployment defines yet,
+// launcher runs, and neither does the slot volume of an agent of a role that is none of roles,
 // such as `gh-cache` where no role is `cache`: register_plan refuses the plan that defines a role
-// `cache`. roles are the roles of an issue the deployment defines, Legion's and its own.
+// `cache`. roles are the roles of an issue pod, Legion's six.
 func PodVolumeWarnings(pod Pod, roles []claim.Role) []string {
 	var warnings []string
 	for i, volume := range pod.Volumes {

@@ -1,9 +1,5 @@
 package main
 
-// The writes of loadgen seed-polls (seed_polls.go): each class of poll fixture its plan holds, sent
-// through Dispatch's API under an idempotency key, and pollsWrittenID, the id of a write that
-// landed with no answer to give, read back from its route's own list.
-
 import (
 	"context"
 	"encoding/json"
@@ -21,8 +17,6 @@ func pollsQuestionBlockMarkdown(blockID, question string) string {
 	return ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
 }
 
-// pollsCommentBody builds a deterministic ASCII string of exactly n bytes with no leading or
-// trailing whitespace, so UTF-16 code units equal n and Dispatch's trim checks keep every byte.
 func pollsCommentBody(seed uint64, prefix string, n int) string {
 	if n <= 0 {
 		return ""
@@ -140,11 +134,6 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 	return out, nil
 }
 
-// pollsWrittenID is the id of what a keyed write of the polls seed made: the id its 2xx answer
-// names, or, for a write that landed with no answer to give (callResult.landed), the id of the
-// element of the list a GET of list answers whose field (under within, where within is not "")
-// holds text, as refReadBack finds a landed document by its name. Every body and question the
-// polls seed writes is one object's own, so at most one element holds it.
 func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, field, text string) (string, error) {
 	if !res.landed() {
 		if !res.ok() {

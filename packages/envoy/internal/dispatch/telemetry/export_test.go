@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"context"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -33,4 +34,13 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 		}
 	}
 	return migrate(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, before)
+}
+
+// DropViewerFilter makes every statement of a Reader keep the rows of every viewer until t ends:
+// the control of the board's read as a limited member, which must then find a hidden project's
+// numbers (dispatch_reads_test.go).
+func DropViewerFilter(t testing.TB) {
+	kept := viewerClause
+	viewerClause = func([]string) string { return "1" }
+	t.Cleanup(func() { viewerClause = kept })
 }

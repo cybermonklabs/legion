@@ -274,7 +274,6 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 	if err != nil {
 		return nil, err
 	}
-	// The calls go through call (token.go), which follows no redirect: they carry a token.
 	client := cmp.Or(r.HTTP, http.DefaultClient)
 	endpoint := cmp.Or(r.BaseURL, googleDirectoryURL) + "/admin/directory/v1/groups/" + url.PathEscape(name) + "/members"
 	members := map[string]struct{}{}
