@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The event store's reader's static set is natsgrant's ClickHouse grant entry for entry, the
-// golden in testdata, and the allow lists the hub renders from it, so a change to the grant fails
-// here until its golden changes with it.
 func TestClickHousePermissionsAreItsGrantAndGolden(t *testing.T) {
 	t.Parallel()
 	permissions, grant := core.ClickHousePermissions(), natsgrant.ClickHouse()
@@ -36,12 +33,6 @@ func TestClickHousePermissionsAreItsGrantAndGolden(t *testing.T) {
 	require.Equal(t, golden.Subscribe.Allow, subscribe)
 }
 
-// On a server whose authorization is the one this module renders, a user holding
-// ClickHousePermissions does what the event store's reader does with each of its durables, which
-// an operator made first: it reads the durable's info, binds it, pulls the one message stored
-// under it and acknowledges it, and the durable's info then shows the message acknowledged. The
-// same user is refused, by name, a publish on Dispatch's lane, a subject the notification stream
-// captures, and the stream stores nothing of it.
 func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	t.Parallel()
 	adminSeed, adminKey := testnats.User(t)
@@ -55,11 +46,7 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	// Each request waits as long as testnats measures for the test: the test proves a grant, not
-	// how fast the server answers.
 	_, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
-	// The notification stream takes ClickHouse's filters alone as its subjects, so it shares none
-	// with the CI events stream, which captures notifications.ci.>.
 	_, err = js.AddStream(&natsgo.StreamConfig{
 		Name: bus.Stream, Subjects: bus.ClickHouseFilters(), Storage: natsgo.MemoryStorage, MaxBytes: 1 << 20,
 	})
@@ -86,11 +73,8 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 		info, err := readerJS.ConsumerInfo(d.stream, d.durable)
 		require.NoError(t, err, "%s: read the info of %s", d.stream, d.durable)
 		require.Equal(t, uint64(1), info.NumPending, "%s: %s has the stored message pending", d.stream, d.durable)
-		// nats.go refuses a bind whose subject is not the durable's one filter subject; the
-		// notification durable has several (FilterSubjects), so its FilterSubject is empty.
 		sub, err := readerJS.PullSubscribe(info.Config.FilterSubject, d.durable, natsgo.Bind(d.stream, d.durable))
 		require.NoError(t, err, "%s: bind %s", d.stream, d.durable)
-		// A fetch with no wait of its own expires at the JetStream context's (testnats.MaxWait).
 		msgs, err := sub.Fetch(1)
 		require.NoError(t, err, "%s: pull %s", d.stream, d.durable)
 		require.Len(t, msgs, 1)
@@ -111,7 +95,6 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	require.Equal(t, uint64(1), stream.State.Msgs, "the notification stream holds only the message stored before the reader's publish")
 }
 
-// declaredConsumer is the configuration of the durable topology.Declared() declares on stream.
 func declaredConsumer(t *testing.T, stream, durable string) natsgo.ConsumerConfig {
 	t.Helper()
 	for _, store := range topology.Declared() {

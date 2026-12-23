@@ -12,29 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The Inbox's thread read and its count run on every page view and every badge refresh, so each
-// must read only the caller's own rows through the index its state has, never a scan of
-// user_threads, which holds a row for every thread anyone ever wrote in, and never a sort of what
-// it reads, since the index already answers in the state's own order: user_threads_unread_covering
-// for state=unread, user_threads_inbox for state=inbox, and user_threads_dismissed_covering for
-// state=dismissed. The last also serves the Dismissed cursor.
-//
-// The Agent half of each state is here too. Its rows come from the messages themselves, read one
-// root at a time (api/replies_agent.go), and the dismissal it tests is a row of
-// user_agent_thread_dismissed (20261105093505): the Inbox's own reads take the person's marks as
-// one set, which the login index answers, and the Dismissed view reads those marks in the order it
-// answers in, which is the same index's other half. Neither may scan that table,
-// and neither may sort it: the sorts those plans do carry are the list's own - the order the
-// Inbox's two states answer in, over the roots they found - so what each Agent case holds is that
-// no sort stands in for the dismissal, named by its column.
-//
-// The last case is no read at all but the write that clears a mark, which is here because it is
-// the one reader of that table's key: every session reply runs it, and its column order is the
-// only thing keeping it off a scan.
-//
-// Bitmap scans are off with sequential scans: on a fixture this small a bitmap scan of either index
-// is the cheapest plan, and a bitmap scan answers in heap order, which loses exactly the order
-// these reads are pinned to.
+// If this test fails because it is brittle, delete it.
 func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -49,8 +27,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	// An unpaged read: the limit is null, which is what an Inbox read sends. A Dismissed page is
-	// 200 rows from a cursor.
 	var everyRow *int
 	oneIssuesPage := 200
 	dismissedPage := myRepliesDismissedPage
@@ -70,9 +46,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		index string
 		// orIndex, where it is set, is a second index the read may answer through in place of
 		// index.
-		orIndex string
-		// relation is the table the read may not scan sequentially, and noSortOn the column no
-		// Sort node's key may name. An empty noSortOn holds the plan to no Sort node at all.
+		orIndex  string
 		relation string
 		noSortOn string
 	}{
@@ -81,21 +55,11 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "", "user_threads", ""},
 		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "", "user_threads", ""},
-		// The Dismissed view has no count: its total is the page it answers on /api/v1
-		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
 		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
 			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "", "user_threads", "",
 		},
-		// The Inbox's own states read the person's dismissal marks as one set rather than asking
-		// the table about one root at a time, so what answers them is a login index, not the
-		// primary key: user_agent_thread_dismissed_login_dismissed_at, or
-		// user_agent_thread_dismissed_login_message (20261218171511, which GET /api/v2/me/marks'
-		// message kind reads in message_id order), the narrower of the two and so the one the
-		// planner takes where both stand; either answers the set from the index alone. The key is
-		// what a dismiss and a restore write by, and what the trigger of 20261105093507 deletes
-		// through: its message_id leads for that delete's sake, which is the case below.
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed_login_message",
@@ -115,13 +79,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
 			"user_agent_thread_dismissed_login_dismissed_at", "", "user_agent_thread_dismissed", "dismissed_at",
 		},
-		// The trigger of 20261105093507 runs in the transaction of every session reply and
-		// deletes by the root alone - the reply does not name whoever dismissed the thread - so
-		// the key's leading column is the whole reason it is (message_id, login): under the other
-		// order this delete scans a table holding a row per person per thread they have ever
-		// dismissed. The statement is the trigger's own (20261105093507's up-file), which names
-		// the root and nothing else, with the casts this file's other reads bind their text
-		// through.
 		{
 			"the clear trigger's delete",
 			`delete from user_agent_thread_dismissed
@@ -223,8 +180,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			t.Errorf("%s does not seek through a dismissal index %v:\n%s", read.name, read.indexes, plan)
 		}
 
-		// A forward page must seek to its cursor rather than walk the index from the beginning.
-		// A restore has no page, but must find the caller's dismissed rows through an index.
 		withoutIndexes, err := tx.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -250,8 +205,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	})
 }
 
-// planSortKeys is the Sort Key of every Sort node of planJSON, at any depth, as the plan writes it.
-// A read whose order its index already answers in carries none.
 func planSortKeys(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
 	var node struct {

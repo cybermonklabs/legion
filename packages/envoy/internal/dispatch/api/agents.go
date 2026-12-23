@@ -31,7 +31,7 @@ type agentResponse struct {
 }
 
 // agentActivityQuery reads the kept counts of the sessions $1 names from agent_activity
-// (migration 20261218171501), one probe of its primary key each: a session's open asks on open
+// (migration 20261223201201), one probe of its primary key each: a session's open asks on open
 // issues and on project documents, and the created_at of its newest event. A session that holds
 // no row has neither, which the caller reads as zero asks and no activity. The triggers on events,
 // asks and issues.closed_at keep each row equal to the two reads the agents list made before it
@@ -59,9 +59,6 @@ type agentActivity struct {
 // hostedSession is session as GET /api/v1/agents and GET /api/v2/agents list it: with the
 // machine_id standing in for a host the listener did not name.
 func hostedSession(session envoy.Session) envoy.Session {
-	// A listener that predates the "host" field (packages/envoy/internal/session's
-	// SessionEntry.Host) answers with none; fall back to the routing machine_id rather than
-	// showing an empty machine on the Agents page during a partial rollout.
 	session.Host = cmp.Or(session.Host, session.MachineID)
 	return session
 }
@@ -73,26 +70,6 @@ func agentAnswerRow(session envoy.Session, kept agentActivity) agentResponse {
 	return agentResponse{Session: hostedSession(session), OpenAsks: kept.openAsks, LastActivity: timestampPtr(kept.lastActivity)}
 }
 
-// listAgents is readable by any authenticated caller: a session picks a target by the
-// capabilities it advertises. Sending to a session without an issue needs the person scope
-// (its route's OAuthScopes), since it writes to someone else's conversation. The list is
-// the stored copy of the listener's sessions every process shares (agentsRoster), every session
-// of it newest heartbeat first, then by session id, each with its kept counts
-// (agentActivityQuery). It lists the roster this process holds, stored or not, so a roster whose
-// store the database refused is still listed, as before the kept rows.
-//
-// The copy carries the unresponsive sessions as well as the live ones, each row with its own
-// `state`, so the Agents page shows a session that missed its heartbeats as stalled rather than
-// dropping it: it is still working, still holds its claims, and is still a target a reader may
-// pick (dispatch://INFRA-392).
-//
-// All of the answer but the counts depends on the roster alone, which every list reads unchanged
-// for up to routeRosterTTL: the order of the rows and each row's JSON up to its counts. So the
-// roster's first list builds that once (agentsListing) and every list of the roster shares it; a
-// list reads only the counts, of every listed session in one primary-key statement, and writes
-// the body from the two. At 22,890 sessions and 12.6 lists a second, a list that copied, sorted
-// and encoded the whole roster on every request took half of Dispatch's CPU
-// (dispatch://INFRA-7293).
 func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 	roster, ok := s.agentsRoster(w, r, false)
 	if !ok {
@@ -375,10 +352,6 @@ func (l *agentsListing) write(w http.ResponseWriter, activity []listedActivity) 
 	}
 }
 
-// agentStateRow omits fields that change during otherwise unchanged work, so heartbeats do not
-// invalidate a page's state read. LastSeen is null while live and preserves the listener's last
-// registration time when unresponsive. open_asks and last_activity change with work; tmux_place
-// rides every registration. Those fields belong only to the full agents list.
 type agentStateRow struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -394,15 +367,10 @@ type agentStateRow struct {
 
 type agentStatesQuery struct {
 	pageQuery
-	// ID is one session id a page draws, repeated.
-	ID []string `query:"id"`
-	// Role is one role token a page draws, repeated: the read lists the session that holds it.
+	ID   []string `query:"id"`
 	Role []string `query:"role"`
 }
 
-// A role has at most one holder, so the query's name bound also bounds the number of sessions.
-// One page can therefore hold the entire answer. Missing ids have no row because they name
-// sessions that are not running.
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -448,8 +416,6 @@ func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(rows, query.pageQuery))
 }
 
-// Validate names before reading the roster. Duplicates count toward the bound because it limits
-// the submitted query, not only the resulting session set.
 func checkAgentStatesQuery(query agentStatesQuery) error {
 	switch named := len(query.ID) + len(query.Role); {
 	case named == 0:

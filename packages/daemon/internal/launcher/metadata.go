@@ -61,30 +61,23 @@ const (
 // answers; IdentityProvider is the cluster's identity provider,
 // `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
 // which with the pool makes the token exchange's audience. address, tokenFile, tokenURL,
-// readTimeout, idleTimeout and tlsTimeouts are a test's, which only this package's tests set: the
-// zero value of each is MetadataAddress, which a pod always listens on, the token the daemon mounts
-// (WorkloadIdentityDirName under the roles directory in an issue pod's container and under
-// FixedRoot in the controller's pod: Config.servedMetadata), Google's security token service,
-// metadataReadTimeout, metadataIdleTimeout, and the exchange's record of a TLS handshake timeout
-// as a pod makes it (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no
-// test holds the pod's, and names bounds short enough to wait out.
+// readTimeout, idleTimeout, tlsHandshakeTimeout and tlsTimeouts are a test's, which only this
+// package's tests set: the zero value of each is MetadataAddress, which a pod always listens on,
+// the token the daemon mounts (WorkloadIdentityDirName under the roles directory in an issue pod's
+// container and under FixedRoot in the controller's pod: Config.servedMetadata), Google's security
+// token service, metadataReadTimeout, metadataIdleTimeout, http.DefaultTransport's TLS handshake
+// timeout, and the exchange's record of a TLS handshake timeout as a pod makes it
+// (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no test holds the
+// pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
-	WorkloadPool, IdentityProvider string
-	address, tokenFile, tokenURL   string
-	readTimeout, idleTimeout       time.Duration
-	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the exchange's record: its Client
-	// is always legion, its Start always the launcher's, and its Stderr, where unset, the
-	// launcher's standard error.
-	tlsTimeouts tlstimeout.Recorder
+	WorkloadPool, IdentityProvider                string
+	address, tokenFile, tokenURL                  string
+	readTimeout, idleTimeout, tlsHandshakeTimeout time.Duration
+	tlsTimeouts                                   tlstimeout.Recorder
 }
 
-// listenAddress is where the endpoint listens.
 func (c MetadataConfig) listenAddress() string { return cmp.Or(c.address, MetadataAddress) }
 
-// servedMetadata is the endpoint's configuration as this launcher serves it: Metadata, whose
-// token file, where no test names one, is the one the daemon mounts, WorkloadIdentityTokenFile in
-// WorkloadIdentityDirName under the roles directory in an issue pod's container, and under
-// FixedRoot in the controller's pod, the single-role form, which has no roles directory.
 func (c Config) servedMetadata() MetadataConfig {
 	metadata := *c.Metadata
 	dir := c.RolesDir
@@ -95,13 +88,6 @@ func (c Config) servedMetadata() MetadataConfig {
 	return metadata
 }
 
-// httpServer is the endpoint's HTTP server over handler, with a bound on each way a client could
-// hold a connection of the launcher's open: metadataReadTimeout to send a request, its line and
-// headers (ReadHeaderTimeout) and any body it names (ReadTimeout), and metadataIdleTimeout
-// between two requests of a connection it keeps. ReadTimeout stops counting once the request is
-// read, so a request with no body, which is every client's, is answered however long its token's
-// exchange takes; the endpoint reads no body, so one a request names and never sends ends at the
-// bound, answered, with its connection closed.
 func (c MetadataConfig) httpServer(handler http.Handler) *http.Server {
 	readTimeout := cmp.Or(c.readTimeout, metadataReadTimeout)
 	return &http.Server{
@@ -113,51 +99,21 @@ func (c MetadataConfig) httpServer(handler http.Handler) *http.Server {
 }
 
 const (
-	// metadataPrefix is the version of the metadata API Google's clients read. Every path under it
-	// needs the flavor header, as GKE's server has it; the two directories above it do not.
-	metadataPrefix = "/computeMetadata/v1/"
-	// workloadPoolSuffix ends every Workload Identity pool; the project is what comes before it.
-	workloadPoolSuffix = ".svc.id.goog"
-	// cloudPlatformScope is the scope of a token request that names none, as GKE's server has it.
-	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
-	// tokenEarlyRefresh is how long before its expiry a cached token is exchanged again, so no
-	// client is handed one that runs out while it uses it.
-	tokenEarlyRefresh = 5 * time.Minute
-	// maxTokenSources bounds the token sources kept, one per scope set, so a client asking for
-	// ever new scope sets cannot grow the launcher's memory; one goes when another comes.
-	maxTokenSources = 16
-	// maxNotServedPaths bounds the paths remembered as logged (notFound) for the same reason; a
-	// path beyond it is answered and not logged.
-	maxNotServedPaths = 256
-	// exchangeFailureLogInterval is the least time between two lines of a failing exchange, which
-	// fails for every request while the service refuses the pod's token.
+	metadataPrefix             = "/computeMetadata/v1/"
+	workloadPoolSuffix         = ".svc.id.goog"
+	cloudPlatformScope         = "https://www.googleapis.com/auth/cloud-platform"
+	tokenEarlyRefresh          = 5 * time.Minute
+	maxTokenSources            = 16
+	maxNotServedPaths          = 256
 	exchangeFailureLogInterval = time.Minute
-	// exchangeTimeout bounds one exchange. A token source holds its lock through an exchange, so
-	// one that never answered would hold every later request for that scope set with it.
-	exchangeTimeout = 30 * time.Second
-	// maxFailureReason bounds the reason a failure line quotes, in bytes, so one long answer of the
-	// service cannot flood the log.
-	maxFailureReason = 256
-	// metadataReadTimeout bounds how long a client may take to send a request, so a process in the
-	// pod that opens a connection and sends nothing, or part of a request, does not hold it open.
-	metadataReadTimeout = 10 * time.Second
-	// metadataIdleTimeout bounds how long a connection a client keeps may wait for its next
-	// request, for the same reason.
-	metadataIdleTimeout = time.Minute
+	exchangeTimeout            = 30 * time.Second
+	maxFailureReason           = 256
+	metadataReadTimeout        = 10 * time.Second
+	metadataIdleTimeout        = time.Minute
 )
 
-// accountScopes are the scopes GKE's server lists for a Workload Identity pod's account.
 var accountScopes = []string{cloudPlatformScope, "https://www.googleapis.com/auth/userinfo.email"}
 
-// serveMetadata starts the pod-local metadata endpoint, before the launcher serves any role, and
-// answers a channel closed once the server has stopped, which it does when ctx ends, and the
-// address it serves at, "" when it serves none. Listening is the one step that can fail: an
-// address another process of the container holds turns the endpoint off with one line in the log,
-// and the roles then start told nothing (metadataEnv), rather than the pod failing its container
-// and every role it serves. Once it listens it names the address the listener bound in the
-// launcher's own environment, so the launcher's own Google clients (the session database's proxy,
-// which signs in as the pod) read the endpoint too. start starts the curl of the exchange's record
-// of a TLS handshake timeout (newMetadataServer).
 func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, logf func(format string, args ...any)) (<-chan struct{}, string) {
 	metadata := cfg.servedMetadata()
 	listener, err := net.Listen("tcp", metadata.listenAddress())
@@ -167,7 +123,6 @@ func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, log
 	}
 	address := listener.Addr().String()
 	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
-		// A listener's address: Setenv refuses only a name or value holding '=' or NUL.
 		_ = os.Setenv(name, address)
 	}
 	server := metadata.httpServer(newMetadataServer(ctx, metadata, start, logf))
@@ -186,12 +141,6 @@ func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, log
 	return done, address
 }
 
-// metadataEnv is what a generation of this launcher is told about the pod-local metadata endpoint:
-// when this launcher serves it (address, which serveMetadata answers), MetadataHostVariable and
-// MetadataIPVariable are that address, over whatever value the start command carried, so a role
-// is told only the address its own launcher serves; when it serves none (address "") the
-// environment is left exactly as it is, neither added to nor taken from, so a gVisor pod's roles
-// see what they saw before the endpoint existed.
 func metadataEnv(env []string, address string) []string {
 	if address == "" {
 		return env
@@ -199,70 +148,41 @@ func metadataEnv(env []string, address string) []string {
 	return mergeEnv(env, []string{MetadataHostVariable + "=" + address, MetadataIPVariable + "=" + address})
 }
 
-// metadataServer answers the endpoint's requests. Its token sources, one per scope set, each
-// exchange the pod's token again once the token they hold has less than tokenEarlyRefresh left,
-// reading the token file at each exchange, so the token the kubelet rotates is the one sent.
 type metadataServer struct {
-	// ctx is the launcher's, carrying the exchanges' bounded HTTP client.
 	ctx                 context.Context
 	pool, audience      string
 	tokenFile, tokenURL string
 	answers             metadataAnswers
 	logf                func(format string, args ...any)
-	// now is the clock a token's remaining seconds and the failure lines' interval are read
-	// against; a test replaces it.
-	now func() time.Time
-	// mu guards the token sources by scope set, the paths logged as not served and when a failed
-	// exchange was last logged.
-	mu            sync.Mutex
-	sources       map[string]oauth2.TokenSource
-	notServed     map[string]bool
-	failureLogged time.Time
+	now                 func() time.Time
+	mu                  sync.Mutex
+	sources             map[string]oauth2.TokenSource
+	notServed           map[string]bool
+	failureLogged       time.Time
 }
 
-// metadataAnswer is a value, a list value or a directory's listing in the two forms GKE's server
-// answers it in: the text form, and the JSON a request asks for with `?alt=json`.
 type metadataAnswer struct{ text, json []byte }
 
-// metadataAnswers is every value, list value and listing the endpoint serves, each made once in
-// both forms (newMetadataServer), and each listing naming only the entries the endpoint serves.
 type metadataAnswers struct {
-	// The two directories above the API, the API's own (api is /computeMetadata/v1/ itself and
-	// accounts is instance/service-accounts/) and its two values.
 	root, computeMetadata, api, project, instance, accounts, universe metadataAnswer
 	projectID, universeDomain                                         metadataAnswer
-	// The pod's one account's, the same under both of its names (account): its directory, its
-	// value, its two list values and its answer to `?recursive=true`, which has the JSON form
-	// alone.
-	account, email, aliases, scopes metadataAnswer
-	recursive                       []byte
+	account, email, aliases, scopes                                   metadataAnswer
+	recursive                                                         []byte
 }
 
-// metadataValue is a value in both forms: itself, and itself as a JSON string.
 func metadataValue(value string) metadataAnswer {
 	return metadataAnswer{text: []byte(value), json: metadataJSON(value)}
 }
 
-// metadataList is a list value or a directory's listing in both forms: its entries one a line, and
-// a JSON array of them.
 func metadataList(entries ...string) metadataAnswer {
 	return metadataAnswer{text: []byte(strings.Join(entries, "\n") + "\n"), json: metadataJSON(entries)}
 }
 
-// metadataJSON is v as GKE's server writes JSON: on one line, with no line break after it. v
-// holds strings alone, which json.Marshal always encodes.
 func metadataJSON(v any) []byte {
 	encoded, _ := json.Marshal(v)
 	return encoded
 }
 
-// newMetadataServer is the endpoint's handler for cfg. Its exchange at Google's security token
-// service sends over http.DefaultTransport with a record of each `net/http: TLS handshake timeout`
-// it meets (tlstimeout.Transport), which the launcher writes to its standard error
-// (tlstimeout.Recorder.Record): the host, the phases of a fresh Go handshake and a curl handshake
-// to it, this process's CPU and the cgroup's, at most once a minute. start starts that curl: the
-// launcher's pidGuard's, since this process is its container's PID 1, which reaps every exited
-// child it does not hold.
 func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
 	accounts := []string{"default/", cfg.WorkloadPool + "/"}
 	slices.Sort(accounts)
@@ -271,7 +191,13 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 	if record.Stderr == nil {
 		record.Stderr = os.Stderr
 	}
-	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(http.DefaultTransport, &record)}
+	transport := http.DefaultTransport
+	if cfg.tlsHandshakeTimeout > 0 {
+		shortened := http.DefaultTransport.(*http.Transport).Clone()
+		shortened.TLSHandshakeTimeout = cfg.tlsHandshakeTimeout
+		transport = shortened
+	}
+	exchange := &http.Client{Timeout: exchangeTimeout, Transport: tlstimeout.Transport(transport, &record)}
 	return &metadataServer{
 		ctx:       context.WithValue(ctx, oauth2.HTTPClient, exchange),
 		pool:      cfg.WorkloadPool,
@@ -353,9 +279,6 @@ func (s *metadataServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// account answers the paths of the pod's one account, which GKE's server lists twice: as
-// `default` and as its email, the pool. `identity` is not served: GKE's server answers it 404 for
-// an account bound to no Google service account.
 func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest string) {
 	path, ok := strings.CutPrefix(rest, "instance/service-accounts/")
 	name, item, directory := strings.Cut(path, "/")
@@ -388,9 +311,6 @@ func (s *metadataServer) account(w http.ResponseWriter, r *http.Request, rest st
 	}
 }
 
-// token answers an access token for the scopes the request names, as GKE's server does: the
-// token, the whole seconds it has left and its type. A failed exchange answers a short text that
-// names no token, and logs at most one line a minute (exchangeFailed).
 func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
 	scopes := requestedScopes(r.URL.Query()["scopes"])
 	source, err := s.tokenSource(scopes)
@@ -415,9 +335,6 @@ func (s *metadataServer) token(w http.ResponseWriter, r *http.Request) {
 	answer(w, "application/json", body)
 }
 
-// requestedScopes is the scope set a token request names: `?scopes=`, a comma-separated list as
-// Google's clients send it, in one order and each once, so two requests naming one set share one
-// token source; cloud-platform alone when the request names none.
 func requestedScopes(lists []string) []string {
 	var scopes []string
 	for _, list := range lists {
@@ -434,9 +351,6 @@ func requestedScopes(lists []string) []string {
 	return slices.Compact(scopes)
 }
 
-// tokenSource is the token source of one scope set: the exchange GKE's server makes, of the token
-// file's contents for an access token of the pool, kept until tokenEarlyRefresh before its expiry.
-// It is made once per scope set; once maxTokenSources are kept, one of them makes way for a new one.
 func (s *metadataServer) tokenSource(scopes []string) (oauth2.TokenSource, error) {
 	key := strings.Join(scopes, " ")
 	s.mu.Lock()
@@ -465,13 +379,6 @@ func (s *metadataServer) tokenSource(scopes []string) (oauth2.TokenSource, error
 	return source, nil
 }
 
-// exchangeFailed logs a failed exchange, at most once in exchangeFailureLogInterval: while the
-// service refuses the pod's token every request fails, and one line a minute says so. The reason is
-// the exchange's own error, which names the service's answer and never the token sent, cut to
-// maxFailureReason bytes at a character's start by redact.Bytes, which reads it whole through the
-// URL rule first, since the answer is the service's and a cut made first could end inside a URL's
-// userinfo, before its "@"; it is quoted, as are the scopes a client named, so neither can break
-// the line.
 func (s *metadataServer) exchangeFailed(scopes []string, err error) {
 	s.mu.Lock()
 	now := s.now()
@@ -487,10 +394,6 @@ func (s *metadataServer) exchangeFailed(scopes []string, err error) {
 	s.logf("launcher: metadata: token exchange failed scopes=%q reason=%q", strings.Join(scopes, ","), reason)
 }
 
-// listing answers a directory: its entries, each one the endpoint serves, in the form the request
-// asks for (metadataAnswer.serve). GKE's server answers `?recursive=true` on a directory with all
-// of it as JSON, which the endpoint does only for an account (account), so on any other directory
-// such a request is a path it does not serve, whatever `alt` it names.
 func (s *metadataServer) listing(w http.ResponseWriter, r *http.Request, entries metadataAnswer) {
 	query := r.URL.Query()
 	if query.Get("recursive") == "true" {
@@ -500,10 +403,6 @@ func (s *metadataServer) listing(w http.ResponseWriter, r *http.Request, entries
 	entries.serve(w, query)
 }
 
-// notFound answers a path the endpoint does not serve as GKE's server answers an unknown one, and
-// logs each such path once, so the container's log names every path a tool asked for in vain. The
-// path is the request's escaped one, which holds no line break. At most maxNotServedPaths are
-// remembered.
 func (s *metadataServer) notFound(w http.ResponseWriter, path string) {
 	s.mu.Lock()
 	first := !s.notServed[path] && len(s.notServed) < maxNotServedPaths
@@ -517,8 +416,6 @@ func (s *metadataServer) notFound(w http.ResponseWriter, path string) {
 	http.Error(w, "Not Found", http.StatusNotFound)
 }
 
-// redirectToDirectory answers a directory's path without its slash as GKE's server does: a 301 to
-// the path with it, keeping the query.
 func redirectToDirectory(w http.ResponseWriter, r *http.Request) {
 	target := r.URL.EscapedPath() + "/"
 	if r.URL.RawQuery != "" {
@@ -527,9 +424,6 @@ func redirectToDirectory(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusMovedPermanently)
 }
 
-// serve answers a in the form the request's query asks for, as GKE's server does: the JSON form
-// where its first `alt` is `json` in any case of the letters, and the text form for every other
-// `alt` and for none.
 func (a metadataAnswer) serve(w http.ResponseWriter, query url.Values) {
 	if strings.EqualFold(query.Get("alt"), "json") {
 		answer(w, "application/json", a.json)
@@ -538,7 +432,6 @@ func (a metadataAnswer) serve(w http.ResponseWriter, query url.Values) {
 	answer(w, "application/text", a.text)
 }
 
-// answer answers body under contentType, as GKE's server answers what it serves.
 func answer(w http.ResponseWriter, contentType string, body []byte) {
 	w.Header().Set("Metadata-Flavor", "Google")
 	w.Header().Set("Content-Type", contentType)

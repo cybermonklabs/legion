@@ -4,10 +4,6 @@ import { join } from "node:path";
 
 import { type DesignViolation, designViolations, themeTokens } from "./index";
 
-// The design rules over small files written here, compiled against a stylesheet that imports
-// Tailwind and the package's theme beside three colour tokens of its own, as an app's does. Each
-// row names a file, its text and the rules its findings break.
-
 const STYLESHEET = join(import.meta.dir, "fixtures/app.css");
 const theme = themeTokens(
   readFileSync(join(import.meta.dir, "../src/theme.css"), "utf8"),

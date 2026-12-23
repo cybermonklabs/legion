@@ -12,31 +12,16 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// The store and server the protocol's rows (names_test.go) run on: memStore keeps the records as
-// a store with conditional writes does, and fakeServer holds consumers by name, refuses a second
-// create of a name the way nats-server does, and records every create it is sent, so a row can
-// say which names were created and how often. Each row interrupts the protocol at one point, as a
-// process killed there leaves it, and runs the recovery in a second Names, as another process.
-//
-// In-memory rows use the bubble's clock for both timestamps and timers, so a machine's scheduling
-// cannot spend a create's budget or settle age.
-
-// memStore is a Store in memory. It keeps its sentinel as bytes and encodes each record it writes,
-// as KVStore and the Postgres store do, so it refuses what they refuse
-// (TestEachStoreKeepsTheRecordContract).
 type memStore struct {
 	mu               sync.Mutex
 	sentinel         []byte
 	sentinelRevision uint64
 	missing          error
 	records          map[string]memRecord
-	// deleted holds the keys whose last write is a delete marker.
-	deleted map[string]bool
-	seq     uint64
-	// reads tells the fixture whether the call it started has read the record yet (readCount).
-	reads int
-	// beforeWrite, when set, runs before each write and can fail it.
-	beforeWrite func(logical string, record Record) error
+	deleted          map[string]bool
+	seq              uint64
+	reads            int
+	beforeWrite      func(logical string, record Record) error
 }
 
 type memRecord struct {
@@ -173,7 +158,6 @@ func (m *memStore) put(logical string, record Record) {
 	m.records[logical] = memRecord{record: record.clone(), revision: m.seq}
 }
 
-// fakeConsumer is one consumer fakeServer holds.
 type fakeConsumer struct {
 	start  Start
 	floor  uint64
@@ -181,21 +165,14 @@ type fakeConsumer struct {
 	native Native
 }
 
-// fakeServer holds consumers by name.
 type fakeServer struct {
-	mu        sync.Mutex
-	consumers map[string]*fakeConsumer
-	creates   []string
-	deletes   []string
-	// capacity, when above 0, is the most consumers the server holds.
-	capacity int
-	// createFault, when set, decides what a create does: applied says whether the server holds
-	// the consumer afterwards, and err is what the caller is answered.
+	mu          sync.Mutex
+	consumers   map[string]*fakeConsumer
+	creates     []string
+	deletes     []string
+	capacity    int
 	createFault func(name string) (applied bool, err error)
-	// lastSeq is the stream's last sequence, which a native DeliverNew create starts after.
-	lastSeq uint64
-	// deleteFault, when set, decides what a delete answers: a non-nil error leaves the consumer
-	// held and is the caller's answer.
+	lastSeq     uint64
 	deleteFault func(name string) error
 }
 
@@ -229,8 +206,6 @@ func (f *fakeServer) infoLocked(name string, c *fakeConsumer) *jetstream.Consume
 		info.Config.OptStartSeq = c.start.Seq
 	}
 	info.AckFloor.Stream = c.floor
-	// A consumer that delivered nothing yet reports its delivered stream sequence at its floor, as
-	// nats-server does for a consumer created at deliver policy new (TestTheNativeOptionSavesTheStartTheServerReports).
 	info.Delivered.Stream = c.floor
 	return info
 }
@@ -248,7 +223,6 @@ func (f *fakeServer) Delete(_ context.Context, name string) error {
 	return nil
 }
 
-// create is the CreateFunc of logical, which the rows hand the protocol.
 func (f *fakeServer) create(logical string) CreateFunc {
 	return func(_ context.Context, name string, start Start) (*jetstream.ConsumerInfo, error) {
 		f.mu.Lock()
@@ -301,7 +275,6 @@ func (f *fakeServer) startOf(name string) Start {
 	return f.consumers[name].start
 }
 
-// createdTwice fails t when any name was sent to the server's create more than once.
 func (f *fakeServer) createdTwice(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
@@ -315,7 +288,6 @@ func (f *fakeServer) createdTwice(t *testing.T) {
 	}
 }
 
-// harness is one row's store and server, and a Names over them, which is one process.
 type harness struct {
 	store  *memStore
 	server *fakeServer
@@ -325,22 +297,17 @@ func newHarness() *harness {
 	return &harness{store: newMemStore(), server: newFakeServer()}
 }
 
-// testCreateBound is the create bound of the test families' Configs (Config.CreateBound).
 const testCreateBound = 10 * time.Second
 
-// testSettleAge is the settle age of the test families' Configs (Config.SettleAge): the age an open
-// operation's candidate is retired at, and the clock skew a dropper allows beside its until.
 const testSettleAge = 2 * time.Second
 
-// names is a process's Names over the row's store and server.
 func (h *harness) names(owner string) *Names {
 	return New(Config{
 		Store:  h.store,
 		Server: h.server,
 		Prefix: func(string) string { return "session" },
-		// The fixed name as a Config with no Fixed named it before Fixed was required: the prefix.
-		Fixed: func(string) string { return "session" },
-		Floor: func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
+		Fixed:  func(string) string { return "session" },
+		Floor:  func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream },
 		StreamID: func(context.Context) (string, error) {
 			return "stream-1", nil
 		},
@@ -351,7 +318,6 @@ func (h *harness) names(owner string) *Names {
 	})
 }
 
-// first is a first-create rule that starts at seq.
 func first(seq uint64) func(context.Context) (Start, error) {
 	return func(context.Context) (Start, error) { return Start{Seq: seq}, nil }
 }
