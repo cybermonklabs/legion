@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// taskBucketCalls are the subjects of every call a client makes on the task bucket, written out
-// literally and as wide as a grant names them: its stream's info, create, update and purge, its
-// direct and stored-message gets, the writes to its keys, its watch's consumer create and delete,
-// and their flow-control replies.
 var taskBucketCalls = []string{
 	"$JS.API.STREAM.INFO.KV_legion_tasks",
 	"$JS.API.STREAM.CREATE.KV_legion_tasks",

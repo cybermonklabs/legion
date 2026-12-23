@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep]'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh validate <models> <tool rows>'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
@@ -30,6 +30,7 @@ case $mode in
     command=(run "$(jq -r .model <<<"$leg")")
     name=$(jq -r .leg <<<"$leg")
     [[ -z $name ]] || command+=(--leg "$name")
+    # The runner's default sees all CPUs on the node, not the test's cgroup quota.
     jobs=$("$models" cpus)
     if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
       jobs=$MODELS_JOB_LIMIT
@@ -37,6 +38,15 @@ case $mode in
     out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
     exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --jobs "$jobs" --enforce-limit \
       --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"
+    ;;
+  validate)
+    [[ $# -eq 1 ]] || {
+      echo "matrix-leg.sh: $usage" >&2
+      exit 2
+    }
+    mkdir -p .github
+    cp "$1" .github/ci-tools.yaml
+    exec "$models" validate
     ;;
   *)
     echo "matrix-leg.sh: $usage" >&2
