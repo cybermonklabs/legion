@@ -181,12 +181,14 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
-		back := "the daemon goes back to that start by itself"
+		back := "The daemon resumes the step that was waiting to start."
 		if record.ReturnsPastImplementing(after.ChildrenWait.Start) {
-			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait,"
+			back = "The daemon resumes at the first step after implementing if it is no later than the waiting step. " +
+				"Otherwise it resumes the waiting step. If the issue's own pull request merged during the wait, it resumes the waiting step."
 		}
-		return http.StatusConflict, fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
-			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, true
+		return http.StatusConflict, fmt.Sprintf("Retrying %s put %s in awaiting_children. The retry did not start %s. "+
+			"It saved the start of %s (%s). The wait ends when no Dispatch child of %s is open. %s",
+			working, c.Issue, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, c.Issue, back), nil, true
 	}
 	if waits != nil {
 		s.log.Info("api: a retry restarted a phase, and its start was not run: it waits for the issue's admission slot",

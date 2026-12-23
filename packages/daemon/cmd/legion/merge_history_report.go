@@ -279,7 +279,7 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
 	}
 	if file.Version != censusProgressVersion {
-		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s has format version %d, want %d; start a new file", path, file.Version, censusProgressVersion)
+		return daemon.CensusProgress{}, fmt.Errorf("progress file %s uses format version %d, but this command needs version %d. Keep the old file and start a new file at a different --progress path", path, file.Version, censusProgressVersion)
 	}
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
