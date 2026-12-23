@@ -57,7 +57,7 @@ func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string
 	if !ok || tt.ActorOnly || !tt.Configured() {
 		return exchange.Claims{}, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
 	}
-	keysCtx := exchangeKeysContext(ctx)
+	keysCtx := exchangeKeysContext(ctx, p.exchange.KeysWaitArm)
 	validate := keyFunc(keysCtx, tt.Keys)
 	if len(tt.Issuers) > 0 {
 		validate = issuersKeyFunc(keysCtx, tt.Issuers)

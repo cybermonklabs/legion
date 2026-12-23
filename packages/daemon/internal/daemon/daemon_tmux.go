@@ -214,7 +214,7 @@ func checkPaneResumeInCWD(ctx context.Context, cfg config.Config, image capabili
 }
 
 // checkPaneRoleOverlays is the boot gate's read of the overlays each role names beyond the
-// operator's own (config.Config.OverlayRoles: Legion's, then each role the deployment defines),
+// operator's own (config.RoleConfigRoles, the roles role_config_files can name),
 // as that role's pane will start Oh My Pi: its PI_CONFIG_FILES,
 // runtime.tmux.pi_config_files then the role's own files (role_config_files) and, for a workflow
 // role of a project that declares an arm naming overlays, that arm's files after them
@@ -241,7 +241,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	}
 	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	reads := capabilities.OverlayReads{}
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		own := cfg.RoleConfigFiles[role]
 		ownField := "role_config_files." + string(role)
 		for _, value := range runtime.RoleOverlayValues(role, own, declared) {
@@ -273,8 +273,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 // providerEnvDir, when set, is the `--provider-env-dir` beside it. The workflow's App tokens, when
 // the daemon has them, are every tree pane's gh bundle (appauth.GitHubBundles, minted as the App
 // the pane's role acts as on its issue, as the boot's one reader of a claim's App answers it,
-// roleApps: a role the plan in force of the issue defines as the App of its type, and any other
-// role the deployment defines as the App its github_app names, plan.deploymentApps) and the
+// roleApps: a role the plan in force of the issue defines as the App of its type) and the
 // controller pane's own (appauth.ControllerCredential), which its refresh asks by the default
 // owner its launch recorded, both built over the owner accounts each App is installed on, which
 // the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under

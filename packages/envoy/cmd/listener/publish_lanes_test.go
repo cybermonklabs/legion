@@ -18,11 +18,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Security[untrusted-input]: the publish route refuses Dispatch's lane, GitHub's lane and the CI
-// lane by name. The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies
-// a merge and a deciding review from an event on GitHub's lane; a reader of the CI lane takes each
-// workflow_job there as GitHub's body. A grant refuses a direct publish on each lane to every user
-// but the lane's own publisher (packages/envoy/natsgrant). No grant can refuse a caller of this
+// Security[untrusted-input]: the publish route refuses Dispatch's lane, GitHub's lane, the CI lane
+// and the github_rate lane by name. The Legion daemon trusts an event on Dispatch's lane as
+// Dispatch's, and it applies a merge and a deciding review from an event on GitHub's lane; a
+// reader of the CI lane takes each workflow_job there as GitHub's body; ClickHouse takes each
+// github_rate message as its program's GitHub API use. A grant refuses a direct publish on each of
+// the first three lanes to every user but the lane's own publisher (packages/envoy/natsgrant). No grant can refuse a caller of this
 // route on the listener beside envoy-dispatch, whose user holds Dispatch's lane, or on the webhook
 // listener, whose user holds GitHub's lane and the CI lane. So the route answers 400 with the
 // refusal that names the lane, which no other rule of the route gives, and publishes nothing, and a
@@ -48,7 +49,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 	}
 	// The lanes share one channel, so a message on any of them fails the row that reads it.
 	onLanes, onTeam := make(chan *natsgo.Msg, 16), make(chan *natsgo.Msg, 16)
-	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix}
+	lanes := []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, contracts.GithubRateTopicPrefix}
 	for _, lane := range lanes {
 		subscribe(lane+">", onLanes)
 	}
@@ -90,6 +91,7 @@ func TestThePublishRouteRefusesDispatchAndGitHubLanes(t *testing.T) {
 		{bus.DispatchTopicPrefix, bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created"},
 		{contracts.GithubTopicPrefix, contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review"},
 		{contracts.CITopicPrefix, contracts.CITopicPrefix + "example-org.example-repo.workflow_job"},
+		{contracts.GithubRateTopicPrefix, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "legion-daemon", "")},
 	} {
 		t.Run("refuses "+row.lane, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+row.topic+`","source":"agent","message":"a forged event"}`)
