@@ -384,6 +384,7 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["an interactive session", "cli"],
   ["a session codex exec started", "exec"],

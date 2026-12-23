@@ -39,6 +39,7 @@ func refusalCode(err error) string {
 // or naming a quote, a heading or a document edge it is refused naming into, and into a paragraph
 // naming that paragraph. A reading into the ask that holds no answer is refused naming the reading
 // and the ask. No refused insert changes the document.
+// If this test fails because it is brittle, delete it.
 func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
