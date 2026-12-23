@@ -774,6 +774,11 @@ type keptRun struct {
 	told     map[string][]keptTelling
 	rowGen   map[int64]uint64
 	refIssue map[string]string
+	// decoded is the payload of every outbox row snapshotRows has decoded, by id, as it first read
+	// it, which it reads no second time. A step's choices read from it only what a payload keeps
+	// for its row's life — its kind, its generation, the decisions it names and a start's op
+	// (snapshotPayload); a row's run decodes the row as it stands then.
+	decoded map[int64]record.OutboxPayload
 	// sent is every prompt delivery id an architect has been sent, keys every dedupe key a notice
 	// was delivered under — a repeat of either is the same telling, not a second one — and applied
 	// every terminal fact key the run has applied, which is what says a launch's ready has been
@@ -1082,6 +1087,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		closeLog:   closeLog,
 		closed:     map[uint64]bool{},
 		rowGen:     map[int64]uint64{},
+		decoded:    map[int64]record.OutboxPayload{},
 		refIssue:   map[string]string{},
 		sent:       map[string]bool{},
 		keys:       map[string]bool{},
@@ -1328,7 +1334,7 @@ func (r *keptRun) enabled() []func() {
 	if len(due) > 1 {
 		ops = append(ops, r.runTogether)
 	}
-	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0)) > 0 {
+	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0, due)) > 0 {
 		ops = append(ops, r.raceRow)
 	}
 	overs := r.handOvers()
@@ -2345,7 +2351,8 @@ func (r *keptRun) runTogether() {
 // is that catch-up, the operation and the answer that seek needs (soughtRace, soughtRaceOp,
 // soughtRaceMode).
 func (r *keptRun) raceRow() {
-	catchUps := r.keptCatchUps(r.claimable())
+	due := r.claimable()
+	catchUps := r.keptCatchUps(due)
 	pick := r.soughtRace(catchUps)
 	if pick < 0 {
 		pick = r.rng.IntN(len(catchUps))
@@ -2355,7 +2362,7 @@ func (r *keptRun) raceRow() {
 	if err != nil {
 		r.fatalf("decode outbox row %d: %v", row.ID, err)
 	}
-	ops := r.raceOps(row.ID)
+	ops := r.raceOps(row.ID, due)
 	if len(ops) == 0 {
 		r.fatalf("no operation to interleave with the publish of outbox row %d", row.ID)
 	}
@@ -2431,16 +2438,16 @@ type keptRaceOp struct {
 
 // raceOps is every operation that can run inside a catch-up's publish now: the ready fact of a
 // launch whose agent is up and whose ready the daemon has not told the workflow yet, which writes
-// that launch its catch-up; one other start row of a driven tree that a lane could claim now — a
-// stale start, whose settlement hands over, or one that finds the architect running and applies
-// the ready fact itself; the root's re-admission, which is the other thing that supersedes a
-// catch-up (catchUpSuperseded reads the root's generation against the catch-up's); and the
-// hand-over of a member into a tree of its own, which is the one that moves the debt itself: the
-// catch-up was composed while the issue still stood in this tree and publishes once it no longer
-// does, so its publish must tell the old architect and leave the row for the tree the issue moved
-// to (record.Store.ForgetKeptDecisions). The row the step is publishing is left out, and so is
-// every row that touches no kept decision.
-func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
+// that launch its catch-up; one other start row of a driven tree among due, the rows a lane could
+// claim now (claimable) — a stale start, whose settlement hands over, or one that finds the
+// architect running and applies the ready fact itself; the root's re-admission, which is the
+// other thing that supersedes a catch-up (catchUpSuperseded reads the root's generation against
+// the catch-up's); and the hand-over of a member into a tree of its own, which is the one that
+// moves the debt itself: the catch-up was composed while the issue still stood in this tree and
+// publishes once it no longer does, so its publish must tell the old architect and leave the row
+// for the tree the issue moved to (record.Store.ForgetKeptDecisions). The row the step is
+// publishing is left out, and so is every row that touches no kept decision.
+func (r *keptRun) raceOps(publishing int64, due []record.OutboxRow) []keptRaceOp {
 	var ops []keptRaceOp
 	for _, tree := range r.roots {
 		key, launch, told := r.readyFactEnabled(tree)
@@ -2450,11 +2457,11 @@ func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
 		ops = append(ops, keptRaceOp{kind: "ready", tree: tree, key: key, launch: launch,
 			what: fmt.Sprintf("the ready fact of %s's architect at launch %d", tree.key, launch)})
 	}
-	for _, row := range r.claimable() {
+	for _, row := range due {
 		if row.ID == publishing || row.Kind != record.OutboxKindSupervise {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := r.snapshotPayload(row)
 		if err != nil {
 			continue
 		}
@@ -3821,8 +3828,11 @@ func keptRefs(decisions []record.ParkedDecision) string {
 // it to that: a reference in it is a telling no row accounts for.
 func (r *keptRun) observe() {
 	for _, tree := range r.roots {
-		generation := r.storedGeneration(tree.key)
 		prompts := tree.conn.Prompts()
+		if tree.prompts == len(prompts) {
+			continue
+		}
+		generation := r.storedGeneration(tree.key)
 		for ; tree.prompts < len(prompts); tree.prompts++ {
 			prompt := prompts[tree.prompts]
 			if r.sent[prompt.DeliveryID] {
@@ -4005,13 +4015,24 @@ func keptRowOfKey(key string) int64 {
 // each row names (snapshotRows). What a step may run is what a lane could claim (claimable).
 func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	r.t.Helper()
-	query := `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
-	args := []any{r.rootKeys(), []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}}
+	query := keptDrivenRows
+	args := []any{r.rootKeys(), keptDrivenKinds}
 	if dueOnly {
 		query += " and next_at <= $3"
 		args = append(args, time.Now())
 	}
-	rows, err := r.pool.Query(r.ctx, query+" order by id", args...)
+	return r.listRows(query+" order by id", args...)
+}
+
+const keptDrivenRows = `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
+
+var keptDrivenKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}
+
+// The payload is scanned as the bytes PostgreSQL sends, which a jsonb column holds valid: scanned
+// into a json.RawMessage, pgx would parse each payload only to copy it.
+func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, query, args...)
 	if err != nil {
 		r.fatalf("list the outbox rows: %v", err)
 	}
@@ -4020,7 +4041,7 @@ func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	for rows.Next() {
 		var row record.OutboxRow
 		var kind string
-		if err := rows.Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
+		if err := rows.Scan(&row.ID, &kind, &row.Issue, (*[]byte)(&row.Payload)); err != nil {
 			r.fatalf("scan an outbox row: %v", err)
 		}
 		row.Kind = record.OutboxKind(kind)
@@ -4063,7 +4084,7 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 		if row.Kind != record.OutboxKindNotice {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := r.snapshotPayload(row)
 		if err != nil {
 			continue
 		}
@@ -4076,13 +4097,19 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 
 // snapshotRows records the generation every outbox row names, so a prompt an architect receives
 // later can be attributed to the start that queued it even once that row is gone. A row's
-// generation never changes, and a row is never seen under two of them.
+// generation never changes, and a row is never seen under two of them, so each row is decoded
+// once: the read leaves out every row an earlier step decoded.
 func (r *keptRun) snapshotRows() {
-	for _, row := range r.rows(false) {
+	known := make([]int64, 0, len(r.decoded))
+	for id := range r.decoded {
+		known = append(known, id)
+	}
+	for _, row := range r.listRows(keptDrivenRows+" and id <> all($3) order by id", r.rootKeys(), keptDrivenKinds, known) {
 		payload, err := record.DecodeOutboxPayload(row)
 		if err != nil {
 			continue
 		}
+		r.decoded[row.ID] = payload
 		switch value := payload.(type) {
 		case record.SuperviseRequest:
 			r.rowGen[row.ID] = value.Generation
@@ -4092,6 +4119,15 @@ func (r *keptRun) snapshotRows() {
 			}
 		}
 	}
+}
+
+// snapshotPayload is row's payload as snapshotRows decoded it, and as it decodes now for a row no
+// snapshot has read yet: read only for what a payload keeps for its row's life (decoded).
+func (r *keptRun) snapshotPayload(row record.OutboxRow) (record.OutboxPayload, error) {
+	if payload, ok := r.decoded[row.ID]; ok {
+		return payload, nil
+	}
+	return record.DecodeOutboxPayload(row)
 }
 
 // deliverRowsTheRunDoesNotDrive takes off the outbox every row that is neither a supervise request
