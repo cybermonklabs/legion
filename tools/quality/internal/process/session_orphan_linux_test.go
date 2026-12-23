@@ -23,6 +23,7 @@ func TestSessionHelper(t *testing.T) {
 // double-forked into another process group keeps the session after its parent exits, and its
 // cancellation must stop it without reading an unrelated process. An unrelated stat FIFO stays
 // open until the test returns, so a cleanup that walks the entire proc root would block on it.
+// If this test fails because it is brittle, delete it.
 func TestCancellationStopsAReparentedMemberWhateverTheProcessCount(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {

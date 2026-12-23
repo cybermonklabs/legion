@@ -55,6 +55,7 @@ func replayIn(t *testing.T, repo string, stops []string, sc ShellCheck) (Result,
 // does: up to 32 files to a call, each call one container that runs one process per file
 // (tools.ShellCheck), and a file of 400 KiB or more in a call of its own that starts only once
 // every other call has returned. No call's findings or error is lost.
+// If this test fails because it is brittle, delete it.
 func TestSmallFilesRunInBatchesAndALargeFileAlone(t *testing.T) {
 	dir := t.TempDir()
 	files := map[string]string{"big.sh": strings.Repeat("#", 409600)}

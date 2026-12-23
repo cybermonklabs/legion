@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,6 +148,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(wire.PendingResponse{}):   "CredentialPendingResponse",
 	reflect.TypeOf(wire.PendingEntry{}):      "CredentialPendingRow",
 	reflect.TypeOf(wire.RecordSessionResp{}): "CredentialSession",
+
+	reflect.TypeOf(goingplan.Plan{}):   "GoingPlan",
+	reflect.TypeOf(goingplan.Row{}):    "GoingPlanRow",
+	reflect.TypeOf(goingplan.Holder{}): "GoingPlanHolder",
 
 	// The delivery package's views, whose `View` suffix is a Go naming of the read and no part
 	// of what a client imports, and the measures its pages carry, whose one-word names

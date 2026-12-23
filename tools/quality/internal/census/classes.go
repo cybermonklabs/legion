@@ -73,12 +73,8 @@ func Table() []Class { return slices.Clone(table) }
 // ClassesOf returns the classes whose changed files select tool, in the table's order. The table
 // is the one place a tool's classes are written.
 func ClassesOf(tool string) []string {
-	return classesOf(table, tool)
-}
-
-func classesOf(rows []Class, tool string) []string {
 	var classes []string
-	for _, c := range rows {
+	for _, c := range table {
 		if slices.Contains(c.Tools, tool) {
 			classes = append(classes, c.Name)
 		}

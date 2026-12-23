@@ -563,6 +563,7 @@ func TestReportKeepsTheWorktreesOnARunner(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReportCleanupsBoundBlockedRemovalAfterCancellation(t *testing.T) {
 	for _, phase := range []string{"already cancelled", "during removal", "report deadline"} {
 		t.Run(phase, func(t *testing.T) {

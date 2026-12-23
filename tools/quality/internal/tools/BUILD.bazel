@@ -30,6 +30,7 @@ go_library(
 )
 
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
+_TSC_IDENTITY_CASES = "^TestIntegrationTscIdentity"
 
 _DOCKER_IMAGE = "//bazel/images:ci_busybox"
 
@@ -54,7 +55,7 @@ go_test(
         "tsc_test.go",
         "unread_test.go",
     ],
-    args = ["-test.skip=" + _DOCKER_CASES],  # keep
+    args = ["-test.skip=(" + _DOCKER_CASES + ")|(" + _TSC_IDENTITY_CASES + ")"],  # keep
     data = glob(["testdata/**"]) + [
         "@quality_npm_cache//:cache.tar",  # keep
         "//:.dependency-cruiser.json",  # keep
@@ -94,6 +95,15 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+go_test_part(
+    name = "tools_tsc_identity_test",
+    size = "small",
+    of = "tools_test",
+    args = ["-test.run=" + _TSC_IDENTITY_CASES],
+    deadline = 45,
+    tools = ["bun"],
 )
 
 go_test_part(
