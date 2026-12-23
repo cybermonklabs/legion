@@ -15,10 +15,15 @@ private def WorkBirth (s t : World) : Prop :=
   ∀ issue req, s.dispatch.work issue req = none → t.dispatch.work issue req ≠ none →
     ∃ row, t.dispatch.issues issue = some row ∧ (⟨issue, req.runEpoch⟩ : EscalationKey) = row.key issue ∧ row.active
 
+private def AuthoredBirth (s t : World) : Prop :=
+  ∀ id d, s.agents.decisions id = none → t.agents.decisions id = some d →
+    ∃ owed row, s.dispatch.obligations id = some owed ∧ owed.key = d.key ∧
+      s.dispatch.issues d.key.issue = some row ∧ s.decisionMayCommit d row
+
 private def ActionHistory (s t : World) : Prop :=
   RowPersists s.agents.decisions t.agents.decisions ∧
   RowPersists s.agents.personAskIntents t.agents.personAskIntents ∧
-  RowPersists s.dispatch.decided t.dispatch.decided ∧ DecisionBirth s t ∧ WorkBirth s t
+  RowPersists s.dispatch.decided t.dispatch.decided ∧ DecisionBirth s t ∧ WorkBirth s t ∧ AuthoredBirth s t
 
 private theorem noDecisionBirth {s t : World} (same : t.dispatch.decided = s.dispatch.decided) :
     DecisionBirth s t := fun id absent wrote => False.elim (wrote ((congrFun same id).trans absent))
@@ -26,13 +31,20 @@ private theorem noDecisionBirth {s t : World} (same : t.dispatch.decided = s.dis
 private theorem noWorkBirth {s t : World} (same : t.dispatch.work = s.dispatch.work) :
     WorkBirth s t := fun issue req absent wrote => False.elim (wrote ((congrFun (congrFun same issue) req).trans absent))
 
+private theorem noAuthoredBirth {s t : World} (same : t.agents.decisions = s.agents.decisions) :
+    AuthoredBirth s t := by
+  intro id d absent wrote
+  rw [(congrFun same id).trans absent] at wrote
+  cases wrote
+
 private theorem unchanged {s t : World} (decisions : t.agents.decisions = s.agents.decisions)
     (asks : t.agents.personAskIntents = s.agents.personAskIntents) (decided : t.dispatch.decided = s.dispatch.decided)
     (work : t.dispatch.work = s.dispatch.work := by rfl) :
     ActionHistory s t :=
   ⟨fun id _ found => (congrFun decisions id).trans found,
     fun id _ found => (congrFun asks id).trans found,
-    fun id _ found => (congrFun decided id).trans found, noDecisionBirth decided, noWorkBirth work⟩
+    fun id _ found => (congrFun decided id).trans found, noDecisionBirth decided, noWorkBirth work,
+    noAuthoredBirth decisions⟩
 
 private theorem freshInsertKeeps {α : Type} {s : Table Nat α} {id : Nat} {value : α}
     (empty : s id = none) : RowPersists s (put s id (some value)) := by
@@ -87,12 +99,21 @@ private theorem writtenWorkEpoch {row : V3.IssueRow} {current writer : Nat} {req
 private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHistory s t := by
   cases move <;> try exact unchanged rfl rfl rfl
   case decideWork =>
-    exact ⟨freshInsertKeeps (by assumption), fun _ _ h => h, fun _ _ h => h, noDecisionBirth rfl, noWorkBirth rfl⟩
+    expose_names
+    refine ⟨freshInsertKeeps fresh, fun _ _ h => h, fun _ _ h => h, noDecisionBirth rfl, noWorkBirth rfl, ?_⟩
+    intro query authored absent wrote
+    by_cases sameId : query = id
+    · subst query
+      have exactDecision : d = authored := Option.some.inj (by simpa [put] using wrote)
+      subst authored
+      exact ⟨owed, x, found, answers, current, custody⟩
+    · simp [put, sameId, absent] at wrote
   case authorAsk =>
-    exact ⟨fun _ _ h => h, freshInsertKeeps (by assumption), fun _ _ h => h, noDecisionBirth rfl, noWorkBirth rfl⟩
+    exact ⟨fun _ _ h => h, freshInsertKeeps (by assumption), fun _ _ h => h, noDecisionBirth rfl,
+      noWorkBirth rfl, noAuthoredBirth rfl⟩
   case commitWork =>
     expose_names
-    refine ⟨fun _ _ h => h, fun _ _ h => h, freshInsertKeeps (by assumption), ?_, ?_⟩
+    refine ⟨fun _ _ h => h, fun _ _ h => h, freshInsertKeeps (by assumption), ?_, ?_, noAuthoredBirth rfl⟩
     · intro query absent wrote
       have same : query = id := by
         by_cases other : query = id
@@ -346,7 +367,7 @@ theorem writtenWorkerRequestStartsCurrent (r : Runner Original) (input : InputTr
     (timed (r.state (n+1))).current ⟨issue, req.runEpoch⟩ := by
   change (world (r.state n)).dispatch.work issue req = none ∧
     (world (r.state (n+1))).dispatch.work issue req ≠ none at written
-  exact (historyAt r n).2.2.2.2 issue req written.1 written.2
+  exact (historyAt r n).2.2.2.2.1 issue req written.1 written.2
 
 #print axioms writtenWorkerRequestStartsCurrent
 
@@ -362,5 +383,29 @@ theorem workerIntentHasExactCommittedRequest (r : Runner Original) (input : Inpu
   | some work => exact ⟨work, by first | rfl | exact stored⟩
 
 #print axioms workerIntentHasExactCommittedRequest
+
+/-- Before authoring, the exact obligation already belonged to this
+decision's run. A different action with the same report key cannot supply
+the obligation or authority. -/
+theorem storedDecisionHasExactAuthoredDebt (r : Runner Original) (boot : Boots r) (n id : Nat)
+    (d : AuthoredDecision) (stored : (world (r.state n)).agents.decisions id = some d) :
+    ∃ k < n, ∃ debt row, (world (r.state k)).agents.decisions id = none ∧
+      (world (r.state (k+1))).agents.decisions id = some d ∧
+      (world (r.state k)).dispatch.obligations id = some debt ∧ debt.key = d.key ∧
+      (world (r.state k)).dispatch.issues d.key.issue = some row ∧ (world (r.state k)).decisionMayCommit d row := by
+  obtain ⟨_, _, _, initial⟩ := boot.1
+  have empty : (world (r.state 0)).agents.decisions id = none :=
+    congrArg (fun f : TimedFleet.State => f.fleet.engine.world.agents.decisions id) initial
+  obtain ⟨m, before, absent, born⟩ := presentHasBirth
+    (fun k => (world (r.state k)).agents.decisions id) n empty (by intro missing; rw [stored] at missing; cases missing)
+  cases written : (world (r.state (m+1))).agents.decisions id with
+  | none => exact (born written).elim
+  | some actual =>
+    have same := authoredAtBoth (fun k => (historyAt r k).1) (m+1) n id written stored
+    subst actual
+    obtain ⟨debt, row, bound, scope, current, owner⟩ := (historyAt r m).2.2.2.2.2 id d absent written
+    exact ⟨m, before, debt, row, absent, written, bound, scope, current, owner⟩
+
+#print axioms storedDecisionHasExactAuthoredDebt
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
