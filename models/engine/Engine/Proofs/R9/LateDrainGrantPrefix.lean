@@ -41,7 +41,7 @@ theorem growingLateReceiptPrefix (merge : OpaqueMerge.State) :
     ∃ p : FairContinuation.Prefix growing 11, ∃ sender : RuleRunner.SenderState,
       p.state 11 = (growingLateTail merge sender).state 0 ∧ p.sender 11 = sender ∧
       p.state 0 = RuleRunner.grantLaunchState merge 0 ∧ p.sender 0 = {} ∧
-      (∀ n ≤ 8, p.state n = (growingLatePrefix merge).state n) ∧
+      (∀ n, p.state n = (growingLatePrefix merge).state (min n 8)) ∧ (∀ n ≤ 8, p.sender n = {}) ∧
       (∀ n, p.owner n = if n < 8 then (growingLatePrefix merge).owner n else if n = 8 then .dispatch else .daemon) ∧
       (∀ n, p.event n = if n < 8 then (growingLatePrefix merge).event n else
         if n = 8 then .sender (.offer (.grant 3)) else
@@ -60,10 +60,10 @@ theorem growingLateReceiptPrefix (merge : OpaqueMerge.State) :
   obtain ⟨offered, arrived, received, offer, arrival, accept, stored, wires⟩ :=
     receiveCommittedGrant (p.state 8) 3 (.committed ⟨0, 2⟩) recorded durable rfl
   let boot := appendGrantSender p offered arrived received offer arrival accept
-  refine ⟨boot, received, rfl, rfl, rfl, rfl, ?_, (fun _ => rfl), (fun _ => rfl), ?_, rfl, ?_, ?_, wires⟩
+  refine ⟨boot, received, rfl, rfl, rfl, rfl, (fun _ => rfl), ?_, (fun _ => rfl), (fun _ => rfl), ?_, rfl, ?_, ?_, wires⟩
   · intro n before
-    change p.state (min n 8) = p.state n
-    rw [min_eq_left before]
+    change (if n ≤ 8 then {} else _) = {}
+    rw [if_pos before]
   · intro n
     change (if n < 8 then (growingLatePrefix merge).senderEvent n else _) = _
     by_cases earlier : n < 8 <;> simp [earlier, growingLatePrefix]
@@ -81,7 +81,7 @@ theorem fixedLateReceiptPrefix (merge : OpaqueMerge.State) :
     ∃ p : FairContinuation.Prefix Original 11, ∃ sender : RuleRunner.SenderState,
       p.state 11 = (fixedLateTail merge sender).state 0 ∧ p.sender 11 = sender ∧
       p.state 0 = RuleRunner.grantLaunchState merge 0 ∧ p.sender 0 = {} ∧
-      (∀ n ≤ 8, p.state n = (fixedLatePrefix merge).state n ∧ p.sender n = {}) ∧
+      (∀ n, p.state n = (fixedLatePrefix merge).state (min n 8)) ∧ (∀ n ≤ 8, p.sender n = {}) ∧
       (∀ n, p.owner n = if n < 8 then growingPrefixOwner n else if n = 8 then .dispatch else .daemon) ∧
       (∀ n, p.event n = if n < 8 then growingPrefixEvent n else
         if n = 8 then .sender (.offer (.grant 3)) else
@@ -100,10 +100,10 @@ theorem fixedLateReceiptPrefix (merge : OpaqueMerge.State) :
   obtain ⟨offered, arrived, received, offer, arrival, accept, stored, wires⟩ :=
     receiveCommittedGrant (p.state 8) 3 (.committed ⟨0, 2⟩) recorded durable rfl
   let boot := appendGrantSender p offered arrived received offer arrival accept
-  refine ⟨boot, received, rfl, rfl, rfl, rfl, ?_, (fun _ => rfl), (fun _ => rfl), ?_, ?_, ?_, wires⟩
+  refine ⟨boot, received, rfl, rfl, rfl, rfl, (fun _ => rfl), ?_, (fun _ => rfl), (fun _ => rfl), ?_, ?_, ?_, wires⟩
   · intro n before
-    exact ⟨by change p.state (min n 8) = p.state n; rw [min_eq_left before],
-      by change (if n ≤ 8 then {} else _) = {}; rw [if_pos before]⟩
+    change (if n ≤ 8 then {} else _) = {}
+    rw [if_pos before]
   · intro n
     change (if n < 8 then none else _) = _
     rfl

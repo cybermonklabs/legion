@@ -1487,5 +1487,305 @@ private theorem fixedTailQuietOffers (merge : OpaqueMerge.State) (n : Nat) :
         (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), initialChoiceAbsent merge, (fun _ => rfl)⟩
     | succ n => exact quietAfterTick _ prior (fixedTailFrame merge (n + 1)).2.2.2
 
+private theorem timedQuietAfterCheck (s : RuleRunner.State) (row : Issue) (id : Nat)
+    (found : (world s).dispatch.issues 0 = some row) (prior : TimedOffersQuiet s) :
+    TimedOffersQuiet (appendCheck s row id) := by
+  let t := appendCheck s row id
+  let updated := { row with closeBasis := { row.closeBasis with
+    results := put row.closeBasis.results (lateSubject id) (some .holds) } }
+  have rows : (world t).dispatch.issues = put (world s).dispatch.issues 0 (some updated) := rfl
+  have unchanged (issue : Nat) (x : Issue) (seen : (world t).dispatch.issues issue = some x) :
+      ∃ y, (world s).dispatch.issues issue = some y ∧
+        x.key issue = y.key issue ∧ x.row.status = y.row.status ∧ x.stepless = y.stepless ∧ x.modeEpoch = y.modeEpoch := by
+    rw [rows] at seen
+    by_cases root : issue = 0
+    · subst issue
+      have same : updated = x := Option.some.inj (by simpa only [put, ite_true] using seen)
+      subst x
+      exact ⟨row, found, rfl, rfl, rfl, rfl⟩
+    · exact ⟨x, by simpa only [put, ite_eq_right root] using seen, rfl, rfl, rfl, rfl⟩
+  refine ⟨prior.limits, ?_, prior.starts, prior.release, prior.full, prior.grantsSettled, ?_,
+    prior.work, prior.terminal, prior.decisions, prior.reports, prior.parents, prior.parentPending,
+    prior.parentOwed, prior.parentChoice, prior.parentDecision, prior.asks, prior.waits, prior.attempts⟩
+  · intro key active
+    obtain ⟨x, rowAt, keyAt, stepless, phase, mode⟩ := active
+    obtain ⟨y, previous, sameKey, _, sameMode, sameEpoch⟩ := unchanged key.issue x rowAt
+    have control : (s.native.drain.ledger s.fleet key.issue).toControl =
+        (t.native.drain.ledger t.fleet key.issue).toControl := by
+      change (s.native.drain.control key.issue).getD _ = (s.native.drain.control key.issue).getD _
+      rw [previous, rowAt]
+      simp [NativeDrain.issueMode, sameMode, sameEpoch]
+    exact prior.noOwner key ⟨y, previous, keyAt.trans sameKey, sameMode.symm.trans stepless,
+      (congrArg NativeDrain.Control.phase control).trans phase,
+      (congrArg NativeDrain.Control.epoch control).trans (mode.trans sameEpoch)⟩
+  · intro res held
+    obtain ⟨notRefused, live⟩ := prior.occupiedLive res held
+    refine ⟨notRefused, ?_⟩
+    intro row found
+    obtain ⟨y, previous, sameKey, sameStatus, _, _⟩ := unchanged res.key.issue row found
+    obtain ⟨key, status⟩ := live y previous
+    exact ⟨sameKey.trans key, sameStatus.trans status⟩
+
+private theorem timedQuietAfterCarry (s : RuleRunner.State) (id : Nat) (debt : NativeDutyDrain.Debt)
+    (prior : TimedOffersQuiet s) : TimedOffersQuiet (carryLate s id debt) :=
+  ⟨prior.limits, prior.noOwner, prior.starts, prior.release, prior.full, prior.grantsSettled,
+    prior.occupiedLive, prior.work, prior.terminal, prior.decisions, prior.reports, prior.parents,
+    prior.parentPending, prior.parentOwed, prior.parentChoice, prior.parentDecision, prior.asks, prior.waits, prior.attempts⟩
+
+private theorem timedQuietAfterTick (s : RuleRunner.State) (prior : TimedOffersQuiet s) :
+    TimedOffersQuiet (tickLate s) := by
+  refine ⟨prior.limits, ?_, prior.starts, prior.release, prior.full, prior.grantsSettled,
+    prior.occupiedLive, prior.work, prior.terminal, prior.decisions, prior.reports, prior.parents,
+    prior.parentPending, prior.parentOwed, prior.parentChoice, prior.parentDecision, prior.asks, prior.waits, prior.attempts⟩
+  have drain : (tickLate s).native.drain = s.native.drain := by
+    simp [tickLate, RuleRunner.NativeState.captureFleet, prior.limits, tickKeepsOrdinaryDrain]
+  rw [drain]
+  exact prior.noOwner
+
+private theorem initialTimedQuiet (merge : OpaqueMerge.State) (fixed finished : Bool) :
+    TimedOffersQuiet (if finished then fixedLateFinished merge else if fixed then fixedCut merge else lateChecked merge) := by
+  cases fixed <;> cases finished <;>
+    refine ⟨rfl, ?_, (fun _ => rfl), (fun _ impossible => by cases impossible), (by decide), ?_, ?_,
+      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
+      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), (fun _ => rfl)⟩
+  all_goals first
+  | intro key active
+    obtain ⟨row, known, _, mode, phase, _⟩ := active
+    by_cases root : key.issue = 0
+    · rw [root] at known phase
+      first
+      | cases phase
+      | have same := Option.some.inj known
+        subst row
+        cases mode
+    · change put _ 0 _ key.issue = some row at known
+      simp [put, root] at known
+  | intro id res recorded
+    by_cases same : id = 3
+    · subst id
+      intro h
+      cases h
+    · change put (fun _ => none) 3 (some _) id = some res at recorded
+      simp [put, same] at recorded
+  | intro r held
+    change r ∈ [frozenReservation] at held
+    obtain rfl := List.mem_singleton.mp held
+    refine ⟨(fun _ impossible => by cases impossible), ?_⟩
+    intro x lookup
+    have same := Option.some.inj lookup
+    subst x
+    exact ⟨rfl, rfl⟩
+
+private theorem growingTailTimedQuiet (merge : OpaqueMerge.State) (n : Nat) :
+    TimedOffersQuiet (lateTailState merge n) := by
+  have stageQuiet (k : Nat) : TimedOffersQuiet (stage merge k).state := by
+    induction k with
+    | zero => exact initialTimedQuiet merge false false
+    | succ k prior =>
+      let p := stage merge k
+      exact timedQuietAfterTick _ (timedQuietAfterCarry _ _ _
+        (timedQuietAfterCheck _ _ _ p.rowFound prior))
+  let p := stage merge (n / 3)
+  have checkedQuiet : TimedOffersQuiet (checked p) := timedQuietAfterCheck _ _ _ p.rowFound (stageQuiet _)
+  unfold lateTailState
+  split
+  · exact stageQuiet _
+  · exact checkedQuiet
+  · exact timedQuietAfterCarry _ _ _ checkedQuiet
+
+private theorem fixedTailTimedQuiet (merge : OpaqueMerge.State) (n : Nat) : TimedOffersQuiet (fixedTailState merge n) := by
+  induction n with
+  | zero => exact initialTimedQuiet merge true false
+  | succ n prior =>
+    cases n with
+    | zero => exact initialTimedQuiet merge true true
+    | succ n => exact timedQuietAfterTick _ prior
+
+private theorem fixedTailInstalled (merge : OpaqueMerge.State) (n : Nat) :
+    (fixedTailState merge (n + 1)).native.drain = (fixedLateFinished merge).native.drain ∧
+    (world (fixedTailState merge (n + 1))).dispatch.issues = (world (fixedLateFinished merge)).dispatch.issues := by
+  induction n with
+  | zero => exact ⟨rfl, rfl⟩
+  | succ n prior =>
+    have drain : (tickLate (fixedTailState merge (n + 1))).native.drain = (fixedTailState merge (n + 1)).native.drain := by
+      simp [tickLate, RuleRunner.NativeState.captureFleet, (fixedTailFrame merge (n + 1)).2.2.2, tickKeepsOrdinaryDrain]
+    exact ⟨drain.trans prior.1, prior.2⟩
+
+private theorem fixedTailNoDrain (merge : OpaqueMerge.State) (n issue : Nat) (old target : OpaqueModeDrain.Mode) :
+    ((fixedTailState merge (n + 1)).native.drain.ledger (fixedTailState merge (n + 1)).fleet issue).phase ≠
+      .draining old target := by
+  obtain ⟨drain, rows⟩ := fixedTailInstalled merge n
+  unfold NativeDrain.State.ledger
+  rw [drain, rows]
+  by_cases root : issue = 0
+  · subst issue
+    intro h
+    cases h
+  · have unknown : (fixedLateFinished merge).native.drain.control issue = none := by
+      change put (fun _ => none) 0 (some _) issue = none
+      simp [put, root]
+    rw [unknown]
+    cases (world (fixedLateFinished merge)).dispatch.issues issue <;> intro h <;> cases h
+
+private theorem fixedOnlyRecordedGrant (merge : OpaqueMerge.State) (n : Nat) :
+    ∀ req, RuleRunner.RequestRecorded (fixedTailState merge n) req → req = .grant 3 := by
+  have unchanged (k : Nat) :
+      ∀ req, RuleRunner.RequestRecorded (fixedTailState merge (k + 1)) req ↔
+        RuleRunner.RequestRecorded (fixedCut merge) req := by
+    induction k with
+    | zero => intro req; cases req <;> exact Iff.rfl
+    | succ k prior => intro req; cases req <;> exact prior _
+  intro req recorded
+  have original : RuleRunner.RequestRecorded (fixedCut merge) req := by
+    cases n
+    · exact recorded
+    · exact (unchanged _ _).mp recorded
+  cases req <;> try exact (original rfl).elim
+  case grant id =>
+    by_cases same : id = 3
+    · subst id
+      rfl
+    · change put (fun _ => none) 3 (some _) id ≠ none at original
+      simp [put, same] at original
+
+private theorem growingScopedNeverRecurrent (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    {selects} (need : ScopedNeed selects) (n : Nat) :
+    ¬ Recurs (fun k => NativeOffer ((growingLateTail merge sender).policy k)
+      ⟨lateTailState merge k, sender⟩ .dispatch (selects (lateTailState merge k))) n := by
+  intro recurring
+  cases need with
+  | conclusion issue epoch =>
+    obtain ⟨m, _, _, chosen⟩ := growingLateTailConclusionFair merge sender issue epoch n (by
+      intro k later
+      obtain ⟨m, past, e, t, selector, edge, urgent⟩ := recurring k later
+      refine ⟨m, past, e, t, ?_, edge, urgent⟩
+      rcases selector with native | abort | ⟨attached, _⟩
+      · exact Or.inl native
+      · exact Or.inr (Or.inl abort)
+      · rw [(growingTailQuietOffers merge m).attached] at attached
+        cases attached)
+    have notDrain (e : NativeDrain.Event) : (growingLateTail merge sender).event m ≠ .drain e := by
+      rcases (growingLateTailEventCases merge sender m).2.2 with ⟨_, _, _, _, label⟩ | ⟨_, _, label⟩ | label <;>
+        rw [label] <;> intro h <;> cases h
+    rcases chosen with ⟨_, finish⟩ | abort | ⟨bound, _⟩
+    · exact notDrain _ finish
+    · exact notDrain _ abort
+    · cases bound
+  | nativeDisposition issue epoch address source =>
+    obtain ⟨m, _, _, _, selector, _, _⟩ := recurring n (Nat.le_refl _)
+    obtain ⟨⟨old, target, phase⟩, _, found, missing, _⟩ := selector
+    by_cases root : issue = 0
+    · subst issue
+      change ((lateTailState merge m).native.drain.rows 0).effects address = some source at found
+      change ((lateTailState merge m).native.drain.rows 0).dispositions address = none at missing
+      rw [lateTailOrdinaryDrain] at found missing
+      obtain ⟨_, handled⟩ := rootOrdinaryAlreadyDisposed merge address source found
+      rw [missing] at handled
+      cases handled
+    · exact offRootDrainAbsent merge m issue root old target phase
+  | attachedDisposition issue epoch source =>
+    obtain ⟨m, _, _, _, selector, _, _⟩ := recurring n (Nat.le_refl _)
+    have attached := selector.1
+    rw [(growingTailQuietOffers merge m).attached] at attached
+    cases attached
+  | dutyDisposition issue epoch duty =>
+    let bound := match duty with | .work id => 3 * (id + 1) | _ => 0
+    obtain ⟨m, past, ⟨e, t, ⟨record, _, offered⟩, _, _⟩⟩ := recurring (max n bound) (Nat.le_max_left ..)
+    obtain ⟨_, _, epochAt, _, target, phase, _⟩ := offered
+    by_cases root : issue = 0
+    · subst issue
+      have installed : ((lateTailState merge m).native.drain.ledger (lateTailState merge m).fleet 0).epoch = 1 := by
+        unfold NativeDrain.State.ledger
+        rw [lateTailControl]
+        rfl
+      have first : epoch = 0 := by omega
+      rw [first] at offered
+      cases duty with
+      | work id =>
+        have afterBound : 3 * (id + 1) ≤ m := Nat.le_trans (Nat.le_max_right n bound) past
+        exact pastWorkNoOffer merge m id (by omega) record offered
+      | refusal id => exact nonWorkNoOffer merge m (.refusal id) (by intro _ h; cases h) record offered
+      | parent key => exact nonWorkNoOffer merge m (.parent key) (by intro _ h; cases h) record offered
+    · exact offRootDrainAbsent merge m issue root .a2 target phase
+  | rejectDecision id decision =>
+    obtain ⟨m, _, e, _, selector, _, _⟩ := recurring n (Nat.le_refl _)
+    exact (growingTailQuietOffers merge m).noReject id decision e selector
+
+private theorem fixedScopedNeverRecurrent (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    {selects} (need : ScopedNeed selects) (n : Nat) :
+    ¬ Recurs (fun k => NativeOffer ((fixedLateTail merge sender).policy k)
+      ⟨fixedTailState merge k, sender⟩ .dispatch (selects (fixedTailState merge k))) n := by
+  intro recurring
+  obtain ⟨_, _, e, t, selector, edge, _⟩ := recurring (n + 1) (by omega)
+  rename_i sample past
+  cases sample with
+  | zero => omega
+  | succ sample =>
+    cases need with
+    | conclusion issue epoch =>
+      rcases selector with ⟨target, rfl⟩ | rfl | ⟨attached, _⟩
+      · cases edge
+        cases ‹NativeDrain.Step _ _ _ _ _ _›
+        exact fixedTailNoDrain merge sample issue _ _ (by assumption)
+      · cases edge
+        cases ‹NativeDrain.Step _ _ _ _ _ _›
+        exact fixedTailNoDrain merge sample issue _ _ (by assumption)
+      · rw [(fixedTailQuietOffers merge (sample + 1)).attached] at attached
+        cases attached
+    | nativeDisposition issue _ _ _ =>
+      obtain ⟨⟨old, target, phase⟩, _⟩ := selector
+      exact fixedTailNoDrain merge sample issue old target phase
+    | attachedDisposition _ _ _ =>
+      have attached := selector.1
+      rw [(fixedTailQuietOffers merge (sample + 1)).attached] at attached
+      cases attached
+    | dutyDisposition issue epoch duty =>
+      obtain ⟨_, _, _, _, _, _, target, phase, _⟩ := selector
+      exact fixedTailNoDrain merge sample issue .a2 target phase
+    | rejectDecision id decision =>
+      exact (fixedTailQuietOffers merge (sample + 1)).noReject id decision e selector
+
+theorem growingLateTailDrainsQuietly (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    (settled : sender.reply (.grant 3) ≠ none)
+    (wireEmpty : ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none) :
+    DrainsQuietly (growingLateTail merge sender) := by
+  refine ⟨?_, growingScopedNeverRecurrent merge sender, ?_, ?_,
+    growingLateTailClockRuns merge sender, growingLateTailReleaseFair merge sender⟩
+  · intro p selects need n recur
+    obtain ⟨m, _, offered⟩ := recur n (Nat.le_refl _)
+    rw [lateTailPolicy] at offered
+    exact (growingTailQuietOffers merge m).noNative (growingTailTimedQuiet merge m).noPlain need sender offered
+  · intro p action need n recur
+    obtain ⟨m, _, next, edge, _⟩ := recur n (Nat.le_refl _)
+    exact settledGrantDisablesSenderService _ sender 3 (tailOnlyRecordedGrant merge m) settled wireEmpty need
+      ⟨next, edge, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, growingLateTail, lateTailQuiet]))⟩
+  · intro duty attempt n recur
+    obtain ⟨m, _, offered⟩ := recur n (Nat.le_refl _)
+    exact (growingTailQuietOffers merge m).noDuty offered
+
+theorem fixedLateTailDrainsQuietly (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
+    (settled : sender.reply (.grant 3) ≠ none)
+    (wireEmpty : ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none) :
+    DrainsQuietly (fixedLateTail merge sender) := by
+  refine ⟨?_, fixedScopedNeverRecurrent merge sender, ?_, ?_, fixedLateTailClockRuns merge sender, ?_⟩
+  · intro p selects need n recur
+    obtain ⟨m, _, offered⟩ := recur n (Nat.le_refl _)
+    have policy : (fixedLateTail merge sender).policy m = Original := by simp [Runner.policy, fixedLateTail]
+    rw [policy] at offered
+    exact (fixedTailQuietOffers merge m).noNative (fixedTailTimedQuiet merge m).noPlain need sender offered
+  · intro p action need n recur
+    obtain ⟨m, _, next, edge, _⟩ := recur n (Nat.le_refl _)
+    have quiet := (fixedTailFrame merge m).2.2.1
+    exact settledGrantDisablesSenderService _ sender 3 (fixedOnlyRecordedGrant merge m) settled wireEmpty need
+      ⟨next, edge, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
+  · intro duty attempt n recur
+    obtain ⟨m, _, offered⟩ := recur n (Nat.le_refl _)
+    exact (fixedTailQuietOffers merge m).noDuty offered
+  · intro m ep live _
+    exact ((fixedTailTimedQuiet merge m).release ep live).elim
+
+#print axioms growingLateTailDrainsQuietly
+#print axioms fixedLateTailDrainsQuietly
+
 end
 end Engine.V7.Contracts.Proofs.R9

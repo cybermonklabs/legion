@@ -5,7 +5,7 @@ import Engine.Proofs.FairContinuation.Script
 namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
-open FairContinuation
+open FairContinuation R9BControl
 
 private def entries : Nat → Option Input
   | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
@@ -175,7 +175,7 @@ theorem growingLateBootedCausal (merge : OpaqueMerge.State) :
         r.event (11 + n) = (growingLateTail merge sender).event n) ∧
       sender.reply (.grant 3) ≠ none ∧
       ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none := by
-  obtain ⟨p, sender, joinState, joinSender, boot, bootSender, _, owner, event, sends, _, durable, stored, wires⟩ :=
+  obtain ⟨p, sender, joinState, joinSender, boot, bootSender, _, _, owner, event, sends, _, durable, stored, wires⟩ :=
     growingLateReceiptPrefix merge
   let tail := growingLateTail merge sender
   let r := p.join tail rfl joinState.symm joinSender.symm
@@ -192,7 +192,7 @@ theorem fixedLateBootedCausal (merge : OpaqueMerge.State) :
         r.event (11 + n) = (fixedLateTail merge sender).event n) ∧
       sender.reply (.grant 3) ≠ none ∧
       ∀ req, sender.offered req = none ∧ sender.arrived req = none ∧ sender.expired req = none := by
-  obtain ⟨p, sender, joinState, joinSender, boot, bootSender, _, owner, event, sends, durable, stored, wires⟩ :=
+  obtain ⟨p, sender, joinState, joinSender, boot, bootSender, _, _, owner, event, sends, durable, stored, wires⟩ :=
     fixedLateReceiptPrefix merge
   let tail := fixedLateTail merge sender
   let r := p.join tail rfl joinState.symm joinSender.symm
@@ -204,5 +204,94 @@ theorem fixedLateBootedCausal (merge : OpaqueMerge.State) :
 
 #print axioms growingLateBootedCausal
 #print axioms fixedLateBootedCausal
+
+private theorem latePrefixCarriesRelease {rules side : Rules} (p : Prefix rules 11) (q : Prefix side 8)
+    (state : ∀ n, p.state n = q.state (min n 8))
+    (ready : ∀ n ≤ 8, (fleet (q.state n)).release = .ready 0) : p.ReleaseCarry := by
+  intro n _ ep active _
+  rw [state, ready _ (min_le_right ..)] at active
+  cases active
+
+theorem growingIsSingleFault : SingleFault growing := by
+  unfold SingleFault
+  repeat (first | (apply Or.inr; exact And.intro (fun h => h rfl) ?_))
+  refine Or.inl ⟨by decide, ?_⟩
+  intro q member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl <;> intro h <;> exact h rfl
+
+/-- The first different write is the fence's growing marker. Both legal runs
+take the same external input, match through the triggering sample, and are
+fair on the common recurrence-level schedule. The late duty cannot strand
+the Original's held reservation, but strands the very same issue in the
+single-fault arm. -/
+theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) :
+    SingleFault growing ∧ ∃ (good : Runner Original) (bad : Runner growing),
+      Boots good ∧ Boots bad ∧ CausalInputs good frozenLateInputs ∧ CausalInputs bad frozenLateInputs ∧
+      bad.originalUntil = 0 ∧ MatchedArrivals frozenLateInputs frozenLateInputs 4 true ∧
+      CausalArrivals good bad frozenLateInputs frozenLateInputs ∧
+      (∀ m ≤ 4, good.state m = bad.state m ∧ good.sender m = bad.sender m) ∧
+      (∀ m < 4, good.owner m = bad.owner m ∧ good.event m = bad.event m ∧ good.senderEvent m = bad.senderEvent m) ∧
+      Temporal good ∧ Temporal bad ∧
+      good.event 4 = .drain (.fence 0 .a1) ∧ bad.event 4 = .drain (.fence 0 .a1) ∧
+      CutoverOwed good 11 ⟨0, 0⟩ ∧ ¬ r9B bad (project bad frozenLateInputs) := by
+  obtain ⟨p, senderGood, stateGood, senderJoinGood, bootGood, blankGood, prefixStateGood, prefixSenderGood,
+      ownerGood, eventGood, sendsGood, durableGood, storedGood, wiresGood⟩ := fixedLateReceiptPrefix merge
+  obtain ⟨q, senderBad, stateBad, senderJoinBad, bootBad, blankBad, prefixStateBad, prefixSenderBad,
+      ownerBad, eventBad, sendsBad, _, durableBad, storedBad, wiresBad⟩ := growingLateReceiptPrefix merge
+  let g := fixedLateTail merge senderGood
+  let b := growingLateTail merge senderBad
+  let good := p.join g rfl stateGood.symm senderJoinGood.symm
+  let bad := q.join b rfl stateBad.symm senderJoinBad.symm
+  have ⟨goodBoot, goodCausal⟩ := joinedCausal merge p g rfl stateGood.symm senderJoinGood.symm
+    bootGood blankGood ownerGood eventGood sendsGood durableGood (fixedTailFitsSample merge senderGood)
+  have ⟨badBoot, badCausal⟩ := joinedCausal merge q b rfl stateBad.symm senderJoinBad.symm
+    bootBad blankBad ownerBad eventBad sendsBad durableBad (tailFitsSample merge senderBad)
+  have ⟨goodTailFair, badTailFair⟩ := pairTapes g b rfl rfl
+    (fixedLateTailDrainsQuietly merge senderGood storedGood wiresGood)
+    (growingLateTailDrainsQuietly merge senderBad storedBad wiresBad)
+  have positiveCarry : p.ReleaseCarry := latePrefixCarriesRelease p (fixedLatePrefix merge) prefixStateGood (by
+    intro n before
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> first | rfl | omega)
+  have negativeCarry : q.ReleaseCarry := latePrefixCarriesRelease q (growingLatePrefix merge) prefixStateBad (by
+    intro n before
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> first | rfl | omega)
+  have positivePrefix := p.joinBefore g rfl stateGood.symm senderJoinGood.symm
+  have negativePrefix := q.joinBefore b rfl stateBad.symm senderJoinBad.symm
+  have sameInputs : CausalArrivals good bad frozenLateInputs frozenLateInputs :=
+    ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl,
+      fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+  have matchInputs : MatchedArrivals frozenLateInputs frozenLateInputs 4 true :=
+    sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
+  refine ⟨growingIsSingleFault, good, bad, goodBoot, badBoot, goodCausal, badCausal, rfl, matchInputs,
+    sameInputs, ?_, ?_, p.temporalJoin g rfl stateGood.symm senderJoinGood.symm positiveCarry goodTailFair,
+    q.temporalJoin b rfl stateBad.symm senderJoinBad.symm negativeCarry badTailFair, ?_, ?_, ?_, ?_⟩
+  · intro m before
+    have inside : m ≤ 11 := by omega
+    obtain ⟨positiveState, positiveSender⟩ := positivePrefix.1 m inside
+    obtain ⟨negativeState, negativeSender⟩ := negativePrefix.1 m inside
+    have early : m ≤ 8 := by omega
+    refine ⟨?_, positiveSender.trans ((prefixSenderGood m early).trans ((prefixSenderBad m early).symm.trans negativeSender.symm))⟩
+    rw [positiveState, negativeState, prefixStateGood, prefixStateBad, min_eq_left early]
+    rcases m with _ | _ | _ | _ | _ | extra <;> first | rfl | omega
+  · intro m before
+    have inside : m < 11 := by omega
+    obtain ⟨positiveOwner, positiveLabel, positiveSend⟩ := positivePrefix.2 m inside
+    obtain ⟨negativeOwner, negativeLabel, negativeSend⟩ := negativePrefix.2 m inside
+    exact ⟨(positiveOwner.trans (ownerGood m)).trans (negativeOwner.trans (ownerBad m)).symm,
+      (positiveLabel.trans (eventGood m)).trans (negativeLabel.trans (eventBad m)).symm,
+      (positiveSend.trans (sendsGood m)).trans (negativeSend.trans (sendsBad m)).symm⟩
+  · exact (positivePrefix.2 4 (by decide)).2.1.trans (eventGood 4)
+  · exact (negativePrefix.2 4 (by decide)).2.1.trans (eventBad 4)
+  · apply fixedLateCutoverOwed merge good 11
+    · exact p.joinStateAtTail g rfl stateGood.symm senderJoinGood.symm 0
+    · exact p.joinStateAtTail g rfl stateGood.symm senderJoinGood.symm 1
+    · exact p.joinOwnerAtTail g rfl stateGood.symm senderJoinGood.symm 0
+    · exact p.joinEventAtTail g rfl stateGood.symm senderJoinGood.symm 0
+  · apply growingLateFailsR9B merge senderBad bad _ 11
+    · exact q.joinStateAtTail b rfl stateBad.symm senderJoinBad.symm
+    · exact q.joinEventAtTail b rfl stateBad.symm senderJoinBad.symm
+
+#print axioms pairedFrozenLateDutyControl
 
 end Engine.V7.Contracts.Proofs.R9

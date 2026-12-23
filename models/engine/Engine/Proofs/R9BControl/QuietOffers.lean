@@ -25,7 +25,7 @@ structure QuietOffers (s : RuleRunner.State) : Prop where
   candidate : ∀ key since, ¬ s.native.choice.candidate key since
   decisions : ∀ id, (world s).agents.decisions id = none
 
-private theorem absent {α : Type} {a b : Option α} {x : α}
+private theorem absent {α : Type} {a : Option α} {x : α}
     (empty : a = none) (present : a = some x) : False := by
   rw [empty] at present
   cases present
