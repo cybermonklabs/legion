@@ -28,6 +28,7 @@ func basePlan(tasks ...baseTask) StoredPlan {
 }
 
 func TestTheBaseOfATask(t *testing.T) {
+	t.Parallel()
 	issue := Issue{Key: planIssue, DefaultBranch: "main"}
 	stored := basePlan(
 		baseTask{"a", nil, "", []string{"implementer", "reviewer"}},
@@ -56,6 +57,7 @@ func TestTheBaseOfATask(t *testing.T) {
 }
 
 func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
+	t.Parallel()
 	issue := Issue{Key: planIssue, DefaultBranch: "main"}
 	stored := basePlan(
 		baseTask{"a", nil, "", []string{"implementer"}},
