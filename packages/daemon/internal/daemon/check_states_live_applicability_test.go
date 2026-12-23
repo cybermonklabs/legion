@@ -522,8 +522,6 @@ func (r *statesProof) appAccept(issue *statesIssue, pulls ...*statesApplicablePu
 		r.fail("acceptance-fixture", "authenticate the daemon to scratch Dispatch: %v", err)
 	}
 	client := daemonDispatchClient(cfg, transport, "", quietLogger())
-	// The gate reads acceptance in the newest recorded plan generation. These independent
-	// pull requests have no shared owner-acceptance step.
 	const generation = 1
 	plan := dispatch.PlanWrite{
 		Generation: generation, Source: "default",
