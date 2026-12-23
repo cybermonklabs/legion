@@ -187,7 +187,7 @@ private theorem nativeKeepsUnique {s t : RuleRunner.State} {p e} (move : RuleRun
   case workerDueSource => expose_names; cases move <;> exact before
   case drain =>
     expose_names
-    cases move <;> first | exact before | contradiction | exact endOrWorkerKeepsUnique before (Or.inr rfl)
+    cases move <;> try solve | exact before | contradiction | exact endOrWorkerKeepsUnique before (Or.inr rfl)
     case cancelWorkerReservation => expose_names; cases successor <;> exact before
   case dutyInput => expose_names; cases move <;> first | exact before | exact dutiesKeepUnique (by assumption) before
   case trainInput => expose_names; cases move <;> first | exact before | exact finalizationKeepsUnique (by assumption) before
