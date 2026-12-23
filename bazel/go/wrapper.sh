@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Runs the Go binary of a public test and checks the top-level case records the rules_go
 # converter writes. A deadline bounds test selection, execution and checks together.
 #
@@ -43,7 +43,7 @@
 #
 # Usage (the target's args):
 #   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
-set -euo pipefail
+set -eu
 
 usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] <inner> [<argument>...]'
 tagged_tests='' tag='' package='' check='' shard='' shards='' native=${LEGION_GO_CASE_ADAPTER:-}
@@ -75,17 +75,22 @@ fi
 inner=$1
 shift
 
-arguments=("$@")
 if [ -n "$tag" ]; then
   if ! pattern=$("$tagged_tests" --tag "$tag" "$package"); then
     echo "wrapper.sh: tagged-tests refused the tests of $package tagged $tag, so no test ran" >&2
     exit 1
   fi
-  arguments=(-test.run "$pattern" "${arguments[@]}")
+  set -- -test.run "$pattern" "$@"
 fi
 
+valid_shard() {
+  case $shards in ''|0*|*[!0-9]*) return 1 ;; esac
+  case $shard in ''|0?*|*[!0-9]*) return 1 ;; esac
+  [ "$shards" -ge 2 ] 2>/dev/null && [ "$shard" -lt "$shards" ] 2>/dev/null
+}
+
 if [ -n "$shards" ]; then
-  if ! [[ $shards =~ ^[1-9][0-9]*$ && $shard =~ ^(0|[1-9][0-9]*)$ ]] || [ "$shards" -lt 2 ] || [ "$shard" -ge "$shards" ]; then
+  if ! valid_shard; then
     echo "wrapper.sh: --shard $shard $shards is no shard: the count is a whole number of 2 or more, and the index one from 0 to the count less one; $usage" >&2
     exit 2
   fi
@@ -95,15 +100,15 @@ if [ -n "$shards" ]; then
   fi
   lists=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}}
   mkdir -p "$lists"
-  export TEST_SHARD_STATUS_FILE=${TEST_TMPDIR:-$lists}/wrapper-shard-status
-  export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
+  export TEST_SHARD_STATUS_FILE="${TEST_TMPDIR:-$lists}/wrapper-shard-status"
+  export GO_TEST_SHARD_TESTS="$lists/shard-tests.txt" GO_TEST_DECLARED_TESTS="$lists/declared-tests.txt"
   # GO_TEST_WRAP=0: rules_go's test main lists the names itself, with no -test.v and no XML report
   # of its own over XML_OUTPUT_FILE, which is the test's.
   if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
   fi
-  export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
+  export TEST_TOTAL_SHARDS="$shards" TEST_SHARD_INDEX="$shard"
   if ! GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
     exit 1
@@ -122,58 +127,60 @@ caps=${LEGION_CASE_CAPS:-}
 checker=${LEGION_CASE_CAP_CHECK:-}
 runfiles=${LEGION_GO_CASE_RUNFILES:-${TEST_SRCDIR:-}}
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
-[[ -n $target && -n $caps && -n $checker && -n $runfiles && -n $outputs ]] ||
+[ -n "$target" ] && [ -n "$caps" ] && [ -n "$checker" ] && [ -n "$runfiles" ] && [ -n "$outputs" ] ||
   case_error "missing declared inputs or output directory"
 checker=$runfiles/$checker
-[[ -x $checker ]] || case_error "$target: missing checker runfile $checker"
-if [[ -n $native ]]; then
+[ -x "$checker" ] || case_error "$target: missing checker runfile $checker"
+if [ -n "$native" ]; then
   native=$runfiles/$native
-  [[ -x $native ]] || case_error "$target: missing native adapter runfile $native"
+  [ -x "$native" ] || case_error "$target: missing native adapter runfile $native"
 fi
-if [[ $caps != default ]]; then
+if [ "$caps" != default ]; then
   caps=$runfiles/$caps
-  [[ -f $caps ]] || case_error "$target: missing caps runfile $caps"
+  [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
 fi
-launch=${TEST_TMPDIR:-$outputs}/.go-case-launch-$BASHPID
-# Keep TERM's default disposition in the child; the converter drains the test binary.
-trap : TERM
-run_inner() (
-  # This subshell execs the converter, so BASHPID is exactly the producer's PID, even
-  # with concurrent invocations by a rig sharing the same undeclared outputs directory.
-  printf '%s\n' "$BASHPID" > "$launch" || case_error "$target: cannot record Go converter PID"
-  export LEGION_GO_CASE_RECORD=$outputs/casecap/go-$BASHPID.jsonl
-  [[ ! -e $LEGION_GO_CASE_RECORD ]] || case_error "$target: stale report $LEGION_GO_CASE_RECORD"
-  if [[ -n $native ]]; then
-    unset XML_OUTPUT_FILE
-    exec "$native" "$inner" "${arguments[@]}"
-  fi
-  export GO_TEST_WRAP=1
-  exec "$inner" "${arguments[@]}"
-)
 
+# Use the public launcher's PID to distinguish concurrent converter reports. The
+# converter opens the report exclusively and writes its XML before returning.
+record=$outputs/casecap/go-$$.jsonl
+[ ! -e "$record" ] || case_error "$target: stale report $record"
+# Catch TERM rather than ignoring it: the converter gets the default disposition.
+trap : TERM
+run_inner() {
+  if [ -n "$native" ]; then
+    (
+      unset XML_OUTPUT_FILE
+      export LEGION_GO_CASE_RECORD="$record"
+      exec "$native" "$inner" "$@"
+    )
+  else
+    LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@"
+  fi
+}
+
+if [ -z "$check" ]; then
+  run_inner "$@" || exit "$?"
+  exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
+fi
+
+# POSIX pipelines return the logger's status. Read the test's status first so
+# neither a logging error nor the checker can mask a test failure.
+status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
 log=$outputs/inner.log
-status=0
-if [[ -n $check ]]; then
-  set +e
-  run_inner 2>&1 | (trap '' TERM; exec tee "$log")
-  status=${PIPESTATUS[0]}
-  set -e
-else
-  run_inner || status=$?
-fi
-if [ "$status" -ne 0 ]; then
-  exit "$status"
-fi
-read -r pid < "$launch" || case_error "$target: Go converter was not launched"
-cap_args=(--runner go --target "$target" --caps "$caps" --records "$outputs/casecap/go-$pid.jsonl")
-if [[ -z $check ]]; then
-  exec "$checker" "${cap_args[@]}"
-fi
-"$checker" "${cap_args[@]}"
+tee_status=0
+(
+  status=0
+  run_inner "$@" || status=$?
+  printf '%s\n' "$status" > "$status_file"
+) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
+read -r status < "$status_file" || case_error "$target: could not read Go converter status"
+[ "$status" -eq 0 ] || exit "$status"
+[ "$tee_status" -eq 0 ] || exit "$tee_status"
+"$checker" --runner go --target "$target" --caps "$caps" --records "$record"
 # Required-case checks use this to decide whether XML contains passing cases.
 export GO_TEST_WRAP_TESTV=1
 check_status=0
-"$check" "$log" "${arguments[@]}" || check_status=$?
+"$check" "$log" "$@" || check_status=$?
 if [ "$check_status" -ne 0 ]; then
   echo "wrapper.sh: the inner passed, and its check $check failed (status $check_status) over $log" >&2
   exit "$check_status"
