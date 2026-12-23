@@ -43,9 +43,12 @@
 # A consumer pins a digest of the package. The gate refuses a consumer that names another
 # registry or no digest, and a FROM whose digest no row holds, because rule 7 of
 # check-ci-images.sh and .github/scripts/check-bun-version.sh read a base image's Go or Bun
-# release from its row. Any other consumer may pin a digest no current row holds: a row's
-# digest moves when its image moves, and the package keeps the digest it left under the tag it
-# had, so a branch pinned on that digest still pulls it. The gate's package mode,
+# release from its row. It refuses a CI job's `services:` image whose digest no current row
+# holds too: a service names a row's digest, so the server a job's tests run against is the
+# image that row names and moves with it (rule 6 of check-ci-images.sh). Any other consumer may
+# still pin a digest the package keeps and no current row holds: a row's digest moves when its
+# image moves, and the package keeps the digest it left under the tag it had, so a branch pinned
+# on that digest still pulls it. The gate's package mode,
 # //.github/scripts:check_ci_images_package, reads that the package holds every digest a
 # consumer pins, in the change's own run.
 #
@@ -60,7 +63,8 @@
 # pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
 # `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
-# digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
+# digest, moves by hand in that push or stays where it is, unless it is a CI `services:` image on
+# a digest no current row holds, which the gate refuses. A browser or pgvector-textsearch pin's
 # provenance names the ref and commit that built it, which need not be on main. The tar-build row
 # is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
 # at the digest the change base pins; after that change merges, a change of its own runs pin-built
