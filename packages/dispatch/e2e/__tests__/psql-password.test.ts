@@ -10,21 +10,11 @@ import { handOverMessage } from "../local-instance-support";
 import { DatabaseUrlRefused, splitDatabaseUrl } from "../pg-url";
 import { resetSession, sql, sqlAt } from "../psql";
 
-/** A stand-in psql first on PATH, which writes each argument it was given on a line of its own
- *  and the PGPASSWORD it was given (`unset` for none), and exits. The rows read what psql was
- *  handed rather than what a server answered, so they need no Postgres. The `beforeAll` below,
- *  registered after the helper's own, writes it into the directory. */
 const standIn = temporaryDirectory("psql-password");
 const record = join(standIn, "record");
 
-/** The real `name` a stand-in hands its call on to, resolved once at test start, before any
- *  stand-in directory goes first on PATH: never a mise shim, and never a directory at or below
- *  `standIn`. A mise shim with no version of the tool active falls back to the next `name` on
- *  PATH, which, once the row's stand-in directory is first, is the stand-in itself, and mise stops
- *  with "shim fallback recursion detected" (`hostTool`). */
 const realTools = { env: hostTool("env", standIn), python3: hostTool("python3", standIn) };
 
-/** What the stand-in psql was last handed. */
 function handed(): { args: string[]; pgpassword: string } {
   return {
     args: readFileSync(record, "utf8").split("\n").slice(0, -1),
@@ -60,8 +50,6 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  // The session psql of the session row is gone already; this lets the next `sql` of the process
-  // start its own.
   resetSession();
   restore?.();
 });
@@ -77,8 +65,6 @@ test("sqlAt hands psql the URL without its password, and the password in PGPASSW
   expect(pgpassword).toBe("not-a-secret@can/ary");
 });
 
-// The stand-in exits at once, so the session is lost and the call rejects; what it was started
-// with is still on record.
 test("the session psql of sql gets the URL without its password, and the password in PGPASSWORD alone", async () => {
   resetSession();
   process.env.DATABASE_URL =
@@ -138,8 +124,6 @@ test("a password libpq cannot decode is refused before psql runs, naming the fau
   expect(() => readFileSync(record)).toThrow();
 });
 
-// libpq decodes a password to its bytes and keeps them all, so one whose bytes start with a
-// byte-order mark (EF BB BF) keeps it, and a query key that starts with one names no `password`.
 test("a password whose bytes start with a byte-order mark keeps it, as libpq does", () => {
   expect(splitDatabaseUrl("postgres://tester:%EF%BB%BFnot-a-secret@127.0.0.1/postgres")).toEqual({
     url: "postgres://tester@127.0.0.1/postgres",
@@ -152,9 +136,6 @@ test("a query key %EF%BB%BFpassword is not the password, and stays in the URL", 
   expect(splitDatabaseUrl(url)).toEqual({ url, password: undefined });
 });
 
-/** Runs `call` in bash with packages/envoy's shell split sourced and the functions `names` read out
- *  of `script` (this directory's run-broker.sh or acceptance/ci-check.sh), as the script defines
- *  them, with `url` in DATABASE_URL and database_url, so its psql is the stand-in's. */
 function runScriptPsql(script: string, names: readonly string[], url: string, call: string): void {
   const e2e = join(import.meta.dir, "..");
   const definitions = names
@@ -201,9 +182,6 @@ test("acceptance/ci-check.sh hands psql DATABASE_URL without its password, and t
   expect(pgpassword).toBe("not-a-secret!");
 });
 
-/** The corpus the three splits share, packages/envoy/scripts/fixtures/pg-url.json, which
- *  scripts/search-measure/pg_test.py and packages/envoy/scripts/dev-broker.test.sh read too, so the
- *  three are held to one table; each case was checked against libpq's own PQconninfoParse. */
 const corpus = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/pg-url.json", import.meta.url)
 ).json()) as {
@@ -234,8 +212,6 @@ test.skipIf(process.platform !== "linux")(
     const e2e = join(import.meta.dir, "..");
     const work = join(standIn, "broker-work");
     mkdirSync(join(work, "bin"), { recursive: true });
-    // A stand-in broker that writes its own arguments and the database URL it was given, and an
-    // env first on PATH that records its arguments before it runs, as env would carry settings.
     writeFileSync(
       join(work, "broker"),
       [
@@ -280,9 +256,6 @@ test.skipIf(process.platform !== "linux")(
   }
 );
 
-/** Each sign-in run-server.sh starts its server for: the settings a run gives it, and the sign-in
- *  secrets the server gets from them, each a canary of its own (e2e/run-server.sh's
- *  `signin_secret_env`). */
 const serverSignIns = [
   {
     name: "dev",
@@ -314,9 +287,6 @@ for (const signIn of serverSignIns) {
       const work = join(standIn, `server-work-${signIn.name}`);
       mkdirSync(join(work, "bin"), { recursive: true });
       const secretNames = Object.keys(signIn.secrets);
-      // A python3 and an env first on PATH that record their arguments before they run, as
-      // held-port.py and env would carry a setting named to them, and a stand-in server that
-      // writes its own arguments and the settings it was given.
       for (const tool of ["python3", "env"] as const) {
         const real = realTools[tool];
         if (real === null) throw new Error(`this host has no ${tool} on PATH that is no mise shim`);
@@ -381,7 +351,6 @@ for (const signIn of serverSignIns) {
   );
 }
 
-/** What `dispatch:local` prints once its instance is up, for the database `databaseUrl`. */
 function handOver(databaseUrl: string, supplied: boolean): string {
   return handOverMessage({
     baseUrl: "http://127.0.0.1:9030",
@@ -395,7 +364,6 @@ function handOver(databaseUrl: string, supplied: boolean): string {
   });
 }
 
-/** The DATABASE_URL the hand-over's command gives its run, as bash reads that command's words. */
 function pastedDatabaseUrl(message: string): string {
   const command = message
     .split("\n")
@@ -407,8 +375,6 @@ function pastedDatabaseUrl(message: string): string {
   return read.stdout.toString().trimEnd();
 }
 
-// The command's run reuses the instance's servers (DISPATCH_E2E_REUSE_SERVERS=1), so its one
-// reader of DATABASE_URL is e2e/psql.ts; the session psql of `sql` stands in for it here.
 test("dispatch:local's hand-over prints no password a person gave in DATABASE_URL, and its command still reaches psql with that password in PGPASSWORD", async () => {
   for (const [given, bare, password] of [
     [
@@ -450,8 +416,6 @@ test("dispatch:local's hand-over prints no password a person gave in DATABASE_UR
 });
 
 test("dispatch:local's hand-over prints the dev container's URL and a URL with no password whole, and asks for no PGPASSWORD", () => {
-  // The dev container's URL is one the command makes itself (`supplied` false), so it prints whole
-  // whatever its password: the stand-in here takes the place of the dev container's literal.
   for (const [url, supplied] of [
     ["postgres://postgres:not-a-secret-dev@127.0.0.1:55432/dispatch_local?sslmode=disable", false],
     ["postgres://tester@127.0.0.1:5999/dispatch_local?sslmode=disable", true],

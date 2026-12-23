@@ -69,7 +69,6 @@ test("project filters stay collapsed until needed and margin asks use the compac
   await navigateInApp(page, `/issues/${scene.issue}`);
   const marginCard = needsYouCards(page).getByTestId(`ask-${scene.ask}`);
   await expect(marginCard.getByRole("radio", { name: "Ship" })).toBeVisible();
-  // The compact composer's answer box stands in place.
   await expect(marginCard.getByLabel("Ask a question back")).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("polish-margin-1280.png"),

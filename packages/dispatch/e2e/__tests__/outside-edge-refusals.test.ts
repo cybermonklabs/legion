@@ -1,12 +1,3 @@
-/** What `e2e/acceptance/outside-edge-refusals.sh` decides from the answers it reads, and its
- *  planted-route control. Each row runs the script against a stand-in edge, or a `curl` of the
- *  row's own, from `outside-edge-refusals-fixtures.ts`, whose head says how each answers. Case (b)
- *  of the plan plants a route for exactly one refusal line, once per line, and the run must fail
- *  naming that line and no other: the check's own control, run before merge, as the live canary is
- *  after. The inputs the script refuses are `outside-edge-refusals-input.test.ts`'s rows, and the
- *  signals `outside-edge-refusals-signal.test.ts`'s.
- */
-
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -53,7 +44,6 @@ const { check, directoryOf, httpsCurl, listFile, planLists, scratch } = edgeFixt
   import.meta.url
 );
 
-/** The refusal lines of five fields: each has its unrouted control sent before it. */
 const fiveFields = refusals.filter((line) => line.expect === undefined);
 
 describe(scriptName, () => {
@@ -72,8 +62,6 @@ describe(scriptName, () => {
         expect(linesOf(run, "UNKNOWN"), said(run)).toEqual([]);
         expect(verdict(run), said(run)).toBe(passVerdict);
         expect(run.code, said(run)).toBe(0);
-        // The controls first, then each refusal line once, each with its own method, Host and
-        // path, and an empty body for a POST, after its unrouted control for a line of five fields.
         expect(await edge.seen()).toEqual([
           ...routed.map((line) => sent(line)),
           ...sentFor(refusals),
@@ -82,7 +70,6 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -109,7 +96,6 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
@@ -138,12 +124,9 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // Any status but 404 is an answer, not a refusal, a redirect included: the script follows none
-  // (no `-L`), and an unmarked 3xx is a line reached as an unmarked 200 or 403 is.
   for (const status of [200, 301, 302, 403]) {
     test.skipIf(withoutTools)(
       `(b) reads a planted route's ${status} with no marker as reached: only the edge's own 404 with no marker is a refusal`,
@@ -166,15 +149,10 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
 
-  // The dot-segment rule reads only the path before any `?`, and only whole segments: a line whose
-  // dots stand in its query, or in a longer segment, `%2e` among them, is taken, and its request
-  // goes out with its path as written, for the line and its unrouted control. (The stand-in
-  // records the path up to any `?`.)
   const dotted: Line[] = [
     {
       name: "dots-in-query",
@@ -214,16 +192,9 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // A route that forwards a line without its marker to a backend that answers 404 may give that
-  // backend's 404, not the edge's own: then its body differs from the one the line's unrouted
-  // control gets for the same path. Such a line reads UNKNOWN, never refused. So does a line whose
-  // unrouted control is not answered with the edge's own 404, since then nothing says what that 404
-  // is, and one whose 404 and the edge's own are both empty, since a forward's could be too. The
-  // verdict names each cause.
   const unlikeVerdict = (names: string) =>
     `UNKNOWN: the 404 with no marker had another body than the edge's own 404 for its path, as a forward could, for ${names}`;
   const uncontrolledVerdict = (names: string) =>
@@ -252,13 +223,9 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // Each cause has its own note on the line and its own words in the verdict: a control answered
-  // by a route is no 404 of the edge's own, and a control's 404 with another body says the line's
-  // body is not that 404.
   const controlTaken: {
     name: string;
     answer: Partial<Route>;
@@ -310,14 +277,10 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
 
-  // An edge whose own 404 has an empty body gives the same digest as a forward to a backend whose
-  // 404 is empty too, so its lines of five fields read UNKNOWN, never refused, each named in the
-  // verdict; a line of six fields is read as ever.
   test.skipIf(withoutTools)(
     "(h) reads UNKNOWN, never refused, when the edge's own 404 and a line's are both empty, naming each line",
     async () => {
@@ -347,24 +310,10 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // A body's digest counts only when the hasher exits 0 printing exactly one SHA-256. A hash that
-  // failed is no digest: two failed hashes compared equal, so a line whose 404 body differed from
-  // the edge's own read refused and the run passed. Each row runs the script on a PATH of its own:
-  // links to the host's curl, mktemp, rm and date, and a hasher script, `sha256sum`, or `shasum`
-  // alone, which the script takes where no sha256sum is on PATH. Before any list is read the
-  // script hashes the empty input and `abc` and stops unless both are SHA-256's, so a fault row's
-  // hasher answers its first two calls as the host's sha256sum does and fails from the third, the
-  // first body. In the fault rows a route forwards broker-pending without a marker to a backend
-  // whose 404 body is not the edge's own: the false PASS the faults made. A working hasher, the
-  // control, reads PASS on equal bodies.
   const hostSha256sum = hostTool("sha256sum");
-  /** A PATH directory of the row's own: the host's curl, mktemp, rm and date, and `tool`, a bash
-   *  script that runs the host's sha256sum for its first `working` calls (dropping shasum's
-   *  `-a 256`) and `body` from then on. */
   function hasherPath(tool: string, body: string, working = 0): string {
     const directory = directoryOf("path");
     for (const name of ["curl", "mktemp", "rm", "date"]) {
@@ -396,15 +345,11 @@ describe(scriptName, () => {
       body: `printf '%s  -\\n' ${"e".repeat(63)}; exit 0`,
     },
     {
-      // Not the SHA-256 of an empty body, which the empty-404 rule would read apart.
       name: "a sha256sum that prints a SHA-256 and exits 1",
       tool: "sha256sum",
       body: `printf '%s  -\\n' ${sha("hasher")}; exit 1`,
     },
     { name: "a shasum, the only hasher, that exits 1", tool: "shasum", body: "exit 1" },
-    // The body's true SHA-256 with more on its line, or on a line of its own: the first field is
-    // right, so only the exact form of the line refuses it, and without that the run would compare
-    // the true digests and name broker-pending alone.
     {
       name: "a sha256sum that prints its SHA-256 with more text on the line",
       tool: "sha256sum",
@@ -448,12 +393,10 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
 
-  // A reached line keeps the run at FAIL whatever the hasher did.
   test.skipIf(withoutTools || hostSha256sum === null)(
     "(i) fails naming a line reached when the hasher exits 1 with no output",
     async () => {
@@ -474,12 +417,9 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // The control: the same PATH of the row's own, with a hasher that works, reads PASS where the
-  // bodies are equal, through sha256sum and through shasum alone.
   const workingHashers = [
     { name: "sha256sum", tool: "sha256sum" },
     { name: "shasum, the only hasher", tool: "shasum" },
@@ -502,18 +442,10 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
 
-  // The hasher is tested before any list is read or any request sent: it hashes the empty input
-  // and `abc`, and the run stops unless both are SHA-256's. A hasher that ignores its input, one
-  // that fails from its first call, and one that gives the empty input's true SHA-256 and one
-  // constant for anything else each make it stop there, with the stand-in seeing no request. The
-  // stand-in forwards broker-pending without a marker to another 404 body, so a run that went on
-  // would hash every body alike and read PASS: the script before this test did so with the first,
-  // and with the `abc` half of the test removed it does so with the third.
   const selfTests = [
     {
       name: "a sha256sum that ignores its input",
@@ -558,16 +490,10 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes: with the old script it
-      // probes.
       rowLimit("edgeRun")
     );
   }
 
-  // A refusal line whose sixth field names its answer, `broker-token-get`'s `405:broker`: no route
-  // of the edge matches on method, so a GET on the broker's token path reaches the broker, and its
-  // own 405, marked, is the refusal. Exactly that status with exactly that marker is refused, and
-  // any other answer is a line reached.
   const tokenGet = refusals.find((line) => line.name === "broker-token-get") as Line;
 
   test.skipIf(withoutTools)(
@@ -588,7 +514,6 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -600,7 +525,6 @@ describe(scriptName, () => {
     body: string;
   }[] = [
     {
-      // The broker's 405 route gone: the Gateway's own 404, with no marker.
       name: "a 404 with no marker",
       routes: production.filter((route) => !(route.path === tokenGet.path && route.status === 405)),
       status: 404,
@@ -654,7 +578,6 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
@@ -685,16 +608,9 @@ describe(scriptName, () => {
       );
       expect(run.code, said(run)).toBe(2);
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // curl's `-D` writes every header block of an answer, an informational `1xx` before the final
-  // one, and the status it prints is the final answer's. A marker is read from every block: a line
-  // whose sixth field names its answer is refused only when the final answer carries a marker and
-  // every marker of every block is the named one, so neither an earlier block nor a second marker
-  // in the final one can stand for the answer; a routed control is read the same way; and for a
-  // line of five fields a marker in any block is a route reached, as before.
   const blocks = (...each: [number, ...string[]][]) =>
     each
       .map(([status, ...markers]) =>
@@ -788,13 +704,10 @@ describe(scriptName, () => {
         expect(verdict(run), said(run)).toBe(says);
         expect(run.code, said(run)).toBe(code);
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
 
-  // Each probe's body is bounded (`curl --max-filesize`), so an answer cannot fill the disk: a 404
-  // with no marker whose body is past the bound was not read whole, so it proves nothing.
   test.skipIf(withoutTools)(
     "reads UNKNOWN, never refused, when a 404 with no marker carries a body past the 1 MiB bound",
     async () => {
@@ -820,7 +733,6 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -844,13 +756,11 @@ describe(scriptName, () => {
           );
           expect(verdict(run), said(run)).toBe(markerNotVisible(control.name));
           expect(run.code, said(run)).toBe(2);
-          // The controls alone: no refusal line is read once a marker is not visible.
           expect(await edge.seen()).toEqual(routed.map((line) => sent(line)));
         } finally {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
@@ -876,7 +786,6 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -909,7 +818,6 @@ describe(scriptName, () => {
           await edge.stop();
         }
       },
-      // The script, a bounded child under the short bound: it stops before any probe.
       rowLimit("short")
     );
   }
@@ -932,7 +840,6 @@ describe(scriptName, () => {
       );
       expect(run.code, said(run)).toBe(2);
     },
-    // The script, a bounded child under the short bound: it stops before any probe.
     rowLimit("short")
   );
 
@@ -954,7 +861,6 @@ describe(scriptName, () => {
       expect(verdict(run), said(run)).toBe(markerNotVisible("dispatch-healthz"));
       expect(run.code, said(run)).toBe(2);
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -991,14 +897,11 @@ describe(scriptName, () => {
             : [httpsArgv(line, "192.0.2.10")]
         ),
       ]);
-      // Each probe's headers and body go to files of their own under TMPDIR, which the run
-      // removes before it exits.
       const files = probes.flatMap((probe) => probe.files);
       expect(new Set(files).size).toBe(files.length);
       for (const file of files) expect(file.startsWith(`${tmp}/`)).toBe(true);
       expect(readdirSync(tmp)).toEqual([]);
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -1043,7 +946,6 @@ describe(scriptName, () => {
         );
         expect(run.code, said(run)).toBe(2);
       },
-      // The script, a bounded child under the bound of a run that probes.
       rowLimit("edgeRun")
     );
   }
@@ -1077,7 +979,6 @@ describe(scriptName, () => {
       expect(verdict(run), said(run)).toBe("FAIL: reached listener-metrics");
       expect(run.code, said(run)).toBe(1);
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
@@ -1101,13 +1002,9 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script, a bounded child under the bound of a run that probes.
     rowLimit("edgeRun")
   );
 
-  // A run's output goes to logs anyone may read, such as a public CI log, so it names this
-  // machine's host name nowhere: neither a HOSTNAME the environment hands bash, which bash keeps,
-  // nor the one bash reads from the system where the environment names none.
   test.skipIf(withoutTools)(
     "prints the machine's host name in no line, whether the environment names it or bash reads it",
     async () => {
@@ -1130,8 +1027,6 @@ describe(scriptName, () => {
         await edge.stop();
       }
     },
-    // The script twice, one after the other, each a bounded child under the bound of a run that
-    // probes.
     rowLimit("edgeRun", "edgeRun")
   );
 });

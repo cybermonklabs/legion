@@ -307,7 +307,6 @@ test("valid requestless Inbox opens contribute only browser draw and Event Timin
       )
       ?.rankedSample?.map(({ id }) => id)
   ).toEqual(["rum:inbox-open-18"]);
-  // Both requestless opens count, with no server part.
   expect(coverage.namedPresses?.configured.steps["inbox-open"]).toEqual({
     marks: 21 + rejected.length,
     observed: 20,
@@ -347,8 +346,6 @@ test("a named press draw estimate stays separate while its exact request still c
   );
 });
 
-// Named presses are based on the action. An Inbox open may draw without its own request.
-// Filter, disclosure and help actions are not named presses.
 test("the record times each named press and reports the server part for joined requests", () => {
   const markdown = renderReport(makeReport(allSteps()), [], []);
   const rows = markdown

@@ -70,7 +70,6 @@ async function seedCountMarks(): Promise<SeededCountMarks> {
     });
     const blockId = first.anchor?.block_id;
     if (!blockId) throw new Error(`The first comment on "${quote}" has no block anchor.`);
-    // A quote anchors to the paragraph inside the statement, not to the statement's id.
     marks.push({ blockId, text: String(count) });
     if (withAsk) {
       const ask = await createAsk(issue.key, { anchor, question: "Does a pause end the turn?" });
@@ -78,7 +77,6 @@ async function seedCountMarks(): Promise<SeededCountMarks> {
         blockId
       );
     }
-    // Each anchor changes the same document room, so let each write finish before the next.
     for (let written = withAsk ? 2 : 1; written < count; written++) {
       await createComment(issue.key, {
         anchor,
@@ -111,7 +109,6 @@ async function readMarks(marks: Locator): Promise<MarkReading> {
   return marks.evaluateAll(async (buttons) => {
     await document.fonts.ready;
     type Color = readonly [number, number, number, number];
-    // Canvas gives both computed rgb() and oklch() colors the same sRGB representation.
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
     const pixel = canvas.getContext("2d", { willReadFrequently: true });
@@ -228,8 +225,6 @@ function markFaults(read: MarkReading, hasTouch: boolean, width: number): string
   return faults;
 }
 
-// On the new page the mark's pane fill matches the row card behind it, so only its ring draws
-// the circle.
 // SLOW(>=2s): Stores the anchored comments and ask, then opens both pages with a mouse and by touch.
 test("c-mark: block reference counts draw whole and centred inside their circles", async ({
   browser,

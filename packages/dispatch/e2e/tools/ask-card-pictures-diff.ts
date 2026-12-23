@@ -1,8 +1,3 @@
-/** `bun e2e/tools/ask-card-pictures-diff.ts <built dir> <demo dir> <out dir>`: lays the ask
- *  card's pictures taken from a build (`ask-card-pictures.e2e.ts`, run somewhere that had no copy
- *  of the demo's pictures) beside the demo's, with each one's share of changed pixels, as the spec
- *  does where it is given the demo's directory. It writes into `<out dir>` each pair, the
- *  difference between them and `report.json` and `report.md`, and prints the report. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 

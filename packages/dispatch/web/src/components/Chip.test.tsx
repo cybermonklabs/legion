@@ -7,11 +7,8 @@ import { forcedColorsPressedOutline, pageComposer, pageComposerControl } from ".
 import { dangerText, focusVisibleRing } from "../theme/shell-classes";
 import { Chip } from "./Chip";
 
-/** The class tokens of `className`. */
 const tokens = (className: string): string[] => className.split(/\s+/).filter(Boolean);
 
-/** The page's colours among the class tokens of `className`, sorted: its borders, fills and words
- *  of the page's palette. */
 const pageColours = (className: string): string[] =>
   tokens(className)
     .filter((token) => /^(?:border|bg|text)-page-/.test(token))
@@ -59,8 +56,6 @@ test("the compact size is the same chip: it presses and names itself as ever", a
   }
 });
 
-// The Agents broadcast's recipient: named by its words and the ` ✕` after them, with what a
-// press removes as its title outside `NoTooltips`, and no title inside, where no control has one.
 test("a chip removed by its words is named by them and the ✕, and its title says what a press removes", async () => {
   const user = userEvent.setup();
   const presses: number[] = [];
@@ -112,9 +107,6 @@ test("a chip whose words wrap draws no ellipsis and no title, and a warning chip
   }
 });
 
-// The issue page composer's kinds: inside `NoTooltips` the shape its host picks draws the
-// composer's own classes, outlined in the kind's colour at rest and filled while pressed. Its
-// glyph and its word stay two items of the button's row, which its `gap-1` spaces apart.
 test("inside NoTooltips the composer's kind shape draws the composer's classes for its kind", () => {
   const kind = (selected: boolean) => (
     <NoTooltips>
@@ -148,10 +140,6 @@ test("inside NoTooltips the composer's kind shape draws the composer's classes f
   }
 });
 
-// The margin composer's Urgency row inside `NoTooltips`: a pressed urgency is filled in that
-// urgency's colour on the page, as an ask card's accent is (`inbox/AskCard.tsx`), so the reader
-// tells Blocking from Low by its colour, and either from a pressed chip that names no urgency,
-// which is filled with the page's ink.
 test.each([
   ["Blocking", "the failed red", "blocking", "border-page-failed bg-page-failed text-page-paper"],
   [
@@ -190,17 +178,12 @@ test.each([
   }
 );
 
-/** The page's pill's shape, type, focus ring and forced-colours outline, which its colours join. */
 const PAGE_PILL_SHAPE = [
   "max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold",
   focusVisibleRing,
   forcedColorsPressedOutline,
 ].join(" ");
 
-// Threads, Verification and the Plan switch inside `NoTooltips`: their host picks the page's
-// pill, which draws the prototype's chip whole - its shape, type, focus ring and forced-colours
-// outline - in the page's hairline, paper and muted words at rest and in its ink while pressed,
-// its words wrapping rather than cut.
 test("inside NoTooltips the page's pill draws its own shape and colours, at rest and pressed", () => {
   const pill = (selected: boolean) => (
     <NoTooltips>
@@ -226,9 +209,6 @@ test("inside NoTooltips the page's pill draws its own shape and colours, at rest
   }
 });
 
-// The page's pill given an urgency inside `NoTooltips`: pressed, it keeps the pill's shape and is
-// filled in that urgency's colour on the page, as `Chip`'s own shape is, not in the ink of a
-// pressed pill with no urgency.
 test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its shape and is filled in the failed red, not in the ink", () => {
   const view = render(
     <NoTooltips>
@@ -247,9 +227,6 @@ test("inside NoTooltips a pressed page's pill with a Blocking tone keeps its sha
   }
 });
 
-// The page's pill that warns, unselected and given no tone, inside `NoTooltips`: it keeps the
-// pill's shape and its resting hairline and paper, and draws its words in the page's failed red,
-// the colours `Chip`'s own shape takes there when it warns (`pageChipColours.warning`).
 test("inside NoTooltips an unselected page's pill that warns keeps its shape and resting border and fill, its words in the failed red, as Chip's own shape does", () => {
   const view = render(
     <NoTooltips>
@@ -275,10 +252,6 @@ test("inside NoTooltips an unselected page's pill that warns keeps its shape and
   }
 });
 
-// The margin composer's Urgency row, and every chip whose host names no page shape: inside
-// `NoTooltips` it keeps `Chip`'s own shape and the size its host gives it, as outside, so the
-// row keeps its 44 px touch target, and a compact chip its 32 px from 768 px up. Only its
-// colours are the page's, with no hover colour, and its words end in an ellipsis with no title.
 test("inside NoTooltips a chip whose host names no shape keeps Chip's own shape and the size it is given", () => {
   const ownShape =
     "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap";

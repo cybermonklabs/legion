@@ -18,12 +18,6 @@ import {
 } from "../witness/record";
 import { artifactSlug, type WitnessDocument, witnessDocuments } from "../witness/report";
 
-// The witness record (e2e/witness/record.ts) against the plan's "Witness record" table: every
-// field of the table is written out here, and a record missing any of them is named; and no
-// credential value a run names reaches the file. The report (e2e/witness/report.ts) links each
-// record's document by the slug Dispatch gives it, and holds each record as compact JSON with its
-// frames counted.
-
 const FIELDS = [
   "case",
   "topology",
@@ -47,13 +41,11 @@ const directory = temporaryDirectory("witness-record-");
 
 const [first] = witnessCases;
 
-/** A fresh record of the case table's first case, as a run starts one. */
 function fresh(): WitnessRecord {
   if (first === undefined) throw new Error("the case table holds no case");
   return emptyRecord(first, "a-first", "the order's sentence", "the seed's Markdown\n");
 }
 
-/** A sink under this file's directory. */
 function sink(row: string): RecordSink {
   return {
     attach: () => Promise.resolve(),
@@ -61,7 +53,6 @@ function sink(row: string): RecordSink {
   };
 }
 
-/** `record` without its field `field`. */
 function without(record: WitnessRecord, field: string): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([name]) => name !== field));
 }
@@ -107,8 +98,6 @@ const header = {
   wholeRecords: WHOLE_RECORDS,
 };
 
-/** The documents the report writes of `records` that hold records: all but the summary, which
- *  comes first. */
 function recordDocuments(records: readonly WitnessRecord[]): WitnessDocument[] {
   const [summary, ...documents] = witnessDocuments(records, header);
   expect(summary?.name).toBe("witness-summary.md");
@@ -117,7 +106,6 @@ function recordDocuments(records: readonly WitnessRecord[]): WitnessDocument[] {
 
 const NEW: ServingBuild = { commit: "the new commit", dashboardEntry: "assets/index-new.js" };
 
-/** A fresh record of case `id` in `order`, pages A and B on process a, which serves `NEW`. */
 function caseRecord(id: string, order: OrderId): WitnessRecord {
   const entry = witnessCases.find((candidate) => candidate.id === id);
   if (entry === undefined) throw new Error(`no case ${id}`);
@@ -167,13 +155,11 @@ test("a record document holds each record as compact JSON, every field kept but 
   expect(document?.name).toBe("witness-list-items-one-process.md");
   const lines = document?.text.split("\n") ?? [];
   const opened = lines.indexOf("```json");
-  // The record is one line between its fences: compact, not indented.
   expect(lines[opened + 2]).toBe("```");
   const { logs, ...fields } = record;
   expect(JSON.parse(lines[opened + 1] ?? "")).toEqual({
     ...fields,
     logs: { frameCount: 3, gate: logs.gate, navigations: logs.navigations, sockets: logs.sockets },
   });
-  // The record the report was handed keeps every frame.
   expect(record.logs.frames).toHaveLength(3);
 });

@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
-# The wrapper must make the copy a repository of its own and hand the gate the change base's
-# baseline from the declared change-base repository, as a commit of that repository holding the
-# file alone, with the copy's index left empty; and fail closed, running no gate, on a repository
-# of another path and a head without the baseline.
 set -euo pipefail
 script=$PWD/packages/dispatch/scripts/check-clones-ci.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/clone-base.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 unset "${!GIT_@}" CI_COMPARISON_KIND
-# No git command of the test or the wrapper finds a repository above the scratch directory.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_CEILING_DIRECTORIES=$work
 baseline=packages/dispatch/web/scripts/jscpd-baseline.json
 failures=0
@@ -18,15 +13,11 @@ problem() {
   failures=$((failures + 1))
 }
 
-# The copy: the wrapper and the head's baseline, and no repository, as the runner copies them.
 copy=$work/copy
 mkdir -p "$copy/packages/dispatch/scripts" "$copy/packages/dispatch/web/scripts"
 cp "$script" "$copy/packages/dispatch/scripts/check-clones-ci.sh"
 printf '{"version": 1, "fingerprints": {"head": 1}}\n' > "$copy/$baseline"
 
-# The stand-in Bun: records its arguments, its directory, the no-base fact, the repository it runs
-# in and the files that repository's index tracks and leaves untracked under the package and, for a
-# --base, the paths the base's tree holds and its baseline's bytes.
 mkdir -p "$work/bin"
 cat > "$work/bin/bun" << 'SCRIPT'
 #!/usr/bin/env bash
@@ -51,7 +42,6 @@ export PATH="$work/bin:$PATH" TEST_SRCDIR="$work/runfiles" CALLED="$work/called"
 export CHANGE_BASE_STATE=repo/state
 repo=$TEST_SRCDIR/repo
 
-# repository <state> <path read> <base's baseline>: the change-base repository the run reads.
 repository() {
   rm -rf -- "$repo"
   mkdir -p "$repo"
@@ -61,7 +51,6 @@ repository() {
   printf '%s\n' "$3" > "$repo/files/$2"
 }
 
-# run <name> <want status>: the wrapper in the copy, its status held to the one wanted.
 run() {
   cases=$((cases + 1))
   rm -f -- "$CALLED"
@@ -74,7 +63,6 @@ run() {
   [ -z "$(git -C "$copy" ls-files --stage 2> /dev/null)" ] || problem "$1: the copy's index holds an entry"
 }
 
-# called <name> <line>: the stand-in Bun ran and recorded the line.
 called() {
   if [ ! -f "$CALLED" ]; then
     problem "$1: the gate did not run"

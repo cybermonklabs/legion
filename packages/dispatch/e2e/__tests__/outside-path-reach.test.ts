@@ -1,14 +1,3 @@
-/** What `e2e/acceptance/outside-path-reach.sh` decides once it probes: every row here gets past
- *  the inputs and reaches the five rounds of probes, against listeners on this host's loopback.
- *  The inputs it refuses and its classifier are `outside-path-reach-input.test.ts`'s, the two runs
- *  that need a network dropping TEST-NET-1 are `outside-path-reach-blackhole.test.ts`'s, and
- *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
- *
- *  The script probes in five rounds 6 s apart, and a probe that connects to a holding listener
- *  ends only at curl's `--max-time` of five seconds, so every row here takes about 29 seconds;
- *  the rows run concurrently.
- */
-
 import { describe, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,10 +22,6 @@ import {
 
 const { drive, targets, written, list, pathOf, pathWithCurl, pathRounds, v6Only } = reachFixtures();
 
-/** The line a run prints when the curl stand-in answered its `curl -q --version`, and so asked no
- *  resolver (`CURL_VERSION_LINE`). One row of each way a run is given curl checks it (the default
- *  PATH, `pathWithCurl`, `pathOf`), so a change to the script's version call, or a PATH that
- *  leaves the stand-in out, fails a row rather than sending every run to the machine's DNS. */
 const answeredByStandIn = `outside-path-reach: curl ${CURL_VERSION_LINE.split(" ")[1]}\n`;
 
 describe.concurrent("outside-path-reach.sh", () => {
@@ -49,7 +34,6 @@ describe.concurrent("outside-path-reach.sh", () => {
           OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`,
           OUTSIDE_PATH_TARGETS: await list(),
         });
-        // The origin's probe reads /healthz, so it ends at the fake's answer, with exit 0.
         expect(lineFor(run, "origin")).toMatch(
           new RegExp(`^control origin 127\\.0\\.0\\.1:${origin.port} REACHED; curl exit 0, `)
         );
@@ -89,12 +73,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // Two holding targets beside the origin and two closed targets. Each probe of any of the
-  // five waits, before it connects, until the probe of every other one in the same round has begun
-  // and, in each round but the last, until the sleep after that round has begun. A round that probes
-  // its hosts at once, and sleeps while they run, goes on at once. A round that probes any of them
-  // only once another has ended, or that waits for its probes before its sleep, never ends, and the
-  // row fails at its timeout.
   probingRow(withoutTools)(
     "reads targets that accept and hold the connection as reached, each round probing them at once",
     async () => {
@@ -135,7 +113,6 @@ describe.concurrent("outside-path-reach.sh", () => {
         );
         expect(lineFor(run, "nats-a")).toContain(" REACHED; curl exit 28,");
         expect(lineFor(run, "nats-b")).toContain(" REACHED; curl exit 28,");
-        // Only the host's curl, connecting to the target, reads a round of it REACHED here.
         expect(probesOf(lineFor(run, "nats-a"))).toEqual(Array(5).fill("REACHED"));
         expect(probesOf(lineFor(run, "nats-b"))).toEqual(Array(5).fill("REACHED"));
         expect(verdict(run)).toBe("FAIL: reached nats-a nats-b");
@@ -148,9 +125,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // A holding target's port once nothing listens there: the port a closed target names is one this
-  // process holds bound and never listening (`closedPort`), not the port of a listener it stopped,
-  // which any other process may take and answer on.
   probingRow(withoutTools)(
     "reads a target nothing listens on as unreachable, and passes",
     async () => {
@@ -175,9 +149,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     async () => {
       const origin = await fakeDispatch();
       try {
-        // A curl that reads the origin as the host's does but whose probe of it in each round is
-        // refused, as when the origin stops answering after the two reads: every round of every
-        // target then proves nothing, and reads `uncounted`.
         const path = pathWithCurl(
           `case "$*" in ${originProbe(`http://127.0.0.1:${origin.port}`)}) printf '0.000010 0.000000'; exit 7 ;; esac`
         );
@@ -196,11 +167,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // A name that does not resolve is answered by the row's own curl as Ubuntu 24.04's curl 8.5.0
-  // answers one, measured: exit 6, with `0.000000 0.000000` for its lookup and connect times. The
-  // row asks no resolver, so its verdict is the script's reading of exit 6, not how fast the
-  // machine's DNS answers; with a resolver slower than the probe's 3 s, the host's curl would give
-  // exit 28 instead. The stand-in logs each probe it answered, one per round.
   probingRow(withoutTools)("is unknown, never a pass, when a target does not resolve", async () => {
     const origin = await fakeDispatch();
     try {
@@ -225,12 +191,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   });
 
-  // The reads of the origin, its two answers and its probe in each round, take their bounds from
-  // OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS and OUTSIDE_PATH_ORIGIN_READ_SECONDS, and from the
-  // script's own 3 s and 10 s when both are unset, as on a device that sets neither, or empty.
-  // Every run here sets both, so the unset run has bash unset them before the script starts,
-  // through BASH_ENV, which bash reads first. The row's own curl answers the origin as Dispatch and
-  // logs what each read asked of curl, so no stand-in's speed decides the row.
   probingRow(withoutTools)(
     "bounds each read of the origin, its probe in each round included, by its two settings, and by 3 s to connect and 10 s in all when neither is set",
     async () => {
@@ -300,9 +260,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // Answers only a broken network gives, from a curl that names them: an exit no rule classifies,
-  // a probe that printed no times, a name lookup that timed out, and one that took so long the
-  // connect had too little of its three seconds left to say anything.
   const odd =
     'case "$*" in\n' +
     "  *telnet://exit35.invalid:*) printf '0.000010 0.000000'; exit 35 ;;\n" +
@@ -348,9 +305,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  /** A PATH whose curl answers the probes of 127.0.0.1:`port` in the first `drops` rounds with
-   *  `answer` and hands every later one, and every other call, to the host's curl. `pathRounds`
-   *  says why each drop falls on the round it names, however late the probe runs. */
   function pathDropping(port: number, drops: number, answer: string): string {
     return pathRounds(
       { dropped: `127.0.0.1:${port}` },
@@ -358,7 +312,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     ).path;
   }
 
-  /** The classes a target's line lists after `probes:`, in the order of its rounds. */
   function probesOf(line: string): string[] {
     return (line.split("; probes: ")[1] ?? "").split(", ");
   }
@@ -369,7 +322,6 @@ describe.concurrent("outside-path-reach.sh", () => {
       const holding = holdingTarget();
       const origin = await fakeDispatch();
       try {
-        // The first two of the five rounds are lost on the way, as on a network dropping packets.
         const run = await drive(
           {
             OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`,
@@ -426,10 +378,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // A round in which the device reached not even the origin proves nothing of a target. Here the
-  // hub listens: round 1 loses its SYN and from round 2 on the device reaches nothing, the case the
-  // review reproduced, where judging each target on its own rounds printed PASS. A second run
-  // loses only the origin's third probe. `pathRounds` says why each answer falls on its round.
   probingRow(withoutTools)(
     "counts a target's round only when the probe connected to the origin in that same round",
     async () => {
@@ -506,14 +454,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // A tunnel that lost its first handshake packet stays down until WireGuard sends it again, after
-  // its RekeyTimeout of 5 s plus up to 334 ms, so probes started together would all fall inside
-  // that; the rounds start 6 s apart. Here the hub is down in round 1, its curl answering as a
-  // refused connect, and listens from round 2 on. The row reads the spacing from the order of what
-  // the script ran, not from a clock this host's load moves: `pathRounds` logs each probe of the hub
-  // as it starts and each sleep once it has ended, and the host's `sleep 6` ran to its end between
-  // each two probes of the hub. Rounds 4 s apart would log `slept 4`, and rounds that did not wait
-  // for their sleep would log two probes in a row.
   probingRow(withoutTools)(
     "sleeps a whole 6 s between each two of its five rounds, so a target down only in the first round reads reached",
     async () => {
@@ -604,8 +544,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // Whether `localhost.` resolves is the test host's resolver's business (a stock ubuntu image's
-  // does not), so a curl of the row's own answers for it: the row is about the list taking it.
   probingRow(withoutTools)("takes a name written with its trailing dot", async () => {
     const origin = await fakeDispatch();
     try {
@@ -753,8 +691,6 @@ describe.concurrent("outside-path-reach.sh", () => {
         const env = { OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}` };
         const nats = `nats localhost ${holding.port}`;
         const [credentials, resolve, proxy] = await Promise.all([
-          // A ~/.curlrc that sends a credential with every request would make the read the
-          // script sends with none come back 200.
           drive(
             { ...env, OUTSIDE_PATH_TARGETS: await list() },
             {
@@ -762,13 +698,10 @@ describe.concurrent("outside-path-reach.sh", () => {
                 'header = "Authorization: Bearer from-curlrc"\nheader = "Cookie: dsession=from-curlrc"\n',
             }
           ),
-          // A ~/.curlrc that resolves one target elsewhere would read it unreachable.
           drive(
             { ...env, OUTSIDE_PATH_TARGETS: await list(nats) },
             { curlrc: `resolve = localhost:${holding.port}:${blackhole.host}\n` }
           ),
-          // A proxy the origin is exempt from would carry the probe of every other target, and a
-          // proxy that refuses would read each of them unreachable.
           drive({
             ...env,
             OUTSIDE_PATH_TARGETS: await list(nats),
@@ -793,8 +726,6 @@ describe.concurrent("outside-path-reach.sh", () => {
   probingRow(withoutTools)(
     "takes an https origin on its default port or an IPv6 origin, and an IPv6 target, in brackets",
     async () => {
-      // A curl that answers as Dispatch at each of these origins, reaches each one's own port in
-      // its probe, and is refused by the IPv6 target; every other call goes to the host's curl.
       const path = pathWithCurl(
         'case "$*" in\n' +
           `  ${["https://dispatch-outside.example", "https://[fd00::1]", "https://[fd00::1]:8443"].map(originProbe).join(" | ")})\n` +

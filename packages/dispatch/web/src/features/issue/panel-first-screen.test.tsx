@@ -50,7 +50,6 @@ const SPEC = document("artifact-1", "spec", "spec.md", true);
 const VERIFICATION = document("artifact-2", "verification-md", "verification.md");
 const PLAN = document("artifact-3", "plan-md", "plan.md");
 
-/** A comment of the issue, which the Conversation tab draws as its first card. */
 const COMMENT = {
   ...commentDeliveryFields(),
   anchor: null,
@@ -137,8 +136,6 @@ interface PanelReads {
   readonly comments?: Comment[];
 }
 
-/** Answers every read today's page makes for `issue`, each tab's own read holding one row where
- *  `data` and none otherwise, and answers what puts them back. */
 function answerReads(issue: IssueDetails, data: boolean, reads: PanelReads): () => void {
   const comments = reads.comments ?? (data ? [COMMENT] : []);
   const spies = [
@@ -190,7 +187,6 @@ function answerReads(issue: IssueDetails, data: boolean, reads: PanelReads): () 
       entries: data ? [decisionEntry()] : [],
       open_questions: [],
     } as never),
-    // Dashboard names what it draws through one read of their names; none is under test here.
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
   ];
   return () => {
@@ -250,7 +246,6 @@ afterEach(() => {
   restore = undefined;
 });
 
-/** Keeps the router's `navigate` where a case can reach it. */
 function Navigator({ into }: { into: { current?: NavigateFunction } }) {
   into.current = useNavigate();
   return null;
@@ -285,7 +280,6 @@ function renderTab(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  // A document's editor is built once its connection says it has synced.
   const told = new Set<ConnectionCallbacks>();
   const sync = () => {
     for (const callbacks of runtime.callbacks) {
@@ -327,9 +321,6 @@ test.each(cases)(
   }
 );
 
-// The mark sits on content, never on a control the tab draws before its content: Conversation's
-// on its first card, Spec's, Plan's and Verification's on the document's words alone, never on a
-// requirement, task or check row below it.
 const onCard = (element: Element) => element.closest("[data-turn]") !== null;
 const onDocument = (element: Element) =>
   (element.textContent ?? "").includes("The document's first words.");
@@ -349,8 +340,6 @@ test.each([
         expect(marked.length).toBeGreaterThan(0);
         for (const element of marked) {
           expect(element.getAttribute("elementtiming")).toBe("issue-panel-content");
-          // Not a control of the tab's own, such as Conversation's filters, which draw before
-          // the cards do; a collapsed card's text is its own expand control, and counts.
           expect(element.closest("fieldset, [role=toolbar]")).toBeNull();
           expect(holds(element)).toBe(true);
         }
@@ -458,7 +447,6 @@ test.each(firstConversationCases)(
   "Conversation records its first screen when its first card is %s",
   async (_label, reads, id, content) => {
     firstLoad.resetFirstLoads();
-    // A synthetic page starts here, not at the test worker's navigation zero.
     const trigger = spyOn(firstLoad, "firstLoadTrigger").mockReturnValue({
       kind: "push",
       timeStamp: performance.now(),
@@ -569,7 +557,6 @@ test("today's page starts the record of each tab's first load, and a replace ont
       )
     );
     const before = started.mock.calls.length;
-    // A replace, as an item landing that moves to its owning issue's tab makes.
     act(() => navigator.current?.("/issues/CORE-1/plan", { replace: true }));
     await waitFor(() =>
       expect(started).toHaveBeenLastCalledWith(
@@ -584,9 +571,6 @@ test("today's page starts the record of each tab's first load, and a replace ont
   }
 });
 
-// A document's address names Spec or Artifacts by the issue's documents, so the record waits for
-// the issue's read to name the tab: the spec's own address records Spec alone, never Artifacts
-// first and Spec after.
 test("the spec's own document address starts one record, of Spec", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");
   const { sync, view } = renderTab(`artifacts/${SPEC.slug}`, true);
@@ -608,12 +592,8 @@ test("the spec's own document address starts one record, of Spec", async () => {
   }
 });
 
-// An address replaced on the same tab keeps the record, and spends the start read for it: a later
-// change of tab with no change of address starts from that change, not from the replace.
 test("a tab change with no address change, after a replace on the same tab, starts from the change", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");
-  // The clock is moved on by hand: a start taken again for the same address within 100 ms is
-  // React's second run of an effect (`SAME_LOAD_MS` in `lib/first-load.ts`).
   const realNow = performance.now.bind(performance);
   let skipped = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skipped);
@@ -623,11 +603,9 @@ test("a tab change with no address change, after a replace on the same tab, star
     started.mock.calls.filter(([load]) => load.kind === "issue" && load.tab === tab);
   try {
     await waitFor(() => expect(startsOf("spec")).toHaveLength(1));
-    // The spec's own document address draws Spec too, so the record goes on.
     act(() => navigator.current?.(`/issues/CORE-1/artifacts/${SPEC.slug}`, { replace: true }));
     expect(startsOf("spec")).toHaveLength(1);
     skipped = 1_000;
-    // The document at the address is no longer the spec: the same address draws Artifacts.
     const changed = performance.now();
     act(() =>
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], (issue) =>
@@ -660,11 +638,8 @@ test("a tab change with no address change, after a replace on the same tab, star
   }
 });
 
-// A move of the query alone keeps the path, though it can change how the router got there (here a
-// push): it takes no start, so a later change of tab at the same address starts from that change.
 test("a query-only move leaves no start for a later tab change at the same address", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");
-  // The clock is moved on by hand, as in the test above.
   const realNow = performance.now.bind(performance);
   let skipped = 0;
   const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skipped);
@@ -678,7 +653,6 @@ test("a query-only move leaves no start for a later tab change at the same addre
     act(() => navigator.current?.(`/issues/CORE-1/artifacts/${SPEC.slug}?review=1`));
     expect(startsOf("spec")).toHaveLength(1);
     skipped = 2_000;
-    // The document at the address is no longer the spec: the same address draws Artifacts.
     const changed = performance.now();
     act(() =>
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], (issue) =>
@@ -711,16 +685,11 @@ test("a query-only move leaves no start for a later tab change at the same addre
   }
 });
 
-// Where a load starts is read when the address changes, not when the issue's read answers: a load
-// an address moved to with no press measures from that change, and counts the reads made between
-// the change and the record's start, the issue's own read among them.
 test("a load an address change with no press started measures from the change, and counts the reads made before the issue answered", async () => {
   const started = spyOn(firstLoad, "startFirstLoad");
   const marks = spyOn(performance, "mark");
   const navigator: { current?: NavigateFunction } = {};
   const { view } = renderTab("spec", true, navigator);
-  // The other issue's read is held, and observed as the client observes it: a body far larger
-  // than every other read of the page together.
   const held = Promise.withResolvers<void>();
   const other = { ...issueWith(true), id: "issue-2", key: "CORE-2" } as IssueDetails;
   (api.getIssue as unknown as Mock<typeof api.getIssue>).mockImplementation(async (key) => {

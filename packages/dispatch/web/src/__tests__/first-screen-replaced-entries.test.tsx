@@ -34,29 +34,10 @@ import { installFakeLiveSockets } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
 import { answerRegistry } from "./registry-states";
 import { answerAgentStates } from "./send-answers";
-// The live view's page, the issue page and the margin are lazy parts of the shell. They load with
-// the file, so no row waits for their first compile or sees it land outside `act`.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/margin/Margin";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-
-// A page's first screen is timed from the start of the navigation that opened it. Some entries
-// replace their own address before their page draws, and a replaced address is still the same
-// navigation for the person:
-//
-// - The Agent workspace address (`/agents/workspace`) replaces itself with the live view's in a
-//   layout effect, before or after the app starts the workspace's visit. In the two rows that
-//   open `/agents/workspace` no right pane is stored, so the workspace knows its session in its
-//   first commit and replaces the address before the app starts the workspace's visit.
-// - An issue item's link replaces itself once the item is read: an anchored comment's link with
-//   its document's address, a short id's link with the whole id, and the link of an item under
-//   another issue's key with the owner issue's address (`features/issue/useItemLanding.ts`).
-// - `/replies` replaces itself with the Inbox's Reply rows.
-//
-// The page each one lands on is timed from the load or the press that opened the entry, and sends
-// one first-screen mark. Only a replace hands the start on, and a new press wins over it. Back, and
-// a push that no press made, take nothing from the page they leave.
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -68,7 +49,6 @@ const LIVE_PATH = `/agents/${SESSION}/live`;
 const OPEN_KEY = `dispatch.agents.open:${LOGIN}`;
 const LAST_LIVE_KEY = `dispatch.agents.last-live:${LOGIN}`;
 
-/** The issue that owns `ownedComment`, which a link under CORE-1's key names. */
 const owner: IssueDetails = {
   ...issue,
   artifacts: [{ ...specArtifact, id: "artifact-2", issue_key: "CORE-2", ref_key: "CORE-2/spec" }],
@@ -78,13 +58,10 @@ const owner: IssueDetails = {
   title: "Own the comment",
 };
 
-/** The whole id of `wholeComment`, and the short form a link can write it in. */
 const WHOLE_ID = "4c9f3e12-1111-4222-8333-444444444444";
 const SHORT_ID = "4c9f3e12";
-/** A comment of CORE-1 with no anchor: its link lands on its Conversation turn. */
 const wholeComment: Comment = { ...comment, anchor: null, id: WHOLE_ID };
 
-/** A comment of CORE-2 with no anchor. */
 const ownedComment: Comment = { ...comment, anchor: null, id: "comment-2", issue_key: "CORE-2" };
 
 const agent: Agent = {
@@ -101,7 +78,6 @@ const agent: Agent = {
   title: "Planner",
 };
 
-/** A second session the workspace can hold open beside `agent`. */
 const reviewer: Agent = {
   ...agent,
   session_id: "01a0e090-5959-7473-acc5-fc96e6a646d4",
@@ -141,44 +117,26 @@ const conversation: MessageRead[] = [
   },
 ];
 
-/** What the server holds for a row beyond the shell's own reads. */
 interface Held {
-  /** The sessions Dispatch lists and the workspace holds open, in order: `agent` alone unless a
-   *  row names more. */
   readonly agents?: readonly Agent[];
-  /** The comments `GET /api/v1/comments/{id}` answers, once `commentRead` has settled where a
-   *  row holds it. */
   readonly comments?: readonly Comment[];
   readonly commentRead?: Promise<void>;
-  /** The node `GET /api/v1/references` answers for a reference that writes an id short. */
   readonly resolved?: { readonly reference: string; readonly node: GraphNode };
-  /** The person's unread Reply rows (`GET /api/v1/me/replies`). */
   readonly replies?: readonly MyReplyThreadRow[];
 }
 
 interface TimedShell {
   readonly mark: Mock<typeof rum.rumMark>;
   readonly startView: Mock<typeof rum.startRumView>;
-  /** Delivers Chromium's Element Timing entry for `element`, painted at `renderTime`. */
   readonly paint: (element: Element, renderTime: number) => void;
-  /** A push of `to` through the router's own navigate: a navigation that no press made. */
   readonly navigate: (to: string) => void;
 }
 
-/** Hands the row the router's navigate, as a page's own code calls it. */
 function RouterHandle({ hand }: { hand: (navigate: NavigateFunction) => void }): ReactNode {
   hand(useNavigate());
   return null;
 }
 
-/**
- * Runs `body` against the real shell under `BrowserRouter`, loaded at `at` in this tab, with the
- * sessions of `held.agents` (else `agent`) open in the workspace, the issues `issue` and `owner`,
- * what else `held` names, and RUM tracking on. Each row starts a page with
- * `observeBrowserTimings`, at `at` and with its real window listeners, as `main.tsx` does before
- * the first render: the page's first visit is the row's first visit, in whatever order rows run.
- * Every timer is on the fake clock, so the first-screen watcher's 15 s limit counts no real time.
- */
 async function onTimedShell(
   at: string,
   body: (shell: TimedShell) => Promise<void>,
@@ -195,7 +153,6 @@ async function onTimedShell(
 
   jest.useFakeTimers();
   try {
-    // The first answer of this page load: the load is still the first visit.
     const rumSpies = spyOnRum("navigation");
     const { mark, startView } = rumSpies;
     spies.push(
@@ -216,12 +173,10 @@ async function onTimedShell(
         total: held.replies?.length ?? 0,
       })),
       spyOn(api, "listProjects").mockResolvedValue([]),
-      // The front live view marks the session's reply read.
       answerAgentStates().mockImplementation(async (_session, input) => ({
         read_through: input.read_through ?? undefined,
         unread_replies: 0,
       })),
-      // An issue page's own reads: the issue, and its Conversation's lists, each empty.
       spyOn(api, "getIssue").mockImplementation(async (key) => {
         const found = [issue, owner].find((each) => each.key === key);
         if (found === undefined) throw new Error(`no row holds the issue ${key}`);
@@ -249,7 +204,6 @@ async function onTimedShell(
       (id) => [issue, owner].flatMap((each) => each.artifacts ?? []).find((each) => each.id === id),
       (reference) => (reference === resolved?.reference ? resolved.node : undefined)
     );
-    // A desktop window: no media query of the shell matches, so the sidebar is the rail.
     window.matchMedia = ((query: string) =>
       ({
         addEventListener: () => {},
@@ -274,7 +228,6 @@ async function onTimedShell(
       defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     let navigate: NavigateFunction | undefined;
-    // The shell gives a document no runtime of its own; this one connects to nothing.
     const documents = fakeDocumentRuntime();
     render(
       <QueryClientProvider client={queryClient}>
@@ -298,7 +251,6 @@ async function onTimedShell(
         void navigate(to);
       },
       paint: (element, renderTime) => {
-        // The entry arrives after its paint.
         const now = spyOn(performance, "now").mockReturnValue(renderTime + 10);
         try {
           elementTiming.emit([elementPaint(element, renderTime)]);
@@ -329,7 +281,6 @@ function firstScreenMarks(mark: TimedShell["mark"]) {
   return mark.mock.calls.filter(([name]) => name === TIMING_MARK.firstScreen);
 }
 
-/** The first element `selector` finds, once one is drawn. */
 async function drawn(selector: string): Promise<Element> {
   return waitFor(() => {
     const element = document.querySelector(selector);
@@ -338,15 +289,12 @@ async function drawn(selector: string): Promise<Element> {
   });
 }
 
-/** The front live view's drawn turn, once the address is the live view's. */
 async function liveContent(): Promise<Element> {
   const content = await drawn(FIRST_SCREEN_TARGETS.live);
   expect(location.pathname).toBe(LIVE_PATH);
   return content;
 }
 
-/** The title of `landed`'s issue page, once the address is `address`: the issue page's
- *  first-screen target (`FIRST_SCREEN_TARGETS.issue` in lib/browser-timings.ts). */
 async function issueTitle(landed: IssueDetails, address: string): Promise<Element> {
   const title = await waitFor(() => {
     const main = document.getElementById("main-content");
@@ -357,17 +305,14 @@ async function issueTitle(landed: IssueDetails, address: string): Promise<Elemen
   return title;
 }
 
-/** The time of the Inbox's first row: the Inbox's first-screen target. */
 function inboxContent(): Promise<Element> {
   return drawn(FIRST_SCREEN_TARGETS.inbox);
 }
 
-/** A press of `link` at `pressedAt`, as the window's capture listener records a trusted one. */
 async function press(link: Element, pressedAt: number): Promise<void> {
   const event = new MouseEvent("click", { bubbles: true, button: 0, cancelable: true });
   Object.defineProperty(event, "isTrusted", { value: true });
   Object.defineProperty(event, "timeStamp", { value: pressedAt });
-  // The page the press opens reads at once: those reads answer inside `act`.
   await act(async () => {
     link.dispatchEvent(event);
   });
@@ -408,14 +353,10 @@ test("a press of the sidebar's Agent workspace link times the live view from the
   });
 });
 
-// The workspace opens an agent from its column by replacing the address, and the press made that
-// navigation: the page it opens is timed from the press, not from the start the replaced live view
-// still waits from.
 test("a press that replaces the address times the page it opens from the press", async () => {
   await onTimedShell(
     LIVE_PATH,
     async ({ mark, paint }) => {
-      // The load's live view waits for its first screen from the load.
       await liveContent();
       const column = within(await screen.findByTestId("open-agents-column"));
       const pressedAt = 3_000;
@@ -509,11 +450,6 @@ test("a load of an item's link under another issue's key times the owner issue's
   );
 });
 
-// Today's page draws "Loading issue…" while the item's own read is out, and goes to the issue
-// that owns the item once it answers, as the same following of the link (`ContinuedRedirect`).
-// A reader who acted since - a key on the skip link - keeps the focus there; one who did not
-// finds it on the page's main element, where the shell's page change puts it. See the module doc
-// of `components/focus-place.ts`.
 test("on today's page an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control", async () => {
   const read = Promise.withResolvers<void>();
   await onTimedShell(
@@ -576,10 +512,6 @@ test("a load of the old Replies address times the Inbox's Comment and Message ro
   );
 });
 
-// `<Navigate replace>` replaces the address in an effect, and React draws the page it names in a
-// later task, so the browser can draw a frame between the two. That frame finds the address
-// moved and stops the first-screen watcher of the visit it replaced. The Inbox still takes the
-// start that visit waited from.
 test("a frame between the Replies address's replace and the Inbox's draw keeps the load's start", async () => {
   const pending = new Map<number, FrameRequestCallback>();
   const requestFrame = globalThis.requestAnimationFrame.bind(globalThis);
@@ -602,7 +534,6 @@ test("a frame between the Replies address's replace and the Inbox's draw keeps t
     const from = location.pathname;
     replaceState(...args);
     if (from !== "/replies" || location.pathname !== "/") return;
-    // The frame the browser draws before React's next task.
     for (const [id, callback] of [...pending]) {
       pending.delete(id);
       cancelFrame(id);
@@ -636,14 +567,11 @@ test("Back times the page it lands on from its own popstate, not from the page i
   await onTimedShell(
     "/",
     async ({ mark, paint }) => {
-      // The load's Inbox waits for its first screen.
       await inboxContent();
-      // The press opens the live view, whose first screen waits from the press.
       await press(await workspaceLink(), 2_000);
       await liveContent();
       expect(firstScreenMarks(mark)).toEqual([]);
 
-      // The browser stamps Back's popstate with the time of the Back.
       const backAt = 5_000;
       let poppedAt: number | undefined;
       const popped = (event: Event) => {
@@ -677,9 +605,7 @@ test("a push that no press made times nothing, while the page it leaves still wa
   await onTimedShell(
     "/",
     async ({ mark, navigate, paint }) => {
-      // The load's Inbox waits for its first screen from the load.
       await inboxContent();
-      // The live view the push opens reads its session at once: those reads answer inside `act`.
       await act(async () => {
         navigate(LIVE_PATH);
       });

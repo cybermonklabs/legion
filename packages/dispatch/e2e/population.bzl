@@ -14,16 +14,11 @@ Playwright projects the target's command selects; `specs` and `spec` are paths u
 A spec file no CI target runs carries the reason it does not, and no target.
 """
 
-# A target is a browser target when its data holds one of these: the step targets take the whole
-# harness, and a group target takes the runner that starts a lane's projects. Both reach
-# :e2e_data, the label targets.py reads as a Playwright target.
 _BROWSER_DATA = [
     "e2e_harness_data",
     "e2e_group_command",
 ]
 
-# A target whose data holds one of these runs the Dispatch server, so its rows are real-stack;
-# every other browser target serves the built web app alone.
 _REAL_STACK_DATA = [
     "dispatch_e2e_binaries",
     "dispatch_e2e_verified_github_binaries",
@@ -35,10 +30,6 @@ _IDENTITY_TAGS = [
     "e2e-shard:",
 ]
 
-# The projects each lane runs, by stack, as .github/scripts/dispatch-browser-shard-suite.sh
-# selects them: its one `projects=` list, the full lane's, split by the rule that a
-# `--project=stub*` is the stub stack's and every other project the real stack's.
-# e2e/population.test.ts holds this table to that script, so the two cannot drift.
 FULL_STUB_PROJECTS = [
     "stub",
     "stub-phone",
@@ -61,9 +52,6 @@ _LANE_PROJECTS = {
     },
 }
 
-# The step targets whose own command names no project, each with the projects it runs and the
-# runner that selects them. population.test.ts reads each runner and holds the entry to the
-# projects that runner names, so a runner that changes its projects fails the test.
 _STEP_PROJECTS = {
     "e2e_cross_build_previous": {
         "projects": ["chromium"],
@@ -136,7 +124,6 @@ def _projects_of(name, tags, words):
         return _LANE_PROJECTS[lanes[0]][stacks[0]]
     named = [word[len("--project="):] for word in words if word.startswith("--project=")]
     if named:
-        # A command that runs Playwright several times names its project in each run.
         return {project: True for project in named}.keys()
     step = _STEP_PROJECTS.get(name)
     if step:
@@ -150,9 +137,6 @@ def _entry(name, rule_attributes):
     if data == None:
         return None
     if type(data) not in _SEQUENCES:
-        # A select() hides its labels until analysis, so the index cannot tell whether the target
-        # runs browser specs, nor which: one that names a browser data label is refused rather
-        # than left out of the index and of :e2e_all without a word.
         if [entry for entry in _BROWSER_DATA if entry in str(data)]:
             fail(("//%s:%s takes its browser data inside a select(); write it outside the " +
                   "select(), where the population index can read the specs it names") %
@@ -206,9 +190,6 @@ def e2e_population(name, specs, on_demand):
     for spec in sorted(specs):
         reason = on_demand.get(spec)
 
-        # A spec that no target runs and that names no reason is in the index with neither, which
-        # population_test fails and names: the index stays readable, so the fault is one test's
-        # line rather than a package that will not load.
         if targets_of[spec] and reason:
             fail("%s runs in %s and e2e_population also names it on-demand: drop its reason" % (spec, ", ".join(targets_of[spec])))
         spec_entries.append({

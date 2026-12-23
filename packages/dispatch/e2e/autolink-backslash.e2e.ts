@@ -25,8 +25,6 @@ import { createPriority, createProject, listPriorities } from "./api";
 import { engineDocument, uploadedDocument } from "./read-back";
 import { expect, type Locator, test } from "./test";
 
-/** The addresses of the rows: one backslash at the end, one before a letter, two before a letter,
- *  one before ASCII punctuation, and the control, which holds none. */
 const ADDRESSES = [
   "https://x.y/a\\",
   "https://x.y/a\\b",
@@ -35,17 +33,10 @@ const ADDRESSES = [
   "https://x.y/a",
 ] as const;
 
-/** The desktop size each row opens the priority's page at: 1440 by 900 px. */
 const WIDE = { height: 900, width: 1440 } as const;
 
-/** The attributes of each cell of a row's table: one column and one row wide, with no width and
- *  no alignment, as Go's reader gives a cell of a table with no alignment written. */
 const CELL_ATTRS = { colspan: 1, rowspan: 1, colwidth: null, alignment: null } as const;
 
-/** Where a row's link stands: after the text `see ` in the document's one paragraph, or alone in
- *  the body cell of a one-column table whose header cell holds the text `h`. Each names the nodes
- *  from the document down to the link's text block and the text before the link there, as
- *  `linksOf` reads them, and builds the row's tree around the link. */
 const CONTEXTS = {
   paragraph: {
     before: "see ",
@@ -91,9 +82,6 @@ const CONTEXTS = {
   },
 } as const;
 
-/** A link of a tree, read the one way every reader's tree is read here: the types of the nodes
- *  from the document down to the text block that holds it, the text of that block before the link
- *  and after it, and the link's address and its text. */
 interface LinkRead {
   readonly block: string;
   readonly before: string;
@@ -102,17 +90,12 @@ interface LinkRead {
   readonly after: string;
 }
 
-/** Every link of `tree`, in document order, as `LinkRead` reads it. A text block is a node any of
- *  whose children is text. In it, a run of nodes under one link mark, to one address under one
- *  title, is one link, since a reader may hold a link's text in more than one text node. */
 function linksOf(tree: DocumentJSON, above: readonly string[] = []): LinkRead[] {
   const path = [...above, tree.type];
   const children = tree.content ?? [];
   if (!children.some((child) => child.type === "text")) {
     return children.flatMap((child) => linksOf(child, path));
   }
-  // What each child shows: a text node its text, and any other node its type in brackets, so a
-  // break or a picture beside a link is read as something rather than as nothing.
   const pieces = children.map((child) =>
     child.type === "text" ? (child.text ?? "") : `[${child.type}]`
   );
@@ -144,8 +127,6 @@ function linksOf(tree: DocumentJSON, above: readonly string[] = []): LinkRead[] 
   return reads;
 }
 
-/** Puts `value` on the row's report under `name`, a text as it is and anything else as JSON, so a
- *  run shows what each step wrote and read. */
 async function record(name: string, value: unknown): Promise<void> {
   await test
     .info()
@@ -157,10 +138,6 @@ async function record(name: string, value: unknown): Promise<void> {
     );
 }
 
-/** Waits for the description's editor to hold the server's text and for the browser check's
- *  handle on it. The editor takes the name `Description` only once it has taken the server's text
- *  in (`PriorityDescription.tsx`, `take` and the effect after it), and the handle is set as the
- *  editor is built, before that (`web/src/features/doc/editor.ts`, `createEditor`). */
 async function heldEditor(editor: Locator): Promise<void> {
   await expect(editor).toBeVisible();
   await expect
@@ -170,9 +147,6 @@ async function heldEditor(editor: Locator): Promise<void> {
     .toBe(true);
 }
 
-/** What the description's editor holds, read through the browser check's handle on it: its
- *  document, as ProseMirror writes it as JSON, and its `getMarkdown()`, which is what a save of
- *  the description writes (`PriorityDescription.tsx`, `save`). */
 function editorState(
   editor: Locator
 ): Promise<{ readonly doc: DocumentJSON; readonly markdown: string }> {
@@ -183,32 +157,19 @@ function editorState(
   });
 }
 
-/** The priority `id` as the server stores it, with the tree its reader reads the description into
- *  (`Dispatch-Trees: 1`). */
 async function storedPriority(id: string) {
   const { priorities } = await listPriorities({}, { headers: { "Dispatch-Trees": "1" } });
   return priorities?.find((one) => one.id === id);
 }
 
-// Each row loads its tree into the description's editor and takes `getMarkdown()` as the first
-// writing (step 1); holds that writing to the link as the browser's engine reads it and as Go's
-// reader stores it for an uploaded document (step 2); then leaves the editor, which saves the
-// description, reloads the page, and holds the stored description and the reloaded editor's
-// `getMarkdown()` to the first writing byte for byte (step 3). Each step's markdown and trees go
-// on the row's report before its assertions, and the assertions on what the readers read and
-// what the save kept are soft, so a run against a writer that doubles a backslash fails on each
-// of them and still records every step.
 for (const context of ["paragraph", "table"] as const) {
   for (const address of ADDRESSES) {
     // SLOW(>=2s): a priority written, its page read twice around a reload, a bun parse, a
-    // document uploaded and read back, and a write awaited.
     test(`${context} ${address}: getMarkdown() reads back as the link and saves byte for byte`, async ({
       page,
     }) => {
       const soft = expect.configure({ soft: true });
       const { before, block, tree: around } = CONTEXTS[context];
-      // A link whose text is its own address, under no title: what the live editor writes as an
-      // autolink.
       const tree = around({
         type: "text",
         text: address,
@@ -216,8 +177,6 @@ for (const context of ["paragraph", "table"] as const) {
       });
       const expected: LinkRead[] = [{ block, before, href: address, text: address, after: "" }];
       await record("the row's tree", tree);
-      // The row's own tree reads as the row says it is, so a reader whose tree reads the same
-      // read the row's link, and not a tree this reading cannot see into.
       expect(linksOf(tree), "the row's tree").toEqual(expected);
 
       await createProject({ key: "CORE", name: "Core" });
@@ -230,10 +189,6 @@ for (const context of ["paragraph", "table"] as const) {
       const editor = page.getByRole("textbox", { exact: true, name: "Description" });
       await heldEditor(editor);
 
-      // Step 1. The reader is in the editor as the tree goes in, so leaving it below writes the
-      // description at once. `setDocumentJSON` builds the tree with no parser, as a change of the
-      // editor's document, which the description writes once the typing rests or the editor is
-      // left.
       await editor.focus();
       await editor.evaluate((dom, json) => {
         const handle = window.__dispatchEditorHandles?.get(dom);
@@ -246,7 +201,6 @@ for (const context of ["paragraph", "table"] as const) {
       await record("step 1: the editor's document", loaded.doc);
       expect(linksOf(loaded.doc), "the editor's document after setDocumentJSON").toEqual(expected);
 
-      // Step 2.
       const engineTree = engineDocument(first);
       await record("step 2: the browser engine's tree of getMarkdown()", engineTree);
       const uploaded = await uploadedDocument(first, { headers: { "Dispatch-Trees": "1" } });
@@ -263,7 +217,6 @@ for (const context of ["paragraph", "table"] as const) {
         expected
       );
 
-      // Step 3.
       await editor.blur();
       await expect
         .poll(async () => (await storedPriority(priority.id))?.description ?? "", {
@@ -290,8 +243,6 @@ for (const context of ["paragraph", "table"] as const) {
         .not.toBe("");
       await record("step 3: getMarkdown() after a reload", reloaded.markdown);
       await record("step 3: the editor's document after a reload", reloaded.doc);
-      // The server's parser takes the stored text whole, so the reloaded editor takes it in as its
-      // markdown and its `getMarkdown()` is the live writer's again, not a reading of Go's tree.
       expect(stored?.description_tree_exact, "the server takes the stored description whole").toBe(
         true
       );

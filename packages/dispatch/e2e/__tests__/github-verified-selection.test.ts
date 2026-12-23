@@ -13,23 +13,16 @@ function run(argv: string[], env: Record<string, string>) {
   return runBounded({
     argv,
     bound: "short",
-    // TMPDIR: the child writes under its temporary directory, which on a machine whose TMPDIR
-    // names the only writable volume is not /tmp.
     env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), ...env },
     from: import.meta.url,
   });
 }
 
-// A process of its own per import: the refusal is the module's evaluation, which runs once.
 const importPorts = (env: Record<string, string>) =>
   run([process.execPath, "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
 
 const oidc = { DISPATCH_E2E_PROCESSES: "2", DISPATCH_E2E_SIGNIN: "oidc" };
 
-/** A directory of its own holding a stand-in listener that prints how many arguments it was given
- *  and its whole environment, then exits: what the wrapper hands the real one. Beside it stands a
- *  stand-in fixturebuckets, which prints its arguments and its environment, each line prefixed
- *  `fixturebuckets `, and exits with `provisioner`'s code. */
 function standIn(provisioner: { readonly exit: number }): {
   readonly binary: string;
   readonly dir: string;
@@ -87,8 +80,6 @@ describe("run-github-listener.sh", () => {
     "no credential, secret or bus of the caller's shell reaches the listener, and no secret rides its arguments",
     async () => {
       const { binary, dir } = standIn({ exit: 0 });
-      // What a person's shell may hold: a real bus, a real webhook secret, a token and the
-      // addresses of real services. None may reach the listener of a test stack.
       const caller = {
         DISPATCH_URL: "https://dispatch.example.invalid",
         ENVOY_GITHUB_WEBHOOK_SECRET: "a-caller-webhook-secret-that-must-not-reach-it",
@@ -118,11 +109,9 @@ describe("run-github-listener.sh", () => {
             `the variables carrying the caller's ${name}`
           ).toEqual([]);
         }
-        // The one bus it publishes to is the stack's loopback bus.
         expect(values.filter(([, held]) => held.startsWith("nats://"))).toEqual([
           ["NATS_URLS", stack.DISPATCH_E2E_NATS_URLS],
         ]);
-        // The provisioning ran first, on that bus alone, in the same swept environment.
         const provisioning = stderr
           .split("\n")
           .filter((line) => line.startsWith("fixturebuckets "));

@@ -1,19 +1,11 @@
-// e2e/browser-reads.bzl lists what a browser harness module reads by path beside its imports, and
-// each browser spec group's inputs (e2e/import-closure.bzl) hold the entries of every module its
-// import closure holds. A read the table misses is no input of the group's target, so Bazel would
-// serve a cached pass over a change to that file. These tests hold the table to every file of
-// this package that an e2e/ module names by `new URL("<path>", import.meta.url)`.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { harnessModules } from "../browser-imports";
 
-/** packages/dispatch, the directory the graph and the table name paths from. */
 const packageDir = fileURLToPath(new URL("../..", import.meta.url));
 
-/** A Starlark dict of strings and string lists, written as the table writes it, read as JSON: its
- *  comment lines and trailing commas dropped. */
 function starlarkDict(text: string, name: string): Record<string, string[]> {
   const start = text.indexOf(`${name} = {`);
   if (start < 0) throw new Error(`the file defines no ${name}`);
@@ -34,12 +26,6 @@ type Tree = {
   readonly isFile: (path: string) => boolean;
 };
 
-/** Each e2e/ module's literal URL reads that need a table entry: a file of this package that is
- *  no module of the graph and no spec (a spec named by URL is a sentinel its caller matches, and
- *  its own group declares it), or a directory named with a trailing slash. A path outside this
- *  package is another package's file, which the group inputs' filegroups declare; a directory
- *  named without the slash is an anchor a path is joined to (`..`, `../__recordings__`), and what
- *  is read below it is declared where it is read. */
 function literalReads(modules: readonly string[], tree: Tree): Map<string, string[]> {
   const graph = new Set(modules);
   const reads = new Map<string, string[]>();
@@ -61,8 +47,6 @@ function literalReads(modules: readonly string[], tree: Tree): Map<string, strin
   return reads;
 }
 
-/** Each read the table does not cover, as a sentence naming the module and the path: an entry
- *  covers a path it equals, and `<dir>/**` covers every path under `<dir>/`. */
 function undeclared(reads: Map<string, string[]>, table: Record<string, string[]>): string[] {
   return [...reads].flatMap(([module, paths]) =>
     paths
@@ -95,7 +79,6 @@ const table = starlarkDict(
 
 test("every file of this package an e2e module reads by a literal URL is in the table", () => {
   const reads = literalReads(graph, realTree);
-  // Not a check that read nothing: the graph's modules hold reads the table names.
   expect(graph.length).toBeGreaterThan(100);
   expect(reads.get("e2e/verified-identity.ts")).toEqual([
     "e2e/testdata/identity/dev-oidc-id-token.reused-email-new-subject.runtime-verified.json",

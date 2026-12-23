@@ -1,17 +1,3 @@
-/**
- * The composer census (INFRA-1503) held to the draft matrix: every item the census finds, of
- * every mount of a draft field (`MentionComposer`, the ask card's answer field and
- * `AskReplyComposer`), has an entry in a draft matrix file's coverage list, a row of that file or
- * one of its numbered reasons; every entry names an item the census still finds; a row names a
- * test of its file; and a reason has words. So a host that adds a conditional above its field, a
- * new mount, or a new form of the layout fails here until a matrix file answers for it. The
- * census fails closed: a mount it cannot place, or an element, a helper or a slot between a mount
- * and the routes it cannot read, fails here too, by where it is.
- *
- * The census reads the `web/src` this file is in, or the copy of it `COMPOSER_CENSUS_ROOT`
- * names, so that a change planted in a scratch copy is censused with this test unchanged. The
- * coverage lists and the matrix files' titles are always this tree's.
- */
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
@@ -35,7 +21,6 @@ import { testTitles } from "./test-titles";
 
 const WEB_SRC = join(import.meta.dir, "..", "..");
 
-/** The draft matrix files, under `web/src`, with their coverage lists. */
 const MATRIX: readonly { readonly file: string; readonly entries: readonly CoverageEntry[] }[] = [
   { entries: signIn, file: "draft-matrix.sign-in.test.tsx" },
   { entries: agentsRow, file: "features/agents/draft-matrix.agents-row.test.tsx" },
@@ -61,19 +46,11 @@ const byKey = new Map(items.map((item) => [item.key, item]));
 
 const listOf = (file: string) => file.replace(/\.test\.tsx$/, ".coverage.ts");
 
-/** An item as a failure names it: its host, the mount or component it is about, its kind and
- *  expression, and where it is. */
 function named(item: CensusItem): string {
   const detail = item.detail === "" ? "" : `; ${item.detail}`;
   return `${item.host} · ${item.mount} · ${item.kind} · ${item.expression} (${item.at.join(", ")}${detail})`;
 }
 
-/** The matrix files an item belongs in. A file answers for a mount where it answers for that
- *  mount's lifetime, and for a place (a host's code, about one component) where it answers for an
- *  item there. So: the files answering at the same place above one of the same mounts that also
- *  answer for one of those mounts; else any file answering at the same place above one of the
- *  same mounts, as the issue page's file does above the Conversation's; else at the same place;
- *  else for one of the mounts. */
 function homesOf(item: CensusItem): string[] {
   const filesWhere = (rule: (other: CensusItem) => boolean) =>
     MATRIX.filter(({ entries }) =>
@@ -90,7 +67,6 @@ function homesOf(item: CensusItem): string[] {
   return [both, placed, filesWhere(samePlace), owners].find((files) => files.length > 0) ?? [];
 }
 
-/** An entry's item as a failure names it, read back from its key. */
 function entryNamed(entry: CoverageEntry): string {
   const { expression, host, kind, mount } = keyParts(entry.key);
   return `${host} · ${mount} · ${kind} · ${expression}`;

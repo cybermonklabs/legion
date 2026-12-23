@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { stripComments } from "../__tests__/strip-comments";
 
-/** The surfaces named by R8, kept separate from the source file inventory below. */
 const PAGES = [
   "the Inbox at /",
   "the Inbox drawer",
@@ -20,8 +19,6 @@ const PAGES = [
 
 type Page = (typeof PAGES)[number];
 
-/** Each feature file that uses `ControlRow` in JSX, and the surfaces it is expected to serve.
- *  A shared file can serve several surfaces; the browser tests check what each surface mounts. */
 const BAR_FILES: Readonly<Record<string, readonly Page[]>> = {
   "agents/AgentsPage.tsx": ["the Agents page"],
   "artifacts/ArtifactsTab.tsx": ["an issue's Artifacts tab"],
@@ -39,7 +36,6 @@ const BAR_FILES: Readonly<Record<string, readonly Page[]>> = {
 
 const FEATURES_ROOT = join(import.meta.dir, "..", "features");
 
-/** Every non-test source file under `web/src/features/`, by its path there. */
 function featureFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
@@ -50,8 +46,6 @@ function featureFiles(dir: string): string[] {
   });
 }
 
-/** A JSX use of `ControlRow`, read from code with its comments stripped. A type-only import
- *  such as the phone head's `PhoneRowParts` draws nothing: `Inbox.tsx` draws that bar too. */
 const DRAWS_CONTROL_ROW = /<ControlRow\b/;
 
 test("the ControlRow source inventory matches JSX uses and accounts for all R8 surfaces", () => {

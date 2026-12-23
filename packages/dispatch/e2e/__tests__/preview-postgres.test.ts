@@ -1,14 +1,3 @@
-/** e2e/preview/postgres.sh's preview_postgres, started for real: a port-forward to the serving
- *  pod reaches its loopback ports, and Postgres's superuser can run a command and read a file, so
- *  a TCP connection without the pod's own password is refused, and the exported DATABASE_URL
- *  connects.
- *
- *  It needs a PostgreSQL server's binaries: DISPATCH_E2E_PG_BIN, the directory of initdb and pg_ctl
- *  that the browser suite's harness takes (e2e/harness-postgres.ts), else PGBIN, which Bazel's
- *  postgresql_server tool sets for //packages/dispatch:bun_test_preview_postgres (the pinned
- *  PostgreSQL 18 of //bazel/postgres). Where neither names a directory holding initdb it skips and
- *  says why, unless DISPATCH_REQUIRE_PREVIEW_POSTGRES is 1, as that target sets it: then it fails,
- *  so the target cannot pass without starting a server. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -27,8 +16,6 @@ const preview = `${import.meta.dir}/../preview`;
 let dir: string;
 
 beforeEach(async () => {
-  // Under /tmp, not TMPDIR: the server's socket lives in the work directory, and a socket path
-  // holds at most 107 bytes, which a test's TMPDIR under Bazel's output base can pass.
   dir = await mkdtemp("/tmp/preview-pg-");
   await mkdir(join(dir, "pg"));
   await mkdir(join(dir, "logs"));
@@ -62,7 +49,6 @@ test.skipIf(bin === undefined && !required)(
     if (bin === undefined)
       throw new Error(`DISPATCH_REQUIRE_PREVIEW_POSTGRES is 1 and there is ${missing}`);
 
-    // A free loopback port, which the OS gives and the listener gives back.
     const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     const port = probe.port;
     probe.stop(true);
@@ -102,6 +88,5 @@ test.skipIf(bin === undefined && !required)(
 
     expect(psql(url)).toMatchObject({ code: 0, stdout: "1\n" });
   },
-  // initdb and the first start take seconds on a busy machine.
   60_000
 );

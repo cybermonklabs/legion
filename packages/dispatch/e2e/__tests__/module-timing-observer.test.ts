@@ -1,7 +1,3 @@
-/** Observer-only IO failures, made real by `fixtures/module-timing/observer-fault.ts` on the
- *  observer's own files, beside the same fixture run with the observer off. The application's
- *  rows, errors, witnessed work and exit must match the unobserved run exactly, and the reader
- *  must refuse the evidence the failure left. */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -13,8 +9,6 @@ import { framedLines, readWire } from "./module-timing-wire";
 const root = temporaryDirectory("module-timing-observer");
 const runs = fixtureRuns({ group: "observer", root, from: import.meta.url });
 
-/** What the application did: each row's status and errors, the run's own errors, every witnessed
- *  piece of work and the exit code. Nothing here depends on the observer. */
 function outcome(run: FixtureRun) {
   const messages = (errors: { message?: string }[] = []) =>
     errors.map((error) => stripVTControlCharacters(error.message ?? ""));
@@ -27,7 +21,6 @@ function outcome(run: FixtureRun) {
     witnesses: run.events.map((item) => item.name).sort(),
   };
 }
-/** The reader's refusal of the run's whole stderr. */
 function refusal(run: FixtureRun): string {
   expect(() => readModuleTimingRecords(run.stderr)).toThrow("Invalid module timing evidence: ");
   return run.refusal ?? "";
@@ -74,7 +67,6 @@ describe("a passing run", () => {
       const reason = refusal(noDirectory);
       expect(reason).toContain("unobserved boundary/runtime");
       expect(reason).toContain("observer failure: worker ledgers: ENOTDIR");
-      // The runner still wrote what it observed; the worker's lost evidence is no empty success.
       const wire = readWire(noDirectory.stderr);
       expect(wire.contexts.map((item) => item.role)).toEqual(["runner"]);
       expect(wire.observations.some((item) => item.event === "worker-fork")).toBe(true);

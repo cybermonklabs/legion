@@ -41,7 +41,6 @@ const stubDirs = temporaryDirectories("expert-path-timing-stubs", { root: bunMod
 
 const pressAt = (n: number) => window.from + 5000 * n;
 const answerServer = `Server POST ${ROUTES.askAnswer}`;
-// A press's mark at the bound carries no draw field and no view of its own.
 const atBound = { over_bound_ms: PRESS_LIMIT_MS, press_to_mark_ms: 15_003 };
 const boundDrop = ["duration_ms", "render_source", "press_view"];
 const replay = { request_replayed: true, request_attempts: 1 };
@@ -50,8 +49,6 @@ function example(step: PressStep, n: number) {
   return required(pressExamples(n).find((item) => item.step === step));
 }
 
-// The fixture's `step` press number `n`, its mark sent without the context fields in `drop` and
-// with `patch`, `press_to_mark_ms` after the press.
 function pressEnvelope(
   step: PressStep,
   n: number,
@@ -79,8 +76,6 @@ function pressMark(...args: Parameters<typeof pressEnvelope>): Mark {
   return required(projectMark(pressEnvelope(...args), scope));
 }
 
-// The log line of the fixture's `step` press number `n`, written `end` ms after the press by a
-// handler that ran for `elapsed` ms.
 function pressRequest(step: PressStep, n: number, end: number, elapsed: number): RequestRow {
   const { request } = example(step, n);
   return required(
@@ -130,15 +125,12 @@ test("first-attempt marks without attempt or replay fields read as before", () =
 
 test("a retried press joins its answering attempt's log line and times its whole step from the original press", () => {
   const input = allSteps();
-  // The answer's first attempt failed and its retry went out 400 ms after the press: the retry's
-  // handler ran from 430 ms to 580 ms, its answer came at 600 ms and the result drew at 650 ms.
   const answer = pressMark("issue-a-answer", 20, {
     duration_ms: 650,
     press_to_mark_ms: 650,
     request_ms: 200,
     request_attempts: 2,
   });
-  // The open's read took three attempts; the third's handler ran from 310 ms to 400 ms.
   const open = pressMark("inbox-open", 20, {
     duration_ms: 450,
     press_to_mark_ms: 450,
@@ -163,8 +155,6 @@ test("a retried press joins its answering attempt's log line and times its whole
     requests: input.requests.map((row) => logs.get(row.requestId ?? "") ?? row),
   });
   const { rows, coverage } = summary;
-  // Each step's 20th sample is the retried run: its whole step from the original press, and its
-  // server and browser request times from the attempt that answered.
   for (const [step, server, whole, handler, request] of [
     ["issue-a-answer", answerServer, [50.5, 58, 650], [20.5, 28, 150], [25.5, 33, 200]],
     ["inbox-open", `Server GET ${ROUTES.ask}`, [30.5, 38, 450], [20.5, 28, 90], [25.5, 33, 120]],
@@ -190,8 +180,6 @@ test("a retried press joins its answering attempt's log line and times its whole
 
 test("a replay with no timing ID counts its whole step and browser request and gives no server part", () => {
   const input = allSteps();
-  // Two answers replayed with no timing ID, the second on its retry, and one replayed with its
-  // timing ID. A replay's log line carries no timing ID.
   const unjoined = [
     pressMark("issue-a-answer", 18, { ...replay, request_ms: 23 }, ["request_id"]),
     pressMark("issue-a-answer", 30, { ...replay, request_attempts: 2, request_ms: 30 }, [
@@ -220,8 +208,6 @@ test("a replay with no timing ID counts its whole step and browser request and g
     ),
   });
   const { rows, coverage } = summary;
-  // The configured p90 is the replay numbered 18: its whole step and its browser request count,
-  // and its server part is missing.
   expect(figures(rows, "issue-a-answer", "configured")).toEqual({
     count: 20,
     median: 50.5,
@@ -246,7 +232,6 @@ test("a replay with no timing ID counts its whole step and browser request and g
     max: 80,
   });
   expect(figures(rows, "issue-a-answer", "all", "Browser request").count).toBe(40);
-  // 11 to 50 without the replays' 28 and 40.
   expect(figures(rows, "issue-a-answer", "all", answerServer)).toEqual({
     count: 38,
     median: 30.5,
@@ -259,7 +244,6 @@ test("a replay with no timing ID counts its whole step and browser request and g
   expect(coverage.namedPresses?.all.steps["issue-a-answer"]).toEqual(
     counts({ marks: 40, retried: 1, replayed: 3, withoutServer: 2 })
   );
-  // The distinct Send mark's delivery reading is untouched.
   expect(coverage.send).toEqual(baseline.coverage.send);
   for (const cohort of ["configured", "all"] as const) {
     expect(figures(rows, "delivery", cohort)).toEqual(figures(baseline.rows, "delivery", cohort));
@@ -300,7 +284,6 @@ test("a replay over the bound is a run over the bound with its browser request a
       (row): RequestRow => (row.insertId === replayLog ? { ...row, requestId: undefined } : row)
     ),
   });
-  // Measured 41 to 60 without 46, then the run over the bound.
   expect(figures(rows, "issue-a-answer", "configured")).toEqual({
     count: 20,
     median: 51.5,
@@ -308,7 +291,6 @@ test("a replay over the bound is a run over the bound with its browser request a
     max: OVER_BOUND,
   });
   expect(reportRow(rows, "issue-a-answer").overBound).toBe(1);
-  // The replay answered before the bound, so its browser request is its own measured time.
   expect(figures(rows, "issue-a-answer", "configured", "Browser request")).toEqual({
     count: 20,
     median: 26.5,
@@ -367,7 +349,6 @@ test("a malformed count, replay or route claim is excluded rather than read as a
     expect(summary.coverage.namedPresses?.configured.steps[step]).toEqual(
       counts({ marks: 20 + rejected.length, observed: 20, excluded: rejected.length })
     );
-    // The same press with a well-formed replay counts.
     const valid = pressMark(step, 3, replay, ["request_id"], `${step}-valid-replay`);
     const accepted = makeReport({ ...input, marks: [...input.marks, valid] });
     expect(figures(accepted.rows, step, "configured").count).toBe(21);
@@ -438,7 +419,6 @@ test(
     ]);
     const examples = Array.from({ length: 40 }, (_, i) => pressExamples(i + 1)).flat();
     const marks = examples.map(({ mark }) => replays.get(mark.id) ?? mark);
-    // A replay's log line carries no timing ID.
     const logs = examples.map(({ mark, request }) =>
       replays.has(mark.id)
         ? { ...request, jsonPayload: { ...request.jsonPayload, request_id: undefined } }
@@ -491,7 +471,6 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
     ] as const) {
       expect(timingRow(run.stdout, title, part, cohort)).toContain(cells);
     }
-    // The ranked replay links its RUM action alone: it names no timing ID, and none is borrowed.
     const ranked = decodeURIComponent(
       timingRow(run.stdout, title, "Whole step", "Configured login")
     );

@@ -12,17 +12,6 @@ import {
 import { documentWrite, followServer, isSeededReadMark, liveFrame } from "../corpus-guard";
 import { isShotView, routeOf, unlistedShotReads, unlistedShotViews } from "../visual-guard";
 
-// The guard on a shared corpus (e2e/corpus-guard.ts), which the visual review's write guard
-// (e2e/visual-guard.ts) installs with its shot list, decides from a request's method, path and
-// body, from a document frame's bytes read against the server's document, and from a live socket
-// frame, which writes it stops; and the visual guard decides which route a read is, against the
-// route table. These rows hold those decisions on frames and requests built the way the page
-// builds them, and the controls that a write passes for nothing: a read mark the seed never wrote,
-// a sync reply that changes the document, an edit beside a derived attribute, an edit of text
-// under a mark, a delete of text the server never got, and a path a broader route would match.
-
-/** A frame as the page's Hocuspocus provider and the server send it: the document's name, the
- *  message type, then a y-protocols sync message of `subtype` carrying `payload`. */
 function frame(document: string, messageType: number, subtype: number, payload: Uint8Array) {
   const encoder = createEncoder();
   writeVarString(encoder, document);
@@ -32,7 +21,6 @@ function frame(document: string, messageType: number, subtype: number, payload: 
   return toUint8Array(encoder);
 }
 
-/** The server's document as the page loads it: a heading, a paragraph and an ordered list. */
 function seeded(): Y.Doc {
   const server = new Y.Doc();
   const heading = new Y.XmlElement("heading");
@@ -46,8 +34,6 @@ function seeded(): Y.Doc {
   return server;
 }
 
-/** The server's document with text under a mark: a heading, and a paragraph whose words are bold,
- *  as the editor writes a strong mark. */
 function formatted(): Y.Doc {
   const server = new Y.Doc();
   const heading = new Y.XmlElement("heading");
@@ -61,8 +47,6 @@ function formatted(): Y.Doc {
   return server;
 }
 
-/** The page's copy of the server's document, and the guard's shadow of it after the server's
- *  sync reply reached the page. */
 function loaded(server: Y.Doc): { page: Y.Doc; shadow: Y.Doc } {
   const shadow = new Y.Doc();
   followServer(frame("spec", 0, 1, Y.encodeStateAsUpdate(server)), shadow);
@@ -71,12 +55,10 @@ function loaded(server: Y.Doc): { page: Y.Doc; shadow: Y.Doc } {
   return { page, shadow };
 }
 
-/** How many clients' structs a Yjs v1 update holds: its first number. */
 function readClients(update: Uint8Array): number {
   return readVarUint(createDecoder(update));
 }
 
-/** What the page sends for `change`: the update its own transaction makes. */
 function updateOf(page: Y.Doc, change: (fragment: Y.XmlFragment) => void): Uint8Array {
   const before = Y.encodeStateVector(page);
   page.transact(() => change(page.getXmlFragment("prosemirror")));
@@ -95,14 +77,12 @@ test("a read mark passes only exactly as the seed wrote it", () => {
     true
   );
 
-  // A version the seed did not write: one back moves the read back, one ahead moves it on.
   expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", { version: 0 }, seeded)).toBe(
     false
   );
   expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-1/read", { version: 4 }, seeded)).toBe(
     false
   );
-  // A reply the seed did not mark, a session or a document it marked nothing of.
   expect(
     isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { read_replies: ["r-1", "r-9"] }, seeded)
   ).toBe(false);
@@ -112,7 +92,6 @@ test("a read mark passes only exactly as the seed wrote it", () => {
   expect(isSeededReadMark("PUT", "/api/v1/me/documents/d-2/read", { version: 3 }, seeded)).toBe(
     false
   );
-  // A pin, a clear, a read-through or nothing at all on the same route.
   expect(isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", { pinned: true }, seeded)).toBe(
     false
   );
@@ -128,7 +107,6 @@ test("a read mark passes only exactly as the seed wrote it", () => {
     false
   );
   expect(isSeededReadMark("PUT", "/api/v1/me/agents/s-1/state", {}, seeded)).toBe(false);
-  // A path naming a property every object inherits names no session or document the seed marked.
   expect(
     isSeededReadMark(
       "PUT",
@@ -143,9 +121,7 @@ test("a read mark passes only exactly as the seed wrote it", () => {
   expect(
     isSeededReadMark("PUT", "/api/v1/me/documents/__proto__/read", { version: 3 }, seeded)
   ).toBe(false);
-  // A sign-in route holds no mark the seed wrote.
   expect(isSeededReadMark("PUT", "/auth/logout", { version: 3 }, seeded)).toBe(false);
-  // Another method, another route, or a body that is no object.
   expect(isSeededReadMark("POST", "/api/v1/me/documents/d-1/read", { version: 3 }, seeded)).toBe(
     false
   );
@@ -177,8 +153,6 @@ test("an edit of formatted text is a write, as an update and inside a sync reply
     });
   });
 
-  // Applied to the server's document, the edit runs a transaction of its own and then Yjs's
-  // formatting cleanup, which here cleans nothing: the last transaction changes nothing.
   const copy = new Y.Doc();
   Y.applyUpdate(copy, Y.encodeStateAsUpdate(shadow));
   const sizes: number[] = [];
@@ -200,9 +174,6 @@ test("an edit of formatted text is a write, as an update and inside a sync reply
 
 test("a delete of text the server never got is a write, as an update and inside a sync reply", () => {
   const { page, shadow } = loaded(seeded());
-  // The page types, and the shadow never gets that update; then the page deletes some of what it
-  // typed. A delete whose items the shadow lacks stays pending, so the guard cannot say it changes
-  // nothing.
   updateOf(page, (fragment) => {
     ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "typed ");
   });
@@ -237,15 +208,11 @@ test("the attributes the editor derives on load are dropped as derived, not name
   expect(documentWrite(frame("spec", 0, 2, stamped), shadow)).toBe("derived");
   expect(documentWrite(frame("spec", 0, 1, stamped), shadow)).toBe("derived");
 
-  // The editor's next stamp builds on the one the guard dropped, which the server never got: it
-  // reads against the stamps the guard kept, so it is derived too, not a frame the guard cannot
-  // place.
   const restamped = updateOf(page, (fragment) => {
     ((fragment.get(2) as Y.XmlElement).get(0) as Y.XmlElement).setAttribute("label", "2.");
   });
   expect(documentWrite(frame("spec", 0, 2, restamped), shadow)).toBe("derived");
 
-  // A heading's level is a person's choice, as is any text: either beside the stamp is a write.
   const relevelled = updateOf(page, (fragment) => {
     (fragment.get(0) as Y.XmlElement).setAttribute("level", "3");
   });
@@ -261,16 +228,12 @@ test("the attributes the editor derives on load are dropped as derived, not name
     write: expect.stringMatching(/^a Yjs update to document spec/u),
   });
 
-  // Read against a shadow that never heard the server, the stamp's parent is unknown: the guard
-  // cannot say it changes only what the editor derives, so it is a write.
   expect(documentWrite(frame("spec", 0, 2, stamped), new Y.Doc())).toMatchObject({
     write: expect.stringMatching(/^a Yjs update to document spec/u),
   });
 });
 
 test("a bare sync reply, the page's reads and the rest of the protocol pass", () => {
-  // The reply a page with no change of its own sends: the server's whole state known, so no
-  // struct, only the document's delete set, which every Yjs update carries whole.
   const server = seeded();
   ((server.getXmlFragment("prosemirror").get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 7);
   const { page, shadow } = loaded(server);
@@ -278,7 +241,6 @@ test("a bare sync reply, the page's reads and the rest of the protocol pass", ()
   expect(reply.length).toBeGreaterThan(2);
   expect(documentWrite(frame("spec", 0, 1, reply), shadow)).toBeUndefined();
 
-  // A reply with no struct whose delete set deletes what the server holds is a write.
   const deleting = updateOf(page, (fragment) => {
     ((fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 2);
   });
@@ -287,7 +249,6 @@ test("a bare sync reply, the page's reads and the rest of the protocol pass", ()
     write: expect.stringMatching(/^a sync reply to document spec that changes it/u),
   });
 
-  // Its state vector (sync step 1), awareness (type 1) and authentication (type 2).
   expect(documentWrite(frame("spec", 0, 0, Y.encodeStateVector(page)), shadow)).toBeUndefined();
   expect(documentWrite(frame("spec", 1, 0, new Uint8Array([1, 2, 3])), shadow)).toBeUndefined();
   expect(documentWrite(frame("spec", 2, 0, new Uint8Array()), shadow)).toBeUndefined();
@@ -318,10 +279,7 @@ test("a read is listed only where the list names the route the table serves it b
       ])
     )
   ).toEqual([]);
-  // A sign-in read the list names.
   expect(unlistedShotReads(new Set(["/auth/whoami"]))).toEqual([]);
-  // A route the list does not name, though a listed wildcard would match its path, a path no
-  // route of the table serves, and a sign-in read the list does not name.
   expect(
     unlistedShotReads(
       new Set([
@@ -361,7 +319,6 @@ test("a live frame passes as a subscribe of a listed view or an unsubscribe, and
   expect(liveFrame(subscribe({ kind: "agent", session_id: "s-1" }), isShotView)).toEqual({
     unlisted: "agent",
   });
-  // A block seeded once lists every view kind (`guardBlockSeed`, e2e/block-seed.ts).
   expect(liveFrame(subscribe({ kind: "agent", session_id: "s-1" }), () => true)).toEqual({
     pass: true,
     view: "agent",

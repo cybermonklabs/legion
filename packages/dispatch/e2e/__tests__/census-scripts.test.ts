@@ -1,22 +1,3 @@
-/** The `scripts` census group (`web/scripts/census/groups/scripts.ts`), run over repositories this
- *  file writes. It must credit a `bun run` invocation in a placed shell script that starts at the
- *  repository root and runs `cd` into its package before calling `bun run <name>`, and it must
- *  return on a command whose words hold a form feed, a vertical tab, a no-break space or a
- *  byte-order mark.
- *
- *  It must place a script loaded through transitive runtime imports of shared test support,
- *  including a cycle. A constructed URL can place a script, but must not cause traversal of an
- *  unimported support module. Type-only bindings and arbitrary literals in support modules, support
- *  outside the test directories and unreachable support modules must not place scripts.
- *
- *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
- *  and refuse a target whose command it cannot read. It must read a shell script's own directory,
- *  `$(dirname "${BASH_SOURCE[0]}")` before the script's first `cd`, as a path from the repository
- *  root, and as nothing after that `cd`. Run by the census runner over this repository, it must
- *  give each file of the runner's `groups/` the runner as a place, which the runner's loader line
- *  gives.
- */
-
 import { beforeAll, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
@@ -39,10 +20,6 @@ const groupFile = fileURLToPath(
 const runnerFile = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const groupsDirectory = fileURLToPath(new URL("../../web/scripts/census/groups", import.meta.url));
 const scratch = temporaryDirectories("census-scripts");
-// The git binary `git` on PATH runs, never a wrapper or a mise shim (docs/testing/bun-tests.md),
-// linked as `git` into a directory of this file's own: the rows run it by that path for their
-// fixtures, and the directory goes first on the children's PATH for the group's own
-// `git ls-files`. And this Bun.
 const withoutGit = skipWithout("git");
 const gitDirectory = temporaryDirectory("census-scripts-git");
 const git = join(gitDirectory, "git");
@@ -51,10 +28,6 @@ beforeAll(async () => {
 });
 const bun = process.execPath;
 
-/** The environment of every child a row starts: a home of the row's own with no git configuration
- *  in it (`versionControlEnvironment`), no Bun transpiler cache written into that home
- *  (`bunCacheOff`), and this process's `PATH` behind the directory of the linked git. Call it from a row, so
- *  `scratch` removes the home after that row. */
 function rowEnvironment(): Record<string, string> {
   return {
     ...versionControlEnvironment(scratch("home")),
@@ -63,8 +36,6 @@ function rowEnvironment(): Record<string, string> {
   };
 }
 
-/** A git repository in a directory of the row's own that holds `files`, each of them added. It
- *  waits for two short children, run with `env`: `git init` and `git add -A`. */
 async function fixtureRepository(
   files: Record<string, string>,
   env: Record<string, string>
@@ -91,11 +62,6 @@ async function fixtureRepository(
   return repo;
 }
 
-/** The hits and the counts of the group over `repo`, run in a child of the row's own with `env`.
- *  The child takes no git setting of this process and no global or system git configuration. A
- *  lexer that does not move on throws at once, so the child exits non-zero and the row fails with
- *  its stderr, which names where the lexer stopped. The child's bound is the backstop for any
- *  other hang: a loop in this process could not be stopped. It waits for one short child. */
 async function groupRun(
   repo: string,
   env: Record<string, string>
@@ -144,10 +110,6 @@ test.skipIf(withoutGit)(
 test.skipIf(withoutGit)(
   "the group returns on a form feed, a vertical tab, a no-break space and a byte-order mark in a command",
   async () => {
-    // Bash ends a word at none of these characters, so each is part of a word. A lexer that ends
-    // a word at one does not move on: it throws at once, naming the index and the character, and
-    // the child exits non-zero, which the row reports with its stderr. The child's bound stays
-    // the backstop for any other hang.
     const scripts = {
       "no-break": "bun run\u00a0lint",
       "form-feed": "bun run a\fb",
@@ -164,7 +126,6 @@ test.skipIf(withoutGit)(
     );
 
     const { counts } = await groupRun(repo, env);
-    // The one file under a `scripts` directory, and the three package scripts.
     expect(counts.items).toBe(1 + Object.keys(scripts).length);
   },
   rowLimit("short", "short", "short")
@@ -239,10 +200,6 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
   rowLimit("short", "short", "short")
 );
 
-// The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
-// command from its directory, the default `bun run <name>` of `bun_script_test` among them, and
-// the group follows a shell script a target runs as it follows one a workflow step runs. A target
-// tagged `manual` runs in no job, so it places nothing.
 test.skipIf(withoutGit)(
   "a test target of a package's BUILD.bazel places what its command runs, and a manual one places nothing",
   async () => {
@@ -284,12 +241,6 @@ test.skipIf(withoutGit)(
   rowLimit("short", "short", "short")
 );
 
-// A self-test that was a target's `before` hook is placed by no step: the group reads a target's
-// command alone, never its `before`, so a script run only from a `before` string is reported
-// unplaced. The fix for that is a target of its own whose command runs the self-test, from the
-// root (directory = ".") where the self-test, like packages/dispatch/scripts/check-clones-ci.test.sh,
-// finds the wrapper it exercises by a path from the root. This checks both halves: a self-test run
-// by such a command is placed, and the same self-test behind a `before` instead is not.
 test.skipIf(withoutGit)(
   "a self-test run by a root-directory command is placed, and one run only by a before hook is not",
   async () => {
@@ -325,12 +276,6 @@ test.skipIf(withoutGit)(
   rowLimit("short", "short", "short")
 );
 
-// A shell script's own directory, `$(dirname "${BASH_SOURCE[0]}")` at the start of a word, is the
-// one value the group evaluates: before the script's first `cd` it is the script's directory from
-// the repository root, whatever directory the script was started in. After a `cd` it names nothing,
-// since a relative BASH_SOURCE then names a path from the directory the shell left. The wrapper has
-// the shape of scripts/check-clones-ci.sh, which the check_clones target runs: it moves to the root
-// from its own directory, then into its package, and runs the package script there.
 test.skipIf(withoutGit)(
   "a script's own directory before its first cd names paths from the repository root, and after it nothing",
   async () => {
@@ -371,8 +316,6 @@ test.skipIf(withoutGit)(
   rowLimit("short", "short", "short")
 );
 
-// The group reads a target's command from literals alone, so a target whose command is written
-// any other way fails the census as UNKNOWN rather than leaving a step out.
 test.skipIf(withoutGit)(
   "a target whose command the group cannot read makes the census UNKNOWN",
   async () => {
@@ -405,10 +348,6 @@ test.skipIf(withoutGit)(
   rowLimit("short", "short", "short")
 );
 
-// The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
-// so the group gives each file of that directory the runner as a place of kind 2. The runner runs
-// from this package of this repository, as `bun run census:structure` runs it; its exit status is
-// not read, since any item of the repository with no place fails it.
 test.skipIf(withoutGit)(
   "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
   async () => {
@@ -421,8 +360,6 @@ test.skipIf(withoutGit)(
       from: import.meta.url,
     });
     const lines = stdout.split("\n");
-    // The line the group prints for each file, `<path>: <place>; <place>...`, where it holds no
-    // such place, or where the group printed no line for the file.
     const unplaced = readdirSync(groupsDirectory)
       .sort()
       .flatMap((file) => {

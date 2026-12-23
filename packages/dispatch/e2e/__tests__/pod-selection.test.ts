@@ -8,8 +8,6 @@ const pod = fileURLToPath(new URL("../tools/job/pod.sh", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "pod-selection-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
-// CI places some browser targets in a test-x86_64 or test-arm64 leg, so the targets a replay runs
-// are every leg's labels among the suite's, not test-browser's alone.
 test("the selected targets are every leg's labels among the universe's", () => {
   const p = "//packages/dispatch";
   const selection = join(scratch, "selection.json");
@@ -34,8 +32,6 @@ test("the selected targets are every leg's labels among the universe's", () => {
   expect(ran.exitCode).toBe(0);
 });
 
-// A commit that ships dispatch-browser-runtime-inputs.sh runs its own copy; one that predates it
-// runs the launcher's copy, the text pod.sh takes as its second argument.
 for (const [name, own, ran] of [
   ["the tree's own runtime script runs where the tree has one", true, "own"],
   ["the launcher's copy runs where the tree has no runtime script", false, "launcher"],

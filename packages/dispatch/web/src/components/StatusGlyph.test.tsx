@@ -6,8 +6,6 @@ import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "
 import { StatusGlyph } from "./StatusGlyph";
 import { statusGlyph, statusGlyphElement, statusTone } from "./status-glyph";
 
-/** Each group's shapes, as tag, fill and stroke: a tick for done, a ring with its left half
- *  filled for the work that moves, an empty ring for every other status. */
 const TICK = [["path", "none", "currentColor"]];
 const HALF = [
   ["circle", "none", "currentColor"],
@@ -15,7 +13,6 @@ const HALF = [
 ];
 const RING = [["circle", "none", "currentColor"]];
 
-/** Every status Dispatch knows, with the shape and the colour of its group. */
 const GROUPS: readonly [
   status: string,
   glyph: string,
@@ -33,7 +30,6 @@ const GROUPS: readonly [
   ["retro", "○", RING, pageStatusIdleText],
 ];
 
-/** What a drawn mark shows a reader and assistive technology. */
 function markOf(svg: Element | null | undefined) {
   return {
     glyph: svg?.getAttribute("data-status-glyph"),
@@ -58,7 +54,6 @@ test("the groups cover every status Dispatch knows", () => {
   expect(GROUPS.map(([status]) => status).sort()).toEqual([...issueStatuses].sort());
 });
 
-// C2: the React component and the DOM builder draw one mark from one module's data.
 test("each status draws its group's shape and colour, named by its words, in React and in the DOM", () => {
   for (const [status, glyph, shapes, tone] of GROUPS) {
     const expected = {
@@ -86,7 +81,6 @@ test("each status draws its group's shape and colour, named by its words, in Rea
       );
       expect(built.namespaceURI).toBe("http://www.w3.org/2000/svg");
       expect({ status, ...markOf(built) }).toEqual({ status, ...expected });
-      // One markup for both, so the editor's titles and the rows draw exactly what React draws.
       expect(built.outerHTML).toBe(view.container.innerHTML);
     } finally {
       view.unmount();
@@ -114,9 +108,6 @@ test("a status Dispatch does not know draws the empty ring, named by the status 
   });
 });
 
-// The issue page's status pill and its Status row write the status's words beside the shape, so
-// the shape there is drawn by its glyph alone: hidden from assistive technology rather than read
-// twice, and in the colour of its slot, which the pill gives the status's tone.
 test("a shape drawn by its glyph alone is hidden, names nothing and takes its slot's colour", () => {
   const view = render(<StatusGlyph glyph="◐" />);
   try {

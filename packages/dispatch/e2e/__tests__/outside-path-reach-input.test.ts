@@ -1,12 +1,3 @@
-/** What `e2e/acceptance/outside-path-reach.sh` decides before any probe: the inputs it refuses
- *  (the origin, the target list and its lines, the shell, the tools on PATH), the origin's answers
- *  to its two HTTP reads, and its classifier, driven through the script's classify hook; and on
- *  which libcurl the probe of the origin asks for its count of TCP connects. The one row here that
- *  reaches the probes answers every call of curl and sleep with stand-ins, so no row needs a
- *  network beyond the loopback fake Dispatch most of them stand up, and none waits out a round.
- *  `outside-path-reach-fixtures.ts` holds the fixtures and says how they work.
- */
-
 import { describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -42,8 +33,6 @@ const {
 } = reachFixtures();
 
 describe.concurrent("outside-path-reach.sh", () => {
-  // Five recorded probes judged in order, through the script's classify hook, so the odd answer
-  // stands at a position each row fixes rather than one a race picks.
   const reached = "28 0.000027 0.000113";
   const refused = "7 0.000010 0.000000";
   const odd35 = "35 0.000010 0.000000";
@@ -69,7 +58,6 @@ describe.concurrent("outside-path-reach.sh", () => {
           `${reachedLine}; probes: unreachable, unreachable, unreachable, UNKNOWN, REACHED`,
         ],
       ];
-      // The one odd answer at each position in turn, the other rounds refused.
       for (let position = 0; position < 5; position++) {
         for (const [answer, line, name] of [
           [reached, reachedLine, "REACHED"],
@@ -117,7 +105,6 @@ describe.concurrent("outside-path-reach.sh", () => {
         [503, 401, { code: "NO_IDENTITY" }],
         [200, 403, { code: "NO_IDENTITY" }],
         [200, 302, { code: "NO_IDENTITY" }],
-        // A proxy of its own that refuses every path but a health route it answers itself.
         [200, 401, { error: "unauthorized" }],
       ] as const;
       const origins = await Promise.all(
@@ -160,10 +147,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // A run's output can be posted where anyone reads it, such as a public CI log, so it names this
-  // device's host name nowhere: neither a HOSTNAME the environment hands bash, which bash keeps,
-  // nor the one bash reads from the system where the environment names none. Both runs stop at an
-  // origin that does not answer, after the header lines, and each must have printed them.
   row(withoutTools)(
     "prints the device's host name in no line, whether the environment names it or bash reads it",
     async () => {
@@ -201,8 +184,6 @@ describe.concurrent("outside-path-reach.sh", () => {
         ["https://[::127.0.0.1]:8443", "1"],
         ["https://[0:0::ffff:7f00:1]", "1"],
         ["https://[0000:0000:0000:0000:0000:ffff:7f00:0001]:8443", "1"],
-        // One rule for the origin's host and a target's: no empty label, and an IPv6 address is
-        // hexadecimal digits and colons alone, so curl reads none as a URL range.
         ["https://a..b", "1"],
         ["https://.example", "1"],
         ["https://[1-1:1]", "1"],
@@ -238,10 +219,6 @@ describe.concurrent("outside-path-reach.sh", () => {
           "OUTSIDE_PATH_ORIGIN_CONNECT_SECONDS",
           "OUTSIDE_PATH_ORIGIN_READ_SECONDS",
         ] as const;
-        // A curl built with the synchronous resolver gives up before it resolves a name with under
-        // 1000 ms of the bound left, which a 1 s bound reaches once 1 ms has passed; curl reads 0
-        // as no bound; and curl 7.55 and later refuse a bound past 2147483 s where a long has 32
-        // bits: so 1, 0.5, 0 and 1000000 are refused, as is anything not digits.
         const values = [
           "abc",
           "0",
@@ -300,12 +277,9 @@ describe.concurrent("outside-path-reach.sh", () => {
         [Array(6).fill("7 0.1 0.0").join("; "), "UNKNOWN: OUTSIDE_PATH_CLASSIFY is neither"],
       ] as const;
       const classes = [
-        // A resolver that never answered: the lookup timed out, so nothing was tried.
         ["28 0.000000 0.000000", "unresolved (lookup timed out)"],
-        // A blackholed address: the lookup completed and the connect timed out.
         ["28 0.000027 0.000000", "unreachable"],
         ["28 0.999999 0.000000", "unreachable"],
-        // A lookup that took a second or more left the connect too little of its three seconds.
         [
           "28 1.000000 0.000000",
           "UNKNOWN (the lookup took 1.000000 s of the 3 s to connect, too long to read a timed-out connect as unreachable; curl exit 28, time_connect 0.000000)",
@@ -316,7 +290,6 @@ describe.concurrent("outside-path-reach.sh", () => {
         ],
         ["28 0.000027 0.000113", "REACHED"],
         ["7 0.000010 0.000000", "unreachable"],
-        // A completed connect is REACHED whatever the exit.
         ["7 0.000010 0.000200", "REACHED"],
         ["6 0.000000 0.000000", "unresolved"],
         [
@@ -350,9 +323,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // An https origin whose TLS handshake was still running when the probe's connect bound ended:
-  // TCP connected, and curl 7.88 and later print time_connect 0.000000 for it, but count the
-  // connect in num_connects.
   row(withoutTools)(
     "reads a recorded count of TCP connects: one or more is REACHED though time_connect is zero, and none or no count reads by the times alone",
     async () => {
@@ -384,12 +354,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // The same stalled handshake in a run: this row's curl prints time_connect 0.000000 for the
-  // origin's probe, with the count of one TCP connect after it only where the probe asks for the
-  // count, and answers every other call itself, as its sleep does at once, so no run reaches a
-  // network or waits out a round. A libcurl older than 7.70 counts a connect when it starts, so
-  // the probe must not ask it, whatever version the curl tool was built at, and the origin then
-  // reads unreachable.
   row(withoutTools)(
     "asks the origin's probe for its count of TCP connects on a libcurl of 7.70 or later alone, whatever the curl tool's version, and reads a counted connect REACHED",
     async () => {
@@ -462,8 +426,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     );
   }
 
-  // bash 3.2 cuts a line at a NUL byte, so `42<NUL>22` would be probed as port 42; bash 5 drops
-  // the byte and probes 4222. Neither is the line as written, so a list holding one is refused.
   row(withoutTools)("refuses a target list holding a NUL byte", async () => {
     const holding = holdingTarget();
     const origin = await fakeDispatch();
@@ -483,12 +445,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   });
 
-  // A read that stops before the end of the list, here by a TMOUT=1 the device's shell makes
-  // readonly (through BASH_ENV, which bash reads at its start), so the script cannot unset it.
-  // The list's first line comes at once and the pipe then stays open with nothing more until the
-  // script exits, so the read can end only at its timeout, however late this host runs the script.
-  // bash 5 says so with read's status 142; bash 3.2 gives 1 and keeps nothing it read, as at the
-  // end of an empty list. Either way the run refuses before it goes on the network.
   row(withoutTools)(
     "refuses a target list whose read stopped before the end of the list",
     async () => {
@@ -614,7 +570,6 @@ describe.concurrent("outside-path-reach.sh", () => {
   row(withoutTools)(
     "refuses a target list it cannot read whole or a line it cannot take, before going on the network",
     async () => {
-      // A list with a byte outside printable ASCII, tab and LF at `offset`, counted from 0.
       const bad = (text: string, offset: number) => {
         const where = written(text);
         return [where, byteRefusal(where, offset)] as const;
@@ -628,7 +583,6 @@ describe.concurrent("outside-path-reach.sh", () => {
             "target hub: svc:envoy-hub is a Tailscale service selector",
           ],
           [await list("hub host_name 4222"), "target hub: host_name is neither a host name"],
-          // curl reads [1-1:1] as a range, and would probe telnet://1:4222 in its place.
           [await list("hub 1-1:1 4222"), "target hub: 1-1:1 is neither a host name nor an address"],
           [await list("hub fd00::g 4222"), "target hub: fd00::g is neither a host name nor an"],
           [await list("hub a..b 4222"), "target hub: a..b is neither a host name nor an address"],
@@ -636,8 +590,6 @@ describe.concurrent("outside-path-reach.sh", () => {
           [await list("hub 127.0.0.1 0443"), "target hub: 0443 is not a TCP port"],
           [await list("hub 127.0.0.1 65536"), "target hub: 65536 is not a TCP port"],
           [await list("hub 127.0.0.1 nats"), "target hub: nats is not a TCP port"],
-          // An address written any way but the canonical dotted quad names another host than it
-          // seems to: curl reads 172.020.000.021 in octal, as 172.16.0.17.
           [
             await list("hub 172.020.000.021 4222"),
             "target hub: 172.020.000.021 is not an IPv4 address written as four numbers",
@@ -646,28 +598,19 @@ describe.concurrent("outside-path-reach.sh", () => {
           [await list("hub 10.0.0.256 4222"), "target hub: 10.0.0.256 is not an IPv4 address"],
           [await list("hub 0x7f000001 4222"), "target hub: 0x7f000001 is not an IPv4 address"],
           [await list("hub 127.0.0.0x1 4222"), "target hub: 127.0.0.0x1 is not an IPv4 address"],
-          // A file saved with CR line endings alone is one line to `read`, and an inline comment
-          // on its first target would cut every later one away: a CR is taken only where an LF
-          // follows it at once, so a lone one at the end and one before anything else refuse.
           bad("closed 127.0.0.1 1 # closed port\rhub 127.0.0.1 4222\r", 32),
           bad("a 127.0.0.1 1\nb 127.0.0.1 2\r", 27),
           bad("a 127.0.0.1 1\r\r\n", 13),
           bad("a 127.0.0.1 1\rb 127.0.0.1 2\n", 13),
-          // A byte-order mark is taken at offset 0 alone.
           bad("a 127.0.0.1 1\n\ufeffb 127.0.0.1 2\n", 14),
           bad("\ufeff\ufeffa 127.0.0.1 1\n", 3),
-          // The offset counts every byte before it, the CR of a CRLF line included.
           bad("a 127.0.0.1 1\r\nb 127.0.0.1 2\nc 127.0.0.1 3 # \u00e9\n", 45),
-          // An IPv6 address holding an IPv4 one names another host than the IPv4 address does
-          // (::127.0.0.1 is not loopback), or none on a v6-only stack (::ffff:127.0.0.1).
           [
             await list("hub ::127.0.0.1 4222"),
             "target hub: ::127.0.0.1 is an IPv6 form of an IPv4 address; write the IPv4 address itself",
           ],
           [await list("hub ::ffff:127.0.0.1 4222"), "target hub: ::ffff:127.0.0.1 is an IPv6 form"],
           [await list("hub ::FFFF:7f00:1 4222"), "target hub: ::FFFF:7f00:1 is an IPv6 form"],
-          // A dot before a colon is no part of any address, and the likeliest typo writes the port
-          // into the host.
           [await list("hub .::1 4222"), "target hub: .::1 is neither a host name nor an address"],
           [
             await list("hub a.b::1 4222"),
@@ -699,7 +642,6 @@ describe.concurrent("outside-path-reach.sh", () => {
           }))
         );
         expect(await origin.seen()).toEqual([]);
-        // A list it cannot open, or a read error, refuses with bash's own words at the end.
         const [directory, missing] = await driveEach(
           [scratch, join(scratch, "no-such-list.txt")].map((where) => ({
             OUTSIDE_ORIGIN: `http://127.0.0.1:${origin.port}`,
@@ -708,7 +650,6 @@ describe.concurrent("outside-path-reach.sh", () => {
         );
         if (directory === undefined || missing === undefined)
           throw new Error("two runs, two results");
-        // The path is the test's own temporary directory's, which may hold a space.
         expect(verdict(directory)).toMatch(
           /^UNKNOWN: OUTSIDE_PATH_TARGETS names .+, which this device could not read whole: .*read error: 0: Is a directory$/
         );
@@ -724,8 +665,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // A byte that `read` does not split on, written after an inline comment, puts the next target
-  // in the comment: here that target is a listening hub, so the run would pass without it.
   const separators: [string, string][] = [
     ["SOH", "\x01"],
     ["BS", "\x08"],
@@ -786,8 +725,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // NEL in Latin-1 is the one byte 0x85, which no UTF-8 line break is: a reader of that encoding
-  // splits the line there, and the hub after it would be lost in the comment, the run passing.
   row(withoutTools)(
     "refuses the raw byte 0x85 after a comment, which would hide the target after it",
     async () => {
@@ -832,7 +769,6 @@ describe.concurrent("outside-path-reach.sh", () => {
   row(withoutTools)(
     "refuses every byte after a comment but printable ASCII, tab and LF, which it takes",
     async () => {
-      // A curl this old stops a list the script takes before the network, so no probe runs.
       const path = pathWithCurl(
         `case "$*" in *--version*) echo 'curl 7.39.0 (x86_64-redhat-linux-gnu) libcurl/7.39.0'; exit 0 ;; esac`
       );
@@ -842,11 +778,6 @@ describe.concurrent("outside-path-reach.sh", () => {
       const cases = locales.flatMap((locale) =>
         Array.from({ length: 256 }, (_, byte) => ({ locale, byte }))
       );
-      // 16 runners at once, each running its share of the cases one after another: 16 runs at a
-      // time, from 16 children of the test process for the 768 runs. Each runner is a Bun.spawn the
-      // test process waits on, and under the load rowTimeout's reading names the row took at most
-      // 23.7 s with 16 and 24.2 s with 64. No run reaches the network: a taken byte stops at the
-      // old curl, a refused one before it.
       const runners = 16;
       const shares = Array.from({ length: runners }, (_, runner) =>
         cases
@@ -889,9 +820,6 @@ describe.concurrent("outside-path-reach.sh", () => {
     }
   );
 
-  // Each spelling of an IPv4-mapped address, and two with a dotted IPv4 part. A v6-only device
-  // (OpenBSD, or Linux with bindv6only=1) connects to none of them, so the hub each names, which
-  // listens on 127.0.0.1, would read unreachable there and the run would pass.
   const mapped = [
     "::ffff:127.0.0.1",
     "::127.0.0.1",

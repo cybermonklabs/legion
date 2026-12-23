@@ -1,8 +1,3 @@
-/**
- * The draft matrix's coverage list, comment edit (INFRA-1503): each composer census item that
- * `draft-matrix.edit.test.tsx` answers for, held to one of its tests or to one of the numbered
- * reasons below, as `__tests__/composer-census/coverage.ts` says.
- */
 import {
   type Answer,
   answers,
@@ -10,8 +5,6 @@ import {
   cells,
 } from "../../__tests__/composer-census/coverage";
 
-/** The hosts of the edit file's rows, as its titles name them: the host and its move off the
- *  screen and back. */
 const CONVERSATION_CARD = {
   move: "Collapse thread, then Expand thread",
   name: "Conversation card",
@@ -24,7 +17,6 @@ type Host = typeof CONVERSATION_CARD;
 
 const HELD = ["typed", "refused", "stopped"] as const;
 
-/** The first table's cells of a host: each state, over the base unchanged and changed. */
 function away(host: Host): Answer[] {
   return HELD.flatMap((held) =>
     ["unchanged", "changed"].map((base) => ({
@@ -33,8 +25,6 @@ function away(host: Host): Answer[] {
   );
 }
 
-/** The second table's cells of a host: each state, the comment changed to newer text or to the
- *  edit's own while the editor is on screen. */
 function onScreen(host: Host): Answer[] {
   return HELD.flatMap((held) =>
     ["newer text", "the edit's own text"].map((change) => ({
@@ -43,19 +33,16 @@ function onScreen(host: Host): Answer[] {
   );
 }
 
-/** The third table's cells of a host. */
 function replyEdit(host: Host): Answer[] {
   return cells(
     `${host.name} edit · Edit on the reader's reply in the thread, then on the comment again`
   );
 }
 
-/** The fourth table's cells of a host. */
 function reloaded(host: Host): Answer[] {
   return cells(`${host.name} edit · the page reloaded, then back`);
 }
 
-/** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. The editor's address is its comment (`edit`, under the send name `[\"comment-edit\", id]`): another comment's editor is another address under a name of its own, so no move of the host's gives an editor another comment.",
   2: "2. A comment that leaves its thread's list, and a thread that leaves the Conversation's or the margin's list (its resolution, the Conversation's All, Open and Closed filter, another document's list), unmount the editor with its row or its card, as Collapse thread and another thread's opening do in the rows above. The Conversation draws its cards in steps (`useDrawnCount`) and keeps each card a step has drawn mounted while the list holds it and its filter stands, whatever is listed above it; a change of its filter draws the list from its first ten cards again, which unmounts each card further down with its editor, as a thread leaving the list does, and the step that draws it again draws it as one listed again.",

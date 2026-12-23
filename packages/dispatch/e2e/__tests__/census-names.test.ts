@@ -6,23 +6,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
-// The `names` group of the structure census, run as `bun run census:structure --group names` runs
-// it in `packages/dispatch` (CI runs the group in //packages/dispatch:census_structure, beside the
-// guidance and scripts groups), over a small repository each row commits: the group lists the
-// tracked files through `git ls-files` and reads the old package name through `git grep`, so each
-// row writes the few files its claim needs and reads the lines the census printed.
-
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-names");
 
-/** The package's old name, built from two parts as the group builds it, so no tracked file of
- *  this repository names it. */
 const oldName = ["@sjawhar", "dispatch"].join("/");
 
-/** A tree with each kind the group counts written the allowed way: the package's three manifests
- *  under its new name, an app file that imports its own module, a harness module that imports the
- *  broker client by its package, and an outside page that imports the harness by its package. The
- *  group reads the four source files and none of the manifests or the README. */
 const clean: Tree = {
   "README.md": 'Import the harness as `import { signIn } from "../packages/dispatch/e2e/users"`.\n',
   "docs/site/media/harness.ts": 'export { signIn } from "@legion/dispatch-e2e/users";\n',
@@ -36,7 +24,6 @@ const clean: Tree = {
   "packages/dispatch/web/src/fonts/inter/package.json": json({ name: "inter" }),
 };
 
-/** The lines of the five counts, each 0 unless given. */
 function counts(
   given: Partial<
     Record<"testImports" | "outsideImports" | "brokerImports" | "oldName" | "manifests", number>
@@ -54,12 +41,9 @@ function counts(
   ];
 }
 
-/** The hit line of an import of `specifier` into the harness from `path`. */
 const harnessHit = (path: string, line: number, form: string, specifier: string): string =>
   `hit ${path}: relative import into packages/dispatch/e2e, line ${line}: ${form} "${specifier}"`;
 
-/** `bun run census:structure --group names` in `repo`'s `packages/dispatch`: its exit status and
- *  the lines it printed. It prints nothing on stderr. */
 async function census(repo: string): Promise<{ code: number; lines: string[] }> {
   const { code, stderr, stdout } = await runBounded({
     argv: [process.execPath, script, "--group", "names"],
@@ -105,8 +89,6 @@ test(
   rowLimit("short")
 );
 
-// `dpop` is imported twice, once for a type and once for a value, so a count of the files or of
-// the modules would read 1 or 2.
 test(
   "CN4: a relative import of packages/cipher-client/src from packages/dispatch/e2e is a hit per import",
   async () => {
@@ -181,7 +163,6 @@ test(
   rowLimit("short")
 );
 
-// The test-named file, and the module of `__tests__` that imports its neighbour, are not read.
 test(
   "CN7: a production-named file under web/src that imports from __tests__ is a hit; a test-named one is not",
   async () => {
@@ -207,7 +188,6 @@ test(
   rowLimit("short")
 );
 
-/** An MDX page with its frontmatter, then `body`. */
 const page = (body: string): string => `---\ntitle: Probe\n---\n\n${body}`;
 
 const fromPage = "../../../../../packages/dispatch/e2e/session-ids";
@@ -233,8 +213,6 @@ test(
   rowLimit("short")
 );
 
-// Each script runs `bun -e` from its package's directory, one above its own, as a script that
-// changes to its package first does, so the specifier names the harness from there.
 test(
   "CN9: a shell file outside the package that runs `bun -e` with a relative import of packages/dispatch/e2e is a hit once, and one whose `bun -e` imports @legion/dispatch-e2e is no hit",
   async () => {
@@ -259,8 +237,6 @@ test(
   rowLimit("short")
 );
 
-// The relative script writes its specifier between escaped quotes, as a string inside a string
-// does; the other is a template string.
 test(
   "CN10: a TypeScript file outside the package that passes a string holding a relative import of packages/dispatch/e2e to `bun -e` is a hit once, and a string holding an import of @legion/dispatch-e2e is no hit",
   async () => {

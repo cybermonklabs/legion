@@ -20,22 +20,14 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
-// The row mounts the form's label of the question (`useQuestionLabel`), which reads the question
-// through the Markdown engine, a module loaded on first use (`markdown-engine.ts`). So the engine
-// is loaded before the row begins, and the row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
 
-/** A press the browser made: React hands the handlers this native event, and the named presses
- *  time only trusted ones. */
 function trustedClick(target: Element): void {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
   Object.defineProperty(event, "isTrusted", { value: true });
   target.dispatchEvent(event);
 }
 
-// The issue page draws the body in its Conversation, where a press of Answer is the named press
-// of the answer (`TIMING_MARK.askAnswer`): its write asks Dispatch to time it. The margin's press
-// asks nothing (`margin-answer-timing.test.tsx`).
 test("a trusted press of Answer in the issue page's Conversation sends the answer timed", async () => {
   const ask = openAsk({ id: "00000000-0000-4000-8000-0000000000a2" });
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
@@ -56,7 +48,6 @@ test("a trusted press of Answer in the issue page's Conversation sends the answe
     answer: { at: "2026-10-08T02:00:00Z", selected: ["Ship"], text: null, user: "alice" },
     state: "answered",
   };
-  // The real transport, answered with a valid timing ID as Dispatch answers a timed write.
   const answerPath = `/api/v1/asks/${ask.id}/answer`;
   async function answerFetch(input: RequestInfo | URL): Promise<Response> {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
@@ -105,7 +96,6 @@ test("a trusted press of Answer in the issue page's Conversation sends the answe
     });
     expect(write?.method).toBe("POST");
     expect(new Headers(write?.headers).get(DISPATCH_TIMING_HEADER)).toBe("1");
-    // The answer lands, and the body draws its record in place of the form.
     await within(view.container).findByRole("button", { name: "Change answer" });
   } finally {
     view.unmount();
@@ -122,7 +112,6 @@ test("a trusted press of Answer in the issue page's Conversation sends the answe
   }
 });
 
-/** The ask `ask` as its read carries a rewrite in state `state`, which ran after any press. */
 function rewrittenRead(ask: Ask, state: TextRewrite["state"], question = ask.question): Ask {
   return openAsk({
     ...ask,
@@ -136,7 +125,6 @@ function rewrittenRead(ask: Ask, state: TextRewrite["state"], question = ask.que
   });
 }
 
-/** Dispatch's answer to a press of Rewrite on `ask`: the run started. */
 function startedRun(ask: Ask): AskRewriteAnswer {
   return {
     ask_id: ask.id,
@@ -150,9 +138,6 @@ function startedRun(ask: Ask): AskRewriteAnswer {
   };
 }
 
-/** Draws the body of `ask` with Rewrite's write `rewrite`, with the page's clock and RUM in the
- *  row's hands: `clock.now` is what `performance.now()` answers, and `marks()` the page's
- *  `dispatch.model-aid` actions so far. */
 function drawRewrite(ask: Ask, rewrite: (id: string) => Promise<AskRewriteAnswer>) {
   const clock = { now: 1_000 };
   const now = spyOn(performance, "now").mockImplementation(() => clock.now);
@@ -192,7 +177,6 @@ test("a press of Rewrite sends one model-aid action, shown, timed from the press
   try {
     await card.press();
     await within(card.view.container).findByRole("status");
-    // A read the press did not cause, drawn before it: the read still carries no rewrite.
     expect(card.marks()).toEqual([]);
     card.clock.now = 1_640;
     card.rerender(
@@ -202,7 +186,6 @@ test("a press of Rewrite sends one model-aid action, shown, timed from the press
       />
     );
     await within(card.view.container).findByRole("button", { name: "Rewritten" });
-    // A refine of the same run draws new words under the same badge: the press is measured.
     card.rerender(
       <Body
         ask={rewrittenRead(ask, "rewritten", "Clearer still?")}
@@ -367,7 +350,6 @@ test("a rewrite of another ask drawn in the card after a press sends nothing for
       />
     );
     await within(card.view.container).findByRole("button", { name: "Rewritten" });
-    // The card draws the first ask again, its rewrite in place by now: that press has ended.
     card.rerender(<Body ask={rewrittenRead(ask, "rewritten", "Clearer?")} rewrite={rewrite} />);
     await within(card.view.container).findByText("Clearer?");
     expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "abandoned" }]);

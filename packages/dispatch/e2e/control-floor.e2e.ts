@@ -56,8 +56,6 @@ interface FloorSeed {
   readonly key: string;
 }
 
-/** One issue with a spec, assigned to alice, and one open question of hers on it, which today's
- *  Inbox lists. */
 async function seedFloor(): Promise<FloorSeed> {
   await createProject({ key: "FLR", name: "Control floor" });
   const issue = await createIssue({
@@ -74,7 +72,6 @@ async function seedFloor(): Promise<FloorSeed> {
   return { askId: ask.id, key: issue.key };
 }
 
-/** The box of `control`, which must be drawn. */
 async function box(control: Locator, what: string): Promise<{ height: number; width: number }> {
   await expect(control, `${what} is not drawn`).toBeVisible();
   // The control is drawn, waited for above, so its box is the drawn one.
@@ -83,14 +80,10 @@ async function box(control: Locator, what: string): Promise<{ height: number; wi
   return { height: read.height, width: read.width };
 }
 
-/** The seeded issue's Conversation on the new page: the issue's own address opens Dashboard,
- *  which draws no outline and no Contents list (`contents-frame.tsx`). */
 function conversationPath(key: string): string {
   return `${presetPath(key, "conversation")}?issue_page=new`;
 }
 
-/** The new page of the seeded issue at `width`, with the Contents list's Focus branch toggle:
- *  the pane's from 1024 px, the Outline sheet's below it. */
 async function focusToggle(page: Page, key: string, width: number): Promise<Locator> {
   await page.setViewportSize(viewportAt(width));
   await gotoIssue(page, conversationPath(key));
@@ -99,8 +92,6 @@ async function focusToggle(page: Page, key: string, width: number): Promise<Loca
   return focusBranchControl(outlineSheet(page));
 }
 
-/** The choices of the view row's menu, which the row's one control opens below 1280 px: the
- *  shared display menu's rows, each a label around its radio (`DisplayMenu.tsx`). */
 async function menuItems(page: Page): Promise<Locator> {
   await presetChooser(page).click();
   const items = presetMenu(page).locator("label:has(input[type='radio'])");
@@ -109,7 +100,6 @@ async function menuItems(page: Page): Promise<Locator> {
   return items;
 }
 
-/** The owner link of the seeded question's row in today's Inbox, at `width`. */
 async function inboxLink(page: Page, askId: string, width: number): Promise<Locator> {
   await page.setViewportSize(viewportAt(width));
   await page.goto("/?assignee=everyone");
@@ -170,7 +160,6 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   const context = await asUser(browser, "alice", { hasTouch: true });
   try {
     const page = await context.newPage();
-    // Soft, so a run reports every control under the floor, the menu's items after the toggle.
     const atLeast44 = (read: { height: number; width: number }, what: string) => {
       expect
         .soft(read.height, `${what} is under 44 px tall at ${width} px`)
@@ -200,9 +189,6 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
   }
 });
 
-/** The heights these controls' own classes give them at 1280 and 1440 px, with a mouse and with
- *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
- *  a pixel. */
 const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
   1280: [24, 33, 33, 33, 33, 33, 33, 33],
   1440: [24, 33, 33, 33, 33, 33, 33, 33],
@@ -243,19 +229,14 @@ test("at 1280 px and above nothing changes", async ({ browser }) => {
   }
 });
 
-/** A media condition with its width written as Media Queries 4's range, `(width <= Npx)`, as a
- *  minifier may write it, in the form `styles.css` writes it, `(max-width: Npx)`. */
 function legacyWidth(condition: string): string {
   return condition.replace(/\(width\s*<=\s*(\d+px)\)/g, "(max-width: $1)");
 }
 
-// The stylesheet's `(width < 80rem) and (any-pointer: coarse)`, as the CSSOM serializes it
-// (`CSSMediaRule.conditionText`).
 const COARSE_FLOOR = "(not (min-width: 80rem)) and (any-pointer: coarse)";
 const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
 const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 
-/** The floor and the rules that adjust it. Each property identifies a rule with that selector. */
 const FLOOR_RULES = [
   {
     selector:
@@ -326,7 +307,6 @@ const FLOOR_RULES = [
   },
 ] as const;
 
-/** Match minified and re-serialized selectors without losing descendant combinators. */
 function normalizeSelector(selector: string): string {
   return selector
     .trim()

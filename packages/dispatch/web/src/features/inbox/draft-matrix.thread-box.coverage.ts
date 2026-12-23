@@ -1,14 +1,7 @@
-/**
- * The draft matrix's coverage list, Inbox thread box (INFRA-1503): each composer census item that
- * `draft-matrix.thread-box.test.tsx` answers for, held to one of its tests or to one of the
- * numbered reasons below, as `__tests__/composer-census/coverage.ts` says.
- */
 import { answers, type CoverageEntry, cells } from "../../__tests__/composer-census/coverage";
 
-/** The host as the matrix file's titles name it. */
 const HOST = "Inbox thread box";
 
-/** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. The box draws no Back of its own; Escape from the reading column takes focus back to its row (`Inbox`'s `back`), and below the column's width there is no column to leave (13).",
   2: "2. Elsewhere needs a held refusal; the typed version is the unmount row.",
@@ -538,10 +531,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | phonePage && …", { reason: REASONS[13] }),
-  // On a phone over an opened item the selection bar holds the item's controls and the
-  // selection's Snooze and Dismiss in its own More (`phoneReading`), and a focus the strip or the
-  // list bar held moves to the bar's match as it appears: each draws or moves a control of a bar,
-  // and the reading view's `ReadingPane`, which holds the box, stays where it was.
   ...answers("InboxBody | - | form | (phoneReading) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | if (phoneReading)", { reason: REASONS[13] }),
   ...answers(
@@ -565,9 +554,6 @@ export const coverage: readonly CoverageEntry[] = [
     "InboxBody | - | form | if (ownLeave || (paneSelection.paneId !== question && (taken || stepped) && pressMadeIn(noted.pane)))",
     { reason: REASONS[13] }
   ),
-  // The row hand-off reads the layout to choose where a focused row its own Send took away hands
-  // the focus: the column's stop beside the list, the row's place in the list below it. It draws
-  // nothing, so no box moves with it.
   ...answers('InboxBody | - | form | if (leaves && mode === "columns") return …', {
     reason: REASONS[13],
   }),
@@ -587,14 +573,10 @@ export const coverage: readonly CoverageEntry[] = [
       reason: REASONS[13],
     }
   ),
-  // The end of a step's record (`readerStep`) once the column shows a question the step did not
-  // select draws, hides and re-keys no box: it decides only whether the column's hand-off takes a
-  // later selection for the reader's own step (`move`).
   ...answers("InboxBody | - | form | if (readerStep.current?.to !== paneSelection.paneId)", {
     reason: REASONS[15],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
-  // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.
   ...answers("InboxBody | - | form | if (!keysOnShownRow) return …", { reason: REASONS[15] }),
   ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | if (inColumn && handle?.focusTarget() !== undefined)", {
@@ -610,22 +592,14 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "columns" && from === null && index !== -1)', {
     reason: REASONS[13],
   }),
-  // shownQuestionClosed's ask guard limits the closed-question focus exception to asks.
   ...answers(
     'InboxBody | - | form | if (id === undefined || byId.get(id)?.kind !== "ask") return …',
     { reason: REASONS[13] }
   ),
   ...answers("useReadingViewLanding | - | form | if (!columns)", { reason: REASONS[13] }),
-  // The row hand-off keeps the focused row's place among the list's rows (`rowFocusPlace`); it
-  // draws nothing, so no box moves with it.
   ...answers('InboxBody | - | form | (mode === "list") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
-  // The selection bar's hand-off reads the row open in the reading view below the column's width
-  // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
-  // draws nothing, so no box moves with it. Where no row is open, the Dismissed view's window
-  // draws the row marked last for the landing (`drawDismissedRow`), a scroll of the window as (16)
-  // says of any.
   ...answers("InboxBody | - | form | (barOpenRow === undefined) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (barOpenRow === undefined && done) ? …", {
     reason: REASONS[16],
@@ -634,8 +608,6 @@ export const coverage: readonly CoverageEntry[] = [
     "InboxBody | - | form | (id === barOpenRow && view?.dataset.inboxReadingRow === id) ? …",
     { reason: REASONS[13] }
   ),
-  // The names' effect keeps the open row named past its press's own name until the selection is
-  // handed on from it (`openRowTaken`), for that hand-off alone: it draws nothing either.
   ...answers("InboxBody | - | form | (taken) ? …", { reason: REASONS[13] }),
   ...answers(
     'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
@@ -651,9 +623,6 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("InboxBody | - | form | if (!rowLeft) return …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | if (columns) return …", { reason: REASONS[13] }),
-  // The hand and write holds keep a row at its own thread, with its box in the drawer or in the
-  // selected pane. Choosing its current data or keeping its band changes no box's address; a
-  // row that leaves once no hold keeps it unmounts its card's box as (13) says.
   ...answers("InboxBody | - | form | if (!inHand && !out && !written)", {
     reason: REASONS[13],
   }),
@@ -662,9 +631,6 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("InboxBody | - | form | if (kept === undefined)", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | if (inHand)", { reason: REASONS[13] }),
-  // A drawer card the hand holds after its row left this view is still drawn where it was, its
-  // box at its own thread; the set of such cards (`cardsLeft`) only decides which controls it
-  // draws and whether the page shows its left line, which holds no box.
   ...answers(
     'InboxBody | - | form | if (mode === "cards" && inHand && !written && listed === undefined && !inInbox(id))',
     { reason: REASONS[13] }

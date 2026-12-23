@@ -54,9 +54,6 @@ test("the pre-commit room restores the original inline minimum and priority for 
   expect(resize.live()).toBe(0);
 });
 
-// The pane area narrows while the right pane is drawn, so the retained left composer's room is
-// reserved, and widens again before React commits the narrow width: the right pane is still
-// drawn, no commit takes it away, and none would ever commit or release that room.
 test("a narrowing that widens again before its commit lets go of the room it reserved", () => {
   const area = document.createElement("div");
   const right = document.createElement("section");

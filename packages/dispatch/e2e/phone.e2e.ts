@@ -70,7 +70,6 @@ async function assertTabTrapped(page: Page, selector: string): Promise<void> {
 }
 
 // SLOW(>=2s): two focus traps of 32 presses each, every one read back from the page, on an
-// emulated phone - the cycle is the property, and both containers hold more than eight stops.
 test("the phone shell traps focus, dismisses on Escape at the right nesting level, never wraps a key, and renders a pinned event's own description @phone", async ({
   browser,
 }, testInfo) => {
@@ -87,8 +86,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
   try {
     const page = await alice.newPage();
 
-    // D13: the phone drawer moves focus in, traps Tab in both directions, and restores
-    // focus to Menu on Escape. D17: the project key renders on a single line.
     if (isPhone) {
       await page.goto("/");
       const menuButton = page.getByRole("button", { name: "Open navigation" });
@@ -114,7 +111,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       session
     );
 
-    // On a phone the shell is already open at "/", so this is a route change, not a cold load.
     if (isPhone) {
       await navigateInApp(page, `/issues/${issue.key}`);
     } else {
@@ -143,7 +139,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     );
     await expect(documentEditor(page).locator("table")).toBeVisible();
 
-    // D11: choosing Comment on a selection autofocuses the composer's body field.
     await selectEditorText(page, "brown");
     if (isPhone) {
       // selectEditorText waited for the bar to show, and the bar builds its buttons before it
@@ -162,15 +157,11 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     const commentBody = commentComposer.getByLabel("Comment");
     await expect(commentBody).toBeFocused();
 
-    // D43: on phone the sheet the composer opened in also traps Tab.
     if (isPhone) {
       await assertTabTrapped(page, '[data-testid="margin-sheet"]');
       await commentBody.focus();
     }
 
-    // D11: Escape on a non-empty draft shows an inline "Discard draft?" affordance (not a
-    // blocking confirm()); Escape again closes it. Only the composer closes — the phone
-    // sheet (if any) stays open, because the composer's own Escape handler claims it first.
     await commentBody.fill("why?");
     await commentBody.press("Escape");
     await expect(page.getByText("Discard draft?")).toBeVisible();
@@ -182,7 +173,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await page.getByRole("button", { name: /Close review panel/ }).click();
     }
 
-    // D25: a pinned Conversation turn renders its own description, never the literal "Event <seq>".
     await page.getByRole("tab", { name: "Conversation" }).click();
     const pinnedTurn = turn(page, pinnedMessage);
     await pinnedTurn.hover();
@@ -199,10 +189,6 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
   }
 });
 
-// While the comment composer holds a send, Tab from the margin sheet's last control wraps inside
-// the sheet and never leaves it. The send holds the composer's controls by `aria-disabled` and
-// disables none of them, so each keeps its Tab stop: the held body and the held Send are in the
-// sheet's Tab cycle. Enter on the held Send sends nothing.
 test("a phone thread trap keeps Tab inside the sheet while the composer holds a send @phone", async ({
   browser,
 }) => {
@@ -227,8 +213,6 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
     const sends = watchWrites(page, "POST", `/api/v1/issues/${issue.key}/comments`);
     await body.fill("Keep this draft");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
-    // The send holds the composer's controls: each is `aria-disabled`, which `toBeDisabled`
-    // reads, and none matches `:disabled`.
     const send = form.getByRole("button", { exact: true, name: "Sending…" });
     await expect(body).toBeDisabled();
     await expect(body).toHaveAttribute("aria-disabled", "true");
@@ -249,8 +233,6 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
       return { focused: document.activeElement === last, stops: controls.length };
     });
     expect(start.focused, "the sheet's last control did not take the focus").toBe(true);
-    // One Tab more than the sheet has controls takes the focus from its last control round the
-    // whole sheet. Each press records where the focus is.
     const reached: string[] = [];
     for (let press = 0; press <= start.stops; press += 1) {
       await page.keyboard.press("Tab");
@@ -273,7 +255,6 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
       `Tab did not stop on the held body and the held Send: ${reached.join("; ")}`
     ).toEqual(expect.arrayContaining(["textarea Comment", "button Sending…"]));
 
-    // Enter on the held Send sends nothing: once the send is refused, it is still the one send.
     await send.focus();
     await expect(send).toBeFocused();
     await page.keyboard.press("Enter");
@@ -288,9 +269,6 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
   }
 });
 
-// The wrap's other end. While the comment composer holds a send, Shift+Tab from the margin
-// sheet's first control wraps to the sheet's last control. The composer keeps the draft, and
-// keeps it once the send is refused.
 test("a phone sheet trap wraps Shift+Tab from its first control to its last while the composer holds a send @phone", async ({
   browser,
 }) => {
@@ -316,7 +294,6 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(body).toBeDisabled();
 
-    // The last control a reader can reach - enabled and on screen - is marked before the key.
     const startedOnFirst = await sheet.evaluate((container) => {
       const enabled = [
         ...container.querySelectorAll<HTMLElement>(
@@ -347,10 +324,8 @@ test("a phone sheet trap wraps Shift+Tab from its first control to its last whil
   }
 });
 
-/** The selection bar's bottom edge and the expanded sheet's top edge, in viewport px. */
 type BarAndSheetEdges = { barBottom: number; sheetTop: number };
 
-/** The selection bar's bottom edge and the expanded sheet's top edge, read once each. */
 async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
   // Each caller has seen the bar and the sheet drawn first, so one reading of each box is enough.
   const bar = await actionBar(page).boundingBox();
@@ -360,15 +335,6 @@ async function barAndSheetEdges(page: Page): Promise<BarAndSheetEdges> {
   return { barBottom: bar.y + bar.height, sheetTop: sheet.y };
 }
 
-/**
- * Grows the expanded sheet by a block `height` px tall, as content that arrives in it does, and
- * answers the selection bar's bottom edge and the sheet's top edge, in viewport px, read in a
- * ResizeObserver of the row's own on the sheet. The sheet's own observer (`MarginSheet.tsx`)
- * publishes the height that places the bar, and this one is made after it, so the browser calls
- * the two in that order, in the frame that lays the grown sheet out and before that frame paints:
- * the reading is of the bar where the newly published height puts it, as the painted frame
- * shows it.
- */
 function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAndSheetEdges> {
   return page.getByTestId("margin-sheet").evaluate(
     (sheet, grow) =>
@@ -376,7 +342,6 @@ function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAnd
         const reading = new ResizeObserver(() => {
           reading.disconnect();
           const bar = document.querySelector(".dispatch-action-bar");
-          // A bar the page hid (`display: none`) has a box at 0, which no edge rule refuses.
           if (bar === null || !bar.checkVisibility()) {
             reject(new Error("the selection bar is not on screen"));
             return;
@@ -395,13 +360,7 @@ function growTheSheetAndReadTheEdges(page: Page, height: number): Promise<BarAnd
   );
 }
 
-// With the review panel open, the selection bar docks above the sheet's top edge by the height
-// the sheet publishes (`MarginSheet.tsx`, `styles.css`). The sheet's height follows its content
-// with no render of the sheet - here a block that arrives in it, as a picture loading would - and
-// the bar follows it, so it never comes to cover the sheet's handle, its toggle or its tabs
-// (dispatch://INFRA-5200).
 // SLOW(>=2s): it seeds an issue with a spec, signs in, loads the issue at 390 px, opens the review
-// panel and selects a word in the editor, then grows the sheet and reads both edges again.
 test("on a phone the selection bar stays above an open review panel that grows @phone", async ({
   browser,
 }) => {
@@ -453,8 +412,6 @@ test("a project document has no horizontal overflow, 44px controls, and a Commen
       )
     ).toBe(true);
     if (testInfo.project.name === "iphone") {
-      // The page draws its controls in parts: the header with the document, the toolbar beside
-      // the connection dot, and the review panel's toggle once the margin knows the document.
       await expect(connectedDot(page)).toHaveText("connected");
       const reviewToggle = page.getByRole("button", { name: /Open review panel/ });
       await expect(reviewToggle).toBeVisible();
@@ -520,20 +477,9 @@ test("inline @ autocomplete has touch-sized controls and no overflow on iPhone @
   }
 });
 
-// An anchor inside a sentence is part of the sentence. A 44px touch-target box on every anchor
-// would make a reply's `view` and a `dispatch://` reference inside a body 44px-tall inline-flex
-// boxes with blank space around them in the middle of a line, so the hit box grows by vertical
-// padding, not an overlay: padding on an inline element grows the hit box without moving the
-// line, and without covering whatever happens to sit within 44px of the link.
-// The row places the turn itself and then waits for it to stop moving: the Conversation's jump
-// to its newest turn lands well after a link first has a box, and the row measures what it
-// placed rather than trusting the page's own placement, since a turn left under the fixed comment
-// composer would have a hit test read the composer and not the link.
 test("an inline link keeps its line and grows its hit box without covering its neighbours @phone @phone-only", async ({
   browser,
 }) => {
-  // The settle proof below is bounded at 20 s and two trial clicks at 5 s each stand after it,
-  // all of them failure budget: a passing run spends none of it.
   test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Inline links" });
@@ -542,19 +488,11 @@ test("an inline link keeps its line and grows its hit box without covering its n
     { question: "Which transport?" },
     { actor: { id: "e2e-session", kind: "session" }, as: "agent" }
   );
-  // A session's reply to an ask is an activity line - "<author> replied to … view · <time>" -
-  // whose `view` is a link in the middle of a sentence.
   await createComment(
     issue.key,
     { ask_id: ask.id, body: "Still measuring." },
     { actor: { id: "e2e-session", kind: "session" }, as: "agent" }
   );
-  // An open ask's question renders in full in the Inbox's card - on a phone, the card of the
-  // reading view its row opens - so it is where a body with a wrapped link, two stacked links and
-  // two links on consecutive lines can be measured. A generous hit box would reach the words
-  // beside the first, the link below the stacked pair's upper one, and the text of the line above
-  // the last. A question reads a single newline as a space, so the last pair is split by a hard
-  // break.
   const bodyAsk = await createAsk(
     issue.key,
     {
@@ -571,8 +509,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
     { actor: { id: "e2e-session", kind: "session" }, as: "agent" }
   );
 
-  // A message turn is 16px prose on 24px lines, and a hard break puts two links on consecutive
-  // lines of it.
   await createMessage(
     issue.key,
     {
@@ -584,10 +520,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   try {
-    // The `view` link is an event line's - "<author> replied to … view" - and the event lines
-    // are the Activity tab's. The line it sits in is measured as a line box rather than as its
-    // paragraph's height: the row wraps the author, the description and the pin across flex
-    // lines, and a paragraph two lines tall says nothing about whether the link moved one.
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByRole("link", { name: "view" }).first()).toBeVisible();
     const inline = await page.evaluate(() => {
@@ -599,8 +531,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
       }
       const range = document.createRange();
       range.selectNodeContents(view.parentElement ?? view);
-      // One rect per line box the description occupies: an inline-flex control box would be in
-      // the line box, a padded inline link is not.
       const lines = [...range.getClientRects()].map((rect) => rect.height);
       if (lines.length === 0) {
         throw new Error("the activity line the view link sits in has no line box");
@@ -613,13 +543,7 @@ test("an inline link keeps its line and grows its hit box without covering its n
 
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
     await expect(page.getByRole("link", { name: "Lower line" }).first()).toBeVisible();
-    // The jump to the newest turn, and the unread "New" marks clearing after it, both move the
-    // turn after `toBeVisible()`: put the upper link in the middle of the viewport and hold
-    // there until its rect has not moved for 300 ms, so the measurement is taken at a position
-    // this row chose.
     await page.evaluate(async () => {
-      // The same link the measurement below takes: outside the ask cards, where a decision
-      // block renders the same body in its own card.
       const upper = [...document.querySelectorAll("main a")]
         .filter((link) => link.closest('[data-testid^="ask-"]') === null)
         .find((link) => (link.textContent ?? "") === "Upper line");
@@ -627,8 +551,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
         throw new Error("the conversation is missing its seeded upper link");
       }
       upper.scrollIntoView({ block: "center" });
-      // 6 samples 50 ms apart, the counter reset whenever the rect moves, bounded at 20 s. A
-      // scroll still running moves the rect every frame, so six still frames is the end of it.
       let stable = 0;
       let previous = upper.getBoundingClientRect().y;
       for (let sample = 0; sample < 400; sample += 1) {
@@ -645,7 +567,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
       throw new Error("the seeded upper link never stopped moving");
     });
     const line = await page.evaluate(() => {
-      // Outside the ask cards: a decision block renders the same body in its own card.
       const links = [...document.querySelectorAll("main a")].filter(
         (link) => link.closest('[data-testid^="ask-"]') === null
       );
@@ -658,27 +579,15 @@ test("an inline link keeps its line and grows its hit box without covering its n
       range.selectNodeContents(upper);
       const upperText = range.getBoundingClientRect();
       const x = upperText.x + upperText.width / 2;
-      // One pixel below the link's own text, and one pixel above its bottom edge: both points
-      // are the text's, never the anchor's padded box, which would move with the padding they
-      // are there to measure.
       const probeY = upperText.bottom + 1;
-      // Playwright measures a click `position` from the padding box's top-left corner, so the
-      // points are returned as offsets inside it. That is what makes the lower one
-      // mutation-sensitive: the point stays on the page where it is, and without the padding
-      // the box shrinks above it and no longer receives it.
       const box = upper.getBoundingClientRect();
       const style = getComputedStyle(upper);
       const padTop = box.top + Number.parseFloat(style.borderTopWidth);
       const padLeft = box.left + Number.parseFloat(style.borderLeftWidth);
-      // The composer is a fixed box over the foot of the page: a probe under it reads the
-      // composer whatever the link does, so the probe point has to clear it. The selector is
-      // the product's own (`use-follow-latest.ts`): not finding it is a failure, not clearance.
       const composer = document.querySelector('[aria-label="Comment composer"]');
       return {
         hitX: x - padLeft,
         inPaddingY: probeY - padTop,
-        // How far the lower link's padding box starts below the upper link's own text.
-        // Negative is padding sitting on letters a reader is trying to tap.
         lowerClearance: lower.getBoundingClientRect().y - upperText.bottom,
         onTextBottomY: upperText.bottom - 1 - padTop,
         probeClear:
@@ -691,46 +600,30 @@ test("an inline link keeps its line and grows its hit box without covering its n
       };
     });
 
-    // Those points were taken on screen: inside the viewport, and above the composer's fixed
-    // box, so what the clicks below hit is the turn.
     expect(
       line.probeClear,
       'the turn was left under the fixed comment composer, so the probe measured the composer - or [aria-label="Comment composer"] is gone'
     ).toBe(true);
-    // On consecutive lines of one message turn - 16px prose on 24px lines - the lower link's
-    // padded box starts at least two pixels below the upper link's own text, which is the
-    // margin the probe at `upperText.bottom + 1` needs.
     expect(
       line.lowerClearance,
       "the lower link's padded box starts within a pixel of the upper link's own text, so the probe one pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
     ).toBeGreaterThanOrEqual(2);
 
-    // The same link the measurement took: the seeded one outside the ask cards. Its hit tests
-    // are Playwright's own actionability check rather than an `elementFromPoint` snapshot - a
-    // trial click waits and retries until the link is attached, visible, stable and is what
-    // the action point hits, and then performs no click - bounded so a refusal is prompt.
     const upperLink = page
       .locator('main a:not([data-testid^="ask-"] a)')
       .filter({ hasText: /^Upper line$/ });
     await expect(upperLink).toHaveCount(1);
-    // On consecutive lines of one message turn - 16px prose on 24px lines - a tap at the bottom
-    // of the upper link's own text is taken by the upper link.
     await upperLink.click({
       position: { x: line.hitX, y: line.onTextBottomY },
       timeout: 5_000,
       trial: true,
     });
-    // One pixel below that text is still inside the upper link's hit box: this trial click is
-    // the check that goes red when the padding of `.prose a { padding-block }` is gone.
     await upperLink.click({
       position: { x: line.hitX, y: line.inPaddingY },
       timeout: 5_000,
       trial: true,
     });
 
-    // A real finger at the padded point, which no hit test can speak for: the click is
-    // recorded in the capture phase - before anything on the way can stop it - and not
-    // followed.
     await page.evaluate(() => {
       document.addEventListener(
         "click",
@@ -744,16 +637,11 @@ test("an inline link keeps its line and grows its hit box without covering its n
       );
     });
     await upperLink.tap({ position: { x: line.hitX, y: line.inPaddingY } });
-    // And a finger there reaches the link, which an actionability check does not say. The
-    // click Chromium synthesises from the touch sequence need not be dispatched in the task
-    // that resolves the tap, so the read-back is polled.
     await expect
       .poll(() => page.evaluate(() => document.documentElement.dataset.e2eTappedLink ?? "no-click"))
       .toBe("Upper line");
 
     await navigateInApp(page, "/");
-    // On a phone the Inbox lists short rows: the question's card is in the reading view its row
-    // opens, in place of the list, and the measurement reads the links there.
     const card = await askCard(page, bodyAsk.id);
     await expect(card.getByRole("link", { name: "Second choice" })).toBeVisible();
 
@@ -773,7 +661,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
       };
       const firstRect = first.getBoundingClientRect();
       const secondRect = second.getBoundingClientRect();
-      // The word the wrapped link's own paragraph opens with.
       const lead = wrapped.parentElement?.firstChild;
       if (lead === null || lead === undefined || lead.nodeType !== Node.TEXT_NODE) {
         throw new Error("the link's paragraph does not open with text");
@@ -793,22 +680,11 @@ test("an inline link keeps its line and grows its hit box without covering its n
       };
     });
 
-    // The probe, the two trial clicks and the tap are asserted above, each beside what it
-    // measures. What is left:
-    // 1. The line the inline link sits in is a line of text: it was 44px as a control box.
     expect(inline.lineHeight).toBeLessThanOrEqual(28);
-    // 2. Its own hit box clears the 24px WCAG 2.5.8 target.
     expect(inline.viewHeight).toBeGreaterThanOrEqual(24);
-    // 3. A tap on the word before a wrapped link stays on the text - a claim that nothing is
-    //    there, which a trial click cannot express, so it stays a hand-made hit test.
     expect(measured.onWord).toBe("not-a-link");
-    // 4. Two stacked links: the lower edge of the first is the first, and it never reaches the
-    //    second.
     expect(measured.onFirstLowerEdge).toBe("First choice");
     expect(measured.firstBottom).toBeLessThanOrEqual(measured.secondTop);
-    // 5. Two choices a hard break puts on consecutive lines of a paragraph after the question's
-    //    first, which the card sets at 14px on 24px lines (`askQuestionProse`'s `text-sm
-    //    leading-6`): the lower one's padded box starts at or below the upper one's own text.
     await expectConsecutiveLinksClear(card, "Upper choice", "Lower choice", {
       fontSize: 14,
       lineHeight: 24,
@@ -818,16 +694,6 @@ test("an inline link keeps its line and grows its hit box without covering its n
   }
 });
 
-/** The name is cut, and whatever cuts it draws an ellipsis. `text-overflow` applies to a block
- *  container's own text, never to a flex container's, and below 1280 px every link is an
- *  inline-flex box: a `truncate` link there clipped its name mid-word with nothing to say so.
- *  An inline box clips nothing (`overflow` does not apply to it), so it is not counted: from
- *  1280 px a link is a block and the `TruncatedText` span inside it stays inline, and Firefox
- *  reports that span's `scrollWidth` as its text's width beside a `clientWidth` of 0, where
- *  Chromium and WebKit report 0 for both. A `MarkdownPreview` clips with a line clamp instead
- *  (`-webkit-line-clamp`, which draws its own ellipsis at the last line and overflows
- *  vertically rather than horizontally); Chromium reports the clamped box's display as
- *  `flow-root`, so the clamp is read from its own property. */
 async function expectEllipsis(link: Locator): Promise<void> {
   await expect(link).toBeVisible();
   // The wait above drew the link, so the styles and the boxes read here are the drawn ones.
@@ -866,9 +732,6 @@ async function expectEllipsis(link: Locator): Promise<void> {
       .toMatch(/^((block|inline-block)\/ellipsis|clamp\/\d+)$/);
   }
 }
-/** A control whose lines are meant to stack: each child starts at the same left edge, below the
- *  one before it. Below 1280 px `styles.css` makes every link and button an inline-flex row,
- *  which puts a `block` control's lines side by side. */
 async function expectStacked(control: Locator): Promise<void> {
   await expect(control).toBeVisible();
   // The wait above drew the control, so the boxes of its lines read here are the drawn ones.
@@ -889,18 +752,13 @@ async function expectStacked(control: Locator): Promise<void> {
 test("a long name ends in an ellipsis wherever a link or control truncates it @phone", async ({
   browser,
 }, testInfo) => {
-  // A passing run is seconds; the budget is for a failing one, where each `expect.soft` below
-  // burns the 15 s expect timeout before the next is tried.
   test.setTimeout(60_000);
   const longName =
     "legion-go-coordinator-stage-4b-sandbox-tree-runbook-with-every-checkpoint-and-the-evidence-each-one-left-on-the-production-cluster.md";
   const longQuestion =
     "Which checkpoint gates the sandbox tree before the daemon restarts mid-tree: the fence, the node release, or the linger close that follows both of them?";
   const longUrl = `https://docs.example.com/runbooks/legion/go-coordinator/stage-4b/${"sandbox-tree-".repeat(4)}checkpoints`;
-  // Long enough that it does not fit the Message route row of the header's Details at either
-  // width (dispatch://INFRA-5200), so the control still has a name to cut here.
   const longRoute = "role:merge-queue-controller-for-legion-and-every-queued-fork-of-it";
-  // A label's 40-character cap is still wider than the label picker's 256 px popover.
   const longLabel = "sandbox-tree-checkpoint-evidence-runbook";
   const longBroadcast =
     "Please rebase every open pull request onto main before the stage 4b sandbox tree run, and post the new head in this thread once its checks have gone green again";
@@ -958,8 +816,6 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await page.setViewportSize({ height: 900, width: 1280 });
   }
   try {
-    // The project's Documents list: the name ends in an ellipsis, and its kind (with the latest
-    // version's size after it) and time share one line rather than stacking in a second column.
     await page.goto("/projects/CORE/documents");
     const row = page.getByRole("listitem", { name: longName });
     await expectEllipsis(row.getByRole("link", { name: longName }));
@@ -974,7 +830,6 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
       return { kind: kind.getBoundingClientRect().top, time: time.getBoundingClientRect().top };
     });
     expect.soft(Math.abs(details.kind - details.time)).toBeLessThanOrEqual(4);
-    // The cut name is still readable: the full name is the truncated text's title.
     await expect
       .soft(row.getByRole("link", { name: longName }).locator("[title]"))
       .toHaveAttribute("title", longName);
@@ -984,17 +839,10 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     await expectEllipsis(artifactLink);
     await expect.soft(artifactLink.locator("[title]")).toHaveAttribute("title", longName);
 
-    // The long name belongs to a project document, whose ask nobody holds: the cleared filter
-    // is where the Inbox lists it. The owner link is on the short row and again in the head of
-    // the pane the row opens (INFRA-575, INFRA-5200), so each is read where it belongs: the
-    // name on the row of the list, the author chip on the question's own card.
     await navigateInApp(page, "/?assignee=everyone");
     const inboxOwner = inboxList(page).locator("[data-inbox-owner]", { hasText: longName });
     await expectEllipsis(inboxOwner);
-    // The row already opens a RefPreview hover card (referenceTriggerProps); a native title
-    // would draw its own tooltip over that card, so this row carries none.
     await expect.soft(inboxOwner.locator("[title]")).toHaveCount(0);
-    // The ask's author chip is a flex button that opens the session's handles.
     const authorChip = (await askCard(page, documentAsk.id)).getByRole("button", {
       exact: true,
       name: longTitle,
@@ -1005,21 +853,15 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
       .toHaveAttribute("title", `${longTitle} · e2e-long-title`);
 
     await navigateInApp(page, `/issues/${issue.key}`);
-    // The issue's links and its message route are rows of the header's Details, which the reader
-    // opens (dispatch://INFRA-5200); the decisions are drawn beside the document itself.
     await openIssueDetails(page);
-    // In a row of Details the address is capped at the cell as well as at 32ch, so it ends in an
-    // ellipsis there rather than running past its row (dispatch://INFRA-5200).
     await expectEllipsis(page.getByRole("link", { name: longUrl }));
     await expectEllipsis(
       page
         .getByRole("navigation", { name: "Open decisions" })
         .getByRole("link", { name: longQuestion })
     );
-    // A button that is inline-flex by its own classes is the same case as a link below 1280 px.
     await expectEllipsis(page.locator(`button[title="${longRoute}"]`));
 
-    // The @ picker's detail line: a role's detail names the live session that holds it.
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
     const composer = page.getByRole("form", { name: "Comment composer" });
     await composer.getByLabel("Comment").fill("@");
@@ -1042,7 +884,6 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
     expect.soft(detailBox.top).toBeGreaterThanOrEqual(nameBox.bottom - 1);
     await expect.soft(detail).toHaveAttribute("title", (await detail.textContent()) ?? "");
 
-    // A label picker row.
     await navigateInApp(page, `/issues/${labelled.key}`);
     await page.getByRole("button", { name: "Edit labels" }).click();
     const labelOption = page.getByRole("option", { exact: true, name: longLabel });
@@ -1051,9 +892,6 @@ test("a long name ends in an ellipsis wherever a link or control truncates it @p
       .soft(labelOption.getByText(longLabel, { exact: true }))
       .toHaveAttribute("title", longLabel);
 
-    // A sent broadcast's row: the metadata line, then the message's first line under it, cut
-    // by a one-line clamp. Its hover title is the message as plain words (the preview renders
-    // the Markdown, so the source's syntax is never what the reader hovers over).
     await navigateInApp(page, "/agents/broadcasts");
     const broadcastRow = page
       .getByRole("region", { name: "Broadcasts" })

@@ -30,14 +30,9 @@ import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
 const DESKTOP = { height: 900, width: 1652 };
-/** The window the three wide places are read in. */
 const WIDE = { height: 900, width: 1440 };
-/** The tolerance of a look's read: a gap or an edge. */
 const PX_TOLERANCE = 2;
-/** The tolerance of a width's read: 1 px, and the float error of a difference of two subpixel
- *  lengths. */
 const WIDTH_TOLERANCE = 1.001;
-/** The most a column's narrowest width may be, in ems of its cell's font size. */
 const NARROWEST_EM = 24;
 const AGENT = asSession(referenceSession);
 const SHORT_TOKEN = "read".repeat(10);
@@ -60,11 +55,9 @@ const HEADERS = [
   "Sum",
 ];
 const PLACE_HEADERS = ["A", "Words", "C", "D"];
-/** A document name far wider than 24em on one line. */
 const LONG_NAME =
   "Release checklist for the Dispatch table layout, measured in the Inbox, the Conversation tab and on the spec page at every width";
 
-/** GFM's existing table shape, with text chosen to exercise column geometry rather than parsing. */
 function markdownTable(
   headings: readonly string[],
   rows: readonly (readonly string[])[],
@@ -94,8 +87,6 @@ const wideTable = markdownTable(
   { 10: ":---:", 11: "---:" }
 );
 const shortTable = markdownTable(["One", "Two", "Three"], [["a", "b", "c"]]);
-// Three broad-glyph cells drive overflow alongside the 60-word cell. For a backlink,
-// 12 glyphs apiece leave room for the citation within the server's 240-character excerpt.
 function placeTable(citation?: string): string {
   const wideCell = "W".repeat(citation === undefined ? 32 : 12);
   return markdownTable(
@@ -149,88 +140,45 @@ function expectPixels(
   ).toBeLessThanOrEqual(tolerance);
 }
 
-/** One column of a table as the page draws it, and its cells' widths on one line. */
 interface ColumnReading {
-  /** The first row's cell less its padding and borders: in the collapsing border model, the half
-   *  of each border its border box holds (CSS 2.1, 17.6.2). */
   content: number;
-  /** 24em at the font size of the column's first cell. */
   em24: number;
-  /** The first cell's words. */
   heading: string;
-  /** How many lines each cell's words are drawn on, row by row. */
   lines: number[];
-  /** Each cell's narrowest width: its one-line width, up to 24em at its own font size. */
   narrowests: number[];
-  /** Each cell's words on one line, as the probe draws them. */
   oneLines: number[];
-  /** The first cell's padding, left and right together. */
   padding: number;
 }
 
-/** A table as the page draws it, read off the page once its fonts loaded and two frames ran. */
 interface TableReading {
-  /** A cell's border width, which collapsed borders draw once between two columns. */
   border: number;
-  /** The scroll box's `clientWidth`. */
   client: number;
   columns: ColumnReading[];
-  /** The content width of the scroll box's containing block. */
   frame: number;
   overflow: string;
-  /** `document.scrollingElement`'s `clientWidth` and `scrollWidth`. */
   page: { client: number; scroll: number };
-  /** The first `a.dispatch-reference` in the table: its box, its title's whole width and 24em at
-   *  its cell's font size. */
   reference?: { em24: number; whole: number; width: number };
-  /** The first row's width. */
   row: number;
-  /** The scroll box's `scrollWidth`. */
   scroll: number;
-  /** Whether a scroll of the scroll box to its end moved it. */
   scrolls: boolean;
-  /** The scroll box's own width. */
   width: number;
 }
 
-/** The style element and the root attribute of the one-line probe. */
 const PROBE_SHEET = "markdown-table-width-probe";
 const PROBE_ATTRIBUTE = "data-markdown-table-width-probe";
 
-/**
- * Reads `table` - the frame, the scroll box, the first row, each column's content width and each
- * cell's lines - once its words are final, its fonts have loaded and two frames have run, and
- * then until two reads a poll apart agree. A cell's width is written in a frame asked for after
- * its words are drawn, and a frame asked for later runs after it, so two frames taken once the
- * words are final come after every such write. A Markdown body keeps `data-markdown-pending`
- * until its last slice is in and asks for that frame before the mark goes, so the words are final
- * once no ancestor of the table carries it; an editor's table has no such ancestor and passes at
- * once. The wait is taken once, before the poll, so no read of the poll waits for a frame, which
- * headless WebKit can hold back for seconds. Each cell's one-line width is the probe's own: for
- * one layout, a sheet draws every cell's paragraph at `width: max-content`, with no minimum or
- * maximum, so it reads the words as drawn - their weight, a code span's face, a reference's
- * title - whatever rule the page sets on the paragraph, and the sheet is off again before
- * anything draws.
- */
 async function readTable(where: string, table: Locator): Promise<TableReading> {
   await expect(
     table.locator("xpath=ancestor::*[@data-markdown-pending]"),
     `${where}: the table's body has drawn all of its words`
   ).toHaveCount(0);
   await table.evaluate(() => document.fonts.ready.then(() => undefined));
-  // A face lands in the frame after it loads, and the page may answer it in the frame after.
   await nextFrames(table.page());
-  // A host can draw its Markdown again after these waits, each time with a new table, as the
-  // look's read in `readPlaceTable` meets too: a read of a table that has left the page answers
-  // nothing, and the table is found again.
   return settledValue(`${where}: the table's widths`, () =>
     standingValue(`${where}: the table`, () => readTableOnce(table))
   );
 }
 
-/** One read of `table`'s boxes and the probe's widths (`readTable`), which waits for nothing:
- *  `readTable` has waited for the fonts and two frames before its poll. It answers `null` for a
- *  table that has left the page. */
 function readTableOnce(table: Locator): Promise<TableReading | null> {
   return table.evaluate(
     (element, { attribute, em, sheet }) => {
@@ -252,7 +200,6 @@ function readTableOnce(table: Locator): Promise<TableReading | null> {
         px(around.paddingRight) -
         scrollbar;
       const range = document.createRange();
-      // The lines a paragraph's words are drawn on: the bands its rectangles fall in.
       const linesOf = (paragraph: Element): number => {
         range.selectNodeContents(paragraph);
         const rects = Array.from(range.getClientRects())
@@ -320,7 +267,6 @@ function readTableOnce(table: Locator): Promise<TableReading | null> {
         cells.map(({ paragraph }) => paragraph.getBoundingClientRect().width)
       );
       document.documentElement.removeAttribute(attribute);
-      // A collapsed border is shared, and a cell's border box holds half of it.
       const shared = getComputedStyle(element).borderCollapse === "collapse" ? 2 : 1;
       const columns = first.map(({ cell, em24, style }, column) => {
         const cells = rows.map((row) => {
@@ -347,7 +293,6 @@ function readTableOnce(table: Locator): Promise<TableReading | null> {
   );
 }
 
-/** Logs `reading` and attaches it, for a person to read. */
 async function keepReading(
   where: string,
   reading: TableReading,
@@ -369,19 +314,10 @@ async function keepReading(
   });
 }
 
-/** Which of a table's three layouts the frame and the probe's widths call for. */
 type TableLayout = "one line" | "frame" | "scroll";
 
-/**
- * A table's layout, read against the probe's widths: where its columns' one-line widths fit in
- * the frame, the table is as wide as its text; where only their narrowest widths fit, its first
- * row is as wide as the frame, each column is at least its narrowest width and only a column
- * whose words wrap is wider than that; otherwise it scrolls in its own box, each column at its
- * narrowest width. Answers the layout it read.
- */
 function expectLayout(where: string, reading: TableReading): TableLayout {
   const { client, columns, frame, scroll } = reading;
-  // Collapsed borders: one between two columns, and one more at each side of the table.
   const edges =
     columns.reduce((sum, { padding }) => sum + padding, 0) + (columns.length + 1) * reading.border;
   const oneLine = columns.map(({ oneLines }) => Math.max(...oneLines));
@@ -435,8 +371,6 @@ function expectLayout(where: string, reading: TableReading): TableLayout {
   return "scroll";
 }
 
-/** A table the three wide places draw, the layout its widths call for there, and any read its
- *  own shape adds to the layout's. */
 interface WideTable {
   readonly name: string;
   readonly headings: readonly string[];
@@ -451,7 +385,6 @@ const FITTING_HEADINGS = ["Check", "Who holds it", "What the check found"];
 
 const WIDE_TABLES: readonly WideTable[] = [
   {
-    // (a) A comment's table in made-up words: a short bold name and a long paragraph in each row.
     expectShape(where, { columns }) {
       const [names, words] = columns;
       if (names === undefined || words === undefined) throw new Error(`${where}: two columns`);
@@ -473,7 +406,6 @@ const WIDE_TABLES: readonly WideTable[] = [
     name: "a",
   },
   {
-    // (b) A table whose text fits on one line.
     expectShape(where, { columns, frame, width }) {
       expect(width, `${where}: the table is narrower than its frame`).toBeLessThan(frame);
       for (const { heading, lines } of columns) {
@@ -486,15 +418,12 @@ const WIDE_TABLES: readonly WideTable[] = [
     name: "b",
   },
   {
-    // (c) Twelve columns of long text, whose narrowest widths are wider than any pane.
     headings: TWELVE_HEADINGS,
     layout: "scroll",
     markdown: markdownTable(TWELVE_HEADINGS, [TWELVE_HEADINGS.map(() => LONG_PROSE)]),
     name: "c",
   },
   {
-    // (d) Long-text columns whose narrowest widths fit in each wide pane and whose one-line
-    // widths do not: a sentence that fits on one line beside a paragraph that wraps.
     headings: FITTING_HEADINGS,
     layout: "frame",
     markdown: markdownTable(FITTING_HEADINGS, [
@@ -505,13 +434,10 @@ const WIDE_TABLES: readonly WideTable[] = [
   },
 ];
 
-/** (e) Long text and a reference whose title is wider than 24em, on the spec page alone. */
 function referenceTable(reference: string): string {
   return markdownTable(["Step", "Note"], [["one", `${LONG_PROSE} See ${reference} for the list.`]]);
 }
 
-/** A spec holding the four tables and the reference's, which cites a document named `LONG_NAME`
- *  on an issue of its own. */
 async function seedWideSpec() {
   await createProject({ key: "CORE", name: "Core" });
   const holder = await createIssue({ project: "CORE", title: "The cited checklist" });
@@ -529,8 +455,6 @@ async function seedWideSpec() {
   return { issue, reference };
 }
 
-/** Each of the four tables as bob's comment in the Conversation tab, on an issue with no spec:
- *  the issue and the comments' ids, in `WIDE_TABLES`' order. */
 async function seedWideComments() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Tables with long text" });
@@ -543,12 +467,9 @@ async function seedWideComments() {
   return { comments, issue };
 }
 
-/** Each of the four tables as a session's reply in a thread of the reader's Inbox, on an issue
- *  with no spec: each thread's root and reply ids, in `WIDE_TABLES`' order. */
 async function seedWideThreads() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Tables with long text" });
-  // The four threads are independent writes; a reply waits for its root.
   return Promise.all(
     WIDE_TABLES.map(async ({ markdown }) => {
       const root = await createComment(issue.key, { body: "Report on the work." });
@@ -558,7 +479,6 @@ async function seedWideThreads() {
   );
 }
 
-/** Reads one of the wide tables at `where`: its layout's reads, then its own shape's. */
 async function readWideTable(
   where: string,
   table: Locator,
@@ -576,9 +496,6 @@ async function readWideTable(
 }
 
 // SLOW(>=2s): stores a cited document and a spec of five tables, then opens the spec page and
-// reads each table once its fonts load.
-// @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
-// the columns whose words wrap, from each column's one-line width.
 test("a Markdown table with long text takes the width of the spec page @webkit @firefox", async ({
   page,
 }, testInfo) => {
@@ -615,9 +532,6 @@ test("a Markdown table with long text takes the width of the spec page @webkit @
 });
 
 // SLOW(>=2s): stores four comments, then opens the Conversation tab and reads each comment's
-// table once its fonts load.
-// @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
-// the columns whose words wrap, from each column's one-line width.
 test("a Markdown table with long text takes the width of the Conversation tab @webkit @firefox", async ({
   page,
 }, testInfo) => {
@@ -636,9 +550,6 @@ test("a Markdown table with long text takes the width of the Conversation tab @w
 });
 
 // SLOW(>=2s): stores four Inbox threads, then opens the Inbox and reads each thread's table in
-// the reading pane once its fonts load.
-// @webkit @firefox: each engine must give a table's room above its columns' narrowest widths to
-// the columns whose words wrap, from each column's one-line width.
 test("a Markdown table with long text takes the width of the Inbox's reading pane @webkit @firefox", async ({
   page,
 }, testInfo) => {
@@ -657,14 +568,6 @@ test("a Markdown table with long text takes the width of the Inbox's reading pan
   }
 });
 
-/**
- * A table's look: a header's and a body cell's borders and padding, the header's shade and
- * weight, and where the words of a centered and a right-aligned cell sit. Once no body on the
- * page still owes its formatting, it waits once for the fonts to load and two frames to run, and
- * then reads until two reads a poll apart agree, as `readTable` reads: a cell's width is written
- * in a frame after its words are drawn, so a table can show every heading before its columns
- * take their widths, and two frames that run after the words are final come after that write.
- */
 async function tableLook(where: string, table: Locator) {
   await expect(table).toBeVisible();
   await expect(table.locator("th")).toHaveCount(12);
@@ -673,7 +576,6 @@ async function tableLook(where: string, table: Locator) {
     `${where}: no body on the page still owes its formatting`
   ).toHaveCount(0);
   await table.evaluate(() => document.fonts.ready.then(() => undefined));
-  // A face lands in the frame after it loads, and the page may answer it in the frame after.
   await nextFrames(table.page());
   return settledValue(`${where}: the table's look`, () =>
     table.evaluate((element) => {
@@ -727,7 +629,6 @@ async function tableLook(where: string, table: Locator) {
 }
 
 // SLOW(>=2s): loads a spec and a comment and measures both in light and dark.
-// @webkit @firefox: collapsed borders and cell alignment must match in each engine.
 test("a Markdown table in a comment looks like the table in a document @webkit @firefox", async ({
   page,
 }) => {
@@ -778,8 +679,6 @@ test("a Markdown table in a comment looks like the table in a document @webkit @
 });
 
 // SLOW(>=2s): stores a spec with a decision block and a reply, then opens the live document.
-// A reply in a decision block's footer is drawn by MarkdownBody inside the footer's not-prose
-// slot, where the footer's own paragraph spacing must not reach the paragraph in a table cell.
 test("a table in a reply under a document's decision block keeps the document's cell spacing", async ({
   page,
 }) => {
@@ -832,7 +731,6 @@ test("a table in a reply under a document's decision block keeps the document's 
 });
 
 // SLOW(>=2s): opens a live spec, edits it through the browser, and waits for the saved text.
-// @webkit @firefox: each engine must place the caret in the right cell after a pointer click.
 test("a document table edits the clicked cells and saves their words @webkit @firefox", async ({
   page,
 }) => {
@@ -881,7 +779,6 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
             Number.parseFloat(style.paddingRight) -
             Number.parseFloat(style.borderRightWidth) -
             2;
-          // The paragraph fills its cell, so the room to click in is past its words.
           const words = document.createRange();
           words.selectNodeContents(paragraph);
           if (x <= words.getBoundingClientRect().right) {
@@ -905,7 +802,6 @@ test("a document table edits the clicked cells and saves their words @webkit @fi
       await page.mouse.click(x, y);
       await page.keyboard.type(text);
       expected[column] = firstRow[column] + text;
-      // Read every cell, so an edit in the wrong cell or a duplicate cannot pass.
       await expect(cells).toHaveText([...headings, ...expected, ...secondRow]);
     });
   }
@@ -930,9 +826,6 @@ async function readPlaceTable(
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
   await table.page().evaluate(() => document.fonts.ready.then(() => undefined));
-  // A host can draw its Markdown again just after its first draw, each time with a new table. A
-  // table read after such a draw has left the page, so the read answers nothing and the table is
-  // found again.
   const measured = await standingValue(`${place}: the table`, () =>
     table.evaluate((element, place) => {
       if (!element.isConnected) return null;
@@ -963,7 +856,6 @@ async function readPlaceTable(
         }
         if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
       }
-      // Count only body rows: the editor puts the header in the same tbody.
       const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
       const short = shortCell?.querySelector(":scope > p");
       if (shortCell == null || short == null) {
@@ -1002,9 +894,6 @@ async function readPlaceTable(
   return look;
 }
 
-/** Each group is one row, which visits its places one after another. A group holds few enough
- *  places that desktop WebKit, about four times as slow over them as Chromium, ends the row well
- *  inside the test timeout. */
 const placeGroups: Record<BlockPlaceGroup, string> = {
   agents: "Agents rows, live turns, and broadcasts",
   asks: "Inbox ask cards and a document footer's ask thread",
@@ -1018,10 +907,7 @@ const placeGroups: Record<BlockPlaceGroup, string> = {
 test.describe("a Markdown table takes its frame's width before it scrolls, in each place that draws it", () => {
   for (const [group, title] of Object.entries(placeGroups)) {
     // SLOW(>=2s): opens the spec, then writes fixtures and visits the group's browser routes.
-    // @webkit @firefox: each engine must size each host's table from its columns' one-line
-    // widths and keep what overflows inside the table's own box.
     test(`${title} @phone @webkit @firefox`, async ({ browser, page }, testInfo) => {
-      // At this desktop width the Inbox draws its split pane and wider hosts still overflow.
       if (!isPhone(page)) await page.setViewportSize({ ...DESKTOP, width: READING_PANE_WIDTH });
       let specLook: Record<string, string> | undefined;
       await visitBlockPlaces(

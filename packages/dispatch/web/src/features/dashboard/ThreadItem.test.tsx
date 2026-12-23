@@ -29,10 +29,6 @@ import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import { replySendKey, ThreadItem } from "./ThreadItem";
 
-// A thread item of what waits (dispatch://INFRA-5702/spec#b-r-in-place): it reads its thread's
-// own route, draws the first entry and each write the reader has not read, the reply control the
-// Inbox draws for that kind of thread, and a link to the thread at its own address.
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -74,7 +70,6 @@ function message(id: string, body: string, at: string, author: MessageWithTrees[
   } as unknown as MessageWithTrees;
 }
 
-/** `threadId`'s unread row of `kind`, whose reply came after the reader's mark. */
 function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow {
   return replyRow(threadId, {
     kind,
@@ -84,8 +79,6 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
   });
 }
 
-/** Draws `thread`'s item; `kept` is a reply the reader typed in the thread's reply box and never
- *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   if (kept !== undefined) {
@@ -194,8 +187,6 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
   const view = draw(row("comment", "c-gone"));
   try {
     await screen.findByText("A reply before the delete.");
-    // `KeptReplyToDeleted` stands where the box would: it draws a draft kept for the root, and
-    // nothing while none is kept.
     expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
   } finally {
     view.unmount();

@@ -1,13 +1,3 @@
-/** The stand-ins `outside-agent-acceptance.test.ts` runs the tailnet leg against: a git checkout
- *  whose commits the pins name, a deployment repository and a workflow behind a stand-in `gh`, an
- *  `agent-secrets` and an `agent-secrets-helper` that act as the broker would, a Dispatch that
- *  names its serving build and answers the full member's browser session, a read sweep and a public
- *  leg. `prepareStandIn` makes one run ready; it starts no leg. `runPreparedLeg` runs it, a
- *  bounded child under `legBound`, which is the one place a leg run's bound is named. Each helper
- *  that makes a directory takes the test file's own `scratch`, whose directories that file's hooks
- *  remove, and `prepareStandIn` its `blankFree` too, for the scripts the leg names in a command
- *  line it splits on blanks. */
-
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,24 +19,11 @@ import {
 } from "./outside-agent-fixture";
 import { closedPort } from "./outside-path-reach-fixtures";
 
-/* The tailnet leg against stand-ins of what it drives, so the rows it judges by its own controls
- * can be read PASS, FAIL and UNKNOWN: a git checkout whose commits the pins name; a deployment
- * repository the pins are read from through a stand-in `gh`; an `agent-secrets` and an
- * `agent-secrets-helper` that act as a broker holding the enrollment refusal would; a Dispatch
- * that names its serving build and answers the full member's browser session, as the private
- * origin does; a read sweep beside the leg; and a public leg that approves the scratch login and
- * writes the TSV and artifacts the workflow would. No listener is named, so the peer does not
- * start. */
-
 const memberRefusal = "403 RESTRICTED_MEMBER_ENROLLS_NOTHING: a restricted member enrolls nothing";
 export const fullLogin = "full@example.com";
 export const proxyRepository = "example-owner/private-repo";
 const deployRepository = "example-owner/example-deploy";
 export const workflowRepository = "example-owner/example-workflows";
-/** The inputs `outside-edge-e2e.yaml` declares under `workflow_dispatch`, in the deployment
- *  repository at 0b57ecd8ba, with the browser gate's three, `routed_controls`,
- *  `sweep_member_issue` and `grants_probe_id`, which that repository's pull requests for the
- *  browser gate add; GitHub refuses a dispatch carrying any other with a 422. */
 export const workflowInputs = [
   "checks",
   "invite_url",
@@ -59,14 +36,10 @@ export const workflowInputs = [
   "sweep_member_issue",
   "grants_probe_id",
 ];
-/** The full member's personal token the stand-in Dispatch takes (inputs/token). */
 const fullToken = "example-token";
-/** Represents the existing service-holder grant: no approver and no operator. It never appears on
- *  the full member's person-facing list; only the holder self adapter can discover it. */
 export const serviceGrant = "5f0c3a9b-1d2e-4f3a-8b4c-6d7e8f9a0b1c";
 export const serviceEnrollment = "6a2d4f8b-1c3e-4a5d-9b7f-0e2c4a6d8b1f";
 
-/** The real selfResponse/requests.Grant shape, with explicit nulls and no list-only fields. */
 export function holderSelf(
   self: Readonly<Record<string, unknown>> = {},
   grant: Readonly<Record<string, unknown>> = {}
@@ -91,8 +64,6 @@ export function holderSelf(
   });
 }
 export const inviteUrl = "https://dispatch.edge.example/enroll#example-invite-token";
-/** The ids of the stand-in writer's comment and direct message, in Dispatch's lowercase
- *  8-4-4-4-12 form. */
 const writeIds = {
   c1: "3f1c2a9e-8b7d-4c11-9e2a-5d6f7a8b9c0d",
   m1: "7a2b9c1d-3e4f-4a5b-8c6d-1e2f3a4b5c6d",
@@ -117,49 +88,25 @@ function fullGrantsList(): string {
 }
 
 export interface StandIns {
-  /** Whether OUTSIDE_FULL_COOKIE_FILE is given. */
   readonly cookie?: "given" | "absent";
-  /** A change made to the copy of the leg, as a plant of its own text. */
   readonly legChange?: (text: string) => string;
-  /** How the public leg starts: the local command (default), or the workflow through `gh`, its
-   *  other inputs those `OUTSIDE_WORKFLOW_INPUTS` holds (default the invite link alone), its
-   *  repository's visibility as `gh repo view` reads it (default PRIVATE; INTERNAL and PUBLIC as
-   *  GitHub names them; empty, unreadable), and that view's exit status (default 0). */
   readonly workflow?: {
     readonly inputs?: string;
     readonly visibility?: string;
     readonly viewExit?: number;
   };
-  /** T3's register sends the leg a TERM, as an operator's Ctrl-C or a killed job would, after the
-   *  full member's helper was approved. */
   readonly t3Kills?: boolean;
-  /** The preparation throws once its stand-in Dispatch runs, as a failed step after it would. */
   readonly failAfterDispatch?: boolean;
-  /** The leg's TMPDIR is a directory whose path is 120 bytes or more, as a dev box's on a data
-   *  disk can be: no unix socket path under a directory made there fits the 107 bytes a socket
-   *  path holds on Linux. */
   readonly longTmpdir?: boolean;
-  /** The browser gate (OUTSIDE_GATE=browser): the workflow through `gh`, whose run writes the
-   *  browser checks' artifacts and runs its step `The delisting window`, the owner commands, which
-   *  keep the access list in the state, and a `dispatch` that finds the scratch project's issue.
-   *  Each field plants one fault; with none, every row passes. */
   readonly browser?: BrowserStandIns;
 }
 
 interface BrowserStandIns {
-  /** What the owner's invite answers: a link for an address on the list and 409
-   *  PERSON_NOT_LISTED for any other (default), or 403 BROWSER_SESSION_REQUIRED for every address,
-   *  as Dispatch answers a token that is no owner's browser session. */
   readonly invite?: "listed" | "browser-session";
-  /** OUTSIDE_UNLISTED_PERSON names an address the list already holds, so the owner's invite makes
-   *  it a link. */
   readonly unlistedListed?: boolean;
-  /** The owner's remove command exits 0 and takes nobody off the list. */
   readonly removeNothing?: boolean;
   readonly publicCommand?: boolean;
   readonly ownerByCookie?: boolean;
-  /** The same existing holder is read on both sides of the workflow; each response can fail or
-   *  print arbitrary evidence. "absent" leaves OUTSIDE_GRANTS_SELF_COMMAND unset. */
   readonly self?:
     | "absent"
     | {
@@ -178,11 +125,9 @@ export interface StandInRun extends LegRun {
 interface Checkout {
   readonly dir: string;
   readonly held: string;
-  /** The commit every image is built from, a child of `held`. */
   readonly built: string;
 }
 
-/** Runs `git`, the git binary itself (`gitBinary`), in `dir` with a home of the checkout's own. */
 function runGit(git: string, dir: string, ...args: string[]): string {
   const ran = Bun.spawnSync([git, "-C", dir, "-c", "init.defaultBranch=main", ...args], {
     env: {
@@ -209,11 +154,6 @@ function checkout(scratch: Scratch, git: string): Checkout {
   return { dir, held, built };
 }
 
-/** A PATH of the text tools, the few more the stand-in run reads with, the git binary itself
- *  (`git`, from `gitBinary`, so no wrapper a machine puts first on PATH answers for it), and the
- *  stand-ins of `agent-secrets`, `agent-secrets-helper` and `gh`, which keep their state in
- *  `state`, and for the browser gate of `dispatch`. The `gh` stand-in runs `publicCommand` as the
- *  workflow's run. */
 function standInPath(
   scratch: Scratch,
   state: string,
@@ -223,23 +163,10 @@ function standInPath(
 ): string {
   const bin = textToolPath(scratch, ["base64", "sh", "printenv", "cp", "bun"]);
   symlinkSync(git, join(bin, "git"));
-  // The helper's one duty here is its socket, which the leg waits for; Bun makes it. Bun binds a
-  // path past the 107 bytes a socket path holds on Linux (103 on macOS), and agent-secrets-helper,
-  // a Go program, does not (docs/testing/unix-sockets-in-go-tests.md), so the stand-in refuses one
-  // as Go does.
   script(
     join(bin, "agent-secrets-helper"),
     `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} -e 'const path = process.env.AGENT_SECRETS_HELPER_SOCK; if (Buffer.byteLength(path) > (process.platform === "linux" ? 107 : 103)) { console.error(\`listen unix \${path}: bind: invalid argument\`); process.exit(1); } Bun.listen({ unix: path, socket: { data() {} } });'\n`
   );
-  // `gh api repos/<repo>/contents/<path>?ref=main --jq .content` reads the deployment
-  // repository's main: the file under state/deploy, base64. `gh workflow run` keeps its words in
-  // state/workflow-args and its stdin in state/workflow-inputs.json, refuses an input the
-  // workflow does not declare as GitHub does (422), and otherwise starts the public command as the
-  // run, with the code the inputs carry; `gh run view`, `watch` and `download` read that run. `gh
-  // repo view` prints the visibility state/visibility holds, or nothing where there is none. A
-  // browser gate's run (state/browser) starts its step `The delisting window` at once, kept in
-  // state/window; `gh run view --json status,jobs` prints `<run status> <that step's status>`, as
-  // the leg's jq asks, and counts each read in state/window-reads.
   script(
     join(bin, "gh"),
     `#!/usr/bin/env bash
@@ -300,11 +227,6 @@ case $1 in
 esac
 `
   );
-  // A session of the box's own (no operator file) or of the full member's helper is enrolled and
-  // granted the canary; the test person's scratch helper's session and request are refused with
-  // the member-kind refusal. A machine login completes once the stand-in Dispatch or the public
-  // leg marks its code approved.
-  // Each call's words go to state/agent-secrets-calls.
   script(
     join(bin, "agent-secrets"),
     `#!/usr/bin/env bash
@@ -366,8 +288,6 @@ case $1 in
 esac
 `
   );
-  // The browser gate's `dispatch`: the scratch project's issue the issue row finds, by the title
-  // the leg gives it, which names the repository the row reads; any other command fails.
   if (browser) {
     script(
       join(bin, "dispatch"),
@@ -385,7 +305,6 @@ esac
 
 interface StandInDispatch {
   readonly origin: string;
-  /** Each request it answered so far, `METHOD path`. */
   seen(): string[];
   stop(): void;
 }
@@ -395,19 +314,10 @@ const standInDispatchFile = fileURLToPath(
 );
 const liveDispatches = new Set<number>();
 
-/** How many stand-in Dispatches run now: none once every run's preparation and run have ended,
- *  however they ended. */
 export function liveStandInDispatches(): number {
   return liveDispatches.size;
 }
 
-/** The stand-in Dispatch (`outside-agent-stand-in-dispatch.ts`) as a process of its own, its
- *  /healthz naming the pinned build: no event loop of a test worker holds its answers.
- *  The child binds a port of the
- *  kernel's choosing and writes it to `<state>/dispatch-port`, so no port chosen here and closed
- *  can be taken by another process before the child binds it; and it answers `/_ready` with a
- *  nonce made here, so another run's stand-in on that port can never pass for this one. It
- *  answers before this returns. */
 function standInDispatch(state: string, repo: Checkout): StandInDispatch {
   const nonce = randomUUID();
   const portFile = join(state, "dispatch-port");
@@ -429,9 +339,6 @@ function standInDispatch(state: string, repo: Checkout): StandInDispatch {
     stderr: "inherit",
   });
   liveDispatches.add(child.pid);
-  // Its readiness, read as the rest of the preparation is, before any leg starts: the port the
-  // child bound, answering this nonce at /_ready, read for at most 10 s by the clock, plus the 1 s
-  // of the last read, so a port that takes connections and never answers holds it 11 s at most.
   const ready = Bun.spawnSync([
     "bash",
     "-c",
@@ -464,10 +371,6 @@ function standInDispatch(state: string, repo: Checkout): StandInDispatch {
   };
 }
 
-/** A copy of the tailnet leg ready to run against the stand-ins, with a stand-in read sweep beside
- *  it and a public leg that approves the scratch login and writes what the workflow's would. Every
- *  step that waits (the checkout's git, the files, the links, the stand-in Dispatch's start) is
- *  here, before any leg starts. */
 export interface PreparedStandIn {
   readonly leg: string;
   readonly env: Record<string, string>;
@@ -476,14 +379,8 @@ export interface PreparedStandIn {
   readonly repo: Checkout;
 }
 
-/** The bound of one leg run against these stand-ins: `tailnetLeg`, whose reading the header of
- *  `bounded-subprocess.ts` holds. A leg starts a few hundred processes one after another, so it is
- *  no `short` child, which starts nothing. A row states its limit from this name and
- *  `runPreparedLeg` stops a leg at it, so the two cannot differ. */
 export const legBound = "tailnetLeg" satisfies BoundName;
 
-/** The prepared leg's one run, `bash <leg> EXAMPLE` in `cwd`, a bounded child under `legBound`
- *  whose cost line names `from`, the test file. Its stand-in Dispatch stops when it ends. */
 export async function runPreparedLeg(
   prepared: PreparedStandIn,
   cwd: string,
@@ -510,22 +407,9 @@ export async function runPreparedLeg(
   }
 }
 
-/** The address row unlisted asks a link for where `BrowserStandIns.unlistedListed` puts it on the
- *  list; otherwise the leg makes its own address, which no list names. */
 export const unlistedPerson = "outside-e2e-unlisted@example.com";
-/** The text every link the stand-in owner's invite makes holds, which no output of the leg may. */
 export const linkToken = "owner-made-token";
 
-/** The browser gate's stand-ins: the owner commands, which keep the access list in state/listed and
- *  each link they made in state/links, and the workflow's run. The run writes the browser checks'
- *  artifacts (each `.txt` and `.code`, the driver's outside-edge.tsv and the sweep's two files),
- *  then waits up to 30 s for the owner's removal (state/removed), writes outside-edge-t5.tsv with
- *  T5-cookie's and T5-passkey's `at=` one and two seconds after it, and ends the step. It exits
- *  with the worst exit it recorded. Returns the run's script and the leg's environment beside it.
- *  Each script sets `state` once, quoted for its shell, and sits in `words`, a directory whose path
- *  holds no whitespace: the leg splits each `OUTSIDE_*_COMMAND` that names one on blanks, by
- *  design (OUTSIDE_GRANTS_SELF_COMMAND, the four OUTSIDE_OWNER_*_COMMAND and
- *  OUTSIDE_PUBLIC_COMMAND). */
 function browserStandIn(
   state: string,
   words: string,
@@ -640,7 +524,6 @@ exit "$worst"
     env: {
       OUTSIDE_GATE: "browser",
       OUTSIDE_WORKFLOW_REPO: workflowRepository,
-      // A link here is left out: the browser gate's link is the owner invite's.
       OUTSIDE_WORKFLOW_INPUTS: `invite_url=${inviteUrl}`,
       ...(browser.self === "absent" ? {} : { OUTSIDE_GRANTS_SELF_COMMAND: `bash ${self}` }),
       ...(browser.ownerByCookie === true
@@ -657,8 +540,6 @@ exit "$worst"
   };
 }
 
-/** The leg's HOME and TMPDIR (`legDirectories`); with `longTmpdir`, its TMPDIR is a directory made
- *  below that one whose path is 120 bytes or more. */
 function standInDirectories(
   scratch: Scratch,
   longTmpdir: boolean
@@ -671,23 +552,13 @@ function standInDirectories(
   return { ...directories, TMPDIR: tmp };
 }
 
-/** One run's stand-ins, ready. `blankFree` makes the directory of every script the leg names in a
- *  command line it splits on blanks, by design: OUTSIDE_PUBLIC_COMMAND's,
- *  OUTSIDE_IMAGE_REVISION_COMMAND's and the browser gate's (`browserStandIn`). The files the leg
- *  reads by path alone (the pins, the cookie and the token) stay in `scratch`, whose path may hold
- *  a blank; each pins line names a file of the deployment repository, never a path. */
 export async function prepareStandIn(
   scratch: Scratch,
   blankFree: BlankFreeScratch,
   standIns: StandIns
 ): Promise<PreparedStandIn> {
-  // The port the broker is named at: refused, held bound and never listening by this process
-  // (`closedPort`), so no other program can bind the number and answer.
   const brokerPort = await closedPort();
   const state = scratch("state");
-  // The fills the sweep's fills mode writes, version 4: the project, the SHA-256 of the origin they
-  // were made at, of the routes.txt and of the deployment they were made from and at, when, the
-  // repository, and a `can_fail` line for each proxy read.
   const canFail = [
     "GET /api/github/rest/repos/{owner}/{repo}/pulls/{number}",
     "GET /api/github/rest/repos/{owner}/{repo}/issues/{number}",
@@ -719,8 +590,6 @@ export async function prepareStandIn(
     .map((fields) => fields.join(tab))
     .join("\n");
   writeFileSync(join(state, "public.tsv"), `${publicTsv}\n`);
-  // The writer's line and the runner's last line, as files, since a sweep's own words may hold a
-  // quote no shell string may.
   writeFileSync(
     join(state, "writer-line"),
     `write 2026-01-01T00:00:04Z 2026-01-01T00:00:05Z ${writeIds.c1} ${writeIds.m1} delivered\n`
@@ -732,9 +601,6 @@ export async function prepareStandIn(
   const words = blankFree("words");
   const leg = copyLeg(scratch, tailnetLeg, standIns.legChange);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
-  // The writer is stopped by the leg when the public leg ends: on a TERM it
-  // ends. A writer the leg failed to stop is killed later by the bounded child's own stop, with
-  // a SIGKILL. Fills mode and the writer need the full member's token.
   script(
     join(legDir, "restricted-sweep.sh"),
     `#!/usr/bin/env bash
@@ -754,8 +620,6 @@ case $SWEEP_MODE in
 esac
 `
   );
-  // The pins at the deployment repository's main (state/deploy). The browser gate's edge-listener
-  // line names a file the repository lacks: that gate reads no edge listener's pin.
   mkdirSync(join(state, "deploy"), { recursive: true });
   const pins: string[] = [];
   for (const name of ["broker", "dispatch", "edge-listener"]) {
@@ -842,7 +706,6 @@ exit 0
     }
     return { leg, env, dispatch, state, repo };
   } catch (error) {
-    // A step after the stand-in Dispatch started threw: stop it, so no process outlives the row.
     dispatch.stop();
     throw error;
   }

@@ -1,13 +1,3 @@
-/** The places a block of a Markdown body draws: every reading surface of
- *  `DISPATCH_READING_SURFACES` that paints block bodies, with their alternate mounts, and the five
- *  Proof editor mounts. `visitBlockPlaces` writes one body into each place of a group and hands
- *  the caller each place's containing scope, so a table row reads the table inside it
- *  (`tableIn`) and a GitHub snippet row the snippet figure inside it, from one route map. For an
- *  editor mount it also hands a read of the source the server stores for that mount's body.
- *
- *  `READING_MOUNTS` holds every mount of each rendered reading surface in `web/src`, one entry per
- *  mount: a block body names the places whose routes reach it, and every other mount says why it
- *  paints no block body. */
 import { DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
 
 import { agentRow, setLiveSessions } from "./agents";
@@ -88,15 +78,10 @@ const FOOTER_ASK = "release-check-order";
 const ORIGINAL_ASK = "release-check-wording";
 const HANDOFF_SUMMARY = '[data-handoff-field="summary"]';
 const AGENT = asSession(referenceSession);
-// At or above PHONE_WIDTH (768 px) to keep the desktop layout, but narrow enough for a
-// table with 12-glyph cells to overflow the Referenced by panel.
 const BACKLINK_DESKTOP_WIDTH = 800;
 export const POST_TABLE = "div.dispatch-markdown table";
 export const SPEC_PLACE = "spec on its own page";
 
-/** The places of the block bodies Dashboard's `rowText` draws where `markdownText` draws inline
- *  (`READING_MOUNTS`' ` under rowText` entries). Each is a row of its own (`visitBlockPlaces`'
- *  `rowText`), so a renderer that draws them inline fails each at its own snippet. */
 export const ROW_TEXT_PLACES = [
   "ask-option-text (Dashboard option label)",
   "ask-option-text (Dashboard option description)",
@@ -108,20 +93,15 @@ export type RowTextPlace = (typeof ROW_TEXT_PLACES)[number];
 type OpenPlace = () => Promise<Locator>;
 type NamedPlace = { name: string; open: OpenPlace };
 
-/** A read of the source the server stores for an editor mount's body: the Markdown of the
- *  document, the version or the priority description the mount edits or shows. */
 export type StoredSource = () => Promise<string>;
 
-/** An editor mount opened: its containing scope and the read of its stored source. */
 type OpenEditor = () => Promise<{ readonly scope: Locator; readonly stored: StoredSource }>;
 
 type PostPlaceGroup = "agents" | "asks" | "conversation" | "documents" | "inbox" | "issue-page";
 export type BlockPlaceGroup = "editors" | PostPlaceGroup;
 
-/** What holds a place's body: a painted post, or a Proof editor mount. */
 export type PlaceMount = "post" | "editor";
 
-/** The table a place's scope draws, as the table rows read it. */
 export function tableIn(scope: Locator, mount: PlaceMount): Locator {
   return scope.locator(mount === "post" ? POST_TABLE : "table");
 }
@@ -147,12 +127,6 @@ const documents = postPlaces("documents");
 const inbox = postPlaces("inbox");
 const asks = postPlaces("asks");
 
-/** What `READING_MOUNTS` says of one mount: a block body and the places whose routes reach it; a
- *  block body that never draws a snippet, and why; or how a mount that paints no block body draws
- *  its text, and where: the renderer's inline body (`variant="inline"`), a preview of a line or
- *  two (`MarkdownPreview`, `PostPreview`), a reference card, or the plain-text projection. A
- *  snippet takes the place of a paragraph that is one GitHub line link and nothing else
- *  (`drawGitHubSnippets`), and only a block body paints paragraphs. */
 type ReadingMount =
   | { readonly kind: "body"; readonly places: readonly string[] }
   | {
@@ -164,20 +138,6 @@ const body = (...places: string[]): ReadingMount => ({ kind: "body", places });
 const preview = (reason: string): ReadingMount => ({ kind: "preview", reason });
 const inline = (reason: string): ReadingMount => ({ kind: "inline", reason });
 
-/**
- * Every mount of each rendered row of `DISPATCH_READING_SURFACES` in `web/src`: the element of the
- * renderer, a card or the projection that names the row in its `surface`, or the ask body's
- * `renderText` call that does. Each is keyed by its file under `web/src` and the top-level
- * declaration that holds it, with `#n` in source order where that declaration holds more than one
- * mount of the row.
- *
- * A `renderText` call draws its text with the renderer the ask body's host hands it (R17):
- * `markdownText` (`ask-body/ask-text.tsx`), which honors the call's `variant`, or Dashboard's
- * `rowText` (`dashboard/row-text.tsx`), which draws every text as a block `RowText` and which
- * `DashboardAskBody` hands the Dashboard and the Threads view. So a call that asks for an inline
- * text has an entry for each renderer, its key ending ` under markdownText` or ` under rowText`;
- * a call that asks for a block is a block body under either.
- */
 const READING_MOUNTS: Partial<
   Record<DispatchReadingSurface, Readonly<Record<string, ReadingMount>>>
 > = {
@@ -374,8 +334,6 @@ const READING_MOUNTS: Partial<
     ),
   },
   "issue-decision": {
-    // A decision's text is drawn one top-level block to a mount, so a paragraph after its doubt
-    // is drawn by the mount after this one.
     "features/issue/DecisionsPanel.tsx DecisionBlocks #1": {
       kind: "no snippet",
       reason:
@@ -492,18 +450,6 @@ const READING_MOUNTS: Partial<
   },
 };
 
-/** Seed one small issue and use the same locators and actions as the reading drivers. The
- * outline gets its own signed-in context so its page preference cannot change the legacy
- * Conversation, Decisions, and margin routes used by the other surfaces.
- * Open the live spec first as the reference for the look of each place.
- * With a citation, `blockMarkdown` makes a body short enough to fit the server's item excerpt.
- * `visit` gets each place's containing scope and its mount, and for an editor mount a read of the
- * source the server stores for it. `preparePage` runs on every page this opens of its own before
- * that page navigates (the outline's), so a caller can route that page's requests as it routes
- * `page`'s. `everyMount` visits, beside each row's own route and its alternate host, the routes of
- * the row's other block-body mounts (`READING_MOUNTS`); the table rows, which read one table in
- * each row, leave it off. `rowText` visits, after the spec, the one place of `ROW_TEXT_PLACES` it
- * names and nothing else. */
 export async function visitBlockPlaces(
   browser: Browser,
   page: Page,
@@ -568,7 +514,6 @@ export async function visitBlockPlaces(
       await page.goto("/");
       return askCard(page, id);
     };
-    // A later write by the session gives Alice a Reply row for the closed ask.
     const openAskRecord = async (id: string) => {
       await createComment(key, { ask_id: id, body: "The checks are ready." }, AGENT);
       await page.goto("/");
@@ -585,7 +530,6 @@ export async function visitBlockPlaces(
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
       return row;
     };
-    // The fake session answers Dispatch's replay request with one finished assistant turn.
     const openLiveTurn = async (parts: readonly { text: string; type: "reasoning" | "text" }[]) => {
       await publishAgentStreamFrame(
         SESSION_ID,
@@ -606,8 +550,6 @@ export async function visitBlockPlaces(
       await page.goto(`/agents/${SESSION_ID}/live`);
       return frontLiveView(page);
     };
-    // Pin is visible on hover in a Conversation turn. On the phone the Pinned tab lives
-    // in the review sheet, not beside the page.
     const openPinned = async (target: Locator) => {
       await target.hover();
       await target.getByRole("button", { name: "Pin" }).click();
@@ -620,8 +562,6 @@ export async function visitBlockPlaces(
       await margin.getByRole("tab", { name: "Pinned" }).click();
       return margin.getByRole("article");
     };
-    // An ask's event draws its question and its answer in its article of the Pinned tab
-    // (`AskEventBody`), which `words` of that article tell from the other pinned events.
     const openPinnedEvent = async (line: string, words: string) => {
       await page.goto(`/issues/${key}/activity`);
       const event = page
@@ -631,9 +571,6 @@ export async function visitBlockPlaces(
       await expect(event).toHaveCount(1);
       return (await openPinned(event)).filter({ hasText: words });
     };
-    // A handoff stored before the handoff write refused a body that is no JSON object
-    // (`api/handoffs.go`), as a database of then still holds one: written through the route, then
-    // given such a body.
     const legacyHandoff = async (phase: string) => {
       const { id } = await createHandoff(key, phase, { phase }, AGENT.actor);
       await sql(
@@ -716,9 +653,6 @@ export async function visitBlockPlaces(
     }
 
     if (group === "documents") {
-      // Both decision routes use the same decision, reached through the spec block it shaped
-      // in the margin or the decision card on the Decisions tab. It is a decision block of a
-      // document of the issue, tied to that block by its `shaped` attribute.
       const statement = `dispatch://${key}/${spec.slug}#b-${STATEMENT}`;
       await createIssueArtifact(
         key,
@@ -730,7 +664,6 @@ export async function visitBlockPlaces(
       );
     }
     if (group === "conversation" || group === "issue-page") {
-      // The legacy Conversation and new History read the same stored handoff field.
       await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor);
     }
     const routes: Partial<Record<DispatchReadingSurface, PostPlace>> = {
@@ -754,7 +687,6 @@ export async function visitBlockPlaces(
           { text: "The release checks are ready.", type: "text" },
         ]);
         const reasoning = view.getByTestId("agent-reasoning");
-        // A settled turn's reasoning is folded away until a press opens it.
         await reasoning.getByTestId("agent-reasoning-toggle").click();
         return reasoning;
       }),
@@ -790,7 +722,6 @@ export async function visitBlockPlaces(
           { attempt: 1, body: markdown },
           AGENT.actor
         );
-        // The endpoint can also answer a delivery receipt; only its stored message can be a turn.
         if (!("id" in reply)) throw new Error("the delivery did not create a reply turn");
         const row = await openAgentRow();
         return row.locator(`li[data-reply][data-turn="message:${reply.id}"]`);
@@ -812,8 +743,6 @@ export async function visitBlockPlaces(
           { content: ANCHOR, name: "release-notes.md" },
           AGENT
         );
-        // ApprovalQuestion adds its own first sentence before the summary. Start the table after
-        // a paragraph break so it is still a block in the resulting question.
         const requested = withOpenedAsk(
           await requestApproval(
             artifact.id,
@@ -1035,8 +964,6 @@ export async function visitBlockPlaces(
       }),
       "referenced-by-excerpt": documents(async () => {
         const target = await createIssue({ project: PROJECT, title: "Cited by the release table" });
-        // A backlink shows only the citing top-level block's excerpt. The fixture must keep
-        // its body and citation in that block and span over three source lines for Show more.
         const excerpt = blockMarkdown(target.key);
         expect(
           excerpt.length,
@@ -1067,8 +994,6 @@ export async function visitBlockPlaces(
         return record;
       }),
     };
-    // The routes of the block-body mounts a row's own route does not reach (`READING_MOUNTS`),
-    // each in its row's group.
     const mountRoutes: Partial<Record<DispatchReadingSurface, readonly NamedPlace[]>> = {
       "activity-event-body": [
         {
@@ -1116,7 +1041,6 @@ export async function visitBlockPlaces(
         {
           name: "original wording in a decision block",
           open: async () => {
-            // The tester's session is in no fake Envoy here, so the rewrite asks it nothing.
             await editArtifact(
               spec.id,
               {
@@ -1131,7 +1055,6 @@ export async function visitBlockPlaces(
               asTester
             );
             const { id: askId } = await indexedBlockAsk(key, ORIGINAL_ASK);
-            // A rewrite keeps the question's first line and its links, so this one adds a line.
             const rewritten = await keptRewrite(
               askId,
               (question) => `${question}\n\nRun the smoke checks first.`
@@ -1178,7 +1101,6 @@ export async function visitBlockPlaces(
             const id = await legacyHandoff("review");
             const outlinePage = await getOutlinePage();
             await outlinePage.goto(`/issues/${key}/activity`);
-            // The history reads a handoff's body once its fields come near Details' view.
             await handoffLineOf(outlinePage, id).scrollIntoViewIfNeeded();
             return historyPanel(outlinePage).locator(
               `[data-handoff-line="${id}"] ~ span [data-handoff-raw]`
@@ -1200,8 +1122,6 @@ export async function visitBlockPlaces(
               AGENT
             );
             await openSpec(page, key, ANCHOR);
-            // A suggestion's collapsed card draws its diff where another card draws its quote,
-            // and its note's line keeps live links, so the click lands on the struck quote.
             const toggle = await collapsedMarginThread(page, project, root.id);
             await toggle.locator("del").click();
             const card = openedThreadCard(page, project, root.id);
@@ -1214,8 +1134,6 @@ export async function visitBlockPlaces(
         {
           name: "new issue page Details",
           open: async () => {
-            // The new page opens with the focus on a row of the issue's outline
-            // (`expectOpeningLanded`), and a plain paragraph of a spec is no row: a typed block is.
             const target = await createIssue({
               project: PROJECT,
               spec: ":::requirement{#r-cited}\nThe new issue page lists what cites this issue.\n:::\n",
@@ -1235,17 +1153,10 @@ export async function visitBlockPlaces(
         },
       ],
     };
-    // The Dashboard lists an open ask that waits on the reader (`readersTurn`), as the asks of an
-    // issue assigned to them do, and a closed ask's thread that holds a reply to the reader they
-    // have not read (`useWaitingItems.ts`).
     const dashboardItem = async (issueKey: string, item: WaitingItem) => {
       await page.goto(`/issues/${issueKey}/dashboard`);
       return itemOf(waitingOf(page.locator("#issue-dashboard-panel")), item);
     };
-    // Each scope holds one field that carries the body, so no other field's snippet can stand in
-    // for it: the option with no description, the option whose label holds no link, the opened
-    // history, whose earlier choice the current options repeat, and the record of an ask whose
-    // question holds no link.
     const rowTextRoutes: Record<RowTextPlace, OpenPlace> = {
       "ask-option-text (Dashboard option label)": async () => {
         const issue = await createIssue({
@@ -1327,9 +1238,6 @@ export async function visitBlockPlaces(
           }
         }
       });
-    // Each row's own route and its alternate host, which every caller visits, then the routes of
-    // the row's other block-body mounts, which a caller visits when it asks for every mount, and
-    // the place `rowText` names.
     const owned = options.rowText === undefined;
     const places = [
       ...DISPATCH_READING_SURFACES.flatMap(({ rendered, surface }) => {
@@ -1365,9 +1273,6 @@ export async function visitBlockPlaces(
       await visitPost(place.name, place.open);
       visited.add(place.name);
     }
-    // Every rendered row has its mounts recorded and no other row has; each block body's places
-    // are routes of this map, and those of this group that this caller visits were visited; and
-    // every route reaches a recorded mount.
     const routed = new Map(places.map((place) => [place.name, place]));
     const failures: string[] = [];
     for (const { rendered, surface } of DISPATCH_READING_SURFACES) {

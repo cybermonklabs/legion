@@ -1,36 +1,3 @@
-/** `bun scripts/check-programs.ts [--repo <dir>]`: the census that holds every tracked TypeScript
- *  file of `packages/dispatch` and `packages/proof-editor` in exactly one program that CI checks.
- *  `bun run check:programs` runs it from the package. The repository is `--repo`, else the one
- *  `git rev-parse --show-toplevel` names from the working directory.
- *
- *  The programs are the references of `packages/dispatch/tsconfig.json`, each resolved as tsc
- *  resolves a reference, or that file itself where it has none, and the project file the proof
- *  editor's `typecheck` script hands tsc with `-p` or `--project`, or its `tsconfig.json` where the
- *  script names none. Each program's root files are TypeScript's own parse of its project file,
- *  `getParsedCommandLineOfConfigFile(...).fileNames`: the files tsc compiles as roots, with
- *  `include` and `exclude` expanded and nothing compiled. Not `tsc --showConfig`, whose `files`
- *  leaves out a file one include pattern matches when another pattern of the same project starts
- *  with `../` (tsc 5.9.3), and not `tsc --listFilesOnly`, which also lists each file a program
- *  reaches through a package import, so the editor's sources would read as in two programs. The
- *  parse keeps the `.ts` of two files that differ only in their extension and drops the other,
- *  which is why such a pair is a finding of its own. Only `.ts`, `.tsx` and `.d.ts` roots inside
- *  the two packages count: a JSON root, or the repository's `scripts/third-party-notices.ts` that
- *  the scripts program lists, is no file this census holds.
- *
- *  It prints each program with its count of root files, the count of tracked files and how many
- *  of them are in a program, then a line for each tracked file in no program, each tracked file
- *  in two or more programs, each pair of tracked files in one directory whose names differ only
- *  in `.ts`, `.tsx` or `.d.ts`, and each difference between the programs and the projects CI
- *  compiles (`ciCompiled`): a program no CI target compiles, a project a CI target compiles that
- *  is no program, and a program the CI targets compile more than once. It exits 1 on any such
- *  line. A read that comes back empty or refused - a program with no root file, a project file
- *  the parse refuses (a missing one among them), no tracked file, no project CI compiles, a
- *  package with no BUILD.bazel, a target whose command the reader cannot read, a script a target
- *  runs that its manifest does not hold, a git that fails - prints UNKNOWN and exits 1 too, since
- *  a census over nothing proves nothing. There is always a program to read: the solution stands
- *  for the package's where it has no references, and the editor's `tsconfig.json` where its
- *  script names no project. It type-checks nothing, so it takes seconds. */
-
 import { readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -39,21 +6,13 @@ import * as ts from "typescript";
 import { BAZEL_PACKAGES, bazelSteps } from "../web/scripts/census/bazel-steps";
 import { withoutGitVariables } from "../web/scripts/census/git";
 
-/** The two packages whose tracked TypeScript files the census holds, repository-relative. */
 const packages = ["packages/dispatch/", "packages/proof-editor/"];
 
-/** What TypeScript's parse of one project file gives. */
 export interface ParsedProgram {
-  /** The project file, an absolute path. */
   readonly config: string;
-  /** Every root file the parse lists, absolute: what tsc compiles as this program's roots. */
   readonly roots: readonly string[];
-  /** The project file each reference names, absolute, as tsc resolves a reference: a path to a
-   *  directory names the `tsconfig.json` in it. */
   readonly references: readonly string[];
-  /** The compiler options, with every `extends` read. */
   readonly options: ts.CompilerOptions;
-  /** Each diagnostic of the parse, as tsc prints it; empty where it took the file whole. */
   readonly refusals: readonly string[];
 }
 
@@ -63,8 +22,6 @@ const formatHost: ts.FormatDiagnosticsHost = {
   getNewLine: () => "\n",
 };
 
-/** TypeScript's parse of the project file `config`, an absolute path. A file the parse cannot
- *  read at all lists no root, no reference and no option, and says why in `refusals`. */
 export function parseProgram(config: string): ParsedProgram {
   const unrecoverable: ts.Diagnostic[] = [];
   const parsed = ts.getParsedCommandLineOfConfigFile(
@@ -92,7 +49,6 @@ export function parseProgram(config: string): ParsedProgram {
   };
 }
 
-/** Runs `argv` in `cwd` and answers its stdout, or throws with its exit status and stderr. */
 function run(argv: readonly string[], cwd: string, env: Record<string, string>): string {
   const ran = Bun.spawnSync([...argv], { cwd, env, stdout: "pipe", stderr: "pipe" });
   if (!ran.success) {
@@ -101,7 +57,6 @@ function run(argv: readonly string[], cwd: string, env: Record<string, string>):
   return ran.stdout.toString();
 }
 
-/** The project file `tsc -p <project>` reads from `cwd`: a directory names its `tsconfig.json`. */
 function projectFile(cwd: string, project: string): string {
   const path = resolve(cwd, project);
   return statSync(path, { throwIfNoEntry: false })?.isDirectory()
@@ -109,8 +64,6 @@ function projectFile(cwd: string, project: string): string {
     : path;
 }
 
-/** The proof editor's program: the project its `typecheck` script hands tsc after `-p` or
- *  `--project`, else its `tsconfig.json`. */
 function editorProgram(root: string): string {
   const editor = join(root, "packages/proof-editor");
   let text: string | undefined;
@@ -134,15 +87,11 @@ function editorProgram(root: string): string {
   return project === undefined ? join(editor, "tsconfig.json") : projectFile(editor, project);
 }
 
-/** A project file a CI target compiles, absolute, and the target's label. */
 interface Compiled {
   readonly project: string;
   readonly target: string;
 }
 
-/** The words of each simple command of a package script, split at `&&`, `||`, `;` and `|` and
- *  each part at its blanks, less the `NAME=value` words before its program. The census follows no
- *  quote and no variable: a script is read word by word, as it is written. */
 function scriptCommands(text: string): string[][] {
   return text
     .split(/&&|\|\||;|\|/)
@@ -157,8 +106,6 @@ function scriptCommands(text: string): string[][] {
     .filter((words) => words.length > 0);
 }
 
-/** The arguments a command hands tsc, or null where its program is no tsc: `tsc`, `bunx tsc`,
- *  `npx tsc` or `bun x tsc`, and Bun's two with `--bun` before `tsc` (tsc on Bun's runtime). */
 function tscArguments(words: readonly string[]): readonly string[] | null {
   if (words[0] === "tsc") return words.slice(1);
   let at: number;
@@ -169,7 +116,6 @@ function tscArguments(words: readonly string[]): readonly string[] | null {
   return words[at] === "tsc" ? words.slice(at + 1) : null;
 }
 
-/** The `scripts` of the manifest in `dir`, or null where it has none. */
 function manifestScripts(dir: string): Record<string, unknown> | null {
   let text: string;
   try {
@@ -188,20 +134,6 @@ function manifestScripts(dir: string): Record<string, unknown> | null {
     : null;
 }
 
-/** The project files CI compiles: each `tsc` that a test target of the two packages' BUILD.bazel
- *  files runs, in its own command or in the package scripts that command runs with
- *  `bun run <name>`, from the target's directory. `web/scripts/census/bazel-steps.ts` reads the
- *  targets, and says why CI runs every one of them. A `tsc -b` (`--build`) compiles each project
- *  it names, else the `tsconfig.json` of its directory, and each project those reference, in
- *  turn; a solution among them, a project with references and no root file of its own, stands
- *  for its references alone. A `tsc -b --clean` deletes outputs and compiles nothing, and a `tsc`
- *  given `--noCheck` (in any case, as tsc reads its options) writes outputs and checks nothing,
- *  so neither compiles a program here; nor does a project whose own options, with every `extends`
- *  read, set `noCheck`. Any other `tsc` compiles the project of its `-p` (`--project`), else the
- *  `tsconfig.json` of its directory, but where it names files of its own, `--showConfig` or
- *  `--listFilesOnly`. A `bun run` whose next word is an option is followed no further. Each
- *  package with no BUILD.bazel, and each script a target runs that its manifest does not hold, is
- *  said as UNKNOWN through `say`. */
 function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
   const { steps, missing } = bazelSteps(root);
   for (const pkg of missing) {
@@ -258,8 +190,6 @@ function ciCompiled(root: string, say: (line: string) => void): Compiled[] {
   return compiled;
 }
 
-/** Runs the census over the repository at `root`, prints its lines, and answers the exit
- *  status: 0 where it printed no finding and no UNKNOWN, else 1. */
 function checkPrograms(root: string): number {
   let failed = false;
   const say = (line: string, finding = true): void => {
@@ -314,8 +244,6 @@ function checkPrograms(root: string): number {
     if (by.length === 0) say(`in no program: ${file}`);
     if (by.length > 1) say(`in ${by.length} programs: ${file} (${by.join(", ")})`);
   }
-  // Files of one directory whose names differ only in the extension tsc chooses between, keyed
-  // by the path without that extension.
   const stems = new Map<string, string[]>();
   for (const file of tracked) {
     const extension = [".d.ts", ".tsx", ".ts"].find((ending) => file.endsWith(ending)) ?? "";

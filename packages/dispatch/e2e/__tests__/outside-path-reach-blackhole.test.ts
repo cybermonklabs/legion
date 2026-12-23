@@ -1,10 +1,3 @@
-/** The two runs of `e2e/acceptance/outside-path-reach.sh` that need a network which drops a
- *  packet to 192.0.2.1 (TEST-NET-1, RFC 5737) rather than refusing it. The module asks once, with
- *  the script's own probe, before it registers them. A refusal fails the Bazel target
- *  (DISPATCH_REQUIRE_BLACKHOLE=1); a direct run without that flag reports the refusal and skips.
- *  Any other unexpected result fails this file. `outside-path-reach-fixtures.ts` holds the fixtures.
- */
-
 import { describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -24,8 +17,6 @@ import {
 
 const { scratch, drive, list, pathWithCurl } = reachFixtures();
 
-/** The script's own probe, run once here: exit 28 with the lookup done and no connect is a
- *  drop, and the rows run; exit 7 is an immediate refusal; anything else fails the file. */
 async function blackholeDrops(): Promise<string | null> {
   if (withoutTools) return "bash or curl is missing";
   const child = Bun.spawn(
@@ -69,12 +60,6 @@ if (process.env.DISPATCH_REQUIRE_BLACKHOLE === "1" && blackholeSkip !== null) {
 if (blackholeSkip !== null) console.warn(`Skipped the blackholed rows: ${blackholeSkip}.`);
 
 describe.concurrent("outside-path-reach.sh", () => {
-  // A dropped address never answers, so a probe of it ends only at a timeout: curl's own, which
-  // keeps the run to its rounds, or the kernel's, which on Linux gives up on the SYN after about
-  // two minutes, and curl says exit 28 for either. So the row does not read how long the run
-  // took, which this host's load moves: it reads what the script asked of the device's curl, the
-  // 3 s to connect that the classifier's rules count on and the 5 s in all, in each round. That
-  // the probes of a round run at once is `outside-path-reach.test.ts`'s holding-targets row.
   probingRow(withoutTools || blackholeSkip !== null)(
     "reads a blackholed address as unreachable and passes, curl's own timeouts bounding each probe of it",
     async () => {

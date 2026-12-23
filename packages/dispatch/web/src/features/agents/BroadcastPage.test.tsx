@@ -24,8 +24,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastPage } from "./BroadcastPage";
 import { messageDeliveryFields } from "./delivery-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -150,8 +148,6 @@ function threadMessage(id: string, author: Message["author"], body: string): Mes
   };
 }
 
-/** A broadcast whose one recipient's thread holds two answers from the session and the viewer's
- *  own follow-up between them. */
 function answeredBroadcast(): BroadcastRead {
   const read = broadcast([attempt({ envelope_id: "e1", state: "sent" })]);
   const [recipient] = read.recipients ?? [];
@@ -172,9 +168,6 @@ function answeredBroadcast(): BroadcastRead {
   };
 }
 
-// The page shows a recipient's whole thread, which holds the viewer's own follow-ups beside the
-// session's answers. The read marks the session's messages alone: the server refuses an id the
-// session did not write, and one such id in the list would leave every answer on the page unread.
 test("opening a broadcast marks the recipient's answers read by id, and only the session's own", async () => {
   const page = renderBroadcast(answeredBroadcast(), undefined, {
     "planner-session": { unread_replies: 2 },
@@ -194,9 +187,6 @@ test("opening a broadcast marks the recipient's answers read by id, and only the
   }
 });
 
-// A mark Dispatch refuses - an old server's 400 during a rolling deploy - is sent once and then
-// the row waits for the unread count or the replies it shows to change. A refetch of the broadcast
-// renders the same replies in a new array, as every render does, and sends nothing more.
 test("a refused mark is sent once and then left alone, however often the row re-renders", async () => {
   jest.useFakeTimers();
   const page = renderBroadcast(
@@ -243,16 +233,11 @@ test("a broadcast page keeps the server exclusion reason as written", async () =
   }
 });
 
-// LEGION-233 review, P2. A send a worker is still carrying must offer nothing: the mode-change
-// buttons are a genuine second frame, and taking one while the worker was sending delivered the
-// message twice.
 test("a recipient whose send is still outstanding offers no retry at all", async () => {
   const page = renderBroadcast(broadcast([attempt({})]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     expect(within(row).getByText(wholeText("Sending to Planner (Send)"))).toBeTruthy();
-    // textContent, never the elements: a failed toEqual on DOM nodes serialises the whole tree
-    // and can take minutes to report.
     expect(
       within(row)
         .queryAllByRole("button")
@@ -264,9 +249,6 @@ test("a recipient whose send is still outstanding offers no retry at all", async
   }
 });
 
-// The other half: a process that died mid-delivery leaves a pending attempt nobody holds. Moving
-// that recipient only by a delivery in a DIFFERENT mode would put a second frame wherever the
-// first landed, so its own mode is the only one offered, and it is offered.
 test("a pending attempt nobody is carrying offers a same-mode retry and no mode change", async () => {
   const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
   const page = renderBroadcast(broadcast([stranded]));
@@ -294,14 +276,9 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
   }
 });
 
-// A stranded recipient's Retry is held while its retry is out: by `aria-disabled`, not
-// `disabled`, which Chromium answers by taking the focus off the button (`pressHeld`). So the
-// keyboard reader who pressed it stays on it, and a press of it then, by key or by pointer, sends
-// nothing.
 test("a stranded recipient's Retry keeps the keyboard focus while its retry is out, and a second press sends nothing", async () => {
   const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
   const page = renderBroadcast(broadcast([stranded]));
-  // Dispatch answers the retry only once the case lets it.
   const delivered = Promise.withResolvers<MessageDelivery>();
   page.createMessageDelivery.mockImplementation(() => delivered.promise);
   try {
@@ -320,8 +297,6 @@ test("a stranded recipient's Retry keeps the keyboard focus while its retry is o
   }
 });
 
-// The row's promise is the dashboard's one promise, and it expires with the same window: past it
-// nothing recognises the resumed frame as a repeat (`DELIVERY_DUPLICATE_WINDOW_MS`).
 test("a stranded send older than the duplicate window is not promised a single delivery", async () => {
   const aged = attempt({
     created_at: new Date(Date.now() - DELIVERY_DUPLICATE_WINDOW_MS - 60_000).toISOString(),
@@ -338,8 +313,6 @@ test("a stranded send older than the duplicate window is not promised a single d
   }
 });
 
-// A settled failure is different: nothing is outstanding, so a mode change sends rather than
-// duplicates, and the agent card's full retry row applies.
 test("a failed attempt offers the same-mode retry and the mode changes", async () => {
   const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
   const page = renderBroadcast(broadcast([failed]));
@@ -355,8 +328,6 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
   }
 });
 
-// The retry row judges the recipient's modes by what its session advertises now, from the page's
-// agent list: a mode it does not take is held, with the reason beside the button.
 test("a failed attempt's retry row holds a mode the recipient does not take, and says why", async () => {
   const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
   const page = renderBroadcast(broadcast([failed]), undefined, {}, false, [
@@ -380,8 +351,6 @@ test("a delivered recipient offers nothing", async () => {
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     expect(within(row).getByText(wholeText("Sent to Planner (Send)"))).toBeTruthy();
-    // The recipient is drawn by `AgentName`: its current name, its running state and a link to
-    // its live conversation.
     const heading = within(row).getByRole("heading", { level: 3 });
     const recipient = heading.querySelector('[data-agent-name="planner-session"]');
     expect(recipient?.getAttribute("data-agent-state")).toBe("running");
@@ -389,8 +358,6 @@ test("a delivered recipient offers nothing", async () => {
       "href",
       "/agents/planner-session/live"
     );
-    // textContent, never the elements: a failed toEqual on DOM nodes serialises the whole tree
-    // and can take minutes to report.
     expect(
       within(row)
         .queryAllByRole("button")
@@ -402,9 +369,6 @@ test("a delivered recipient offers nothing", async () => {
   }
 });
 
-// LEGION-540. The broadcast's body and each recipient's answer are Markdown their authors wrote,
-// shown whole on this page: a numbered list reads as a list, not as one run-on line with its
-// numbers dropped (the `inline` rendering this page used before), and no syntax shows.
 test("the broadcast's body and a recipient's answer render as Markdown blocks, lists included", async () => {
   const read = answeredBroadcast();
   const session = { id: "planner-session", kind: "session" } as const;

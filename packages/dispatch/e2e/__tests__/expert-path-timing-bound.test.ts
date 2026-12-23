@@ -36,7 +36,6 @@ function reportRow(rows: readonly ReportRow[], step: Step, cohort: Cohort, part 
   );
 }
 
-// The fixture with each Inbox first screen numbered in `over` replaced by its mark at the bound.
 function inboxFirstOverBound(over: readonly number[]) {
   const input = allSteps();
   const ids = new Set(over.map((n) => `inbox-first-${n}`));
@@ -64,8 +63,6 @@ function inboxOpen(id: string, context: Record<string, unknown>): Mark {
   );
 }
 
-// A reviewed cause for each cohort's Inbox first screen row, whose p90 falls on the run over the
-// bound numbered in `ranked`.
 function inboxFirstCauses(ranked: Record<Cohort, number>) {
   return (["configured", "all"] as const).map((cohort) => ({
     row: `inbox-first / Whole step / ${cohort} / ${build}`,
@@ -75,8 +72,6 @@ function inboxFirstCauses(ranked: Record<Cohort, number>) {
   }));
 }
 
-// Ten of the configured login's 20 Inbox first screens over the bound, all but its last measured
-// one: the upper middle run of 20 is over the bound and the lower middle run is not.
 function halfOverBound() {
   return makeReport({
     ...inboxFirstOverBound([1, 2, 3, 4, 5, 6, 7, 8, 9, 20]),
@@ -87,14 +82,12 @@ function halfOverBound() {
 test("a first screen over the bound is an event of its step and holds the maximum", () => {
   const summary = makeReport(inboxFirstOverBound([3, 7]));
   const { rows } = summary;
-  // Measured 11 to 30 without 13 and 17, then the two runs over the bound.
   expect(figures(rows, "inbox-first", "configured")).toEqual({
     count: 20,
     median: 22.5,
     p90: 30,
     max: OVER_BOUND,
   });
-  // Measured 11 to 50 without 13 and 17, then the same two runs.
   expect(figures(rows, "inbox-first", "all")).toEqual({
     count: 40,
     median: 32.5,
@@ -147,14 +140,12 @@ test("a p90 over the bound needs a reviewed cause whose ranked sample is that ru
     makeReport({ ...input, reviewed: [{ ...reviewed, sample: "rum:inbox-first-20" }] })
   ).toThrow(refusal);
   const summary = makeReport({ ...input, reviewed: [reviewed] });
-  // Measured 11 to 30 without 13, 17 and 21, then the three runs over the bound from rank 18.
   expect(figures(summary.rows, "inbox-first", "configured")).toEqual({
     count: 20,
     median: 23.5,
     p90: OVER_BOUND,
     max: OVER_BOUND,
   });
-  // Measured 11 to 50 without 13, 17 and 21: rank 36 is still measured.
   expect(figures(summary.rows, "inbox-first", "all")).toEqual({
     count: 40,
     median: 33.5,
@@ -170,7 +161,6 @@ test("a p90 over the bound needs a reviewed cause whose ranked sample is that ru
 
 test("a run over the bound counts toward the 20 events a row needs for figures", () => {
   const { rows } = makeReport(inboxFirstOverBound([20]));
-  // Measured 11 to 29, then the run over the bound.
   expect(figures(rows, "inbox-first", "configured")).toEqual({
     count: 20,
     median: 20.5,
@@ -183,7 +173,6 @@ test("a run over the bound counts toward the 20 events a row needs for figures",
 test("a median whose upper middle run alone is over the bound reads at least the mean of its lower middle run and the bound while that mean stays below the bound", () => {
   const summary = halfOverBound();
   const { rows } = summary;
-  // Measured 20 to 29, then the ten runs over the bound: the lower middle run is 29.
   expect(figures(rows, "inbox-first", "configured")).toEqual({
     count: 20,
     median: { atLeast: 7514.5 },
@@ -191,7 +180,6 @@ test("a median whose upper middle run alone is over the bound reads at least the
     max: OVER_BOUND,
   });
   expect(reportRow(rows, "inbox-first", "configured").overBound).toBe(10);
-  // Measured 20 to 29 and 31 to 50, then the same ten runs: both middle runs are measured.
   expect(figures(rows, "inbox-first", "all")).toEqual({
     count: 40,
     median: 40.5,
@@ -206,7 +194,6 @@ test("a median whose upper middle run alone is over the bound reads at least the
 });
 
 test("a median with only its upper middle run over the bound reads over 15 s when the mean of the measured lower middle run and the bound reaches the bound", () => {
-  // The run just below the bound whose mean with the bound rounds to the bound.
   const justBelow = PRESS_LIMIT_MS - 2 ** -39;
   expect([justBelow < PRESS_LIMIT_MS, (justBelow + PRESS_LIMIT_MS) / 2]).toEqual([
     true,
@@ -238,7 +225,6 @@ test("a median with only its upper middle run over the bound reads over 15 s whe
       max: OVER_BOUND,
     });
     expect(reportRow(summary.rows, "inbox-first", "configured").overBound).toBe(10);
-    // The 40-run cohort's two middle runs remain measured at 41 and 42 ms.
     expect(figures(summary.rows, "inbox-first", "all")).toEqual({
       count: 40,
       median: 41.5,
@@ -254,19 +240,16 @@ test("a median with only its upper middle run over the bound reads over 15 s whe
 });
 
 test("a median whose two middle runs are both over the bound reads over 15 s", () => {
-  // Eleven of the configured login's 20 over the bound: numbers 1 to 9, 19 and 20.
   const summary = makeReport({
     ...inboxFirstOverBound([1, 2, 3, 4, 5, 6, 7, 8, 9, 19, 20]),
     reviewed: inboxFirstCauses({ configured: 9, all: 7 }),
   });
-  // Measured 20 to 28, then the eleven runs over the bound from rank 10.
   expect(figures(summary.rows, "inbox-first", "configured")).toEqual({
     count: 20,
     median: OVER_BOUND,
     p90: OVER_BOUND,
     max: OVER_BOUND,
   });
-  // Measured 20 to 28 and 31 to 50, then the same eleven runs: both middle runs are measured.
   expect(figures(summary.rows, "inbox-first", "all")).toEqual({
     count: 40,
     median: 41.5,
@@ -286,7 +269,6 @@ test("a median whose two middle runs are both over the bound reads over 15 s", (
 test("a named press over the bound joins its answered request, times a pending one as the bound and drops a mismatched join", () => {
   const input = allSteps();
   const pressAt = (n: number) => window.from + 5000 * n;
-  // The fixture's Issue A answer number `n`, marked at the bound `span` ms after its press.
   const atBound = (n: number, span: number, drop: readonly string[], patch = {}) => {
     const example = required(pressExamples(n).find((item) => item.step === "issue-a-answer"));
     const dropped = new Set(["duration_ms", "render_source", ...drop]);
@@ -315,8 +297,6 @@ test("a named press over the bound joins its answered request, times a pending o
     requestRoute: ROUTES.askAnswer,
   });
   const replaced = new Map([answered, pending, mismatched].map((mark) => [mark.id, mark]));
-  // The answered request's handler starts 12 s after its press: past any measured draw, so only
-  // the bound standing in for the draw lets it join.
   const handled = pressAt(5) + 12_015;
   const requests = input.requests.map(
     (row): RequestRow =>
@@ -333,7 +313,6 @@ test("a named press over the bound joins its answered request, times a pending o
   });
   const { rows, coverage } = summary;
   const server = `Server POST ${ROUTES.askAnswer}`;
-  // The run whose request was still out at the bound has no server part.
   expect(coverage.namedPresses?.configured.steps["issue-a-answer"]).toEqual({
     marks: 20,
     observed: 17,
@@ -354,21 +333,18 @@ test("a named press over the bound joins its answered request, times a pending o
     replayed: 0,
     withoutServer: 1,
   });
-  // Measured 41 to 80 without 45 to 47, then the two runs over the bound.
   expect(figures(rows, "issue-a-answer", "all")).toEqual({
     count: 39,
     median: 63,
     p90: 79,
     max: OVER_BOUND,
   });
-  // The joined run keeps its handler's 15 ms: 11 to 50 without the pending 16 and mismatched 17.
   expect(figures(rows, "issue-a-answer", "all", server)).toEqual({
     count: 38,
     median: 31.5,
     p90: 47,
     max: 50,
   });
-  // The joined run keeps its request's 20 ms, and the pending request reads as the bound.
   expect(figures(rows, "issue-a-answer", "all", "Browser request")).toEqual({
     count: 39,
     median: 37,
@@ -379,7 +355,6 @@ test("a named press over the bound joins its answered request, times a pending o
     ["Whole step", 19, 2],
     [server, 18, undefined],
     ["Browser request", 19, 1],
-    // The bound marks still time the press itself.
     ["Event Timing duration", 19, undefined],
   ] as const) {
     expect(figures(rows, "issue-a-answer", "configured", part).count).toBe(count);
@@ -413,7 +388,6 @@ test("an Inbox open over the bound adds a request sample only for a read still o
     request_pending: true,
     request_route: ROUTES.ask,
   });
-  // A measured draw estimate: its row holds no run over the bound and says so.
   const estimate = inboxOpen("open-estimate", {
     duration_ms: 30,
     press_to_mark_ms: 30,
@@ -426,7 +400,6 @@ test("an Inbox open over the bound adds a request sample only for a read still o
     ...input,
     marks: [...input.marks, requestless, pending, estimate],
   });
-  // Measured 21 to 40, then the two runs over the bound.
   expect(figures(rows, "inbox-open", "configured")).toEqual({
     count: 22,
     median: 31.5,
@@ -460,7 +433,6 @@ test("an Inbox open over the bound adds a request sample only for a read still o
     expect(reportRow(rows, "inbox-open", "configured", part).source).toBe(source);
   }
   expect(reportRow(rows, "inbox-open", "configured", "Draw estimate").overBound).toBeUndefined();
-  // The requestless opens and the read still out at the bound have no server part.
   expect(coverage.namedPresses?.configured.steps["inbox-open"]).toEqual({
     marks: 23,
     observed: 20,
@@ -566,7 +538,6 @@ test("the record check refuses a figure whose kind disagrees with the count over
   expect(row).toContain("| 20 | at least 7514.5 ms | over 15 s | over 15 s |");
   expect(quiet).toEndWith(" · Runs over the 15 s bound: 0. | — |");
   for (const [from, to, error] of [
-    // With 9 runs over the bound neither middle run of 20 is one, and with 11 both are.
     [
       row,
       row.replace("bound: 10.", "bound: 9."),
@@ -582,7 +553,6 @@ test("the record check refuses a figure whose kind disagrees with the count over
       row.replace("| at least 7514.5 ms |", "| at least 15000 ms |"),
       "Inbox first screen: invalid timing figures.",
     ],
-    // Rank 18 of 20 holds a run over the bound.
     [
       row,
       row.replace("| over 15 s | over 15 s |", "| 7600 | over 15 s |"),

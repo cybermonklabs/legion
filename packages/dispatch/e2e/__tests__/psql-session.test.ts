@@ -3,12 +3,6 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 
 import { resetSession, sql } from "../psql";
 
-// `sql` resolves the database when it starts its psql, and once an earlier case has started one,
-// no call reaches that refusal again; so the case ends that psql first. It is the refusal of this
-// process's own `sql` that it proves, so the case runs here rather than in a child, and it puts
-// the two names back rather than replacing `process.env`: a replaced object is no longer the
-// runtime's environment, so every later `Bun.spawn` of the run would inherit the copy's values
-// and a later write would reach neither the real environment nor `Bun.env`.
 test("refuses when neither PLAYWRIGHT_DATABASE_URL nor DATABASE_URL names a database", async () => {
   resetSession();
   const restore = captureEnvironment(["DATABASE_URL", "PLAYWRIGHT_DATABASE_URL"]);

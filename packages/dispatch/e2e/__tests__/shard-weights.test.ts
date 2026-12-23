@@ -1,12 +1,8 @@
-/** What `e2e/tools/shard-weights.ts` reads out of a merged report and writes into the table
- *  `e2e/shard-split.ts` places rows by. */
 import { expect, test } from "bun:test";
 
 import { titleSeparator } from "../configurations";
 import { rowTimes, weightsOf } from "../tools/shard-weights";
 
-/** A report of one file, `a.e2e.ts`, whose rows ran in `chromium` with the durations given, in
- *  milliseconds, one attempt per entry. */
 function report(rows: Record<string, readonly number[]>, project = "chromium") {
   return {
     suites: [
@@ -58,8 +54,6 @@ test("a row is its median over the reports, a file the mean of its rows, a proje
     "2026-11-22T00:00:00.000Z",
     "bun e2e/tools/shard-weights.ts --main 3"
   );
-  // first: median of 1, 2 and 9 is 2; second: median of 4, 6 and 5 is 5. The file is their mean,
-  // 3.5, and the project their median, the same 3.5. One slow run moved neither row.
   expect(weights.rows).toEqual({ chromium: { "a.e2e.ts": { first: 2, second: 5 } } });
   expect(weights.files).toEqual({ chromium: { "a.e2e.ts": 3.5 } });
   expect(weights.projects).toEqual({ chromium: 3.5 });
@@ -101,7 +95,6 @@ test("a row inside a describe is keyed by its titles below the file, as a listin
 });
 
 test("a row's titles stay whole in its key: a newline in a row's or a describe's title, and a describe with no title", () => {
-  /** A spec of `a.e2e.ts` titled `title` whose one attempt in `chromium` took `duration` ms. */
   const spec = (title: string, duration: number) => ({
     file: "a.e2e.ts",
     tests: [{ projectName: "chromium", results: [{ duration, status: "passed" }] }],
@@ -124,8 +117,6 @@ test("a row's titles stay whole in its key: a newline in a row's or a describe's
     "2026-11-28T00:00:00.000Z",
     "bun e2e/tools/shard-weights.ts --main 1"
   );
-  // As a listing names them (`rowsOfListing`, e2e/configurations.ts): each title whole, and a
-  // `describe` with no title no part of the key.
   expect(weights.rows).toEqual({
     chromium: {
       "a.e2e.ts": {

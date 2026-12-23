@@ -1,12 +1,3 @@
-/** Job: bun test cannot say what the census command does with a tree, its baselines and its base,
- *  so these rows run `e2e/tools/census/census.ts` in scratch git repositories this file writes.
- *
- *  Each repository holds one spec file and the `spec-choices` baseline, and each row runs the
- *  command against a base commit of its own (`--base`), so no row reaches the network. A planted
- *  spec is a string here, since a `.e2e.ts` file in this tree would join the browser suite's
- *  listings.
- */
-
 import { expect, test } from "bun:test";
 import { readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +22,6 @@ const noBehaviour = "/** A spec of the scratch tree.\n *  @stack real */\nexport
 const noDeclarationItem = `${plantedSpec}: Start the file with a /** JSDoc comment at the first byte.`;
 const noBehaviourItem = `${plantedSpec}: The @stack real tag has no text; name the server behaviour its rows need.`;
 
-/** A git repository of the row's own holding `files`, committed, and the commit's sha. */
 async function committed(
   files: Readonly<Record<string, string>>
 ): Promise<{ readonly repo: Repo; readonly base: string }> {
@@ -57,7 +47,6 @@ test.skipIf(withoutGit)(
       [baselineFile]: "",
     });
     const { code, out } = await census(repo, ["--base", base]);
-    // Every spec the tree holds is printed once, and the file that is no spec is not.
     expect(out).toContain(`${cleanSpec}: @stack real the server decides what the row reads`);
     expect(out).toContain(`${stubSpec}: @stack stub a recording answers every read`);
     expect(out.split("\n").filter((line) => line.includes(".e2e.ts: @stack"))).toHaveLength(2);
@@ -314,8 +303,6 @@ test.skipIf(withoutGit)(
 test.skipIf(withoutGit)(
   "a file under a directory named like a spec is no spec: the census passes it and lists nothing for it",
   async () => {
-    // Playwright's patterns end at `.e2e.ts`, so `e2e/shell.e2e.ts/inner.ts` runs in no project
-    // (the config row of census-spec-choices.test.ts holds that); the census reads it as no spec.
     const { repo, base } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
     writeFiles(repo.root, { "packages/dispatch/e2e/shell.e2e.ts/inner.ts": noDeclaration });
     const { code, out } = await census(repo, ["--base", base]);
@@ -329,8 +316,6 @@ test.skipIf(withoutGit)(
 test.skipIf(withoutGit)(
   "a spec path git lists that is no regular file fails as UNKNOWN, naming the path",
   async () => {
-    // A symlink named like a spec is listed by git and read as no file: dropping it would take a
-    // spec out of the listing with no word, so the census stops on it instead.
     const { repo, base } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
     symlinkSync("clean.e2e.ts", join(repo.root, plantedSpec));
     const { code, out } = await census(repo, ["--base", base]);
@@ -345,7 +330,6 @@ test.skipIf(withoutGit)(
   "a run that cannot read its base prints each spec's choice first, then names --base",
   async () => {
     const { repo } = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
-    // No origin: the merge base with origin/main cannot be read.
     const { code, out } = await census(repo, []);
     expect(out).toContain(`${cleanSpec}: @stack real the server decides what the row reads`);
     expect(out).toContain("name the base with --base <rev> or CENSUS_BASE=<rev>");
@@ -363,7 +347,6 @@ test.skipIf(withoutGit)(
       [plantedSpec]: noDeclaration,
       [baselineFile]: "",
     });
-    // A decoy whose tree is clean: read in place of the checkout, it would pass.
     const decoy = await committed({ [cleanSpec]: cleanText, [baselineFile]: "" });
     const { code, out } = await census(repo, ["--base", base], {
       ...repo.env,

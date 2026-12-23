@@ -7,35 +7,17 @@ import { heldSends } from "../conversation/held-sends";
 import type { WritePick } from "./write-groups";
 import { plainWrite, type Write, type Writes, writesOf } from "./write-store";
 
-// A reader of one subject or one key prefix reads only the writes it picks on a change of the
-// store: a read is every write record read for it, by its selection or by the store's lookup for
-// it. This file counts those reads from outside the store. Before the change, each write the store
-// holds gets a counting getter on each of its fields, and a read counts while a reader's lookup
-// runs (`Writes.picked`, as `useWriteSelection` calls it on each change it hears of), so a lookup
-// that reads a write it does not hand back is seen, however the store finds a pick's writes. The
-// store's own work on a change (moving its queue on, telling its listeners) is no reader's read and
-// is not counted. The store-change rows of `hooks/write-state-cost.test.ts` count these reads too,
-// and hold their total at N = 1,000 to 2.5 times that at N = 500. This file holds the records read
-// outside each pick to none: a lookup that scans every write breaks that even where only one
-// reader hears of a change, so that its cost grows linearly and the rows' ratio is met.
-
-/** Dispatch's verdict on a write, which it is not tried again after: it stays, refused. */
 const verdict = new ApiError(400, { code: "INVALID_INPUT", error: "refused" });
 
-/** The write each row changes: the first one made. */
 const CHANGED = 0;
 
-/** Each record whose field is read inside a reader's lookup, by the id of the write it is of. */
 interface RecordReads {
-  /** Runs `lookup`, counting each record read while it runs, once `start` has been called. */
   during<T>(lookup: () => T): T;
   start(): void;
   stop(): void;
-  /** The ids of the records read inside lookups while counting, other than `except`. */
   readOtherThan(except: ReadonlySet<number>): number[];
 }
 
-/** A count of record reads inside lookups, its records given their getters by `instrument`. */
 function recordReads(): RecordReads & { instrument(records: readonly Write[]): void } {
   let counting = false;
   let inLookup = 0;
@@ -76,8 +58,6 @@ function recordReads(): RecordReads & { instrument(records: readonly Write[]): v
   };
 }
 
-/** Mounts one reader of `pick` as `useWriteSelection` reads: it reads the pick at once and again
- *  on each change the store tells it of, each read inside `reads.during`. */
 function readerOf(writes: Writes, pick: WritePick, reads: RecordReads): () => void {
   reads.during(() => writes.picked(pick));
   return writes.subscribe(() => {
@@ -87,8 +67,6 @@ function readerOf(writes: Writes, pick: WritePick, reads: RecordReads): () => vo
 
 const subjectOf = (index: number): string => `lookup-reads:subject-${index}`;
 
-/** `count` writes, each of a subject of its own and held unanswered, one reader of each subject;
- *  then Dispatch refuses the first. Answers the ids of the other records read during that change. */
 async function subjectChange(count: number): Promise<number[]> {
   const client = signedInClient();
   const writes = writesOf(client);
@@ -137,12 +115,8 @@ async function subjectChange(count: number): Promise<number[]> {
   }
 }
 
-/** The name every comment edit's save sits beneath, as each thread card reads it. */
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
-/** One comment edit's save under the prefix, held until the row answers it, and `count - 1` read
- *  marks held unanswered, with `count` readers of the prefix; then Dispatch refuses the save.
- *  Answers the ids of the records read during that change other than the save's. */
 async function prefixChange(count: number): Promise<number[]> {
   const client = signedInClient();
   const writes = writesOf(client);

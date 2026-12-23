@@ -13,10 +13,6 @@ import { type DispatchProcess, responseAttributionHeader } from "../harness-proc
 import type { CapturedAnswers, ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 
-// The proxy runs as the harness runs it, a `bun` process of its own, and this file answers as the
-// two Dispatch processes it proxies and opens its websockets with `ws`'s client. This lane loads no
-// preload, so the global `Response` the upstreams answer with, a gzipped body included, is Bun's
-// own.
 const { WebSocket: WsClient } = require("ws") as {
   WebSocket: new (
     url: string,
@@ -33,10 +29,8 @@ const proxyScript = fileURLToPath(new URL("../round-robin-proxy.ts", import.meta
 const harnessPortsModule = fileURLToPath(new URL("../harness-ports.ts", import.meta.url));
 const harnessProcessesModule = fileURLToPath(new URL("../harness-processes.ts", import.meta.url));
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
-// run-server.sh runs the server from packages/envoy, without the trailing slash `pwd` drops.
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
 
-/** What an upstream saw of one request. */
 interface Seen {
   readonly body: string;
   readonly cookie: string | null;
@@ -47,23 +41,16 @@ interface Seen {
   readonly pin: string | null;
 }
 
-/** The comments `/compressed` answers: a kibibyte and more of JSON, as an issue's comment list
- *  is, so the answer is one Dispatch's own layer compresses. */
 const compressedComments = Array.from({ length: 200 }, (_, index) => ({
   body: `comment ${index} says the deploy is green and the migration has landed.`,
 }));
 
-/** A Bun server standing in for one Dispatch process: it records every request it is sent and
- *  answers with its own name; a test hook answers the status the test sets, `/events` is an event
- *  stream the test writes to, ends or breaks off, `/moved` a redirect with a body, `/empty` a 204,
- *  and `/socket` a websocket that names the process, echoes, and closes with 1012 when asked to. */
 function startUpstream(name: DispatchProcess) {
   const encoder = new TextEncoder();
   const upstream = {
     hookStatus: 200,
     seen: [] as Seen[],
     server: undefined as unknown as Server<undefined>,
-    /** The open event stream's writer, its end and its break, once a request opened it. */
     stream: undefined as
       | { write: (text: string) => void; end: () => void; fail: () => void }
       | undefined,
@@ -92,8 +79,6 @@ function startUpstream(name: DispatchProcess) {
         return new Response(`hook on ${name}`, { status: upstream.hookStatus });
       }
       if (url.pathname === "/compressed") {
-        // Dispatch gzips an answer for a caller that takes gzip
-        // (api/response_compression.go), so the proxy must forward one.
         const body = JSON.stringify({ comments: compressedComments, from: name });
         if (!(request.headers.get("accept-encoding") ?? "").includes("gzip")) {
           return new Response(body, { headers: { "Content-Type": "application/json" } });
@@ -140,17 +125,10 @@ function startUpstream(name: DispatchProcess) {
 
 const a = startUpstream("a");
 const b = startUpstream("b");
-/** The proxy of the row that runs, its port, and its origin, which `beforeEach` of the
- *  "round-robin proxy" block below sets. */
 let proxy: Subprocess<"ignore", "pipe", "inherit"> | undefined;
 let proxyPort = 0;
 let origin = "";
-/** A home for every child this file starts, so none of them reads the caller's. */
 const childHome = temporaryDirectory("round-robin-proxy-home");
-/** One link, `python3`, to python3 itself, first on the PATH of each run-server.sh run below:
- *  run-server.sh starts held-port.py with the python3 on PATH, and a mise shim there would read
- *  `childHome` for its config, refuse the caller's mise config above the checkout as untrusted
- *  or find no version, and exit 1 before the server starts (`hostTool`). */
 const realPython = temporaryDirectory("round-robin-proxy-python");
 const python3 = hostTool("python3");
 beforeAll(() => {
@@ -170,16 +148,12 @@ const proxyRequests = async () =>
   (await (await get("/_proxy/requests")).json()) as ProxiedRequest[];
 const proxySockets = async () => (await (await get("/_proxy/sockets")).json()) as ProxiedSocket[];
 const post = (path: string) => Bun.fetch(`${origin}${path}`, { method: "POST" });
-/** The proxy's answer capture, which the row armed. */
 const proxyAnswers = async () => {
   const response = await get("/_proxy/answers");
   expect(response.status).toBe(200);
   return (await response.json()) as CapturedAnswers;
 };
 
-/** Reads `/events` of `name` through the proxy, whose upstream writes the second event only once
- *  the first has come through, so a proxy that held an answer until it ended would never answer
- *  this read. */
 async function expectStreamed(name: DispatchProcess): Promise<void> {
   const response = await get("/events", { "X-Dispatch-E2E-Process": name });
   expect(response.headers.get("content-type")).toBe("text/event-stream");
@@ -194,7 +168,6 @@ async function expectStreamed(name: DispatchProcess): Promise<void> {
   expect((await reader.read()).done).toBe(true);
 }
 
-/** A websocket to the proxy, the messages it has received, and its close code once it closes. */
 function openSocket(headers: Record<string, string>) {
   const socket = new WsClient(`ws://127.0.0.1:${proxyPort}/socket`, { headers });
   const messages: string[] = [];
@@ -213,10 +186,6 @@ function openSocket(headers: Record<string, string>) {
 }
 
 describe("round-robin proxy", () => {
-  // Each row starts a proxy of its own and stops it after, because once a row passes its timeout
-  // Bun's test runner sends SIGTERM to every process a row or hook of the file started that still
-  // runs (https://github.com/oven-sh/bun/issues/46373), so a proxy the rows shared failed every
-  // row after a slow one. A new proxy starts with empty logs and both alternations at A.
   beforeEach(async () => {
     a.seen.length = 0;
     b.seen.length = 0;
@@ -224,8 +193,6 @@ describe("round-robin proxy", () => {
     b.hookStatus = 200;
     a.stream = undefined;
     b.stream = undefined;
-    // With DISPATCH_E2E_PORT unset the proxy binds a port the OS chooses, and names it in the
-    // line it logs once it listens.
     const started = Bun.spawn([process.execPath, proxyScript], {
       env: {
         PATH: process.env.PATH ?? "",
@@ -255,8 +222,6 @@ describe("round-robin proxy", () => {
     origin = `http://127.0.0.1:${proxyPort}`;
   });
 
-  // A proxy the runner killed already, as one whose row timed out, has exited, and its stop
-  // returns at once.
   afterEach(async () => {
     proxy?.kill();
     await proxy?.exited;
@@ -304,10 +269,6 @@ describe("round-robin proxy", () => {
   });
 
   test("an answer the upstream gzipped reaches the caller whole", async () => {
-    // Dispatch compresses an answer for a caller that takes gzip, and `fetch` decodes that body
-    // while leaving `content-encoding: gzip` and the compressed `content-length` on the Response
-    // it answers with. A proxy that hands those headers on with the decoded body describes bytes
-    // that are no longer the body, and the caller's own inflate fails.
     const read = await Bun.fetch(`${origin}/compressed`, {
       headers: { "Accept-Encoding": "gzip, deflate", "X-Dispatch-E2E-Process": "a" },
     });
@@ -322,10 +283,8 @@ describe("round-robin proxy", () => {
       await answeredBy("/who", { Cookie: "dispatch-e2e-process=b", "X-Dispatch-E2E-Process": "a" })
     ).toBe("a");
     expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("b");
-    // The alternation still starts at A: no pinned request took a turn.
     expect(await answeredBy("/who")).toBe("a");
     expect(await answeredBy("/who")).toBe("b");
-    // The pin header is the proxy's and stops there; the cookie reaches the server as sent.
     expect([...a.seen, ...b.seen].map((seen) => seen.pin)).toEqual([
       null,
       null,
@@ -343,7 +302,6 @@ describe("round-robin proxy", () => {
       { Cookie: "dispatch-e2e-process=A" },
       { Cookie: "dispatch-e2e-process=b", "X-Dispatch-E2E-Process": "" },
       { Cookie: "dispatch-e2e-page=c" },
-      // A pin of the other kind than the request's is refused too.
       { Cookie: "dispatch-e2e-api=b; dispatch-e2e-page=" },
     ];
     for (const headers of refused) {
@@ -358,13 +316,11 @@ describe("round-robin proxy", () => {
 
   test("a page pin and an API pin send a context's page to one process and the rest to the other", async () => {
     const split = { Cookie: "dispatch-e2e-page=b; dispatch-e2e-api=a" };
-    // The page: a navigation, index.html and every asset.
     expect(await answeredBy("/issues/CORE-1", { ...split, "Sec-Fetch-Mode": "navigate" })).toBe(
       "b"
     );
     expect(await answeredBy("/index.html", split)).toBe("b");
     expect(await answeredBy("/assets/index-abc.js", split)).toBe("b");
-    // Everything else: the API, sign-in (a navigation included), a websocket.
     expect(await answeredBy("/api/v1/issues", split)).toBe("a");
     expect(
       await answeredBy("/auth/_dev/signin?login=alice", { ...split, "Sec-Fetch-Mode": "navigate" })
@@ -374,8 +330,6 @@ describe("round-robin proxy", () => {
     expect(await socket.received(1)).toEqual(["opened on a"]);
     socket.socket.close();
     await socket.closed;
-    // A pin of the request's kind beats the context pin, which still pins the other kind; the
-    // header beats both.
     const both = "dispatch-e2e-process=a; dispatch-e2e-page=b";
     expect(await answeredBy("/assets/index-abc.js", { Cookie: both })).toBe("b");
     expect(await answeredBy("/api/v1/issues", { Cookie: both })).toBe("a");
@@ -383,7 +337,6 @@ describe("round-robin proxy", () => {
     expect(
       await answeredBy("/assets/index-abc.js", { ...split, "X-Dispatch-E2E-Process": "a" })
     ).toBe("a");
-    // None of them took a turn.
     expect(await answeredBy("/who")).toBe("a");
     expect(await answeredBy("/who")).toBe("b");
   });
@@ -414,7 +367,6 @@ describe("round-robin proxy", () => {
     a.hookStatus = 404;
     const aFailed = await hook();
     expect([aFailed.status, await aFailed.text()]).toEqual([404, "hook on a"]);
-    // A fan-out took no turn either.
     expect(await answeredBy("/who")).toBe("a");
   });
 
@@ -429,8 +381,6 @@ describe("round-robin proxy", () => {
     ]);
     expect([...a.seen, ...b.seen].map((seen) => seen.path)).toEqual(["/who"]);
 
-    // The reset empties both logs and starts both alternations over at A: an unpinned socket took
-    // the websocket turn before it, and the next one goes to A again.
     const before = openSocket({});
     expect(await before.received(1)).toEqual(["opened on a"]);
     before.socket.close();
@@ -465,15 +415,11 @@ describe("round-robin proxy", () => {
       expect(b.seen.at(-1)?.host).toBe(`127.0.0.1:${proxyPort}`);
       pinned.socket.close();
       await pinned.closed;
-      // The proxy marks the row when its own side of the socket closes, of which this process
-      // sees no event; its log is read until it says so.
       await eventually(
         `the proxy to log socket ${opened[0]?.id} (/socket, pinned to b) as closed`,
         async () => (await proxySockets())[0]?.open === false
       );
 
-      // Unpinned upgrades alternate on a turn of their own, logged in open order, and a server's
-      // close code reaches the browser.
       const first = openSocket({});
       expect(await first.received(1)).toEqual(["opened on a"]);
       const second = openSocket({ "X-Dispatch-E2E-Process": "a" });
@@ -496,8 +442,6 @@ describe("round-robin proxy", () => {
       third.socket.close();
       await Promise.all([second.closed, third.closed]);
     },
-    // The one wait this row ends at a bound itself: the proxy's log marking the pinned socket
-    // closed, which the short bound of `eventually` ends.
     rowLimit("short")
   );
 
@@ -510,8 +454,6 @@ describe("round-robin proxy", () => {
     "an armed answer capture reads each answer whole, also one whose client left before it ended",
     async () => {
       expect((await post("/_proxy/answers/start")).status).toBe(204);
-      // A client that leaves while the upstream still writes, as a browser leaves a page: the
-      // request waits in the capture until the upstream has ended its answer.
       const leaving = new AbortController();
       const left = Bun.fetch(`${origin}/events`, {
         headers: { "X-Dispatch-E2E-Process": "b" },
@@ -534,8 +476,6 @@ describe("round-robin proxy", () => {
         async () => (await proxyAnswers()).waiting.length === 0
       );
 
-      // A client that reads the headers alone, one that reads the body the upstream gzipped, a
-      // redirect's body, and an answer with none.
       const pinned = { "Accept-Encoding": "gzip", "X-Dispatch-E2E-Process": "a" };
       await (await get("/compressed", pinned)).body?.cancel();
       expect(await (await get("/compressed", pinned)).json()).toEqual({
@@ -572,7 +512,6 @@ describe("round-robin proxy", () => {
         ],
         waiting: [],
       });
-      // A captured answer is attributed as a streamed one is: to its own request log entry.
       expect(JSON.parse(empty.headers.get(responseAttributionHeader) ?? "null")).toEqual({
         id: captured.answers.at(-1)?.id,
         origin: a.server.url.origin,
@@ -626,7 +565,6 @@ describe("round-robin proxy", () => {
     expect((await post("/_proxy/answers/stop")).status).toBe(204);
     expect((await get("/_proxy/answers")).status).toBe(409);
     await expectStreamed("b");
-    // Armed again, the capture holds nothing from before.
     expect((await post("/_proxy/answers/start")).status).toBe(204);
     expect(await proxyAnswers()).toEqual({ answers: [], waiting: [] });
   });
@@ -760,11 +698,9 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       },
       from: import.meta.url,
     });
-  // A process of its own per import: the refusal is the module's evaluation, which runs once.
   const importPorts = (env: Record<string, string>) =>
     run([process.execPath, "-e", `await import(${JSON.stringify(harnessPortsModule)})`], env);
 
-  // Each value is one import of its own, so the row's limit is read from the two lists.
   const refusedProcesses = ["3", "two", " 2", "0"];
   const acceptedProcesses = ["", "1", "2"];
   test(
@@ -790,9 +726,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
       const directory = mkdtempSync(join(tmpdir(), "run-server-binary-"));
       try {
         const binary = join(directory, "envoy-dispatch");
-        // The binary reports the directory it runs in, the settings run-server.sh sweeps the
-        // environment down to, and how it was told to listen: the socket it inherited, or the
-        // port it was handed.
         writeFileSync(
           binary,
           [
@@ -810,7 +743,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
           ].join("\n"),
           { mode: 0o755 }
         );
-        // run-server.sh reads the fakes' ports, and binds the port it is given.
         const environment = {
           DATABASE_URL: "postgres://postgres@127.0.0.1:1/never-opened",
           DISPATCH_E2E_PORT: "8777",
@@ -829,8 +761,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
             "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
         );
 
-        // The dist the harness names this server comes first, then this tree's, which a Bazel
-        // browser target names in DISPATCH_E2E_WEB_DIST, then the web/dist a local run builds.
         const { DISPATCH_E2E_SERVER_WEB_DIST: _given, ...unnamed } = environment;
         const tree = await run(["bash", runServer], unnamed);
         expect(tree.code, tree.stderr).toBe(0);
@@ -849,10 +779,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
           `DISPATCH_E2E_SERVER_BIN=${join(directory, "absent")} is not an executable file`
         );
 
-        // With no port of its own the given binary serves on the socket held for it, as a build
-        // from this tree does: held-port.py hands it the listening socket as DISPATCH_LISTEN_FD
-        // and names its port. A previous release adopts it (legion-envoy-v20.1.0 and later), so a
-        // two-build run holds B's port like A's and sets none.
         const { DISPATCH_E2E_PORT: _, ...portless } = environment;
         if (python3 === null)
           throw new Error("this host has no python3 on PATH that is no mise shim");
@@ -875,7 +801,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
   test(
     "webDistOf names DISPATCH_E2E_WEB_DIST as A's dist, and B's where nothing names B's own",
     async () => {
-      // A child per environment, which imports the module itself: `binaryB` is read at its load.
       const dists = async (env: Record<string, string>) => {
         const { code, stderr, stdout } = await run(
           [
@@ -896,7 +821,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         a: "/bazel/web_dist",
         b: "/bazel/web_dist",
       });
-      // A relative path is read from packages/envoy, where the server runs.
       const fromEnvoy = fileURLToPath(new URL("../../../out/web", import.meta.url));
       expect(await dists({ DISPATCH_E2E_WEB_DIST: "../out/web" })).toEqual({
         a: fromEnvoy,
@@ -912,7 +836,6 @@ describe("DISPATCH_E2E_PROCESSES", () => {
   test(
     "A's and B's ports join the collision check in two-process mode only",
     async () => {
-      // The ports resolve, and a collision is refused, when `harnessPorts` is called, not on import.
       const resolve = [
         process.execPath,
         "-e",

@@ -11,19 +11,14 @@ function run(argv: string[], env: Record<string, string>) {
   return runBounded({
     argv,
     bound: "short",
-    // TMPDIR: the child writes under its temporary directory, which on a machine whose TMPDIR
-    // names the only writable volume is not /tmp.
     env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), ...env },
     from: import.meta.url,
   });
 }
 
-// A process of its own per import: the refusal is the module's evaluation, which runs once.
 const importPorts = (env: Record<string, string>) =>
   run([process.execPath, "-e", `await import(${JSON.stringify(module("harness-ports.ts"))})`], env);
 
-/** The listener table as an importer in `env` builds it: the table is built at evaluation, from
- *  the environment, so each environment needs a process of its own. */
 async function listenersIn(env: Record<string, string>): Promise<HarnessListener[]> {
   const script =
     `const { harnessListeners } = await import(${JSON.stringify(module("harness-listeners.ts"))});` +
@@ -47,7 +42,6 @@ const oidc = { ...twoProcesses, DISPATCH_E2E_SIGNIN: "oidc" };
 const base64urlKeyPattern = /^[A-Za-z0-9_-]{43}$/;
 
 describe("DISPATCH_E2E_SIGNIN", () => {
-  // Each value is one import of its own, so the row's limit is read from the two lists.
   const refusedSignins = ["dev", "OIDC", " oidc", "1"];
   const acceptedSignins: Record<string, string>[] = [{}, { DISPATCH_E2E_SIGNIN: "" }, oidc];
   test(
@@ -67,7 +61,6 @@ describe("DISPATCH_E2E_SIGNIN", () => {
     rowLimit(...[...refusedSignins, ...acceptedSignins].map(() => "short" as const))
   );
 
-  // Each value is one import of its own, so the row's limit is read from the list.
   const fewerProcesses = ["", "1"];
   test(
     "oidc is refused without two processes",
@@ -156,8 +149,6 @@ describe("DISPATCH_E2E_SIGNIN", () => {
 });
 
 describe("DISPATCH_E2E_BINARY_B", () => {
-  // The first server to start migrates the empty database (e2e/harness-listeners.ts). An earlier
-  // build given as B starts first, as production ran it before this tree; with none, A starts first.
   test(
     "an earlier build given as B starts before A, this tree, and A starts first without one",
     async () => {

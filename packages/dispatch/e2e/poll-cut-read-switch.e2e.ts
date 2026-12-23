@@ -52,7 +52,6 @@ function idsOf(reads: readonly WireRead[]): string[][] {
 }
 
 // SLOW(>=2s): seed the roster and two issues, then move polls across the mention picker, issue
-// navigation and closing the active one of two agent workspace views.
 test("a page reads the full agents list only while New thread's mention options are open, the states of the sessions it draws otherwise, and a route change starts its set of ids again", async ({
   browser,
 }) => {
@@ -149,7 +148,6 @@ test("a page reads the full agents list only while New thread's mention options 
       `step 2: a states read while the full list is read:\n${describeReads(family(opened))}`
     ).toEqual([]);
 
-    // Do not navigate: a route restart would conceal candidate names kept by the picker.
     const closed = reads.mark();
     await page.setViewportSize({ height: 900, width: 900 });
     await backToList(page).click();
@@ -202,8 +200,6 @@ test("a page reads the full agents list only while New thread's mention options 
     const moved = reads.mark();
     await navigateInApp(page, threadsPath(q.key));
     await expect(page).toHaveURL(new RegExp(`${threadsPath(q.key)}$`));
-    // The wait stops early at a read that names P's sessions, so such a read fails the step on
-    // what it names rather than on the count.
     const namesP = () =>
       idsOf(reads.sent(STATES, moved))
         .flat()
@@ -242,8 +238,6 @@ test("a page reads the full agents list only while New thread's mention options 
     ).toEqual(qSessions.sort());
     expect(reads.sent(AGENTS, moved), `step 4: ${describeReads(family(moved))}`).toEqual([]);
 
-    // (5) The shell stays mounted while its active view closes. The next route must not retain
-    // the closed session through the shell's former title.
     const a = { id: workspaceA.session_id, name: workspaceA.title };
     const b = { id: workspaceB.session_id, name: workspaceB.title };
     await navigateInApp(page, `/agents/${b.id}/live`);

@@ -1,12 +1,3 @@
-/** Job: neither Playwright nor the census command says what the `spec-choices` rule finds in one
- *  file, so these rows hand the rule planted spec files and hold its items and its listing, and
- *  one row runs it over this tree's own spec files.
- *
- *  A planted file is a string here rather than a file under `fixtures/`, because the rule reads
- *  a file only by its `.e2e.ts` name, which no file of this directory carries, and a `.e2e.ts`
- *  file planted in the tree would join the browser suite's listings.
- */
-
 import { beforeAll, expect, test } from "bun:test";
 import { readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -24,8 +15,6 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const realSpec = "packages/dispatch/e2e/planted.e2e.ts";
 const stubSpec = "packages/dispatch/e2e/planted.stub.e2e.ts";
 
-// The git binary `git` on PATH runs, never a wrapper (docs/testing/bun-tests.md), linked as `git`
-// into a directory of this file's own, which the listing below runs by that path.
 const withoutGit = skipWithout("git");
 const gitDirectory = temporaryDirectory("census-spec-choices-git");
 const git = join(gitDirectory, "git");
@@ -33,9 +22,6 @@ beforeAll(async () => {
   if (!withoutGit) symlinkSync(await gitBinary(gitDirectory), git);
 });
 
-/** The spec files this package's index tracks, as `git ls-files 'e2e/*.e2e.ts'` names them, read
- *  with the census's own environment filter, so the working directory alone names the repository
- *  and its index. */
 async function trackedSpecs() {
   const listed = await runBounded({
     argv: [git, "ls-files", "e2e/*.e2e.ts"],
@@ -48,20 +34,16 @@ async function trackedSpecs() {
   return listed.stdout.split("\n").filter((line) => line !== "");
 }
 
-/** The rule's items over one planted file, each as `<file>: <content>`. */
 function itemsOf(path: string, text: string): string[] {
   return specChoices.find([{ path, text }]).map((item) => `${item.file}: ${item.content}`);
 }
 
-/** The rule's listing over files, each reading as `<file>: <reading>`. The rule has a listing;
- *  a rule whose items are its whole reading has none, which the census prints nothing for. */
 function readingsOf(files: readonly { path: string; text: string }[]): string[] {
   const listing = specChoices.listing;
   if (listing === undefined) throw new Error("spec-choices has no listing");
   return listing(files).map((reading) => `${reading.file}: ${reading.reading}`);
 }
 
-/** The rule's listing over one planted file. */
 function listingOf(path: string, text: string): string[] {
   return readingsOf([{ path, text }]);
 }
@@ -149,16 +131,10 @@ test.skipIf(withoutGit)(
 );
 
 test("the rule's committed baseline is empty, so no spec of this tree is allowed an item", () => {
-  // The census refuses a baseline that grows against its base, and that comparison needs the base
-  // commit, which a sandboxed run cannot fetch. This rule's floor needs no base: its baseline is
-  // empty, so a line added to it fails here. Write the spec's declaration instead of a line.
   expect(readFileSync(`${dispatchPackage}e2e/census-baselines/spec-choices.txt`, "utf8")).toBe("");
 });
 
 test("no Playwright pattern selects a name the census reads as no spec", () => {
-  // The census reads a spec only by a name that ends `.e2e.ts`. Every `testMatch` of the config,
-  // its own and each project's, must end there too, so `x.e2e.tsx` and a file under a directory
-  // named `x.e2e.ts` run in no project rather than run with no declaration read.
   const patterns = [realConfig.testMatch, ...(realConfig.projects ?? []).map((p) => p.testMatch)]
     .flat()
     .filter((pattern) => pattern !== undefined);

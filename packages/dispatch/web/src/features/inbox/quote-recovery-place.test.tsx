@@ -123,7 +123,6 @@ test("an opening gesture shares the quote landing's cancellation and consumption
   }
 });
 
-/** A turn list drawn first with Retry, then with a field whose layout reads the list's anchoring. */
 function quoteList({ quiet = true, value = "auto", priority = "important", count = 1 } = {}) {
   const region = document.createElement("div");
   region.style.setProperty("overflow-anchor", value, priority);
@@ -175,7 +174,6 @@ test("a quiet quote recovery blocks native anchoring before layout through quote
       list.seen,
       "a quiet quote recovery must suppress native anchoring before layout"
     ).toEqual(["none"]);
-    // A delayed quote intake must not outlast a hold counted from the first recovery commit.
     await frames.run();
     await frames.run();
     expect(list.region.style.getPropertyValue("overflow-anchor")).toBe("none");

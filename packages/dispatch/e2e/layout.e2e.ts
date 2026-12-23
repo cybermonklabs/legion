@@ -8,30 +8,21 @@ import { nextFrames } from "./frames";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** What one animation frame laid out, as the resize row below reads it. */
 interface ResizeFrame {
   innerWidth: number;
-  /** `<main>`'s width. */
   main: number;
-  /** The margin's own box, the sheet the compact layout lays over the page or the column the
-   *  desktop one lays beside it; null in a frame that draws no margin at all. */
   margin: { left: number; right: number; width: number } | null;
   scrollWidth: number;
 }
 
 declare global {
   interface Window {
-    /** The resize row's reading of the page as it is laid out at this moment. */
     __readResizeFrame?: () => ResizeFrame;
-    /** Every animation frame the resize row has recorded, while `__resizeRecording` holds. */
     __resizeFrames?: ResizeFrame[];
     __resizeRecording?: boolean;
   }
 }
 
-/** Waits until the page shows the layout `side` of 1280 px draws, by the controls only that
- *  layout's render puts there, and then two frames more, so what is read next is the settled
- *  page rather than the frame the render landed in. */
 async function settledAt(page: Page, side: "compact" | "desktop"): Promise<void> {
   if (side === "desktop") {
     await expect(
@@ -47,12 +38,6 @@ async function settledAt(page: Page, side: "compact" | "desktop"): Promise<void>
   await nextFrames(page);
 }
 
-// The browser applies the shell's `xl:` classes in the frame the window crosses 1280 px, and
-// `isCompactViewport` follows a task or two later, so a frame or two can draw a layout the page
-// never settles at, which a reading of the settled page never sees. So this row records every
-// animation frame, from before the first resize to after the page settled from the last, and
-// holds each one to the layout the page settles at for that frame's width: `<main>` as wide, the
-// margin's box where it settles and inside the viewport, and nothing wider than the viewport.
 // SLOW(>=2s): a whole page load, then two resizes, each read on every frame until it settles.
 test("the resize row that crosses 1280 px in both directions and reads every animation frame: no frame draws the compact margin inside the desktop shell, and main keeps its width", async ({
   browser,
@@ -86,7 +71,6 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
         };
       };
     });
-    // The page as it settled, which `settledAt` has just waited for.
     const settledLayout = () =>
       page.evaluate(() => {
         const frame = window.__readResizeFrame?.();
@@ -95,7 +79,6 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
       });
     const desktop = await settledLayout();
 
-    // From here to the end, one reading in every animation frame the page draws.
     await page.evaluate(() => {
       const frames: ResizeFrame[] = [];
       window.__resizeFrames = frames;
@@ -119,8 +102,6 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
 
     expect(desktop.margin, "the settled desktop page draws its margin").not.toBeNull();
     expect(compact.margin, "the settled compact page draws its margin").not.toBeNull();
-    // Every frame is at one of the two widths the row set, and both are read: a clause about
-    // every frame is true of none at all.
     expect(frames.filter((frame) => frame.innerWidth === 1279).length).toBeGreaterThan(0);
     expect(frames.filter((frame) => frame.innerWidth === 1440).length).toBeGreaterThan(0);
     expect(
@@ -152,12 +133,6 @@ test("the resize row that crosses 1280 px in both directions and reads every ani
   }
 });
 
-/**
- * Loads the Inbox afresh at `width` px with a `font` px default font, and waits until `<main>` is
- * drawn at that font: the page is drawn at the size the row says it reads, so a 16 px reading
- * cannot pass for this one. Chromium's `Page.setFontSizes` sets the reader's default font, so a
- * row that loads with it runs in Chromium. `at` names the load in the row's messages.
- */
 async function loadAtFont(
   page: Page,
   cdp: CDPSession,
@@ -178,15 +153,6 @@ async function loadAtFont(
   return { at, main };
 }
 
-// The shell's two halves read one breakpoint whatever the reader's default font size. The `xl:`
-// classes that place the sidebar, its rail and the compact bar compile to
-// `@media (width >= 80rem)`, and a media query's rem is the browser's default font size; the
-// compact bar with its Menu is drawn while `COMPACT_VIEWPORT_QUERY` holds
-// (`web/src/features/shell/useDialog.ts`). Were that query written in pixels, a reader at a
-// 20 px default font would meet neither the sidebar nor the Menu from 1280 to 1599 px, and one at
-// 12 px neither from 960 to 1279 px. This row reads, at those fonts inside those bands and at the
-// browser's own 16 px either side of 1280 px, that the Menu, the rail or the sidebar is drawn, on
-// a fresh load held to its font size each time (`loadAtFont`).
 // SLOW(>=2s): five page loads, each at its own font size and width.
 test("a reader whose default font is 20 px or 12 px is drawn a way to the navigation at every width", async ({
   browser,
@@ -227,15 +193,10 @@ test("a reader whose default font is 20 px or 12 px is drawn a way to the naviga
   }
 });
 
-/** A reader's own larger default font size, at which every `rem` is 20 px. */
 const LARGE_FONT = 20;
-/** Tailwind's `md` and `xl` in rem (`--breakpoint-md`, `--breakpoint-xl` in its `theme.css`):
- *  from `xl` the shell draws its sidebar beside `<main>`, and under it the compact bar with its
- *  Menu; `md` is where the pages' own `md:` classes and `MD_VIEWPORT_QUERY` switch. */
 const MD = 48;
 const XL = 80;
 
-/** A box the page draws, in the page's px. */
 interface Edges {
   readonly bottom: number;
   readonly left: number;
@@ -243,7 +204,6 @@ interface Edges {
   readonly top: number;
 }
 
-/** The box `locator` draws, which the row has already waited to see drawn. */
 async function edgesOf(locator: Locator, what: string): Promise<Edges> {
   // One read is safe: each caller has already waited to see this box drawn.
   const box = await locator.boundingBox();
@@ -251,7 +211,6 @@ async function edgesOf(locator: Locator, what: string): Promise<Edges> {
   return { bottom: box.y + box.height, left: box.x, right: box.x + box.width, top: box.y };
 }
 
-/** Whether two boxes share more than the pixel two boxes laid side by side meet within. */
 function overlap(a: Edges, b: Edges): boolean {
   return (
     Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
@@ -259,12 +218,6 @@ function overlap(a: Edges, b: Edges): boolean {
   );
 }
 
-// The row above reads widths inside each layout. This one reads a 20 px default font at the
-// widths the shell's layouts switch at, where `xl` is 1600 px and `md` 960 px, one pixel under
-// each and at it, with a fresh load at each. At each it holds the layout that side of `xl` draws,
-// the navigation reachable in it - the sidebar beside `<main>`, or the Menu and the drawer it
-// opens - and nothing the shell draws over the page: the sidebar clear of `<main>` and of the
-// page's first row, the compact bar above both.
 // SLOW(>=2s): four page loads at a 20 px default font, one at each width.
 test("at a 20 px default font the navigation is reachable and the shell draws nothing over the page just under and at md and xl: 959, 960, 1599 and 1600 px", async ({
   browser,
@@ -280,7 +233,6 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
       XL * LARGE_FONT,
     ]) {
       const { at, main } = await loadAtFont(page, cdp, LARGE_FONT, width);
-      // The Inbox page's first row: its heading, which the page draws before its list arrives.
       const firstRow = page.getByRole("heading", { exact: true, level: 1, name: "Inbox" });
       await expect(firstRow).toBeVisible();
       const menu = page.getByRole("button", { exact: true, name: "Open navigation" });

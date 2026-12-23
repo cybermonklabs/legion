@@ -86,15 +86,9 @@ interface Shape {
   readonly asks: number;
   readonly specBytes: number;
   readonly repeats: number;
-  /** The row's own budget, where the suite's 60 s is too short for what the shape seeds and
-   *  writes; absent, the row runs under the suite's. */
   readonly timeoutMs?: number;
 }
 
-/** `production` is the shape of a large issue in production: 463 comments, 152 of which write a
- *  `#` candidate, 60 asks - the 57 below and the spec's three block asks - and a spec of 45,793
- *  bytes, with three question blocks added so the events of a block can be measured. It seeds and
- *  writes far more than `ci`, so its row takes a budget of its own. */
 const SHAPES: Readonly<Record<string, Shape>> = {
   ci: { asks: 4, candidates: 12, comments: 24, repeats: 2, specBytes: 4_096 },
   empty: { asks: 4, candidates: 0, comments: 24, repeats: 2, specBytes: 4_096 },
@@ -121,9 +115,6 @@ function selectedShape(rowTimeoutMs?: number): { shape: Shape; shapeName: string
   return { shape, shapeName };
 }
 
-/** The page time after the closing comment's frame by which every refresh the events before it
- *  asked for has started, and past which each window opens: the feed's batch window, plus the
- *  scheduler's interval between two fetches of one query, plus 1. */
 const SETTLE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 1;
 
 const BOB = { login: "bob" } as const;
@@ -141,10 +132,6 @@ const CLASSES = [
 ] as const;
 type EventClass = (typeof CLASSES)[number];
 
-/** One `GET /api/v1/references/questions` the page sent, and, once it has its answer, the
- *  document it counts against: its own `id` for a `kind=artifact` read, the `document` its answer
- *  names for a read of a source, and null for a request whose answer names none (a failed request,
- *  a refusal, or a source whose text belongs to no document). */
 interface MapRequest {
   readonly kind: string;
   readonly id: string;
@@ -175,8 +162,6 @@ interface ExpectedEvent {
 const FILLER =
   "the ledger and the mirror each keep a clock of their own, and a reader compares the two. ";
 
-/** A spec of exactly `bytes` bytes: a heading, prose, and the question blocks `blocks`. The prose
- *  writes no `#` and no word shaped like an issue key, so the spec cites nothing. */
 function specOf(title: string, bytes: number, blocks: readonly string[]): string {
   const head = `# ${title}\n\n`;
   const tail = blocks
@@ -211,8 +196,6 @@ function commentBody(shape: Shape, index: number): string {
     : `Note ${index}: the fix landed in #${6224 + before}.`;
 }
 
-/** Every question-map request `page` sends, in order, each marked once it has its answer and the
- *  document it counts against has been read from that answer. */
 function recordMapRequests(page: Page): MapRequest[] {
   const sent: MapRequest[] = [];
   const byRequest = new Map<Request, MapRequest>();
@@ -333,9 +316,6 @@ async function writeVersion(artifact: string, words: string): Promise<void> {
 }
 
 // SLOW(>=2s): the shape's issue is seeded through the API (24 comments at `ci`), the page loads
-// it, and each of the twelve windows of the six classes at `ci` and the hidden and shown steps
-// waits for real writes, their frames and the page's refreshes, and runs the page clock past the
-// refresh interval twice.
 test("question-map requests for each event, by event class, and the entry chunk in brotli", async ({
   browser,
 }) => {
@@ -347,7 +327,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
     spec: specOf("Issue A", shape.specBytes, A_BLOCKS),
     title: "Issue A",
   });
-  // B's spec shares A's prose, which the duplicate check would refuse it for.
   const b = await createIssue({
     force: true,
     project: "CORE",
@@ -381,9 +360,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
     const events = recordFeedEvents(page);
     const assets = recordAssets(page);
 
-    /** Opens a window: the page clock moves `SETTLE_MS` on, past the interval of every fetch
-     *  before it, and then stands still, so every event that reaches the page until the close
-     *  runs the clock lands in one batch (the head comment). */
     const openWindow = async () => {
       const pageNow = await page.evaluate(() => Date.now());
       await page.clock.pauseAt(pageNow + SETTLE_MS);
@@ -428,7 +404,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
       throw new Error(unknown);
     }
 
-    // The class windows, `repeats` rounds of the six classes in their order.
     const specA = a.primary_artifact_id;
     const specB = b.primary_artifact_id;
     const writes: Record<EventClass, (round: number) => Promise<readonly ExpectedEvent[]>> = {
@@ -540,9 +515,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
       }
     }
 
-    // The hidden step: three versions of A's spec reach a hidden page, in a window that opens as
-    // a class window does and closes with no comment, since a page that holds every read while
-    // it is hidden draws none.
     const hiddenFrom = requests.length;
     const hiddenEvents = events.length;
     await setHidden(page, true);
@@ -587,8 +559,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
     };
     console.log(`question-map-load ${JSON.stringify(line)}`);
 
-    // Only now the bounds, so a build that breaks them has printed its counts. Each is soft, so
-    // the row names every bound it breaks.
     expect.soft(line.entry_chunk.content_encoding, `${entry}'s content-encoding`).toBe("br");
     expect
       .soft(
@@ -596,10 +566,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
         `${entry}'s vary`
       )
       .toContain("accept-encoding");
-    // For each event: each window's requests to one document are at most its events whose
-    // question-map rule names that document, and a request whose answer names no document breaks
-    // the window. B's events name no document the page shows, so a B window makes no request at
-    // all.
     const none = Array.from({ length: shape.repeats }, () => 0);
     expect
       .soft(windows.b_spec_version.requests, "requests for a version of B's spec")
@@ -643,8 +609,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
 });
 
 // SLOW(>=2s): seeds the selected issue shape (24 comments at `ci`), loads it, and makes nine real
-// server writes, each waiting for its `/ws/live` frame and the page's refresh; the 7.5-second
-// cadence between them and the credential poll run on the page's clock.
 test("unknown event types refresh only their issue over eight events per minute", async ({
   browser,
 }) => {
@@ -695,7 +659,6 @@ test("unknown event types refresh only their issue over eight events per minute"
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    // Before the first load, so every timer the page arms runs on the clock the row moves.
     await page.clock.install();
     const { gets, quietFor } = watchTraffic(page);
     const rewritten: string[] = [];
@@ -748,13 +711,9 @@ test("unknown event types refresh only their issue over eight events per minute"
     );
     await page.goto(`/issues/${shown.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // The reference to `changed` draws its status mark and its key, its title in its accessible
-    // name, so the title each read of it brings is read through that name.
     const changedReference = (title: string) =>
       turns.getByRole("link", { exact: true, name: issueReferenceName({ ...changed, title }) });
     await expect(changedReference(changed.title)).toBeVisible();
-    // An ask's and a comment's addresses, each standing alone, read as their citations, by alice,
-    // who made both; their words are their peeks', and a body of several references draws no card.
     for (const citation of [
       `${unrelated.key} · question by alice`,
       `${unrelated.key} · comment by alice`,
@@ -764,8 +723,6 @@ test("unknown event types refresh only their issue over eight events per minute"
     await expect
       .poll(() => gets.includes(`/api/v1/issues/${shown.key}/events?limit=1&order=desc`))
       .toBe(true);
-    // The page's clock runs past the normal refresh window and then stands still, so
-    // reader-startup work cannot enter a measured event row.
     const loadedAt = (await page.evaluate(() => Date.now())) + SETTLE_MS;
     await page.clock.pauseAt(loadedAt);
     await expect.poll(() => quietFor(0)).toBe(true);
@@ -783,11 +740,6 @@ test("unknown event types refresh only their issue over eight events per minute"
       referenceReads.length,
       "the control must load an unrelated reference list"
     ).toBeGreaterThan(0);
-    // The broker poll is the page's one read no event starts. TanStack restarts its interval at
-    // every update of the query (`refetchInterval`, `features/credentials/pending.ts`), so with
-    // the clock held still since the load, its next tick is due within one interval: the jump
-    // to `polledAt` fires it there, and it is answered with the clock still there. Every later
-    // tick then falls a whole interval after the one before.
     const credentialPoll = () =>
       page.waitForResponse(
         (response) =>
@@ -804,14 +756,11 @@ test("unknown event types refresh only their issue over eight events per minute"
     );
     await expect.poll(() => quietFor(0)).toBe(true);
     gets.length = 0;
-    // A real workspace-level priority event carries no issue, document or project id.
     await createPriority(
       { id: "compatibility-unscoped", title: "Compatibility unscoped event" },
       BOB
     );
     await expect.poll(() => unscoped.length).toBe(1);
-    // A whole refresh window runs on the page's clock for forbidden reads before it flows again;
-    // an empty synchronous queue alone cannot prove the event starts none.
     await page.clock.runFor(SETTLE_MS);
     await page.clock.resume();
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
@@ -820,17 +769,11 @@ test("unknown event types refresh only their issue over eight events per minute"
     const summary = `/api/v1/issues/${changed.key}/summary`;
     const rows: { event: number; at: number; reads: string[] }[] = [];
     for (let index = 0; index < 8; index += 1) {
-      // Each write lands seven and a half seconds after the one before on the page's clock,
-      // which jumps there and fires every page timer due by then, once; the window before it
-      // must have closed inside the cadence.
       const due = polledAt + (index + 1) * cadenceMs;
       expect(
         await page.evaluate(() => Date.now()),
         `the window before event ${index} closed inside the cadence`
       ).toBeLessThan(due);
-      // Every second write falls on the next credential tick, which the jump fires and which is
-      // answered before the window opens. A tick that is not due there says a read updated the
-      // credential query since the last one, which no event may start.
       const poll =
         (due - polledAt) % CREDENTIAL_POLL_INTERVAL_MS === 0
           ? credentialPoll().catch((cause: unknown) => {
@@ -849,22 +792,17 @@ test("unknown event types refresh only their issue over eight events per minute"
       const at = await page.evaluate(() => Date.now());
       await patchIssue(changed.key, { title: `Changed reference ${index}` }, BOB);
       await expect.poll(() => rewritten.length).toBe(index + 1);
-      // The entire refresh window on the page's clock, including delayed family reads, rather
-      // than ending when the first reference text changes; then the clock flows for the page
-      // to draw what the reads brought.
       await page.clock.runFor(SETTLE_MS);
       await page.clock.resume();
       await expect(changedReference(`Changed reference ${index}`)).toBeVisible();
       await expect.poll(() => quietFor(0)).toBe(true);
       const row = { event: index, at, reads: gets.slice(start) };
       rows.push(row);
-      // Printed before it is checked, so a build that reads more prints what it read.
       console.log(JSON.stringify({ compatibility: shapeName, id: rewritten[index], ...row }));
       expect(row.reads, `event ${index}'s window reads ${summary} and nothing else`).toEqual([
         summary,
       ]);
     }
-    // The page's own clock, which its refresh timers read, saw the writes at the cadence.
     for (let index = 1; index < rows.length; index += 1) {
       expect(rows[index].at - rows[index - 1].at).toBe(cadenceMs);
     }
@@ -884,7 +822,6 @@ test("unknown event types refresh only their issue over eight events per minute"
     expect(gets.filter((path) => path === summary)).toHaveLength(8);
     await expect(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("unknown-event-reload.png") });
-    // A rotation resumes from the unchanged real server id. A subsequent known event still lands.
     control = true;
     const lastId = rewritten.at(-1);
     await rotateLiveSockets();

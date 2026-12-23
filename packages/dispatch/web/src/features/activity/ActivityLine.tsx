@@ -11,12 +11,6 @@ import { type SentencePart, SentenceParts } from "./SentenceParts";
 
 type ArtifactVersionEvent = Extract<DispatchEvent, { type: "artifact.version" }>;
 
-/** The activity text with the artifact's name turned into a link, so the reader opens the
- *  upload from the Conversation instead of hunting for it on the Artifacts tab. The text itself
- *  comes from `activityDescription`, in a text part; an agent part and a text of the record are
- *  never searched for it. The link goes on the last reading of the name, because a correction's
- *  line names the document twice - `renamed <old> to <new>` - and it is the new title that has
- *  the page. */
 function LinkedName({
   description,
   name,
@@ -54,8 +48,6 @@ function LinkedName({
   );
 }
 
-/** `artifact.version` carries the artifact's id and name but not its slug; the issue query
- *  (already loaded by the page) supplies the artifact the version belongs to. */
 function SavedVersionLine({
   description,
   event,
@@ -97,15 +89,9 @@ export function ActivityLine({
   description: readonly SentencePart[];
   event: DispatchEvent;
   issueKey: string;
-  /** The host gives the sentence one line, as the Activity tab does (`SentenceParts`). */
   oneLine?: boolean;
 }): ReactNode {
   switch (event.type) {
-    // The slug does not move with a correction, so the new title links to the page the old one
-    // did, which is the page a creation links to. An `artifact.restored`, which only an earlier
-    // Dispatch wrote, links the same way. A deleted document's page holds none of its text, only
-    // who deleted it and that this Dispatch does not restore documents, and a removed one has no
-    // page, so `artifact.removed` takes the plain line the default below renders.
     case "artifact.created":
     case "artifact.renamed":
     case "artifact.restored":

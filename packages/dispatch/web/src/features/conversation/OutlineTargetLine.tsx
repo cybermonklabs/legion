@@ -2,10 +2,6 @@ import type { MouseEvent, ReactNode } from "react";
 
 import { pageComposer, pageComposerControl } from "../../theme/classes";
 
-/** The line above the box's line on the issue page that names its target - the entry a reply
- *  answers, the statement a comment is on, the comment an edit changes (`OutlineLook.target`) -
- *  cut to the line's width, and the control that ends the target, which `clearLabel` names and
- *  `mark` draws. */
 export function OutlineTargetLine({
   children,
   clearLabel,

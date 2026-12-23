@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# //packages/dispatch:e2e_multiprocess keeps the caller's PostgreSQL provider. If the caller
-# names neither an image nor a bin directory, the target supplies PostgreSQL via PGBIN.
-# First the two-builds rows, with Dispatch B serving the previous release's dashboard and
-# the retention build on DISPATCH_E2E_RETENTION_BUILD (no DISPATCH_E2E_PG_STALL_DIR: only the stall
-# row reads it); then two independent one-worker shards of the dashboard against two server
-# processes, both serving this tree's dashboard; then a sign-in across them, which names its one spec: the same OIDC profile also
-# selects the verified GitHub specs, which //packages/dispatch:e2e_verified_github runs with the
-# webhook listener and the signed-IAP server they need. e2e/playwright.config.ts runs the
-# two-builds spec only in a run that names a B.
-#
-#   e2e/multiprocess-run.sh
-#
-# Where RUNNER_TEMP reaches the target (dispatch-browser.yaml's multiprocess job passes it with
-# --test_env), that job's steps prepared what the runs read: the previous release under
-# $RUNNER_TEMP/dispatch-previous, and the retention build and the stall directory it passes as
-# DISPATCH_E2E_RETENTION_BUILD and DISPATCH_E2E_PG_STALL_DIR. Otherwise the target prepares them
-# itself, under its own $TEST_TMPDIR, computing the same values that job's steps did: the previous
-# release with packages/envoy/scripts/dispatch-build-prepare.sh (the newest legion-envoy-v* release
-# in main's history; a verified copy of a DISPATCH_BUILD_CACHE entry, else the build), the retention
-# pair with e2e/tools/retention-pair.ts (the last line of its report), and a stall directory of
-# its own.
-#
-# Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
-# which Playwright resolves from this package): a run empties its output directory when it starts.
-#
-# Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch).
-# DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
 set -euo pipefail
 
 if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
@@ -63,10 +36,6 @@ fi
 
 env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
   bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess
-# Each dashboard shard is a separate Playwright run: its global setup starts two Dispatch
-# processes and its own Postgres. Playwright rejects two workers inside one two-process run.
-# Give each shard its own stall library directory, test output and Bazel report directory, so
-# neither can replace the other's files.
 stall_root=
 if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
   mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"
@@ -96,7 +65,6 @@ for shard in 1 2; do
     mkdir -p "$report_dir"
     shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
   fi
-  # Do not run EXIT cleanup between starting a shard and saving its PID.
   trap 'cancelled=1' TERM
   env "${shard_env[@]}" \
     bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &

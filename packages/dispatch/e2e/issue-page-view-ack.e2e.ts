@@ -50,9 +50,6 @@ async function withVariant(
   }
 }
 
-// The acknowledgment is the largest Event Timing `startTime + duration` of the trusted click's
-// interaction, minus the click's `timeStamp`. Frame samples show that the selected control and
-// the loading line stood in that frame before the destination was drawn.
 async function checkViewSwitch(
   browser: Browser,
   variant: TimingVariant,
@@ -73,8 +70,6 @@ async function checkViewSwitch(
           await gotoIssue(page, presetPath(seeded.key, preset));
           await expect.poll(() => rows.count()).toBeGreaterThan(0);
         });
-        // A phone choice returns the focus to its chooser. Read the initial view in that same
-        // state, so rows that close their body on focus leaving are compared like for like.
         if (phone) {
           await presetChooser(page).click();
           await page.keyboard.press("Escape");
@@ -146,7 +141,6 @@ async function checkViewSwitch(
           }
         }
 
-        // Actual browser history, not a second click on the same toggle.
         await page.goBack();
         await expect(page).toHaveURL(presetPath(seeded.key, "plan"));
         await expect(page.locator("[data-plan-body] [data-node-row]").first()).toBeVisible();
@@ -165,7 +159,6 @@ async function checkViewSwitch(
 
 for (const variant of TIMING_VARIANTS) {
   // SLOW(>=2s): one real issue, three view switches, exact final rows and Back/Forward at the
-  // case's named viewport and CPU rate, with native click and acknowledgment-frame evidence.
   test(`view switches paint their current control and loading place before mounting the destination: ${variant.title}`, async ({
     browser,
   }, testInfo) => {

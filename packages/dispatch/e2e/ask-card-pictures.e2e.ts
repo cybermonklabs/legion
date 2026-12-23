@@ -90,33 +90,6 @@ import { sqlLiteral } from "./seed";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The ask card's 25 pictures (check e9277b51): the demo's fixture text (`ask-card-fixtures.ts`)
- * seeded into the real stack, with the stand-in model and the fake Envoy in place of the
- * prototype's stub, and each picture the design names
- * taken again from the build, at the demo's own sizes - 1440x900, and 390x844 for the two phone
- * pictures - each in a fresh context, as the demo's own run took them. Where
- * DISPATCH_E2E_ASK_CARD_DEMO names a directory of the demo's pictures, each is laid beside the
- * demo's of the same screen with its share of changed pixels (`ask-card-pictures-diff.ts`).
- *
- * The design names 29 pictures. The four of a text a pre-send reviewer held or rewrote
- * (ask-card-07, 21, 22 and 23) are not taken: that reviewer is not in this build. What the
- * prototype's stub faked, the server does here: a person's Rewrite and Define call the stand-in,
- * and the asking agent's answer to a definition is the reply to the side question Dispatch sends
- * it. The asks the demo drew rewritten in ask-card-01, 02, 14, 15, 18, 19, 24 and 25 - the
- * dry-run question and PANE-6's decision block - are each seeded on the stack's own server and
- * rewritten by the reader's Rewrite, whose stand-in answer is the demo's rewritten wording; the
- * comment ask-card-26 quotes is the agent's plain comment, in the words the demo drew. Each age
- * is the demo's, written into the rows once they exist.
- *
- * The pictures are a rendering: drawn in Inter, the app's font, as the demo's were. A machine
- * without Inter draws them in a fallback, so a run meant for comparison points Chromium's
- * fontconfig at Inter's files (`FONTCONFIG_FILE`), as `packages/dispatch/README.md` says.
- *
- * At the commit before the change this file fails: once the seeding has written what that build
- * takes, it waits for the flip audit's card to draw its split button, which that build does not.
- */
-
 test.skip(
   process.env[askCardPicturesVariable] !== "1",
   "the ask card's pictures run only where the command names their project: " +
@@ -130,23 +103,18 @@ test.skip(
 const DESKTOP = { height: 900, width: 1440 };
 const PHONE = { height: 844, width: 390 };
 
-/** What the seeding made, by what the pictures name. */
 interface Seeded {
   readonly flip: string;
   readonly order: string;
   readonly approval: string;
-  /** The dry-run question, which the reader's Rewrite rewrote. */
   readonly checked: string;
   readonly coldStart: string;
   readonly handedOn: string;
   readonly comment: string;
-  /** The rollout architect's note on PANE-3, which Quote reply's picture 28 quotes. */
   readonly message: string;
-  /** When the seeding ended, in milliseconds: the moment every age was written against. */
   readonly seededAt: number;
 }
 
-/** A wording's options as an ask's write takes them. */
 function optionsOf(wording: Wording) {
   return wording.options.map((option) => ({
     description: option.description ?? "",
@@ -154,7 +122,6 @@ function optionsOf(wording: Wording) {
   }));
 }
 
-/** The stand-in's definition of `words`, as the words of the request name them. */
 function definitionRule(words: string, definition: DemoDefinition): FakeModelRule {
   return {
     contains: `<words>\n- ${words}\n</words>`,
@@ -173,7 +140,6 @@ function definitionRule(words: string, definition: DemoDefinition): FakeModelRul
   };
 }
 
-/** The stand-in's rewrite of the question that holds `question`, after `delayMs`. */
 function rewriteRuleOf(question: string, rewrite: Wording, delayMs = 0): FakeModelRule {
   return rewriteRule(rewriteText(rewrite.question, optionsOf(rewrite)), {
     contains: question,
@@ -181,14 +147,11 @@ function rewriteRuleOf(question: string, rewrite: Wording, delayMs = 0): FakeMod
   });
 }
 
-/** Every answer the stand-in gives the run: Define's first, since a definition's request holds
- *  the question it was made in; then a person's Rewrites. */
 function modelRules(): FakeModelRule[] {
   return [
     definitionRule("flip audit", FLIP_AUDIT),
     definitionRule("Flip audit", FLIP_AUDIT),
     definitionRule("refused lease", REFUSED_LEASE),
-    // The rewrite runs long enough for a picture of it running.
     rewriteRuleOf(FLIP.question, FLIP_REWRITTEN, 6_000),
     rewriteRuleOf(ORDER_ASK.question, ORDER_BROKEN_REWRITE),
     rewriteRuleOf(COLD_START_ORIGINAL.question, COLD_START_REWRITTEN),
@@ -196,15 +159,12 @@ function modelRules(): FakeModelRule[] {
   ];
 }
 
-/** Sets the row of `table` whose `key` is `id` to have been written `minutes` ago. */
 async function writtenAgo(table: string, key: string, id: string, minutes: number): Promise<void> {
   await sql(
     `UPDATE ${table} SET created_at = now() - interval '${minutes} minutes' WHERE ${key} = ${sqlLiteral(id)}`
   );
 }
 
-/** The sessions, live in the fake Envoy; `sideQuestions` takes the one that answers a definition's
- *  side question, the lease-mirror implementer. */
 async function liveSessions(sideQuestions: DemoSession | undefined): Promise<void> {
   await setLiveSessions(
     [MIRROR, TOOL, ORDER, REVIEWER].map((session) =>
@@ -213,14 +173,6 @@ async function liveSessions(sideQuestions: DemoSession | undefined): Promise<voi
   );
 }
 
-/** Seeds the demo's world: PANE's issues and documents, its questions, the lease-mirror
- *  implementer's comment, the dry-run question and the decision block the reader rewrote, and the
- *  question dana handed on, each with the demo's age; then the sessions live. Nothing is live
- *  while it seeds, so no Rewrite waits on a side question.
- *
- *  The seeding writes everything the build before the change takes first, then calls
- *  `splitButton` with the flip audit's id, before the first write that build has no route for: so
- *  at the commit before the change the row fails where it waits for the split button. */
 async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<Seeded> {
   await sql(
     `INSERT INTO people (email) VALUES ${PEOPLE.map((login) => `(${sqlLiteral(login)})`).join(", ")} ON CONFLICT DO NOTHING`
@@ -253,13 +205,11 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
   }
   const spec = (key: string) => specOf.get(key) ?? "";
 
-  // PANE-1's spec grows to its fourth version, the one its approval request is for.
   const ledgerName = (await getArtifact(spec("PANE-1"))).name;
   for (const version of LEDGER_ROLLOUT_VERSIONS.slice(1)) {
     await createIssueArtifact("PANE-1", {
       content: version.markdown,
       name: ledgerName,
-      // Each upload replaces the spec, so it names the version it replaces.
       precondition: await documentBase(spec("PANE-1")),
       summary: version.summary,
     });
@@ -295,17 +245,13 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
   );
   await handAskOn(handedOn.id, "bruno", { login: "dana" });
   const message = await createMessage("PANE-3", { body: ORDER_MESSAGE.body }, asSession(ORDER));
-  // The lease-mirror implementer's comment on PANE-5, as the agent posted it.
   const comment = await createComment("PANE-5", { body: COMMENT_REWRITTEN }, asSession(MIRROR));
-  // The lease-tool implementer's dry-run question, in its own words until the reader's Rewrite.
   const checked = await createAsk(
     "PANE-2",
     { options: optionsOf(DRY_RUN_ORIGINAL), question: DRY_RUN_ORIGINAL.question, urgency: "med" },
     asSession(TOOL)
   );
 
-  // The decision block of PANE-6's spec, as its agent wrote it; the reader's Rewrite of it
-  // below writes the new version of its document.
   await editArtifact(
     spec("PANE-6"),
     { ops: [{ after: "end", markdown: COLD_START_BLOCK_MARKDOWN, op: "insert" }] },
@@ -314,8 +260,6 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
   const coldStart = (await indexedBlockAsk("PANE-6", COLD_START_BLOCK)).id;
   await splitButton(flip.id);
 
-  // The reader's Rewrites of the decision block and of the dry-run question, each answered by
-  // the stand-in with the demo's rewritten wording.
   for (const id of [coldStart, checked.id]) {
     await rewriteAsk(id, { login: READER });
     await expect
@@ -323,7 +267,6 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
       .toBe("rewritten");
   }
 
-  // Each row's age, as the demo gave it.
   const hours = (count: number) => count * 60;
   for (const [id, minutes] of [
     [order.id, hours(23)],
@@ -342,7 +285,6 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
   await writtenAgo("comments", "id", comment.id, 40);
   await writtenAgo("messages", "id", message.id, ORDER_MESSAGE.minutesAgo);
   for (const issue of ISSUES) await writtenAgo("issues", "key", issue.key, issue.openedMinutesAgo);
-  // PANE-1's spec versions, a day apart, the last one yesterday.
   await sql(
     `UPDATE artifact_versions SET created_at = now() - interval '1 day' * (${LEDGER_ROLLOUT_VERSIONS.length + 1} - number) WHERE artifact_id = ${sqlLiteral(spec("PANE-1"))}::uuid`
   );
@@ -367,10 +309,8 @@ async function seedDemo(splitButton: (flip: string) => Promise<void>): Promise<S
 const cardOf = (page: Page | Locator, id: string) => page.locator(`[data-ask-card="${id}"]`);
 const BLOCK = '[data-proof-block-type="ask"]';
 
-/** Off any control, so no hover state or tooltip stands in the picture. */
 const rest = (page: Page) => page.mouse.move(1, 1);
 
-/** Opens `path` and waits until `ready` is drawn, then for the drawing to settle. */
 async function open(page: Page, path: string, ready: Locator): Promise<void> {
   await page.goto(path);
   await expect(ready.first()).toBeVisible({ timeout: 30_000 });
@@ -379,9 +319,6 @@ async function open(page: Page, path: string, ready: Locator): Promise<void> {
   await page.waitForTimeout(900);
 }
 
-/** The Inbox with one question's card in the reading pane, its split button drawn. The card is
- *  waited for by its own marker, which the build before the change draws too, so there the wait
- *  that fails is the split button's. */
 async function inbox(page: Page, id: string, query = ""): Promise<Locator> {
   const card = cardOf(inboxPane(page), id);
   await open(page, `/?${query}item=${id}`, card);
@@ -389,13 +326,11 @@ async function inbox(page: Page, id: string, query = ""): Promise<Locator> {
   return card;
 }
 
-/** Presses `key` on the card in hand and waits for its badge to read `state`. */
 async function pressOnCard(page: Page, card: Locator, key: string, state: string): Promise<void> {
   await page.keyboard.press(key);
   await expect(card.locator(`[data-ask-rewrite="${state}"]`)).toBeVisible({ timeout: 30_000 });
 }
 
-/** The menu of the card's split button, open. */
 async function openMenu(page: Page, card: Locator): Promise<void> {
   await card.locator("[data-ask-menu-button]").click();
   await expect(page.locator("[data-ask-menu]")).toBeVisible();
@@ -403,7 +338,6 @@ async function openMenu(page: Page, card: Locator): Promise<void> {
   await page.waitForTimeout(400);
 }
 
-/** Selects `words` in the card's question and presses `d`, answering the definition's id. */
 async function define(page: Page, scope: Locator, words: string): Promise<string> {
   const defined = page.waitForResponse(
     (response) =>
@@ -416,8 +350,6 @@ async function define(page: Page, scope: Locator, words: string): Promise<string
   return typeof body === "object" && body !== null && "id" in body ? String(body.id) : "";
 }
 
-/** PANE-5's Conversation tab with the lease-mirror implementer's comment's thread open, at the
- *  tab's top. */
 async function openComment(page: Page, id: string): Promise<Locator> {
   const turn = page.locator(`[data-turn="comment:${id}"]`);
   await open(page, "/issues/PANE-5/conversation", turn);
@@ -431,7 +363,6 @@ async function openComment(page: Page, id: string): Promise<Locator> {
   return comment;
 }
 
-/** PANE-6's spec with its rewritten decision block in the middle of the window. */
 async function openBlock(page: Page): Promise<Locator> {
   const block = page.locator(BLOCK).first();
   await open(page, "/issues/PANE-6/spec", block.locator('[data-ask-rewrite="rewritten"]'));
@@ -441,9 +372,6 @@ async function openBlock(page: Page): Promise<Locator> {
   return block;
 }
 
-/** The phone Inbox with the flip audit's card open. Below the reading column's width the Inbox's
- *  rows hold no card: the row opens a reading view in
- *  place of the list, which draws the card as the reading pane does. */
 async function phoneCard(page: Page, id: string): Promise<Locator> {
   const card = cardOf(inboxPane(page), id);
   await open(page, `/?item=${id}`, card.locator("[data-ask-question]"));
@@ -452,10 +380,8 @@ async function phoneCard(page: Page, id: string): Promise<Locator> {
   return card;
 }
 
-/** The bar over words selected outside a document. */
 const BAR = "[data-selection-bar]";
 
-/** The bar's actions, each as it reads: its name and then its key. */
 async function barActions(page: Page): Promise<string[]> {
   await expect(page.locator(BAR)).toBeVisible();
   return page
@@ -463,9 +389,6 @@ async function barActions(page: Page): Promise<string[]> {
     .evaluateAll((actions) => actions.map((action) => action.textContent ?? ""));
 }
 
-/** Selects with the mouse, as a reader's drag does and as the demo's run selected, from the start
- *  of `from` to the end of `to`, each in the first text under `scope` that holds it, and waits
- *  for the bar over the words. */
 async function drag(page: Page, scope: Locator, from: string, to: string): Promise<void> {
   const ends = await scope.evaluate(
     (root, words) => {
@@ -485,9 +408,6 @@ async function drag(page: Page, scope: Locator, from: string, to: string): Promi
         const box = range.getBoundingClientRect();
         return { x: start ? box.left + 1 : box.right - 1, y: box.top + box.height / 2 };
       };
-      // The last words in sight before the pointer drags to them: a drag that leaves the window
-      // scrolls the page under it and selects past them. The card main draws puts the question
-      // beside its first line, so a long question can run below the reading pane's end.
       textHolding(words.to).node.parentElement?.scrollIntoView({ block: "nearest" });
       return { from: point(words.from, true), to: point(words.to, false) };
     },
@@ -502,7 +422,6 @@ async function drag(page: Page, scope: Locator, from: string, to: string): Promi
   await page.waitForTimeout(400);
 }
 
-/** That `box` holds `value` exactly, has the focus, and has the cursor at its end. */
 async function expectQuoted(box: Locator, value: string): Promise<void> {
   await expect(box).toHaveValue(value);
   await expect(box).toBeFocused();
@@ -516,11 +435,6 @@ async function expectQuoted(box: Locator, value: string): Promise<void> {
     .toBe(true);
 }
 
-/** The answered question Quote reply's last picture reads, written once the Inbox's pictures are
- *  taken: its thread gives the reader a Reply row, which the demo's Inbox did not list. Each age is
- *  the demo's, counted back from `seededAt`, the moment every picture reads, and the reader has
- *  read the reply, as the demo's Inbox count of 6 says. Her read mark is the real moment: the
- *  server marked the thread unread when the reply was written, before its age moved it back. */
 async function seedAnsweredThread(seededAt: number): Promise<string> {
   const answered = await createAsk(
     "PANE-2",
@@ -546,13 +460,11 @@ async function seedAnsweredThread(seededAt: number): Promise<string> {
 }
 
 // SLOW(>=2s): seeds a project of six issues through the server, waits for two rewrites, then
-// takes 25 pictures, each in a fresh context.
 test("the design's 25 pictures, taken from the build beside the demo's", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(20 * 60_000);
   const seeded = await seedDemo(async (flip) => {
-    // The card the design changed: the flip audit's in the reading pane, with its split button.
     const context = await asUser(browser, READER, { viewport: DESKTOP });
     try {
       await inbox(await context.newPage(), flip);
@@ -563,9 +475,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
   const out = testInfo.outputPath("ask-card-pictures");
   const taken = new Set<Picture>();
 
-  /** One picture: a fresh context at `viewport`, signed in as the reader, where `take` brings the
-   *  page to the picture's state and `shoot` takes it, with the text cursor drawn where the
-   *  picture is of where it waits (`caret`). */
   async function picture(
     viewport: { height: number; width: number },
     take: (
@@ -576,18 +485,13 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     const context = await asUser(browser, READER, { viewport });
     try {
       const page = await context.newPage();
-      // Each age is read at the moment the seeding ended, as the demo read every age at its own
-      // fixed moment, so a picture taken a minute later says what the first one says.
       await page.clock.install({ time: seeded.seededAt });
       await take(page, async (name, { caret = false } = {}) => {
         if (caret) {
-          // A still picture of where the cursor waits draws it steadily, as the demo's did.
           await page.addStyleTag({ content: "textarea { caret-animation: manual; }" });
           // The style applies on the next frame; a tenth of a second is several frames.
           await page.waitForTimeout(100);
         }
-        // CSS animations - the Rewriting… badge's pulse, Define's waiting dots - run on no clock
-        // the page's fake one holds, so each picture stops them at their start.
         await page.screenshot({
           animations: "disabled",
           caret: caret ? "initial" : "hide",
@@ -600,8 +504,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     }
   }
 
-  // The pictures are taken in the order their states come: every one before the flip audit's
-  // rewrite reads its question as its agent wrote it, and the shortcut help comes after it.
   await test.step("ask-card-01-closed-inbox", () =>
     picture(DESKTOP, async (page, shoot) => {
       await inbox(page, seeded.flip);
@@ -661,7 +563,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         await expect(popover.locator('[data-define-agent="answered"]')).toContainText(
           FLIP_AUDIT.agent ?? ""
         );
-        // The citation names the requirement it cites by its own label, after its document.
         await expect(popover.getByRole("link")).toHaveText("PANE-5 spec · R3 →");
         // The agent's words arrive with a short transition; the picture waits for it to end.
         await page.waitForTimeout(200);
@@ -691,11 +592,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         await open(page, "/issues/PANE-5/spec", documentEditor(page));
         await expect(connectedDot(page)).toBeVisible();
         if (name === "ask-card-11-define-document-edit-bar") {
-          // The words stand in the middle of the viewport, so the editor's bar is drawn whole
-          // above them. Left at the page's foot, past its edge, the bar was placed again during
-          // the screenshot, 112 px away from them. Picture 12 keeps the words where the page
-          // opens: scrolled, Define's answer closed during the screenshot, as it closes when its
-          // words leave the view.
           const words = documentEditor(page).getByText("Flip audit").first();
           await words.evaluate((element) => element.scrollIntoView({ block: "center" }));
         }
@@ -703,10 +599,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         if (name === "ask-card-11-define-document-edit-bar") {
           const bar = page.locator(".dispatch-action-bar").filter({ visible: true });
           await expect(bar.getByRole("button", { exact: true, name: "Define" })).toBeVisible();
-          // The bar stands just above the selected words, its bottom above their top and no more
-          // than 40 px from it, before the picture and in the page the picture was taken of.
-          // The 10,000 ms retry lets the bar anchor before and after the picture, while staying
-          // bounded so the row can report a positional failure.
           const barAboveWords = () =>
             expect(async () => {
               const box = await bar.boundingBox();
@@ -724,14 +616,12 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
           await barAboveWords();
           return;
         }
-        // The editor's own key for Define: Ctrl+Alt+Y, Cmd+Alt+Y on a Mac.
         await page.keyboard.press("Control+Alt+y");
         const popover = page.locator("[data-define-popover]");
         await expect(popover).toContainText(FLIP_AUDIT.meaning);
         // The popover opens with a short transition; the picture waits for it to stand still.
         await page.waitForTimeout(300);
         await shoot(name);
-        // The answer still stands in the page the picture was taken of.
         await expect(popover).toContainText(FLIP_AUDIT.meaning);
       })
     );
@@ -747,7 +637,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       const items = await page
         .locator("[data-ask-menu-item]")
         .evaluateAll((all) => all.map((item) => item.getAttribute("data-ask-menu-item")));
-      // Ask back is the request's action while neither choice is picked, not a menu item.
       expect(items).toEqual(["hand-on", "define"]);
       await rest(page);
       await shoot("ask-card-16-approval-menu");
@@ -755,7 +644,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
   await test.step("ask-card-18-block-rewritten", () =>
     picture(DESKTOP, async (page, shoot) => {
       await openBlock(page);
-      // The margin's card of the decision block shows the bold its writer gave the question.
       await expect(
         cardOf(page.locator("[data-margin-item]"), seeded.coldStart).locator(
           "[data-ask-question] strong"
@@ -778,7 +666,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     }));
   await test.step("ask-card-20-handed-on", () =>
     picture(DESKTOP, async (page, shoot) => {
-      // Everyone's questions, since this one waits on bruno rather than on the reader.
       const card = await inbox(page, seeded.handedOn, "assignee=everyone&");
       await expect(card.locator("[data-ask-handed-on]")).toContainText("handed on by dana");
       await shoot("ask-card-20-handed-on");
@@ -828,12 +715,10 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     }));
   await test.step("ask-card-27-quote-append", () =>
     picture(DESKTOP, async (page, shoot) => {
-      // The answer box holds a line the reader typed; the quote of the question's words follows.
       const card = await inbox(page, seeded.flip);
       const answer = card.locator("[data-ask-answer]");
       const action = card.locator("[data-ask-action]");
       await answer.fill(APPEND_TYPED);
-      // No option is picked, so the action sends what the box holds as a question back.
       await expect(action).toHaveText("Ask back");
       await expect(action).toBeEnabled();
       await drag(
@@ -844,8 +729,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       );
       await page.keyboard.press("q");
       await expectQuoted(answer, APPEND_QUOTE);
-      // The quote joins the typed line, and the action asks the two back together, as it would
-      // the typed line alone, until an option is picked.
       await expect(action).toHaveText("Ask back");
       await expect(action).toBeEnabled();
       await rest(page);
@@ -855,12 +738,10 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     picture(DESKTOP, async (page, shoot) => {
       const message = page.locator(`[data-turn="message:${seeded.message}"] .dispatch-markdown`);
       await open(page, "/issues/PANE-3/conversation", message);
-      // The tab's top, as a reader who opened it stands: the issue's header above the composer.
       await page.evaluate(() => window.scrollTo(0, 0));
       // The scroll lands over a frame or two; the drag waits for the page to stand still.
       await page.waitForTimeout(400);
       await drag(page, message.first(), "The mirror can move", "on Thursday.");
-      // The bar's own button this time, rather than `q`.
       await page.locator(`${BAR} [data-selection-action="Quote reply"]`).click();
       const composer = page
         .getByRole("form", { name: "Comment composer" })
@@ -869,7 +750,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         composer.getByRole("textbox", { exact: true, name: "Comment" }),
         MESSAGE_QUOTE
       );
-      // The composer replies to the message the words were quoted from.
       await expect(composer).toContainText(ORDER.title);
       await rest(page);
       await shoot("ask-card-28-quote-message", { caret: true });
@@ -878,7 +758,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     picture(DESKTOP, async (page, shoot) => {
       const card = await inbox(page, seeded.order);
       await pressOnCard(page, card, "r", "failed");
-      // The reason is the badge's tooltip alone, and no other part of the card says why.
       const reason = await card.locator('[data-ask-rewrite="failed"]').getAttribute("title");
       expect(reason).toContain("label");
       await rest(page);
@@ -908,7 +787,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
     picture(DESKTOP, async (page, shoot) => {
       const card = await inbox(page, seeded.flip);
       await selectWords(card.locator("[data-ask-question]"), "ledger");
-      // The row in hand, as a reader who walked the list with j and k stands.
       await page.locator(`[data-inbox-row="${seeded.flip}"]`).focus();
       await page.keyboard.press("Shift+Slash");
       await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
@@ -917,15 +795,12 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
       await shoot("ask-card-13-shortcut-help");
     }));
 
-  // Quote reply's last picture reads an answered question written now, after the last picture of
-  // the Inbox, whose list its thread would change.
   const answered = await seedAnsweredThread(seeded.seededAt);
   await test.step("ask-card-29-quote-answered-thread", () =>
     picture(DESKTOP, async (page, shoot) => {
       const record = page.locator(`main [data-testid="ask-${answered}"]`).first();
       const thread = page.locator(`main [data-testid="thread-${answered}"]`).first();
       await open(page, "/issues/PANE-2/conversation", thread.locator(".dispatch-markdown"));
-      // The answered question under the tab's composer, the agent's reply under its answer.
       await record.evaluate((element) => element.scrollIntoView({ block: "start" }));
       // The scroll lands over a frame or two; the drag waits for the page to stand still.
       await page.waitForTimeout(400);
@@ -936,7 +811,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
         page.locator(`main [data-turn="ask:${answered}"]`).getByRole("textbox", { name: "Reply" }),
         ANSWERED_QUOTE
       );
-      // The card above the answered question out of the window, the Reply button well inside it.
       await page.evaluate(() => window.scrollBy(0, 36));
       // The scroll lands over a frame or two; the picture waits for the page to stand still.
       await page.waitForTimeout(300);
@@ -947,7 +821,6 @@ test("the design's 25 pictures, taken from the build beside the demo's", async (
   expect([...taken].sort()).toEqual([...PICTURES].sort());
   const demo = process.env.DISPATCH_E2E_ASK_CARD_DEMO;
   if (demo !== undefined && demo !== "") {
-    // A run named for the comparison makes it: a directory that is not there fails the row.
     expect(existsSync(demo), `DISPATCH_E2E_ASK_CARD_DEMO names ${demo}, which does not exist`).toBe(
       true
     );

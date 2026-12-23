@@ -51,7 +51,6 @@ const AgentConversationPage = lazy(() =>
   import("./AgentConversationPage").then((module) => ({ default: module.AgentConversationPage }))
 );
 
-/** The shell mounts the session views beside, rather than inside, the routes. */
 export function LiveViewRoute(): null {
   return null;
 }
@@ -61,7 +60,6 @@ const PANE_BUTTON = `${secondaryButtonCompact} px-2`;
 
 const paneCollision: CollisionDetection = (args) => {
   const hits = pointerWithin(args);
-  // In one-pane mode the vacant right-hand target overlays part of the left pane.
   const right = hits.find((hit) => hit.id === EMPTY_RIGHT);
   if (right !== undefined) return [right];
   if (hits.length) return hits;
@@ -220,7 +218,6 @@ type ColumnProps = Pick<
   "compact" | "onCollapsedChange" | "onSheetClose" | "onWidthChange" | "width"
 >;
 
-/** Every session keeps the same React parent and key when it changes panes. */
 export function MountedLiveViews({
   collapsed,
   onCollapsedChange,
@@ -260,7 +257,6 @@ export function MountedLiveViews({
 
   const visibleSheetTrigger = () => availableFocus(sheetTriggerRef?.current ?? null);
 
-  // Finish named requests after DOM refs are set, before the shared fallback may use them.
   useLayoutEffect(() => {
     workspace.focusOnEntry();
     workspace.focusOnClose();
@@ -268,7 +264,6 @@ export function MountedLiveViews({
     const rowClose = rowCloseFocus.current;
     if (rowClose !== null) {
       if (!rowsShown) rowCloseFocus.current = null;
-      // Removing the last row can commit before navigation clears the pane.
       else if (
         !opened.includes(rowClose.sessionId) &&
         (rowClose.target !== null || emptyInColumn)
@@ -300,13 +295,9 @@ export function MountedLiveViews({
       }
     }
   });
-  // The fallback moves the focus only for a loss this tab's reader or viewport caused, and runs the
-  // pane area's narrowing hand-off with the same test (`focusOnNarrowing`): a sidebar shown in
-  // another tab that takes the focused right pane away is no act of this tab's reader's.
   useWorkspaceFocusFallback(root, sheetTriggerRef, workspace, (lastPane, { surface, row }) => {
     const fromCompact = surface === "sheet" || surface === "header";
     const fromDesktopRow = !fromCompact && row !== null && sheetTriggerRef !== undefined;
-    // CSS can hide the source before React has switched layouts and mounted a target.
     const compactCss = (fromCompact || fromDesktopRow) && isCompactWorkspaceViewport();
     const widening = fromCompact && !compactCss;
     const narrowing = fromDesktopRow && compactCss;
@@ -346,13 +337,12 @@ export function MountedLiveViews({
     };
     if (widening) return visibleRow(row) ?? area.current;
     if (compact && sheetOpen) return visibleRow(row) ?? availableFocus(columnToggle.current);
-    if (surface === "sheet") return null; // The sheet close or row navigation owns focus.
+    if (surface === "sheet") return null;
     if (narrowing) return header;
     const pane = lastPane === null ? null : paneElement(area.current, lastPane);
     return availableFocus(pane) ?? visibleRow(null) ?? area.current;
   });
   const close = (sessionId: string) => {
-    // A pointer click need not focus the button. Check the whole row before it is removed.
     if (rowNodes.get(sessionId)?.contains(document.activeElement)) {
       const index = opened.indexOf(sessionId);
       rowCloseFocus.current = { sessionId, target: opened[index + 1] ?? opened[index - 1] ?? null };
@@ -435,8 +425,7 @@ export function MountedLiveViews({
 
   return (
     <DndContext collisionDetection={paneCollision} onDragEnd={onDragEnd} sensors={sensors}>
-      {/* The capture handlers only arm the reader's press or key inside the workspace
-          (`armOnPress`), which the focus fallback above reads as the reader's own act. */}
+      {}
       <div
         className={shown ? "flex min-h-0 min-w-0 flex-1" : "contents"}
         {...ARM_ON_PRESS}

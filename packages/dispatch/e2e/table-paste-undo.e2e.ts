@@ -9,10 +9,6 @@ import { engineTables, goReadBack } from "./read-back";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// A priority description loads through `setMarkdown`, which keeps a short row as written until an
-// edit of its table. Go's parse pads a short row, so the fixture table, whose documents Go and the
-// browser must read alike, holds none: the short table is a document of `testdata/corpus-display`,
-// which holds the shapes no writer stores.
 const SHORT = readFileSync(
   new URL(
     "../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/table-short-row-then-full-table.md",
@@ -104,7 +100,6 @@ for (const { first, name, target } of [
   },
 ]) {
   // SLOW(>=2s): two priority pages, a drag and a copy, a paste on each page, a poll of each stored
-  // description until the server holds the pasted table, and Go's reading of each.
   test(`six copied cells pasted with the caret in ${name} of a description's table with a short row land where the same paste puts them in the repaired table`, async ({
     browser,
   }) => {
@@ -182,10 +177,7 @@ for (const { first, name, target } of [
   });
 }
 
-// A spec uses shared Undo and the authored tracker. Two writers observe the same edit and Undo;
-// the typing page must regain the logical selection from before its first keystroke.
 // SLOW(>=2s): opens one spec on two writers' pages, types a word on one, waits for the other to
-// show it, and undoes it once.
 test("one shared Undo of a word typed inside a paragraph takes it out on both pages and puts the caret back where the typing started", async ({
   browser,
 }) => {

@@ -1,12 +1,3 @@
-/** What the normaliser must hide (e2e/stub/recording.ts), and what the nightly judges as drift.
- *
- *  The normaliser decides what a committed recording holds, and a credential left in is a
- *  credential published. And `statusDrift` is the whole of what the nightly judges - the status
- *  of each route, never a body's values and never its shape - so a row holds that a route that
- *  answers differently is found, and that the ids the server mints are masked out of a route, so
- *  two recordings of one row name one route. `e2e/tools/compare-recordings.ts` calls that same
- *  function, so what is read here is what the job runs.
- */
 import { describe, expect, test } from "bun:test";
 
 import { recordedOrigin } from "../stub/origin";
@@ -21,7 +12,6 @@ import {
 
 const from = "http://127.0.0.1:51234";
 
-/** One recording of one read, of the Inbox or of `url`, answered with `status`. */
 function recorded(options: { status?: number; url?: string }): Har {
   return {
     log: {
@@ -40,7 +30,6 @@ function recorded(options: { status?: number; url?: string }): Har {
           time: 12.5,
           timings: { connect: 1, receive: 2, send: 0.1, wait: 9 },
           request: {
-            // A HAR carries its cookies twice, and this is the copy the headers do not cover.
             cookies: [{ name: "dsession", value: "2.YWxpY2U.0.1" }],
             bodySize: 0,
             headersSize: 320,
@@ -115,8 +104,6 @@ describe("a committed recording", () => {
 
 describe("the drift the nightly judges", () => {
   test("a route that answers another status is drift, named with both answers", () => {
-    // What the job exists to find: a row's recording holds a 200 and the server now answers
-    // 404, so the stubbed row keeps passing on an answer nobody serves any more.
     const drift = statusDrift(
       normalise(recorded({}), from),
       normalise(recorded({ status: 404 }), from)

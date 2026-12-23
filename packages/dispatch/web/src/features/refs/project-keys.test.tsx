@@ -11,10 +11,6 @@ function project(key: string, openIssues = 0): Project {
   return { key, name: key, open_issues: openIssues } as unknown as Project;
 }
 
-// Every body on a page reads which keys are projects, to know which words to ask about: a long
-// thread draws hundreds of them. A read of the project list that changes no key - a project's
-// counts, its settings - draws none of them again; one that adds a project draws them all, since
-// a word of the new project's key may now name an issue.
 test("a read of the project list that changes no project key draws no reader of the keys again", () => {
   const client = new QueryClient();
   client.setQueryData(projectsQuery().queryKey, [project("CORE"), project("OPS")]);

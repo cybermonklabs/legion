@@ -35,8 +35,6 @@ function kindOf(name: string, mime?: string, kind: Artifact["kind"] = "file"): F
   return fileKind(artifact(name, kind), version(mime));
 }
 
-// The extension column of the spec's table (Design, "What a person sees"). Each name is stored
-// as application/octet-stream, so the end of the name alone decides.
 const byExtension: Record<Exclude<FileKind, "other">, readonly string[]> = {
   audio: ["mp3", "wav", "ogg", "oga", "m4a", "flac", "opus", "aac", "wma"],
   csv: ["csv"],
@@ -104,7 +102,6 @@ describe("the end of the name selects the kind", () => {
   });
 });
 
-// The type column, for a name the extension column does not list.
 const byType: readonly (readonly [string, FileKind])[] = [
   ["text/html", "page"],
   ["application/pdf", "pdf"],

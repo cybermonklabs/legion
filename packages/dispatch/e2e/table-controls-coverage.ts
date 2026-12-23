@@ -1,28 +1,3 @@
-/**
- * The checks the rows `k-one-row`, `k-bar` and `k-no-growth` of `table-controls.stub.e2e.ts` run,
- * and the comparison that holds each row to the inventory of the code at the base commit.
- *
- * Each of those rows records every check it completes as a tuple: the surface, its size, the state
- * or act it read, and the check. When the row ends it attaches its tuples as one JSON record named
- * `table-controls coverage` (`CoverageRecord`), with the row, the project and the title it ran
- * under. The base inventory, `__tests__/fixtures/table-controls-base-inventory.tsv`, lists the
- * tuples the code at its source commit ran, read from that code row by row and project by project,
- * and `compareCoverage` names each one a record lacks. Where that code read a page in two passes,
- * the row reads it once and makes the checks of both: a base check of the second pass that reads
- * what a check of the first just read is kept with its message and its tuple, and it passes
- * whenever that check passes.
- *
- * Some checks run only where the page draws one way, which the page decides as it draws: those of
- * the narrow layout only where the bar is under 640 px wide, and those of a `+N more`'s panel only
- * where the line draws one. At each such read the row records what it saw, an observation
- * (`OBSERVATIONS`), and the inventory lists that read as a fork of its observations, and each check
- * that follows one of them with the observation it follows. A record holds exactly one observation
- * of each fork it reaches and every check of the way it recorded.
- *
- * The specs take this module's types alone, so a run loads it nowhere but in the tool that
- * compares the records of a run's Playwright JSON report
- * (`bun e2e/tools/check-table-controls-coverage.ts <report.json>`).
- */
 import { readFileSync } from "node:fs";
 
 const COVERAGE_ROWS = ["k-one-row", "k-bar", "k-no-growth"] as const;
@@ -31,7 +6,6 @@ export type CoverageRow = (typeof COVERAGE_ROWS)[number];
 export type CoverageAttachment = "table-controls coverage";
 const COVERAGE_ATTACHMENT: CoverageAttachment = "table-controls coverage";
 
-/** What a row saw at a read where the page decides which checks follow. */
 const OBSERVATIONS = [
   "the bar takes the narrow layout",
   "the bar takes the wide layout",
@@ -41,7 +15,6 @@ const OBSERVATIONS = [
 
 const CHECKS = [
   ...OBSERVATIONS,
-  // The control row, read on each page as it opens.
   "one control row",
   "the control row has a height",
   "one header line",
@@ -52,7 +25,6 @@ const CHECKS = [
   "the census's two probes are drawn",
   "the census names the probe outside the card alone",
   "the page fits the phone",
-  // One bar of one line.
   "one control bar",
   "no stray control outside the bar",
   "the drawer's bar is narrower than 640 px",
@@ -69,7 +41,6 @@ const CHECKS = [
   "the narrow line holds no action",
   "More holds New document and Upload",
   "Escape shuts More",
-  // The Inbox's header line, on the page and in the drawer.
   "the surface draws one header line",
   "the header line holds its parts in order",
   "each part of the header line stands after the one before",
@@ -79,7 +50,6 @@ const CHECKS = [
   "the drawer does not scroll sideways",
   "the drawer's bar does not scroll sideways",
   "the first row is drawn",
-  // The first row under a narrowing and the acts after it.
   "the narrowing moves the first row at most 1 px, naming the control row and the gap",
   "the first row stays at its narrowed top",
   "the first row stays within 1 px of its first top",
@@ -87,7 +57,6 @@ const CHECKS = [
   "the first row is still drawn, naming the bar's layout",
   "the first row stays within 1 px of its first top, naming the bar's layout",
   "Escape shuts the filter panel, naming the bar's layout",
-  // The bar's design.
   "the primary pointer is the project's kind",
   "the header line draws a search box",
   "the bar is drawn",
@@ -135,8 +104,6 @@ const CHECKS = [
 ] as const;
 type Check = (typeof CHECKS)[number];
 
-/** One check a row ran: on which surface, at which size (`<width>x<height>`), in which state or
- *  after which act. */
 export interface CoverageTuple {
   readonly surface: string;
   readonly width: string;
@@ -151,15 +118,11 @@ export interface CoverageRecord {
   readonly tuples: readonly CoverageTuple[];
 }
 
-/** Where a row records the checks it completes: one surface at one size, under the states its
- *  caller has entered (`under`). `ran(check, state)` records `check` in `state`, after those;
- *  `ran(check)` in the last state entered. */
 export interface CoverageSpot {
   ran(check: Check, state?: string): void;
   under(state: string): CoverageSpot;
 }
 
-/** An observation a check follows, at the same row, project, surface and size. */
 interface Observation {
   readonly state: string;
   readonly check: Check;
@@ -173,13 +136,11 @@ interface Place {
   readonly state: string;
 }
 
-/** A check the base code ran at `place`, or only after the observation `when`. */
 interface InventoryCheck extends Place {
   readonly check: Check;
   readonly when?: Observation;
 }
 
-/** A read where the base code took one of `ways`, each an observation, or only after `when`. */
 interface InventoryFork extends Place {
   readonly ways: readonly Check[];
   readonly when?: Observation;
@@ -218,18 +179,6 @@ function aRow(value: string, line: number): CoverageRow {
   return value as CoverageRow;
 }
 
-/**
- * The inventory `text` holds, one entry a line and its fields split by tabs:
- *
- *   # a comment the parser skips
- *   row    <row> <project> <title>
- *   check  <row> <project> <surface> <size> <state> <check> [<observed state> <observation>]
- *   fork   <row> <project> <surface> <size> <state> <way>|<way> [<observed state> <observation>]
- *
- * It refuses a line of another kind or length, a row or check it does not know, a fork whose ways
- * are not observations, an entry twice, a check that names an observation, an observation no fork
- * declares, and a row or project with no title.
- */
 function parseInventory(text: string): BaseInventory {
   const titles = new Map<string, string>();
   const checks: InventoryCheck[] = [];
@@ -305,13 +254,6 @@ export function readBaseInventory(): BaseInventory {
   return parseInventory(readFileSync(BASE_INVENTORY_FILE, "utf8"));
 }
 
-/**
- * Each way `records` fall short of `base`, one line each, or none: a row or project of the
- * inventory with no record, or two, or with another title; a record of a row or project the
- * inventory does not hold; a fork a record reaches with none of its observations, or more than one;
- * and each check the base code ran that a record lacks, a check after an observation only where
- * the record holds that observation.
- */
 export function compareCoverage(base: BaseInventory, records: readonly CoverageRecord[]): string[] {
   const problems: string[] = [];
   const counted = new Map<string, number>();
@@ -403,13 +345,6 @@ interface ReportCoverage {
   readonly problems: string[];
 }
 
-/**
- * The records of a Playwright JSON report (`--reporter=json`), each from the last attempt of its
- * row, which carries its attachments' bodies in base64, and the report's problems: a last attempt
- * that did not pass, whose record is still read and compared; and an attachment with no body, a
- * body that is no record, and a record whose project or title is not the row's own, none of which
- * is read.
- */
 export function coverageOfReport(report: Report): ReportCoverage {
   const records: CoverageRecord[] = [];
   const problems: string[] = [];

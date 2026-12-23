@@ -17,9 +17,6 @@ function renderPending() {
   return { queryClient, view };
 }
 
-// A `null`-holding query (no secrets broker) can neither fetch again on its own nor have the poll
-// armed: `enabled` and `refetchInterval` both read the same `query.state.data !== null` fact, so
-// if one ever answered differently from the other a brokerless Dispatch would start polling.
 test("credentialPendingQuery's enabled and refetchInterval agree: armed for a list, off for null", () => {
   const query = credentialPendingQuery();
   const heldNull = { state: { data: null } } as unknown as Query<CredentialPendingResponse | null>;
@@ -39,11 +36,6 @@ test("credentialPendingQuery's enabled and refetchInterval agree: armed for a li
   expect(refetchInterval(heldList)).toBeGreaterThan(0);
 });
 
-// LEGION-575 round 2. A background poll that fails after a list already loaded must not blank a
-// good list: `useCredentialRequests` used to key `status: "failed"` off `isError` alone, which
-// TanStack also sets on a *refetch* error with the last good `data` still attached - so the
-// Inbox's section, its empty state and the Needs-you count would all drop a real pending request
-// for as long as one poll tick failed, self-healing only on the next successful tick.
 test("a poll that fails after a list already loaded keeps showing that list, not a failure", async () => {
   const getCredentialPending = spyOn(api, "getCredentialPending")
     .mockResolvedValueOnce({

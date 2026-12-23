@@ -17,8 +17,6 @@ import { fileURLToPath } from "node:url";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// Run the whole script with `bun` and `docker` stand-ins to check the failed-run status, results
-// directory, image selection and mounts. Check the option lists against the pinned Playwright.
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const stubs = mkdtempSync(join(tmpdir(), "visual-run-"));
 afterAll(() => rmSync(stubs, { force: true, recursive: true }));
@@ -45,7 +43,6 @@ exit "$STUB_DOCKER_STATUS"
 chmodSync(join(stubs, "bun"), 0o755);
 chmodSync(join(stubs, "docker"), 0o755);
 
-/** One run of the script with the stand-ins and the container's status. */
 function visualRun(status: number, args: readonly string[], extraEnv: Record<string, string> = {}) {
   return runBounded({
     argv: ["sh", "e2e/visual-run.sh", ...args],
@@ -62,10 +59,6 @@ function visualRun(status: number, args: readonly string[], extraEnv: Record<str
   });
 }
 
-// Under Bazel the test's Docker holds the pinned image under its loader's tag, which
-// LEGION_TEST_PLAYWRIGHT_IMAGE names (packages/dispatch/BUILD.bazel's e2e_visual): the run starts
-// that tag, and refuses one that does not end in the start of the script's own digest, before it
-// starts a stack or a container. Without the variable the run starts the digest itself.
 test(
   "the run starts the loaded tag LEGION_TEST_PLAYWRIGHT_IMAGE names, and refuses one of another digest",
   async () => {
@@ -104,8 +97,6 @@ test(
   rowLimit("short", "short", "short")
 );
 
-/** A tree of its own holding the script and the library source it builds, with its root's
- *  node_modules/.bun made by `store`, and the path of its packages/dispatch. */
 function treeWithStore(store: (bun: string) => void): string {
   const root = mkdtempSync(join(stubs, "tree-"));
   const dispatch = join(root, "packages/dispatch");
@@ -120,10 +111,6 @@ function treeWithStore(store: (bun: string) => void): string {
   return dispatch;
 }
 
-// Bazel's copy of the declared files links node_modules/.bun to the declared install outside the
-// copy (bazel/bun/runner.sh), and its sandbox's /tmp is no directory of the Docker daemon's host,
-// so the files the run makes for the container go under TEST_TMPDIR, and that store is mounted at
-// its own path. A store inside the root, a checkout's, is under the root's mount already.
 test(
   "the run's mounted files are under TEST_TMPDIR, and a store outside the root is mounted read-only",
   async () => {
@@ -176,8 +163,6 @@ test(
   rowLimit("short", "short")
 );
 
-/** The line a failed run ends with, naming `directory` as the run prints it: from the repository
- *  root, where a reader of a CI log and the job's upload start. */
 const shotsUnder = (directory: string) =>
   `the run failed. If a row ran and failed, its shots (-actual.png, -expected.png, -diff.png) are under ${directory}/.`;
 
@@ -191,16 +176,12 @@ test(
   rowLimit("short")
 );
 
-/** The option names of one of visual-run.sh's two lists, sorted. */
 function listed(script: string, name: string): string[] {
   const line = new RegExp(`^${name}="([^"]*)"$`, "m").exec(script);
   if (line === null) throw new Error(`e2e/visual-run.sh holds no ${name}="..." line`);
   return line[1].trim().split(/\s+/).sort();
 }
 
-// The script's two lists are the value-taking options of `playwright test` at the version the run
-// uses, copied from its help; a Playwright that gains or drops one makes this row fail until the
-// lists follow. The help is the one Playwright prints, read here through the tree's own package.
 test(
   "the options visual-run.sh reads a value after are the pinned Playwright's",
   async () => {

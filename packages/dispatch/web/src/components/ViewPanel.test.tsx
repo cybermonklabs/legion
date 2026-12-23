@@ -21,7 +21,6 @@ test("a view panel's trigger sets its own data-control, view-panel, and opens it
   try {
     const trigger = screen.getByRole("button", { name: "Save view" });
     expect(trigger).toHaveAttribute("data-control", "view-panel");
-    // The row keeps one `panel-trigger`, the one over the narrowings.
     expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
     await user.click(trigger);
     expect(screen.getByRole("dialog", { name: "Save view" })).toHaveTextContent("Name the view.");

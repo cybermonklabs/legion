@@ -1,15 +1,6 @@
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 
-/**
- * The issue actions that are reachable from the command palette alone (`$mod+k`): closing and
- * reopening an issue are too consequential for a single key, and the priority has both the
- * palette and `0`-`3`. Each row runs the same handler and carries the same guard as the control
- * the identity block draws, so a row is offered exactly while that control would take a click.
- *
- * It registers into the `issue` scope the view row pushes (`useIssueKeymap.ts`); it never
- * pushes one of its own.
- */
 export function useIssuePalette({
   isClosed,
   priorityWrite,
@@ -18,16 +9,11 @@ export function useIssuePalette({
 }: {
   isClosed: boolean;
   priorityWrite: IssuePriorityWrite;
-  /** The header's Close and Reopen (`IssueHeaderWrites.requestStatus`), which ask the rule's
-   *  question where Dispatch would refuse the status. */
   requestStatus: (status: string) => void;
-  /** Whether a write of the issue's own fields (`updateIssue`) is in flight: Close issue and
-   *  Reopen issue, offered while one is, would submit a second, so their menu items refuse it. */
   saving: boolean;
 }): void {
   useKeymap("issue", [
     {
-      // Each row writes the issue and moves no one's focus or place.
       effect: "moves nothing",
       id: "close",
       keys: [],

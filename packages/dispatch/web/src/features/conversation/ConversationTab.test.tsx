@@ -84,24 +84,15 @@ import * as nearCards from "./near-cards";
 import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const alice: Actor = { id: "alice", kind: "user" };
 
-// Delivery attempts are dated relative to the run: the dashboard only offers a
-// same-mode Retry while an attempt is inside the stream's duplicate window, so a
-// fixture frozen at an absolute date would age out of every retry assertion.
 const now = Date.now();
 const recentAttemptAt = new Date(now - 60_000).toISOString();
 
-// That date is taken once, when the module loads, and the Retry offer reads it against the
-// clock, so each test runs on a clock held at `now` and a row's age is the one written here
-// however long after the module loaded the row runs. A row's own `jest.useFakeTimers()` starts
-// from it, and the afterEach below lets the clock run again.
 beforeEach(() => {
   setSystemTime(new Date(now));
 });
@@ -279,9 +270,6 @@ const secondaryDocument: Artifact = {
   slug: "supporting-document",
 };
 
-// The sticky composer sits at document top 0 and the newest card below it. `useFollowLatest`
-// reads their bounding rectangles only to place the newest card beneath the composer, so these
-// tests fake that minimal layout rather than exercising a real browser layout engine.
 const COMPOSER_HEIGHT = 140;
 const NEWEST_TURN_DOC_TOP = 300;
 const RESTING_SCROLL_Y = NEWEST_TURN_DOC_TOP - COMPOSER_HEIGHT;
@@ -337,8 +325,6 @@ function withScrollY(run: () => Promise<void>): () => Promise<void> {
   };
 }
 
-/** Stubs `scrollIntoView` on Element, the prototype that owns the method: patching HTMLElement
- *  would leave an own property behind that shadows every later patch on Element. */
 function stubScrollIntoView() {
   return spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
 }
@@ -550,7 +536,6 @@ test("a message reply that names a passage quotes it, and says so once the passa
       "Replying to alice's passage — This passage was removed."
     );
     expect(turn("message-3")?.textContent).not.toContain("Beta.");
-    // A reply that names no block quotes the whole parent, as before.
     expect(turn("message-4")?.textContent).toContain("Replying to alice — Alpha.");
   } finally {
     view.unmount();
@@ -558,9 +543,6 @@ test("a message reply that names a passage quotes it, and says so once the passa
   }
 });
 
-// W22. Each pin is a write of the one store, in press order on its issue: the ones Dispatch refuses
-// stay refused in the shell's indicator, the Pin buttons stay live, and each Retry re-sends its own
-// pin over the state Dispatch holds then, so after both land the issue holds both.
 test("each refused pin is retried on its own, over the state Dispatch holds", async () => {
   const user = userEvent.setup();
   const originalGetMyState = api.getMyState;
@@ -607,7 +589,6 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     ).toBe(true);
     for (const write of writes.rows()) act(() => writes.retry(write.id));
     await waitFor(() => expect(writes.rows()).toEqual([]));
-    // A card built from `/messages` has no event id at all: it pins under its own id.
     expect([...saved].sort()).toEqual([
       "pinned_items:message:message-1",
       "pinned_items:message:message-2",
@@ -620,18 +601,8 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   }
 });
 
-/** How tall each card stands in `readsOfOneScroll`. */
 const STACKED_CARD_HEIGHT = 100;
 
-/**
- * The elements whose rects one scroll of the reader's reads, down a Conversation of `cards`
- * message cards, and the card the focus is in. happy-dom lays nothing out, so each card stands
- * `STACKED_CARD_HEIGHT` px tall one under the other down the page, an element inside a card
- * where its card stands, and the window is scrolled to the last ten cards, every card above
- * them out of the view. The focus is on the first card's Pin, far above the view, so the
- * reader's scroll names that card and the anchor keeps the first card in view in its stead
- * (`rowToKeep`).
- */
 async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read: unknown[] }> {
   const stub = stubLists({
     messages: Array.from({ length: cards }, (_, index) =>
@@ -659,22 +630,18 @@ async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read
   queryClient.setQueryData<UserState>(["user-state"], { "CORE-1": issueState() });
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   try {
-    // The list is drawn a few cards a step, and the scroll comes once every card is drawn. The
-    // wait counts the cards by their attribute: a text query walks every node of the page.
     await waitFor(() => expect(document.querySelectorAll("[data-turn]")).toHaveLength(cards));
     const drawn = [...document.querySelectorAll<HTMLElement>("[data-turn]")];
     for (const [index, card] of drawn.entries()) order.set(card, index);
     const focused = drawn[0];
     const at = (cards - 10) * STACKED_CARD_HEIGHT + STACKED_CARD_HEIGHT / 2;
     setScrollY(at);
-    // The browser's scroll event for the page at the last ten cards, which user-event has no
     // form for: the tab reads that the reader has left the newest card.
     fireEvent.scroll(document);
     act(() => {
       within(focused).getByRole("button", { name: "Pin" }).focus({ preventScroll: true });
     });
 
-    // The reader turns the wheel, which makes the scroll that follows theirs; user-event has no
     // wheel.
     fireEvent.wheel(document, { deltaY: STACKED_CARD_HEIGHT });
     setScrollY(at + STACKED_CARD_HEIGHT);
@@ -694,12 +661,8 @@ test(
   withScrollY(async () => {
     const short = await readsOfOneScroll(25);
     const long = await readsOfOneScroll(100);
-    // The scroll read the focus's card, which it names, and so looked for the card to keep in
-    // its stead.
     expect(short.read).toContain(short.focused);
     expect(long.read).toContain(long.focused);
-    // Four times the cards, 90 above the view against 15, cost a binary search over their tops
-    // about two reads more, where a walk down every card above the view would read about 75 more.
     expect(long.read.length).toBeLessThanOrEqual(short.read.length + 4);
   })
 );
@@ -735,10 +698,6 @@ test("agent authors render the registry title and fall back to a short id", asyn
   }
 });
 
-// Each issue a status change's option moves or unlinks, and each closed issue that a reopen moves
-// to in progress, gets a
-// comment written as Dispatch's system actor: no person and no session. Its thread names it as
-// `AgentName` names every actor that is not a session, by its id, and reads no registry for it.
 test("a comment from Dispatch's system actor shows its author", async () => {
   const user = userEvent.setup();
   const body =
@@ -757,7 +716,6 @@ test("a comment from Dispatch's system actor shows its author", async () => {
       "[data-turn]"
     );
     if (turn === null) throw new Error("the comment is drawn in no turn");
-    // A thread names its comments' authors once it is open.
     await user.click(within(turn).getByRole("button", { name: "Expand thread" }));
     expect(await within(turn).findByText(/^parent-status-rule ·/)).toBeInTheDocument();
   } finally {
@@ -766,7 +724,6 @@ test("a comment from Dispatch's system actor shows its author", async () => {
   }
 });
 
-// A closed issue takes a message's retry and replies, so its card offers them as an open one does.
 test("offers targeted-message retries and Reply on a closed issue", async () => {
   const stub = stubLists({
     messages: [
@@ -792,9 +749,6 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   }
 });
 
-// A failed attempt that carries an envelope id was failed by the session's own error reply
-// after Dispatch recorded the send (`rowAnsweredWithError`); that attempt gets a mode change,
-// not a same-mode Retry whose repeated key the stream has already stored.
 test("a targeted message its session answered with an error offers a mode change, not Retry", async () => {
   const stub = stubLists({
     messages: [
@@ -821,9 +775,6 @@ test("a targeted message its session answered with an error offers a mode change
   }
 });
 
-// A mention's row carries the same mark. The mention list has no mode-change action, so the
-// attempt gets no Retry and is pointed at a new comment; the failure Dispatch recorded for the
-// same attempt keeps its Retry.
 test("a mention its session answered with an error is pointed at a new comment, not Retry", async () => {
   const mentioned = (id: string, session: string, deliveries: CommentDelivery[]): Comment =>
     comment(id, {
@@ -856,8 +807,6 @@ test("a mention its session answered with an error is pointed at a new comment, 
   let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The recipient is the session the attempt recorded, drawn by `AgentName` (an unlisted
-    // session reads by its short id) with its live link.
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
     );
@@ -872,8 +821,6 @@ test("a mention its session answered with an error is pointed at a new comment, 
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
     view.unmount();
 
-    // A closed issue takes a retry and a new comment, so it says both sentences, with the Retry,
-    // as an open one does.
     view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
     await screen.findByText(
       wholeText(`session:worker… · failed · worker failed. ${answeredWithErrorGuidance("mention")}`)
@@ -890,11 +837,6 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
-// A delete ends each send of its post still pending, with its own words, and Dispatch refuses
-// every new delivery of a deleted post (409 POST_DELETED). So the attempt a comment's delete
-// ended reads the delete's words alone, never that it failed, with no Retry, while a standing
-// comment's failed mention still reads as failed and keeps its Retry; and a deleted targeted
-// message's card says the delete ended it and offers neither Retry nor a mode change.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -954,7 +896,6 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
     ) as HTMLElement;
     expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
-    // The one Retry on the page is the standing comment's.
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   } finally {
     view.unmount();
@@ -981,8 +922,6 @@ test("a targeted message asked by a session names that session as the asker", as
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The recipient is the session the attempt reached, by its registry title, and links to it.
-    // The headline comes first; the retry row's sentences name the same session.
     const [recipient] = await screen.findAllByRole("link", { name: "planner" });
     expect(recipient?.getAttribute("href")).toBe("/agents/s1/live");
     expect(recipient?.closest("p")?.textContent?.startsWith("Asking planner (BTW) ·")).toBe(true);
@@ -997,7 +936,6 @@ test("a targeted message asked by a session names that session as the asker", as
   }
 });
 
-// A closed issue takes comments and message replies, so its Conversation keeps the composer.
 test("renders the message composer on an open issue and a closed one alike", async () => {
   const stub = stubLists({ messages: [thread(message("message-1"))] });
   const queryClient = newQueryClient();
@@ -1109,8 +1047,6 @@ test("View original text keeps a comment id that holds an ampersand or a number 
 });
 
 test("a comment on the primary document links to the Spec route, not its artifact route", async () => {
-  // The link is built by `documentItemPath`, the one builder that knows a primary document is
-  // the issue's Spec tab; the hand-assembled href it replaced always named the artifact route.
   const stub = stubLists({
     comments: [
       comment("comment-1", {
@@ -1177,7 +1113,6 @@ test("the filter opens on All, and Open and Closed partition the list", async ()
     expect(screen.getByText("Ship it?")).toBeTruthy();
     expect(screen.queryByText("An open thread")).not.toBeInTheDocument();
 
-    // Not persisted: a reader who filtered on an earlier visit meets the whole conversation.
     view.unmount();
     const revisit = render(tab({ "CORE-1": issueState() }, true, queryClient));
     try {
@@ -1270,9 +1205,7 @@ test("each handoff version is a card naming its phase, version and author, and e
     const turns = await screen.findByRole("list", { name: "Conversation turns" });
     await within(turns).findByText("implement handoff, version 2");
     expect(within(turns).getByText("implement handoff, version 1")).toBeTruthy();
-    // The session's stamped title names it when the registry has no live one.
     expect(within(turns).getAllByText("Implementer")).toHaveLength(2);
-    // The body is read only once the reader asks for it.
     expect(getHandoff).not.toHaveBeenCalled();
 
     const card = view.container.querySelector<HTMLElement>('[data-turn="handoff:handoff-2"]');
@@ -1298,7 +1231,6 @@ test("each handoff version is a card naming its phase, version and author, and e
       ["proof 2", '{\n  "command": "bun run typecheck",\n  "exit": 0\n}'],
     ]);
     expect(card.querySelectorAll('[data-handoff-field="proof"]')).toHaveLength(2);
-    // Arrays and objects are indented JSON; strings and numbers are text.
     expect(card.querySelector('[data-handoff-field="files"] pre')).not.toBeNull();
     expect(card.querySelector('[data-handoff-field="summary"] pre')).toBeNull();
 
@@ -1330,12 +1262,6 @@ test("a handoff body that is not a JSON object is drawn whole by the renderer", 
   }
 });
 
-// The words a handoff's session wrote are drawn by the renderer from the reading the server
-// sends for each (`field_trees`, keyed by the text's JSON Pointer into the body - `/summary` for a
-// field, `/proof/<n>` for a proof entry - and `` for a body that is no JSON object), so a
-// reference in them reads as its target's name and the page parses none of them: the tree here
-// reads `**Second** pass` where the field says `Second pass`. A field of JSON stays the JSON it
-// is (`conversation-handoff-data`).
 test("a handoff's words are drawn from the trees the server sends, its JSON as JSON", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
@@ -1375,10 +1301,6 @@ test("a handoff's words are drawn from the trees the server sends, its JSON as J
   }
 });
 
-// A field of JSON is drawn in a box no taller than 16 rem, which scrolls once its text runs past
-// it, and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named
-// as the issue page names its own box of a handoff's JSON text. The test's DOM loads no
-// stylesheet and lays nothing out, so the case gives the box its scroll and its overflow.
 test("a handoff's JSON field is a region named for what it holds while its text runs past its box", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1392,7 +1314,6 @@ test("a handoff's JSON field is a region named for what it holds while its text 
     ],
   });
   const sheet = document.createElement("style");
-  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
   sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
   document.head.append(sheet);
   const restore = overflowing("[data-handoff-field] pre");
@@ -1401,7 +1322,6 @@ test("a handoff's JSON field is a region named for what it holds while its text 
   try {
     await user.click(await screen.findByRole("button", { name: "Show fields" }));
     await screen.findByText("Second pass");
-    // The box is named in the microtask after the commit that draws it.
     await act(async () => {});
     const field = view.container.querySelector('[data-handoff-field="files"] pre');
     expect(field).not.toBeNull();
@@ -1416,9 +1336,6 @@ test("a handoff's JSON field is a region named for what it holds while its text 
   }
 });
 
-// A field named `proof.0` and the first entry of `proof` are two texts with two keys
-// (`/proof.0`, `/proof/0`), so each draws its own tree: here a word in strong type for the one
-// and in emphasis for the other, which their own words write neither of.
 test("a handoff field named like a proof entry and the entry draw their own trees", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
@@ -1456,9 +1373,6 @@ test("a handoff field named like a proof entry and the entry draw their own tree
   }
 });
 
-// A tree is looked up among the answer's own keys alone: a field named after a member every
-// object inherits - `constructor`, `toString` - whose tree the answer does not hold (an empty
-// string has none) reads no such member as its tree, and is drawn from its own words.
 test("a handoff field named after an inherited member reads no member as its tree", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
@@ -1552,14 +1466,12 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
   );
 
   try {
-    // The oldest reply sits behind the card's fold, which the landing opens.
     const marked = await screen.findByText("The oldest reply");
     const row = marked.closest("[data-reply]");
     expect(row?.getAttribute("aria-current")).toBe("true");
     expect(
       view.container.querySelector('[data-turn="ask:ask-1"]')?.getAttribute("aria-current")
     ).toBe("true");
-    // The row's own thread seeds the card, so the page makes no per-ask thread request.
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -1603,9 +1515,6 @@ test("refreshing the conversation's asks redraws only the card whose row changed
   }
 });
 
-// A thread the reader has open is in their hand: resolving its comment leaves the card, its open
-// thread and the reply they are writing where they are, whatever the filter would do with it,
-// until they close the thread.
 test("under Open, a comment resolved while its thread is open stays until the thread closes", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -1638,8 +1547,6 @@ test("under Open, a comment resolved while its thread is open stays until the th
   }
 });
 
-// Resolve inside a thread closes it once the server takes it, never before: a refusal leaves the
-// thread open with the reply the reader was writing, and the Retry that lands closes it.
 test("a refused Resolve keeps the thread and its reply, and the one that lands closes it", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -1716,14 +1623,11 @@ test("changing an ask does not redraw a comment whose Resolve failure is unchang
   }
 });
 
-/** A tab whose one comment the reader resolves: `land` lets the server take the Resolve, after
- *  which the comments read lists the comment resolved, and `refuse` refuses the reply sent. */
 function ownResolveOverAReply() {
   const root = comment("root-comment", { body: "Root comment" });
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
   const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
@@ -1742,7 +1646,6 @@ function ownResolveOverAReply() {
         resolution.resolve();
         await resolution.promise;
       });
-      // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
       await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
@@ -1762,9 +1665,6 @@ function ownResolveOverAReply() {
 
 const refusedText = "Couldn't send — the server is down";
 
-// A decision closes its thread once the server takes it, and the thread's reply stays the
-// reader's: the refusal it holds, and the comment that reply answers, outlive the reader's own
-// Resolve on a phone as they do at a desktop width.
 test("on a phone, the reader's own Resolve keeps the thread composer's refused reply and its comment", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1800,8 +1700,6 @@ test("on a phone, the reader's own Resolve keeps the thread composer's refused r
   }
 });
 
-// The same, with the reply refused while the Resolve is still out: the decision lands on a thread
-// that already shows the refusal.
 test("on a phone, a thread reply refused while the reader's Resolve is out outlives the Resolve", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1837,8 +1735,6 @@ test("on a phone, a thread reply refused while the reader's Resolve is out outli
   }
 });
 
-// The thread card's own reply, at a phone width and at a desktop one: the reader's own Resolve
-// closes the thread and keeps the reply's refusal for the thread's return.
 for (const width of ["phone", "desktop"] as const) {
   test(`at a ${width} width, the reader's own Resolve keeps the card's refused reply and its comment`, async () => {
     const user = userEvent.setup();
@@ -1877,9 +1773,6 @@ for (const width of ["phone", "desktop"] as const) {
   });
 }
 
-// The thread composer's refusal is its comment's. Left with Back while its send was out, it comes
-// back in that comment's thread: another comment's Reply opens it there, rather than readdressing
-// the composer, and its draft, to the other comment.
 test("on a phone, another comment's Reply opens the thread whose reply was refused after Back", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);
@@ -1935,10 +1828,6 @@ test("on a phone, another comment's Reply opens the thread whose reply was refus
   }
 });
 
-// At a desktop width a comment's Reply answers the same docked composer and send name the phone
-// thread composer uses on a phone, so the same hazard applies: a refusal the composer holds for
-// one comment must redirect, not be silently overwritten, when the reader taps Reply on a
-// different one.
 test("at a desktop width, another comment's Reply redirects onto the one whose refusal it holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -1986,16 +1875,9 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
   }
 });
 
-// A reply Dispatch refused is held in the tab, and the Conversation drawn again - another tab's
-// issue page choice draws today's page anew - shows it again, with its draft and its refusal
-// (`useHeldReplyTo`). The Reply that put the focus in the field ended long before, so the reply
-// drawn again takes none and the focus stays on the body; the reader's next Reply takes it. The
-// module doc of `components/focus-place.ts` states the rule.
 test("a refused reply the Conversation draws again as it mounts takes no focus, and the reader's next Reply does", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
-  // A message's Reply uses the docked field at every width. A comment also mounts an inline
-  // composer under hidden={hideReplyComposer}; happy-dom would let that hidden field steal focus.
   const stub = stubLists({
     messages: [
       thread(message("message-a", { body: "Message A", created_at: "2026-09-20T00:00:00Z" })),
@@ -2072,7 +1954,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
       }),
     ],
   });
-  // The prefilled mention's pill asks once about the session the registry does not list.
   const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2106,8 +1987,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
   }
 });
 
-// A message's Reply answers the same docked composer at every width, not gated on the phone
-// viewport the way a comment's is, so the hazard, and the redirect that closes it, hold here too.
 test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2155,10 +2034,6 @@ test("another message's Reply redirects onto the one whose refusal the docked co
   }
 });
 
-// The docked composer is one box for the issue, whose reply its Reply and Cancel reply move. Cancel
-// reply is the reader's own move, so a reply Dispatch refused goes with it: the box shows the draft
-// as a new comment, with its Retry at once, and that Retry posts it as one, a new write under a
-// key of its own.
 test("a reply the docked composer holds refused is posted as a new comment after Cancel reply", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2205,8 +2080,6 @@ test("a reply the docked composer holds refused is posted as a new comment after
   }
 });
 
-/** The Conversation at a phone width over one comment, `Comment A`, whose comment writes
- *  `createComment` answers. */
 function phoneOverCommentA(
   createComment: Mock<typeof api.createComment>,
   queryClient = newQueryClient()
@@ -2231,8 +2104,6 @@ function phoneOverCommentA(
   };
 }
 
-/** Opens the thread of `turn`'s comment with its Reply, and writes `body` in the thread
- *  composer. Answers the thread view. */
 async function writeInThread(
   user: UserEvent,
   turn: HTMLElement,
@@ -2247,11 +2118,6 @@ async function writeInThread(
   return dialog;
 }
 
-// On a phone a comment's Reply answers in its thread, by a composer of its own that Cancel reply
-// ends. Cancel reply is the reader's own move to the issue's address all the same, so a reply
-// Dispatch refused goes with it, as it goes with the docked composer's own Cancel reply: the
-// docked composer the reader comes back to shows the text and the refusal, and its Retry posts a
-// new comment under a key of its own.
 test("on a phone, a thread reply refused is posted as a new comment from the docked composer after Cancel reply", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment")
@@ -2289,8 +2155,6 @@ test("on a phone, a thread reply refused is posted as a new comment from the doc
   }
 });
 
-// The draft goes with the reader's own move whether or not it was ever sent: a reply typed in the
-// thread and cancelled is the docked composer's draft, and nothing goes until Send there.
 test("on a phone, a thread reply never sent is the docked composer's draft after Cancel reply", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(comment("comment-b"));
@@ -2319,10 +2183,6 @@ test("on a phone, a thread reply never sent is the docked composer's draft after
   }
 });
 
-// A docked composer holding a draft of its own is never written over. The thread composer's
-// Cancel reply then puts it away as it stands, its refusal with it: Back keeps both, the docked
-// draft is as the reader left it, the docked composer says the reply is kept and how to go on with
-// it, and the comment's Reply brings the thread's reply back and the line goes.
 test("on a phone, Cancel reply over a docked draft of its own keeps both, and the comment's Reply brings the thread reply back", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockRejectedValueOnce(
@@ -2346,8 +2206,6 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
     expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
     expect(docked.value).toBe("Docked draft");
     expect(within(composer).queryByText(refusedText)).not.toBeInTheDocument();
-    // The thread covers the docked composer until Back, so this is the line's first time on
-    // screen; a status the reader cannot see is no role the query finds.
     expect(within(composer).getByRole("status").textContent).toBe(
       "Your reply to the comment by alice is kept. Press Reply on that comment to go on with it."
     );
@@ -2366,16 +2224,11 @@ test("on a phone, Cancel reply over a docked draft of its own keeps both, and th
   }
 });
 
-/** What a send the reader stopped says in its composer at its own address, in a comment's words:
- *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
- *  key. */
 const stoppedText = STOPPED_NOTES.comment;
 
-/** The phone thread composer's send name, and the one of `Comment A`'s thread card's own reply. */
 const threadComposerKey: MutationKey = ["conversation-composer", "CORE-1", "phone-thread"];
 const cardReplyKey = threadReplySendKey(["conversation-composer", "CORE-1"], "comment-a");
 
-/** The reply to `Comment A` a stopped send answers (`stopReplySend`). */
 const commentAReply = {
   actor: alice,
   excerpt: "Comment A",
@@ -2383,10 +2236,6 @@ const commentAReply = {
   parentKind: "comment",
 } as const;
 
-// Back is a move of the host's, not one the reader makes with the composer's own controls, so it
-// carries the thread composer's draft nowhere: the draft is held for the comment it answers, and
-// that comment's Reply brings it back - its text, a refusal's note, and a stopped send's note
-// that it may have been delivered. Nothing is sent meanwhile.
 for (const held of ["typed", "refused", "stopped"] as const) {
   test(`on a phone, a thread reply ${heldDraftWords[held]} comes back with the comment's Reply after Back`, async () => {
     const user = userEvent.setup();
@@ -2422,7 +2271,6 @@ for (const held of ["typed", "refused", "stopped"] as const) {
       expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
 
       dialog = await reply();
-      // The text and the note in one comparison, so a row that fails says which of them is gone.
       expect({
         refusal: within(dialog).queryByText(refusedText) !== null,
         stopped: within(dialog).queryByText(stoppedText) !== null,
@@ -2435,9 +2283,6 @@ for (const held of ["typed", "refused", "stopped"] as const) {
   });
 }
 
-// The thread card's own reply lives in the thread view, which Back takes off the page: Back is the
-// host's move all the same, so the card's draft is held for its thread, and opening the thread
-// again brings it back, with a refusal's note or a stopped send's.
 for (const held of ["typed", "refused", "stopped"] as const) {
   test(`on a phone, the thread card's own reply ${heldDraftWords[held]} comes back in its thread after Back`, async () => {
     const user = userEvent.setup();
@@ -2567,10 +2412,6 @@ test(
   })
 );
 
-// The pill scrolls to the first card on the page and labels itself with a count: both have to
-// read the same list. With the filter on Open and the only unread conversation resolved, a count
-// taken over the whole set would promise `· 1 new` and land the reader on a card carrying no
-// `New` mark, with the conversation it counted not on the page at all.
 test(
   "Jump to latest counts the unread conversations the filter leaves on the page",
   withScrollY(async () => {
@@ -2762,11 +2603,6 @@ test("a comment-delivery retry disables when the target no longer advertises the
   }
 });
 
-// The tab's store starts with the delivery targets' rows as the client holds them
-// (`cachedAgentStates`), and the tab's read of them (`TabAgents`) gives those same rows as it
-// mounts, in an array of its own. So on a return to a tab whose reads have all answered, each
-// part of a card that judges a delivery's capabilities against them (`useTabAgents`) is drawn
-// once in the commit that mounts the tab, and already judges by them.
 test("on a return to the tab, each part that judges a delivery's capabilities is drawn once", async () => {
   const stub = stubLists({
     agents: [agent("s1", "Planner", ["btw"]), agent("worker-session", "Worker")],
@@ -2817,11 +2653,6 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
   }
 });
 
-// A targeted message's card holds its text and every reply's, hundreds of components on the
-// largest issue, and the tab's roster changes each time a newly drawn card brings a delivery
-// target whose row is not read yet: it goes unknown, then comes back. Each part that judges a
-// delivery's capabilities reads the roster itself, so a change of it draws those parts and no
-// text of the card or of its replies.
 test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
   const stub = stubLists({
     agents: [agent("s1", "Planner", ["btw"])],
@@ -2863,8 +2694,6 @@ test("a change of the delivery targets' rows draws no text of a targeted message
 test("a comment-delivery retry to a role target checks the role's current live holder, not the old one", async () => {
   const holder = agent("new-reviewer-session", "New reviewer");
   const stub = stubLists({
-    // The role's live holder changed since the failed attempt and does not advertise steer,
-    // even though the delivery's own recorded session_id (the old holder) is a stale reference.
     agents: [{ ...holder, roles: ["reviewer"] }],
     comments: [
       comment("comment-1", {
@@ -2924,8 +2753,6 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
 
   try {
     const retry = await screen.findByRole("button", { name: "Retry" });
-    // Both clicks fire in the same task, before any re-render could hold the button - the window
-    // a check of the held state (which lags on React state) cannot catch. user-event has no form
     // for this: each `await user.click` lets React re-render between the two presses.
     fireEvent.click(retry);
     fireEvent.click(retry);
@@ -2938,9 +2765,6 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
   }
 });
 
-// A mention's Retry is held while its retry is out, by `aria-disabled`, never `disabled`
-// (`pressHeld`): the pressed Retry keeps the focus through the write, and a second press, by key or
-// by pointer, sends nothing.
 test("a mention's held Retry keeps the focus while its retry is out, and a second press sends nothing", async () => {
   const user = userEvent.setup();
   const stub = stubLists({
@@ -2953,7 +2777,6 @@ test("a mention's held Retry keeps the focus while its retry is out, and a secon
     ],
   });
   const queryClient = newQueryClient();
-  // The retry's answer, held until the case gives it inside `act`.
   const answer = Promise.withResolvers<CommentDelivery>();
   const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2975,12 +2798,10 @@ test("a mention's held Retry keeps the focus while its retry is out, and a secon
 
 test("a root targeted-message retry checks the role's current holder after a handoff, not the failed attempt's session", async () => {
   const stub = stubLists({
-    // The role has since handed off; the live holder does not advertise steer.
     agents: [{ ...agent("new-reviewer-session", "New reviewer", ["btw"]), roles: ["reviewer"] }],
     messages: [
       thread(
         message("message-1", {
-          // The failed attempt was recorded against the role's OLD holder.
           deliveries: [
             attempt({
               delivery: "steer",
@@ -2998,7 +2819,6 @@ test("a root targeted-message retry checks the role's current holder after a han
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await screen.findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
@@ -3018,8 +2838,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
           target: "role:reviewer",
         }),
         [
-          // A session answer marks the root "answered," suppressing its own retry row so only
-          // the reply's retry row is under test below.
           message("message-3", {
             author: { id: "old-reviewer-session", kind: "session" },
             body: "Looking into it.",
@@ -3029,7 +2847,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
           message("message-2", {
             body: "Any update?",
             created_at: "2026-09-09T00:01:00Z",
-            // The reply's own failed delivery is recorded against the role's OLD holder too.
             deliveries: [
               attempt({
                 delivery: "steer",
@@ -3050,7 +2867,6 @@ test("a reply's targeted-message retry checks the thread's current role holder a
 
   try {
     await screen.findByText("Any update?");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
     const sendNormally = await screen.findByRole("button", { name: "Retry" });
     expect(sendNormally.hasAttribute("disabled")).toBe(true);
     expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
@@ -3154,16 +2970,12 @@ test("Conversation restores edit controls and the draft when its owner save reje
   }
 });
 
-// The tab's save of an edit reads the comments again once it lands (`readAfterOwnEdit`): the
-// viewer's own edit event, arriving while that read is out, writes its mark beside the read and
-// neither gives the read up nor asks it again.
 test("Conversation keeps an edit's comments read through the viewer's own edit event", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
   const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
   const saved = { ...root, body: "Updated root", edited_at: EDITED_AT };
   const stub = stubLists({ comments: [root, reply] });
-  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
   const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const read = Promise.withResolvers<CommentThreadPage>();
   const editComment = spyOn(api, "saveCommentBody").mockResolvedValue({
@@ -3172,7 +2984,6 @@ test("Conversation keeps an edit's comments read through the viewer's own edit e
     id: root.id,
     indexed: false,
   });
-  // The client the app runs on (`main.tsx`): the read after the save goes out through its refetch.
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -3226,11 +3037,6 @@ interface ThreadsPage {
   readonly viewport: IntersectionControl;
 }
 
-/**
- * Renders the Conversation on `lists` with `unread` thread ids unread for alice, the screen in
- * the test's hands, and every write it can make stubbed. `focusItemId` is the item a deep link
- * names.
- */
 function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: string): ThreadsPage {
   const viewport = installIntersectionObserver();
   const stub = stubLists(lists);
@@ -3261,8 +3067,6 @@ function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: st
   };
 }
 
-/** The shared dwell with the fake clock it moves: this file's tests leave installing the clock to
- *  the dwell rather than installing it at their head. */
 async function dwellOnFakeClock(
   viewport: IntersectionControl,
   element: Element,
@@ -3272,7 +3076,6 @@ async function dwellOnFakeClock(
   await dwellOn(viewport, element, placement);
 }
 
-/** A session's reply in a message thread. */
 function sessionReply(id: string, parent: string, at: string): Message {
   return message(id, {
     author: { id: "s1", kind: "session" },
@@ -3282,8 +3085,6 @@ function sessionReply(id: string, parent: string, at: string): Message {
   });
 }
 
-// A link to a message (`/issues/K/messages/<root>`) shows its thread's replies, which a message
-// thread always renders, and they mark the thread read like any other view of them.
 test("landing on a message thread shows its replies and marks the thread read through the newest", async () => {
   const reply = sessionReply("message-2", "message-1", "2026-09-09T00:05:00.25Z");
   const page = renderThreads(
@@ -3304,8 +3105,6 @@ test("landing on a message thread shows its replies and marks the thread read th
   }
 });
 
-// The root card wraps every reply, so a long exchange can be taller than the screen and never
-// three-quarters on it; the mark watches the newest reply instead.
 test("a message thread taller than the screen is marked read from its newest reply alone", async () => {
   const first = sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z");
   const second = sessionReply("message-3", "message-1", "2026-09-09T00:06:00Z");
@@ -3320,7 +3119,6 @@ test("a message thread taller than the screen is marked read from its newest rep
     expect(page.mark.mock.calls).toEqual([
       ["message-1", { read_through: "2026-09-09T00:06:00Z" }, keyedAttempt],
     ]);
-    // The older reply is not what the mark watches.
     expect(page.viewport.observed()).not.toContain(page.turn("message:message-2"));
   } finally {
     page.cleanup();
@@ -3362,8 +3160,6 @@ test("a message thread the viewer has read is never watched for the Replies mark
   }
 });
 
-// Every comment link opens the comment's thread on landing - a Replies row's, and equally the
-// Inbox's, search's or a copied reference's - so its replies are on screen to read.
 test("at a desktop width, landing on a comment opens its thread inline and reading it marks it", async () => {
   const root = comment("root-comment", { body: "Root comment" });
   const reply = comment("reply-comment", {
@@ -3378,8 +3174,6 @@ test("at a desktop width, landing on a comment opens its thread inline and readi
     expect(
       page.turn("comment:root-comment").querySelector("article")?.getAttribute("aria-expanded")
     ).toBe("true");
-    // The reply can draw before the sign-in read enables its dwell watch. A browser reports the
-    // element when observation starts; this test drives that report only after the watch exists.
     await waitFor(() => expect(page.viewport.observed()).toContain(replyItem));
     await dwellOnFakeClock(page.viewport, replyItem);
     expect(page.mark.mock.calls).toEqual([
@@ -3408,8 +3202,6 @@ test("landing on a comment's reply opens the thread it belongs to and marks that
 });
 
 test("on a phone, landing on a comment opens its thread dialog and reading it marks it", async () => {
-  // The reply is read in the commit that mounts the dialog, which only a loaded engine draws
-  // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   const restoreViewport = stubViewport(PHONE_WIDTH);
   const root = comment("root-comment", { body: "Root comment" });
@@ -3445,10 +3237,6 @@ test("without a link, a comment's thread stays collapsed", async () => {
   }
 });
 
-// The issue's watermark is the Conversation's to write, and only from the newest conversation:
-// a single mark cannot say "I read the third card only". W38: the mark is a quiet write of the one
-// write store, so it goes as the person reading (`Dispatch-Login`), under one key on every attempt,
-// and a write Dispatch answers 503 is asked again under that key.
 test("the read mark writes the issue's head seq as the reader, and retries an unanswered write", async () => {
   const viewport = installIntersectionObserver();
   const stub = stubLists({
@@ -3496,8 +3284,6 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
 
 const NO_ARTIFACTS: ReadonlyMap<string, Artifact> = new Map();
 
-/** CORE-1's Conversation under the viewer's states as the issue page's read of them holds them
- *  (`IssuePage`), so a write into that read reaches the tab as it does on the page. */
 function ConversationUnderReadStates(): ReactNode {
   const state = useQuery(userStateQuery()).data;
   return (
@@ -3511,9 +3297,6 @@ function ConversationUnderReadStates(): ReactNode {
   );
 }
 
-// A read of the viewer's issue states that was out when the read mark answered was answered from
-// the states before the mark. When it lands after the mark's answer, it must not put back the
-// issue's old read mark, which would count the conversation the reader just read unread again.
 test("a read asked before the read mark answered does not put back the mark it replaced", async () => {
   const viewport = installIntersectionObserver();
   const stub = stubLists({
@@ -3550,7 +3333,6 @@ test("a read asked before the read mark answered does not put back the mark it r
     const card = view.container.querySelector('[data-turn="comment:comment-1"]');
     if (card === null) throw new Error("expected the newest card");
 
-    // A read of the states goes out, as an event's refresh asks one, and is still out at the mark.
     act(() => {
       void queryClient.invalidateQueries({ queryKey: userStateQuery().queryKey });
     });
@@ -3559,7 +3341,6 @@ test("a read asked before the read mark answered does not put back the mark it r
     expect(putIssueState).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(lastReadSeq()).toBe(7));
 
-    // The read asked before the mark answers the states from before it.
     await act(async () => {
       asked[1]?.resolve({ "CORE-1": issueState([], 1) });
       await settle();
@@ -3574,8 +3355,6 @@ test("a read asked before the read mark answered does not put back the mark it r
   }
 });
 
-// The Conversation folds nothing and carries no order control: every thread in it reads the way
-// the reader set the Inbox's View menu.
 for (const order of ["oldest", "newest"] as const) {
   test(`a thread's replies read ${order} first`, async () => {
     const key = userPreferenceStorageKey("alice", "inbox.thread-order");
@@ -3589,7 +3368,6 @@ for (const order of ["oldest", "newest"] as const) {
       ],
     });
     const queryClient = newQueryClient();
-    // The browser's order is the signed-in person's, so the card waits on who they are.
     seedUnread(queryClient, { issue: "CORE-1" }, []);
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
@@ -3612,8 +3390,6 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// A message that is nothing but a reference shows the reference's card under it, as
-// the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
@@ -3646,9 +3422,6 @@ test("a message that is nothing but a reference shows its card", async () => {
   }
 });
 
-// A turn's text is its message's, so its `#id` resolves against the question map the
-// server answers for that message (its issue's spec) - the one map the reference graph stores
-// its edges from.
 test("a Conversation turn links the `#q2` the question map of its message names", async () => {
   const question: IssueAskRow = {
     ...baseAsk,
@@ -3702,12 +3475,6 @@ test("a Conversation turn links the `#q2` the question map of its message names"
   }
 });
 
-/** Where the card a link names is drawn in the page, how tall it is, and how tall the window
- *  is: happy-dom lays nothing out and scrolls nothing, so the rectangle the landing measures
- *  and the page's own scroll are stated here (`features/doc/readers-place.ts`). The page's
- *  placing port is `documentElement.clientHeight` - the window less a horizontal scrollbar,
- *  and there is none here - which happy-dom lays out as 0 and the row states with the window's
- *  height. */
 const CARD_TOP = 1_200;
 const CARD_HEIGHT = 100;
 const WINDOW_HEIGHT = 800;
@@ -3756,18 +3523,11 @@ test("landing on the card a link names is the page's own move, and the reader's 
   try {
     await screen.findByText("implement handoff, version 1");
 
-    // The card a comment link names is brought to the middle of the window. That is the page
-    // moving what it draws, written through the one call that records it (`placeInView`,
-    // `features/doc/readers-place.ts`), which measures what the browser's own
-    // `scrollIntoView({ block: "center" })` would do, so a landing correction watching the page
-    // goes on watching rather than reading the landing as the reader taking the page over
-    // (`refocus-when-settled.ts`).
     await waitFor(() =>
       expect(window.scrollY).toBe(CARD_TOP + CARD_HEIGHT / 2 - WINDOW_HEIGHT / 2)
     );
     expect(thePageLeftItThere(null)).toBe(true);
 
-    // The reader scrolls on, and the correction stops.
     scrolled = 120;
     expect(thePageLeftItThere(null)).toBe(false);
   } finally {
@@ -3792,8 +3552,6 @@ test("landing on the card a link names is the page's own move, and the reader's 
 
 test("the Conversation marks an edited message and reads a deleted one as deleted", async () => {
   const root = message("message-1", { edited_at: "2026-09-09T01:00:00Z" });
-  // The deleted reply keeps its body, "Body of message-2", beside the marks, so only the
-  // Conversation's own reading of the marks keeps it off the page.
   const deletedReply = message("message-2", {
     created_at: "2026-09-09T02:00:00Z",
     deleted_at: "2026-09-09T03:00:00Z",
@@ -3816,8 +3574,6 @@ test("the Conversation marks an edited message and reads a deleted one as delete
   }
 });
 
-// An author who edits a reply and then deletes it leaves both marks on the record, and the
-// reader meets only the deleted line: ` · edited` points at a body no read of the reply gives any more.
 test("a deleted reply its author had edited reads as deleted, with no edited mark", async () => {
   const root = message("message-1");
   const deletedReply = message("message-2", {
@@ -3847,8 +3603,6 @@ test("a deleted reply its author had edited reads as deleted, with no edited mar
   }
 });
 
-// The quote under a reply prints its parent, so a parent its author edited carries ` · edited`
-// there too, as its own byline does; a parent nobody edited does not.
 test("a reply's quote of an edited parent marks the parent as edited, and of a standing one does not", async () => {
   const reply = (id: string, parent: string) =>
     message(id, { body: `Answer ${id}.`, created_at: "2026-09-09T02:00:00Z", in_reply_to: parent });
@@ -3876,10 +3630,6 @@ test("a reply's quote of an edited parent marks the parent as edited, and of a s
   }
 });
 
-// Reply takes the message as it stands when it is pressed, and a draft can be open when its
-// author deletes it. The composer's quote reads the message from the Conversation's own read, so
-// once the delete lands it says the message is deleted and gives no part of the body the draft
-// took; until then it quotes the standing message as ever.
 test("the composer's quote of a message deleted while the draft is open reads as deleted, with no part of its body", async () => {
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
@@ -3908,9 +3658,6 @@ test("the composer's quote of a message deleted while the draft is open reads as
   }
 });
 
-// A post its author deleted takes no reply (409 POST_DELETED), so the Conversation offers no
-// Reply on one - a message, a reply to one, a comment - as the margin's card draws no reply
-// composer under a deleted root; a standing post beside each keeps its Reply.
 test("the Conversation offers no Reply on a deleted message, reply or comment, and a standing one keeps it", async () => {
   const deleted = { deleted_at: "2026-09-21T00:00:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -3958,9 +3705,6 @@ test("the Conversation offers no Reply on a deleted message, reply or comment, a
   }
 });
 
-// A reply open when its message is deleted can no longer go: the message takes no reply (409
-// POST_DELETED), so Send says so and sends nothing, and Cancel reply takes the words the reader
-// wrote to the issue's own address, where they go as a message that answers none.
 test("a reply open when its message is deleted sends nothing, and Cancel reply takes its words to the issue", async () => {
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
@@ -4007,18 +3751,8 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
   }
 });
 
-/** How far each reply added to the newest card's own thread read grows that card. */
 const REPLY_GROWTH = 300;
 
-/**
- * Two answered asks, the newest card above the one the reader is on, and that card's reply
- * control (`point`): its Write a reply, or the Reply box Write a reply opens. happy-dom lays
- * nothing out, so the cards' boxes are stated here, 300 px down what carries them: the page, or
- * a reading column 800 px tall (`carrier`) that carries them only once they overflow it
- * (`whatScrolls`), since until then they fill it exactly. `addReply` answers the newest card's
- * own thread read with one more reply, which grows that card once it is drawn, and the frame's
- * resize observation follows.
- */
 async function drawAskCards(point: "button" | "textbox", carrier: "column" | "page") {
   const user = userEvent.setup();
   const layout = installScrollLayoutMocks();
@@ -4105,8 +3839,6 @@ async function drawAskCards(point: "button" | "textbox", carrier: "column" | "pa
       new DOMRect(0, row.getBoundingClientRect().top + 156, 100, 44);
     const replies: Comment[] = [];
     return {
-      // Only the per-card query answers: no list refetch, new ordering or parent rerender is
-      // needed to deliver the reply. The root's resize observation must keep the reading point.
       addReply: async (body: string) => {
         replies.push(comment(`reply-${replies.length + 1}`, { ask_id: newest.id, body }));
         await act(async () => {
@@ -4142,7 +3874,6 @@ for (const point of ["button", "textbox"] as const) {
           writable: true,
         });
         act(() => {
-          // The browser's scroll event for the page at 400 px, which user-event has no form for;
           // then the focus moves to the control.
           fireEvent.scroll(document);
           cards.control.focus({ preventScroll: true });
@@ -4161,10 +3892,6 @@ for (const point of ["button", "textbox"] as const) {
     })
   );
 
-  // The Inbox's reading column carries the Conversation only once its turns overflow it
-  // (`whatScrolls`). The cards fill this one exactly, so the reader, at its top, follows the
-  // newest card, and the first reply read into that card lands in place and makes the column
-  // scroll. From then on the column carries the turns.
   test(
     `a focused ask reply ${point} in a reading column the cards first fit stays in place once a card's own read makes the column scroll, and the window does not move`,
     withScrollY(async () => {
@@ -4176,7 +3903,6 @@ for (const point of ["button", "textbox"] as const) {
         expect(cards.column.scrollTop).toBe(0);
         expect(cards.control.getBoundingClientRect().top).toBe(976);
 
-        // The reader scrolls the column, and the browser says so with the column's own scroll
         // event, which user-event has no form for; then the focus moves to the control.
         act(() => {
           cards.column.scrollTop = 250;

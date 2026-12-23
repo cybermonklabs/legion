@@ -1,8 +1,3 @@
-/** The row bodies `task-comment-drawing.multiprocess.e2e.ts` runs on several mounts: an ask's
- *  drawing on the head and on the reference, and a search hit's drawing on the same two contexts.
- *  The reference is the same answer with only the form's comment taken out (`serveReference`,
- *  `./builds.ts`): a head that hides the comment draws the original exactly as the copy. */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { searchPath } from "../search";
@@ -45,17 +40,12 @@ import {
 } from "./surfaces";
 import { htmlOccurrences } from "./trees";
 
-/** A reference target for each form ask's question tree. */
 function questionReferences(asks: readonly SeededAsk[]): ReferenceTarget[] {
   return asks
     .filter(({ fixture }) => isForm(fixture))
     .map(({ id }) => ({ atom: formAtom, field: "question_tree", id, url: /^\/api\/v1\// }));
 }
 
-/** The ask rows: each ask drawn by `read` on the head from its real answers (with its inputs
- *  checked) and on the reference. A form shows no character of its comment and draws as the
- *  reference does; a negative shape, of which the reference takes nothing out, draws as the
- *  reference does too. */
 export async function askRow(
   browser: Browser,
   testInfo: TestInfo,
@@ -114,20 +104,11 @@ export async function askRow(
   await evidence.attach();
 }
 
-/** A search row's cases: those whose producer names one eligible comment, which the reference
- *  takes out, and the controls whose producer names none. */
 export interface SearchCases {
   readonly eligible: readonly string[];
   readonly controls: readonly string[];
 }
 
-/** The search rows: each case's hit drawn on the head (its response holding the producer's
- *  ordinals, its input checked) and on the reference, whose copy of the answer has the eligible
- *  atom and its ordinal taken out. An eligible case draws as the reference draws it, with the same
- *  matched words; a control, of which the reference takes nothing out, draws as the reference too.
- *  An ask seeded with a fixture's Markdown as its answer (`SeededOrigin.answer`) names no origin
- *  case: its answer's start is held to the state and block the fixture's task holds and, as every
- *  answer's start is, to the reference's answer start, and its whole hit to the reference's. */
 export async function searchRow(
   browser: Browser,
   testInfo: TestInfo,
@@ -144,16 +125,12 @@ export async function searchRow(
       return { atom: ordinalAtom(ordinal), field: "snippet_tree", id, url: /^\/api\/v1\/search/ };
     });
   if (kind === "ask") {
-    // The reference takes the task form's comment out of each answer's tree too, which is what
-    // the answer's start is drawn from.
     targets.push({
       atom: formAtom,
       field: "text_tree",
       holds: (tree) => htmlOccurrences(tree).some(({ qualifies }) => qualifies),
       url: /^\/api\/v1\/search/,
     });
-    // A fixture's answer reaches the snippet too: its task form's comment, the snippet's one exact
-    // comment, is what the reference takes out of it, as it takes an origin case's eligible one.
     for (const { answer, id } of seeded) {
       if (answer !== undefined) {
         targets.push({
@@ -165,7 +142,6 @@ export async function searchRow(
       }
     }
   }
-  // A fixture's answer holds no origin query, so the probe also keeps a drawing of its block.
   const words = seeded.flatMap(({ answer }) => {
     const block = answer === undefined ? undefined : formOf(answer).block?.text;
     return block === undefined ? [] : [block];
@@ -206,7 +182,6 @@ export async function searchRow(
           : undefined;
       if (checked !== undefined) {
         snippets.push(checked.carried);
-        // An ask hit's answer draws under the excerpt too (`AskHitStatus`), from its own tree.
         carried.push(checked.carried, ...answerTrees(name, hit));
       }
       const start =
@@ -230,7 +205,6 @@ export async function searchRow(
       }
       const refText = await shownText(refHit.preview, `${name} of the reference`);
       if (checked === undefined) {
-        // The snippet holds the answer's text, whose task form's comment the reference takes out.
         const headText = await shownText(headHit.preview, `${name}'s hit`);
         if (wanted !== undefined)
           expect(markerAbsence(headText, wanted), `${name}'s hit`).toEqual([]);

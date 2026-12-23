@@ -7,12 +7,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, type Tree } from "./committed-tree";
 
-// The `design` group of the structure census, run as `bun run census:ui` runs it in
-// `packages/dispatch` (CI runs it in //packages/dispatch:census_design), over small repositories
-// the rows commit: each holds the app's stylesheet, the design package's theme, a pending list and
-// the few source files a row's claim needs. The stylesheet imports Tailwind and the theme by their
-// installed paths, since a committed repository has no install of its own.
-
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-design");
 const themePath = fileURLToPath(new URL("../../../design/src/theme.css", import.meta.url));
@@ -24,14 +18,11 @@ const tailwindPath = Bun.resolveSync(
 const WEB = "packages/dispatch/web/src";
 const PENDING = "packages/dispatch/web/design-pending";
 
-/** The files every row's repository holds: the stylesheet the classes compile against, with two
- *  colour tokens of its own, and the theme. */
 const base: Tree = {
   [`${WEB}/styles.css`]: `@import ${JSON.stringify(tailwindPath)};\n@import ${JSON.stringify(themePath)};\n\n@theme {\n  --color-surface: #fafaf9;\n  --color-focus: #1d4ed8;\n}\n`,
   "packages/design/src/theme.css": readFileSync(themePath, "utf8"),
 };
 
-/** The pending files of a tree, each a list of entries. */
 function pending(files: Readonly<Record<string, readonly string[]>>): Tree {
   return Object.fromEntries(
     Object.entries(files).map(([name, entries]) => [
@@ -44,8 +35,6 @@ function pending(files: Readonly<Record<string, readonly string[]>>): Tree {
 const offScale = (className: string) =>
   `export const Box = () => (\n  <div className="${className}" />\n);\n`;
 
-/** `bun run census:ui` (`--group design`) in `repo`'s `packages/dispatch`, with `args` after it:
- *  its exit status and the lines it printed. It prints nothing on stderr. */
 async function census(
   repo: string,
   args: readonly string[] = []
@@ -64,9 +53,6 @@ const hits = (lines: readonly string[]) => lines.filter((line) => line.startsWit
 const pendingLines = (lines: readonly string[]) =>
   lines.filter((line) => line.startsWith("pending "));
 
-// One repository holds a held directory with each kind of finding the rows name, the sidebar and
-// the shell under pending entries (one file moved into a directory of its own inside the sidebar),
-// and an inner entry inside the shell's.
 const mixed: Tree = {
   ...base,
   ...pending({
@@ -251,7 +237,6 @@ test(
   rowLimit("short", "short")
 );
 
-// An entry outside the roots the group reads covers nothing.
 test("each entry of the repository's pending list is under a root the group reads", () => {
   const root = fileURLToPath(new URL("../../../..", import.meta.url));
   const entries = readdirSync(join(root, PENDING)).flatMap((file) =>

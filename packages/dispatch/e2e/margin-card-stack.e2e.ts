@@ -1,8 +1,4 @@
 /** @stack real two readers editing beside stacked decision and comment cards */
-// Arm before each change, then read the card boxes on the first reader's page after two
-// completed rendering frames and again after twenty. Watch every card's height from the change's
-// arrival until none has changed for a second, reading every box again two completed frames after
-// each height change. Then hit-test every Keep/Change and each comment's reply/open control.
 import { writeFile } from "node:fs/promises";
 
 import { createComment, editArtifact } from "./api";
@@ -30,14 +26,11 @@ declare global {
 
 test.use({ signedIn: READER });
 
-// CARD_GAP in card-stack.ts, allowing only floating-point measurement noise.
 const GAP = 8;
 const SLACK = 0.001;
 const SETTLED_FRAME = 2;
 const LATER_FRAME = 20;
 const ARRIVAL_MS = 20_000;
-// The heights a change moves have settled once none has changed for a second, and a height
-// still changing five seconds after the change arrived fails the run.
 const QUIET_MS = 1_000;
 const HEIGHTS_MS = 5_000;
 const DECISION_CARDS = 5;
@@ -60,15 +53,12 @@ interface Box {
   readonly top: number;
 }
 
-/** A card whose height differed from the height last seen for it. */
 interface Resize {
   readonly from: number;
   readonly id: string;
   readonly to: number;
 }
 
-/** One rendering step in which a card's height changed, with every card's box read after the 2nd
- *  completed rendering frame from it. */
 interface HeightChange {
   readonly atMs: number;
   readonly boxes: readonly Box[];
@@ -94,31 +84,19 @@ interface StepRecord extends Recording {
   readonly step: string;
 }
 
-/** What stopping a watch answers: the height changes it saw after its recording resolved, each
- *  with its read, and why it failed, if it did. */
 interface Watched {
   readonly changes: readonly HeightChange[];
   readonly failure: string | undefined;
 }
 
-/** The height watch of one change, from the change's arrival until the step stops it after the
- *  control hit-tests. */
 interface Watch {
-  /** Why the watch failed: a card's height changed `HEIGHTS_MS` or more after the arrival. */
   failure: string | undefined;
-  /** The box reads not yet made, each due two completed rendering frames after its change. */
   readonly reading: Set<Promise<void>>;
-  /** Resolves once frame twenty is read, no card's height has changed for `QUIET_MS` and each
-   *  change's read is made. */
   readonly recording: Promise<Recording>;
-  /** How many height changes the watch has seen. */
   seen: number;
   stop(): Promise<Watched>;
 }
 
-/** A task after rAF reads the completed frame, not the layout that preceded its paint. From the
- *  change's arrival, the recorder also watches every card's height and reads every card's box
- *  again two completed frames after each height change. */
 function arm(page: Page, arrival: Arrival): Promise<void> {
   return page.evaluate(
     ({ arrival, arrivalMs, commentCard, heightsMs, laterFrame, quietMs, settledFrame }) => {
@@ -170,13 +148,9 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
         finish();
         recorded.reject(new Error(`the change never reached the page: ${JSON.stringify(arrival)}`));
       }, arrivalMs);
-      // Each watched card's height when last seen, and every height change read so far.
       const heights = new Map<Element, number>();
       const changes: HeightChange[] = [];
       const resizes = new ResizeObserver(resized);
-      // A card is watched from the height it has when first seen, and the resize observer's first
-      // notification for it is compared with that height, so observing it is no change. A card
-      // that leaves the margin is watched no more.
       const track = (): void => {
         for (const card of heights.keys()) {
           if (margin.contains(card)) continue;
@@ -197,7 +171,6 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
       let arrivedAtMs = 0;
       let changedAtMs = 0;
       let recordedChanges = 0;
-      // The cards resized in the rendering step running now, while that step's change is open.
       let resizing: Resize[] | undefined;
       const watch: Watch = {
         failure: undefined,
@@ -230,7 +203,6 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
           }
           const later = read();
           const laterAtMs = performance.now();
-          // Heights have settled once none changed for quietMs and each change's read is made.
           for (;;) {
             if (watch.failure !== undefined) return;
             const stillFor = performance.now() - changedAtMs;
@@ -271,8 +243,6 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
           });
         }
       }
-      /** Opens the height change of the rendering step running now, and reads every card's box
-       *  after the 2nd completed rendering frame from it. */
       function changed(): Resize[] {
         const atMs = performance.now();
         const sizes: Resize[] = [];
@@ -290,7 +260,6 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
         void (async () => {
           const stepped = Promise.withResolvers<void>();
           requestAnimationFrame(() => {
-            // This runs in the next rendering step, so the step that saw this change has ended.
             if (resizing === sizes) resizing = undefined;
             setTimeout(stepped.resolve, 0);
           });
@@ -322,7 +291,6 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
         childList: true,
         subtree: true,
       });
-      // A viewport the page lays out again changes no node: the resize event sees it.
       window.addEventListener("resize", check);
       window.__marginWatch = watch;
     },
@@ -338,7 +306,6 @@ function arm(page: Page, arrival: Arrival): Promise<void> {
   );
 }
 
-/** Missing or hidden cards must fail, rather than leave an empty geometry check. */
 function scope(boxes: readonly Box[], commentCount: number, at: string): string[] {
   const found: string[] = [];
   const decisions = boxes.filter((box) => box.region === "Decisions");
@@ -376,7 +343,6 @@ function overlaps(boxes: readonly Box[], at: string): string[] {
   return found;
 }
 
-/** Each height change's read, held to the gap rule and named by its time after arrival. */
 function changeOverlaps(changes: readonly HeightChange[], arrivedAtMs: number): string[] {
   return changes.flatMap((change) => {
     const afterMs = Math.round(change.atMs - arrivedAtMs);
@@ -384,9 +350,6 @@ function changeOverlaps(changes: readonly HeightChange[], arrivedAtMs: number): 
   });
 }
 
-/** Scroll each control into view and hit-test its centre once the change's heights settled, in a
- *  task after a completed rendering frame. A hit-test made less than two completed frames after a
- *  height change is made again two completed frames after that change. */
 async function coveredControls(page: Page, commentCount: number): Promise<string[]> {
   const margin = page.getByTestId("margin-sheet");
   const decisions = margin.locator('article[data-margin-item^="decision:"]');
@@ -432,11 +395,9 @@ async function coveredControls(page: Page, commentCount: number): Promise<string
           top?.tagName ??
           "nothing";
         const answer = shown ? null : `${name} of ${card} is under ${over}`;
-        // A resize observer reports a height this layout changed only at the next rendering step.
         await completedFrame();
         if (watch.failure !== undefined) throw new Error(watch.failure);
         if (!fresh && watch.seen === seen) return answer;
-        // Each pending box read is due two completed frames after its height change.
         await Promise.all(watch.reading);
       }
     });
@@ -452,10 +413,6 @@ test("the margin's decision and comment cards stay stacked through every change 
 }, testInfo) => {
   test.setTimeout(240_000);
   const data = await seedAskToday(await mainHolds());
-  // Each quote stands once in the spec: the decisions' own words repeat parts of r3.
-  // The anchored comments are seeded one at a time, in this order. Each holds its transaction
-  // across the document work that stamps its mark, so concurrent ones queue on the server's
-  // connection pool instead of overlapping.
   const anchored = [
     await createComment(data.key, {
       anchor: { artifact: "spec", quote: "Dashboard lists what waits" },
@@ -493,7 +450,6 @@ test("the margin's decision and comment cards stay stacked through every change 
     await other.setViewportSize(viewportAt(1440));
     await openSpec(other, data.key, REQUIREMENTS.r1);
 
-    // Keep geometry even when a later control assertion fails.
     const step = async (name: string, arrival: Arrival, change: () => Promise<unknown>) => {
       await arm(page, arrival);
       await change();

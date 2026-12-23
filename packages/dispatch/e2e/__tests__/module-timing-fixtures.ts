@@ -1,7 +1,3 @@
-/** Fixture operations shared by the module-timing test groups.
- *  Importing this module registers no hook and starts no child: each caller starts only the runs
- *  its own rows need, one after another, and names each run so its retained evidence never
- *  collides with another group's. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,10 +44,6 @@ export interface ReportSuite {
   errors?: { message?: string }[];
 }
 type Env = Record<string, string | undefined>;
-/** The Playwright report variables no fixture child takes from its caller. A caller's value for
- *  any of these would send a child's JSON report away from the stdout or file the helper reads,
- *  or have the child write the caller's last-run file, so `probe` clears them after the `env` its
- *  caller gives and `run` after `process.env`. */
 const reportIsolation = Object.freeze({
   PLAYWRIGHT_JSON_OUTPUT_NAME: undefined,
   PLAYWRIGHT_JSON_OUTPUT_FILE: undefined,
@@ -69,19 +61,13 @@ export interface FixtureRun {
   directory: string;
 }
 interface RunOptions {
-  /** The directory the run's transform cache and heavy sources live in; runs that share it share
-   *  that cache. A run of its own by default. */
   sourceRoot?: string;
   env?: Env;
   args?: readonly string[];
-  /** Whether the observer is preloaded, as the entry commands do, or left to the config import. */
   early?: boolean;
 }
 interface FixtureRuns {
   run(name: string, options?: RunOptions): Promise<FixtureRun>;
-  /** Starts `argv` in the package directory under the short bound with the caller's `env` as
-   *  given, but for the three Playwright report variables of `reportIsolation`, which it clears,
-   *  and retains the child's stdout, stderr and exit code. */
   probe(
     name: string,
     argv: readonly string[],
@@ -90,9 +76,6 @@ interface FixtureRuns {
   retain(name: string, data: string): void;
 }
 
-/** Runs for one group. `root` exists before the first run; `MODULE_TIMING_PROOF_DIR`, where set,
- *  receives each run's raw output, witnesses and metadata as `<group>.<name>.*` as soon as it
- *  ends. */
 export function fixtureRuns(options: { group: string; root: string; from: string }): FixtureRuns {
   const { group, root, from } = options;
   const retained = process.env.MODULE_TIMING_PROOF_DIR;
@@ -130,8 +113,6 @@ export function fixtureRuns(options: { group: string; root: string; from: string
       const heavy = join(sourceRoot, "runner-heavy.mts");
       const workerHeavy = join(sourceRoot, "worker-heavy.mts");
       if (!existsSync(heavy)) {
-        // Runtime-selected paths give both processes a cold transform. A shared path instead
-        // correctly transfers the runner's compiled entry to its worker.
         const source = `${Array.from({ length: 5000 }, (_, i) => `const value${i}: { value: number } = { value: ${i} };`).join("\n")}\nexport const heavy = value4999.value;\n`;
         writeFileSync(heavy, source);
         writeFileSync(workerHeavy, source);
@@ -257,7 +238,6 @@ export function eventsOf<E extends ModuleTimingObservation["event"]>(
 export function milliseconds(span: { entryNs: string; exitNs: string }): number {
   return Number(BigInt(span.exitNs) - BigInt(span.entryNs)) / 1e6;
 }
-/** The one record of `records` in the witness's process whose interval holds the witness's. */
 export function containing(records: ModuleTimingRecord[], event: Witness): ModuleTimingRecord {
   const matches = records.filter(
     (item) =>
@@ -278,7 +258,6 @@ export function reportedRows(suite: ReportSuite): ({ title: string } & ReportRes
     ...(suite.suites ?? []).flatMap(reportedRows),
   ];
 }
-/** The SHA-256 of each transform-cache entry that holds the heavy source's compiled output. */
 export function cacheEvidence(directory: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {

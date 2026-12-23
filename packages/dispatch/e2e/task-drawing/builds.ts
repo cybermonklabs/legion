@@ -1,17 +1,3 @@
-/** The two contexts a compact row of `task-comment-drawing.multiprocess.e2e.ts` draws in, and the
- *  reference it holds the head's drawing to.
- *
- *  Every context is pinned whole to Dispatch A (`dispatch-e2e-process`), so each page and its
- *  reads go to one process.
- *
- *  The reference is the head drawing a separate copy of the same answer with only the qualifying
- *  comment atom removed. A route of the reference's context alone reads the real answer, clones
- *  it, takes exactly one identified atom out of the clone's tree (`withoutCommentAt`), and takes
- *  that atom's ordinal out of the cut's eligible ordinals beside it, so the copy hides nothing.
- *  The original answer, the stored text and the server's tree are never changed, and no head row
- *  reads a transformed answer. A head that hides the form's comment draws the original exactly
- *  as it draws the copy without it. */
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl } from "../api";
@@ -21,7 +7,6 @@ import { signIn } from "../users";
 import { probeContext } from "./rows";
 import { formInputOf, htmlOccurrences, type TreePath, withoutCommentAt } from "./trees";
 
-/** A context signed in as `login`, whose every request, page and socket goes to Dispatch A. */
 export async function headContext(browser: Browser, login = "alice"): Promise<BrowserContext> {
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
@@ -29,9 +14,6 @@ export async function headContext(browser: Browser, login = "alice"): Promise<Br
   return context;
 }
 
-/** The two contexts a compact row draws in: the head's on the real answers, probed for its
- *  drawing functions' inputs, and the head's on the reference answers, with what the reference's
- *  routes took out. */
 export interface Builds {
   readonly head: BrowserContext;
   readonly reference: BrowserContext;
@@ -51,22 +33,16 @@ export async function openBuilds(
 }
 
 export async function closeBuilds(builds: Builds): Promise<void> {
-  // A picker can still have a routed search response in flight when its assertion finishes.
-  // Let each route finish reading its response before closing the context that owns it.
   await builds.reference.unrouteAll({ behavior: "wait" });
   await Promise.all([builds.head.close(), builds.reference.close()]);
 }
 
-/** A page of `context` at `path`. */
 export async function pageAt(context: BrowserContext, path: string): Promise<Page> {
   const page = await context.newPage();
   await page.goto(path);
   return page;
 }
 
-/** What a reference route took out of one answer: its path, the object's `id` where it carries
- *  one, the field, the atom's path, and the cut's eligible ordinals beside the field before and
- *  after, where the answer carries them. */
 export interface ReferenceTaken {
   readonly path: string;
   readonly id?: string;
@@ -75,10 +51,6 @@ export interface ReferenceTaken {
   readonly eligible?: { readonly before: readonly number[]; readonly after: readonly number[] };
 }
 
-/** Which tree of which answer a reference route takes one atom out of: every `field` member of
- *  an object whose `id` is `id` (or of any object, with no `id`) that `holds` takes (every one,
- *  with no `holds`), in answers whose path `url` matches; `atom` names the one atom of that tree
- *  to take out. */
 export interface ReferenceTarget {
   readonly url: RegExp;
   readonly field: string;
@@ -87,12 +59,10 @@ export interface ReferenceTarget {
   readonly atom: (tree: DocumentJSON) => TreePath;
 }
 
-/** The atom a whole text's tree names: its one comment the predicate takes. */
 export function formAtom(tree: DocumentJSON): TreePath {
   return formInputOf(tree, "the reference's tree").comment.path;
 }
 
-/** The atom a cut names: its `<!-- -->` node at the one eligible ordinal. */
 export function ordinalAtom(ordinal: number): (tree: DocumentJSON) => TreePath {
   return (tree) => {
     const found = htmlOccurrences(tree).find((occurrence) => occurrence.ordinal === ordinal);
@@ -102,11 +72,6 @@ export function ordinalAtom(ordinal: number): (tree: DocumentJSON) => TreePath {
   };
 }
 
-/** Serves `context` (the reference's) each answer `targets` names with exactly one atom taken out
- *  of a clone of its tree, and that atom's ordinal out of the cut's eligible ordinals beside it
- *  (`<field>_task_comments`, as `snippet_tree_task_comments` is `snippet_tree`'s), with each
- *  later ordinal one lower, since the copy holds one comment fewer. Answers the log of what was
- *  taken. Every other answer passes untouched. */
 export async function serveReference(
   context: BrowserContext,
   targets: readonly ReferenceTarget[]
@@ -122,7 +87,6 @@ export async function serveReference(
     const response = await route.fetch();
     const type = response.headers()["content-type"] ?? "";
     if (response.status() !== 200 || !type.includes("application/json")) {
-      // Only a whole JSON answer holds a tree to take an atom out of; any other is served as is.
       await route.fulfill({ response });
       return;
     }

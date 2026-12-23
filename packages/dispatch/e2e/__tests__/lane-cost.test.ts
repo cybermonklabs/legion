@@ -1,23 +1,3 @@
-/** What a browser run costs, read by e2e/tools/lane-cost.ts (`laneCost`) over the fixture run in
- *  fixtures/lane-cost/: three targets of a population, the merged report Playwright 1.64.1's
- *  `merge-reports --reporter=json` wrote from their blob reports, and their records as the test
- *  legs upload them (`<leg>/ordinary/bep.json` and `testlogs/packages/dispatch/<target>/`).
- *
- *  The run: `e2e_full_shard_1` (real stack) ran `e2e/a.e2e.ts` in chromium twice (4.0 s and 3.0 s,
- *  each seeding two issues and a comment before opening an issue page) and in iphone once (0.3 s),
- *  `e2e/b.e2e.ts` in webkit once with a retry (2.0 s failed, 1.5 s passed), and skipped one webkit
- *  row of 0.7 s; `e2e_full_shard_2` (stubbed) ran two rows of `e2e/c.stub.e2e.ts` of 2.0 s each;
- *  `e2e_chromium_alone` (real stack) ran one row of 6.0 s and, as the alone targets of run
- *  50040966273 did, left no server log. 20.8 row-seconds over 7 rows that ran.
- *
- *  The fixture keeps each blob report as `blob-report/<name>.jsonl`, text a reviewer can read, and
- *  each leg's Build Event Protocol file as `bep.jsonl`, since the e2e program reads every `.json`
- *  fixture as JSON and a BEP file is one JSON object a line; `layRecords()` lays the records out in
- *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it.
- *
- *  `cached-leg` keeps the test events and two Playwright attempts per shard from three remote
- *  hits in CI run 49939336580. `mixed-leg` keeps test events and one attempt per shard from CI
- *  run 50848882030: shard 101 was cached (1,858 ms) and shard 17 ran (2,193 ms). */
 import { beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
@@ -41,16 +21,12 @@ const fixtures = join(import.meta.dir, "fixtures", "lane-cost");
 const population = join(fixtures, "population.json");
 const report = join(fixtures, "report.json");
 const directory = temporaryDirectories("lane-cost");
-/** The records as the fixture gives them, which the rows that change nothing read. */
 const shared = temporaryDirectory("lane-cost-records");
 
 const shard1 = "//packages/dispatch:e2e_full_shard_1";
 const shard2 = "//packages/dispatch:e2e_full_shard_2";
 const alone = "//packages/dispatch:e2e_chromium_alone";
 
-/** A zip of one entry, `name` holding `text`, deflated (method 8) as the blob reporter writes it
- *  or stored (method 0): its local header, the data, the central directory's one entry and the end
- *  record (PKWARE's APPNOTE.TXT, 4.3). */
 function zipOf(name: string, text: string, method: 0 | 8): Buffer {
   const path = Buffer.from(name);
   const data = Buffer.from(text);
@@ -60,7 +36,7 @@ function zipOf(name: string, text: string, method: 0 | 8): Buffer {
   local.writeUInt32LE(0x04034b50, 0);
   local.writeUInt16LE(20, 4);
   local.writeUInt16LE(method, 8);
-  local.writeUInt16LE(0x21, 12); // modified 1980-01-01, the format's first day
+  local.writeUInt16LE(0x21, 12);
   local.writeUInt32LE(crc, 14);
   local.writeUInt32LE(packed.length, 18);
   local.writeUInt32LE(data.length, 22);
@@ -84,7 +60,6 @@ function zipOf(name: string, text: string, method: 0 | 8): Buffer {
   return Buffer.concat([local, path, packed, central, path, end]);
 }
 
-/** Every file under `dir`, as paths. */
 function filesUnder(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
@@ -92,8 +67,6 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-/** Lays the fixture's records out in `dir` as a leg uploads them: each blob report zipped as
- *  `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named `bep.json`. */
 function layRecords(dir: string, from = join(fixtures, "records")): void {
   cpSync(from, dir, { recursive: true });
   for (const path of filesUnder(dir).filter((file) => file.endsWith(".jsonl"))) {
@@ -108,11 +81,8 @@ function layRecords(dir: string, from = join(fixtures, "records")): void {
   }
 }
 
-// Laying the records out zips each blob report; on a loaded machine that outlasts the hook's
-// default of five seconds, which would fail a run whose rows all passed.
 beforeAll(() => layRecords(shared), 60_000);
 
-/** A fresh copy of the records, after `edit` changed it. */
 function records(edit: (dir: string) => void): string {
   const dir = directory("records");
   layRecords(dir);
@@ -120,7 +90,6 @@ function records(edit: (dir: string) => void): string {
   return dir;
 }
 
-/** The record directory of `target` (a name, `e2e_full_shard_1`) under a laid-out copy. */
 function recordOf(dir: string, leg: number, target: string): string {
   return join(
     dir,
@@ -133,7 +102,6 @@ function recordOf(dir: string, leg: number, target: string): string {
   );
 }
 
-/** A copy of the population fixture with its targets changed by `edit`. */
 function populationWith(
   edit: (targets: Record<string, unknown>[]) => Record<string, unknown>[]
 ): string {
@@ -143,14 +111,12 @@ function populationWith(
   return path;
 }
 
-/** A copy of the report fixture with every result changed by `edit`, or with no file at all. */
 function reportWith(edit: (report: { suites: unknown[] }) => unknown): string {
   const path = join(directory("report"), "report.json");
   writeFileSync(path, JSON.stringify(edit(JSON.parse(readFileSync(report, "utf8")))));
   return path;
 }
 
-/** The status `laneCost` returns for `args`, and the lines it printed to stdout and stderr. */
 function run(args: readonly string[]): { status: number; out: string[]; err: string[] } {
   const out: string[] = [];
   const err: string[] = [];
@@ -277,8 +243,6 @@ test("--records exits 2 and names each population target that left no record", (
     "the population names //packages/dispatch:e2e_full_shard_3, which has no result in the rows read"
   );
 
-  // A record taken away is named the same way, and the report's rows it held are named as rows no
-  // record holds rather than counted in another target.
   const without = records((copy) =>
     rmSync(recordOf(copy, 2, "e2e_full_shard_2"), { recursive: true })
   );
@@ -327,9 +291,6 @@ test("a report whose every row was skipped, and an empty report, print UNKNOWN a
   expect(withRecords.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 });
 
-/** Gives the alone target of a laid-out copy the server log the fixture leaves out: one call of
- *  the row's own process before its first page, so every row's seed calls are known and a seed
- *  budget the run meets can show as met. */
 function withAloneLog(copy: string): void {
   const worker = join(
     recordOf(copy, 2, "e2e_chromium_alone"),
@@ -429,7 +390,6 @@ test("each budget exits 1 when the run passes it, naming it, and 0 when the run 
     expect(status === 1 ? result.err : result.out).toContain(line);
   }
 
-  // The duplicate seed: the second chromium row of a.e2e.ts no longer makes its comment.
   const distinct = records((copy) => {
     withAloneLog(copy);
     const log = join(
@@ -463,8 +423,6 @@ test("each budget exits 1 when the run passes it, naming it, and 0 when the run 
   );
 });
 
-/** Writes the blob report `file` (its name in the fixture, `report-full-shard-1.jsonl`) of
- *  `target` in a laid-out copy again, its fixture text changed by `edit`. */
 function blobWith(
   copy: string,
   leg: number,
@@ -499,7 +457,6 @@ function blobWith(
   );
 }
 
-/** Rewrites each `testResult` event of every BEP file of a laid-out copy with `edit`. */
 function bepWith(
   copy: string,
   edit: (lines: Record<string, unknown>[]) => Record<string, unknown>[]
@@ -518,8 +475,6 @@ function bepWith(
   }
 }
 
-// A describe with no title (conversation-large.e2e.ts holds one) adds nothing to a row's
-// identity, in a blob report as in a merged one, so the two place the same rows.
 test("a blob report's describe with no title adds nothing to a row's identity", () => {
   const untitled = records((copy) =>
     blobWith(copy, 2, "e2e_full_shard_2", "report-full-shard-2.jsonl", (text) => {
@@ -541,9 +496,6 @@ test("a blob report's describe with no title adds nothing to a row's identity", 
   expect(status).toBe(0);
 });
 
-// The seed checks read every row that ran: the two chromium rows of a.e2e.ts send three seed calls
-// each, and here they end after 400 and 300 ms, so a reader that skips rows under 500 ms, as
-// setup.py did, would pass them.
 test("the seed budgets read every row that ran, however short", () => {
   const fast = records((copy) =>
     blobWith(copy, 1, "e2e_full_shard_1", "report-full-shard-1.jsonl", (text) =>
@@ -566,8 +518,6 @@ test("the seed budgets read every row that ran, however short", () => {
   expect(status).toBe(1);
 });
 
-// CI retries a failed row once (playwright.config.ts's retries under CI): a retry that seeds what
-// its first attempt seeded is the same row, which no seed budget may count as its own duplicate.
 test("a retried row whose attempts share their seed calls and first page is one row, in no duplicate seed group", () => {
   const retried = records((copy) => {
     withAloneLog(copy);
@@ -577,7 +527,6 @@ test("a retried row whose attempts share their seed calls and first page is one 
       "dispatch-e2e-record",
       "workers"
     );
-    // The second chromium row of a.e2e.ts no longer makes its comment, so it shares no seed.
     const second = join(workers, "worker-1", "dispatch.log");
     writeFileSync(
       second,
@@ -586,7 +535,6 @@ test("a retried row whose attempts share their seed calls and first page is one 
         .filter((line) => !line.includes("/comments"))
         .join("\n")
     );
-    // The webkit row's retry seeds the project its first attempt seeded, then opens the same page.
     const first = join(workers, "worker-0", "dispatch.log");
     writeFileSync(
       first,
@@ -613,8 +561,6 @@ test("a retried row whose attempts share their seed calls and first page is one 
   expect(status).toBe(0);
 });
 
-// A group whose server never started writes test.xml and no blob report: with the report missing
-// its rows too, the tool would count that target as 0 and meet every budget.
 test("a record with no blob report makes the figures UNKNOWN, with a report or without", () => {
   const noBlob = records((copy) =>
     rmSync(join(recordOf(copy, 2, "e2e_full_shard_2"), "test.outputs", "blob-report"), {
@@ -644,8 +590,6 @@ test("a record with no blob report makes the figures UNKNOWN, with a report or w
     expect(out.join("\n")).not.toContain("budget --budget 18: met");
     expect({ extra, status }).toEqual({ extra, status: 2 });
   }
-  // The rows with seed calls are in the two records that lost their blob reports: no seed budget
-  // may say met over the stubbed rows that are left.
   const noSeedBlobs = records((copy) => {
     for (const target of [
       [1, "e2e_full_shard_1"],
@@ -674,8 +618,6 @@ test("a record with no blob report makes the figures UNKNOWN, with a report or w
   expect(seeds.status).toBe(2);
 });
 
-// A merged report built from fewer blob reports than the run left (a leg whose artifact did not
-// upload) gives row-seconds that are too low, so a budget over it cannot be met.
 test("a report that lacks rows the records' blob reports hold exits 2 and meets no budget", () => {
   const partial = reportWith((whole) => ({
     ...whole,
@@ -701,8 +643,6 @@ test("a report that lacks rows the records' blob reports hold exits 2 and meets 
   expect(status).toBe(2);
 });
 
-// Bazel 8.9.0 gives a disk cache hit this run's start and the stored run's duration, and its blob
-// reports are the stored run's: such a target's timing is no timing of this run's.
 test("a target whose result a cache served has no timing, so a timing budget is UNKNOWN", () => {
   const day = 86_400_000;
   const cached = records((copy) =>
@@ -820,7 +760,6 @@ test("a merged report cannot restore rows whose TestResult is missing or reused"
         const ids = event.id as { testResult?: { label: string; attempt: number } };
         if (ids.testResult?.label === alone) return [];
         if (ids.testResult?.label !== shard1) return [event];
-        // A timed, freshly executed attempt must not hide the later, untimed cache hit.
         return [
           event,
           {
@@ -857,8 +796,6 @@ test("a merged report cannot restore rows whose TestResult is missing or reused"
   expect(status).toBe(2);
 });
 
-// Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a
-// first attempt that ran past the limit.
 test("--target-max judges every Bazel attempt of a target, not only the last", () => {
   const retried = records((copy) =>
     bepWith(copy, (events) =>
@@ -922,14 +859,12 @@ test("--requests gives each row's seed phase and calls, the duplicate seed group
       `row "e2e/a.e2e.ts › draws the header › iphone › " (retry 0, ${shard1}): seed phase 0 ms, 1 seed request; served 1 request in 10 ms (8 ms in the database), 1 of them in 10 ms from the test's own process`,
     ])
   );
-  // Every attempt that ran is a seed row, the 0.3 s iphone row too; the skipped row is no row.
   expect(out.filter((line) => line.startsWith("row ")).length).toBe(8);
   expect(err).toContain(
     `UNKNOWN: ${alone} left no server log for worker 0 (${join(recordOf(shared, 2, "e2e_chromium_alone"), "test.outputs", "dispatch-e2e-record", "workers", "worker-0", "dispatch.log")}), so the seed calls of its 1 row there are not known`
   );
   expect(err).toContain("diagnostic only: seed figures use navigation start, not first page load");
 
-  // A seed measure no read row passes, while a row's calls are unknown, is UNKNOWN, not met.
   const unknown = run([
     "--population",
     population,

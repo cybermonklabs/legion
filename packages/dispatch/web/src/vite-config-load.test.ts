@@ -6,29 +6,16 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { loadConfigFromFile } from "vite";
 
-// Vite 5 loads a config by bundling it into a file and importing that file. The root package.json
-// patches Vite 5.4.21 (patches/vite@5.4.21.patch) to write that file in a directory of its own under
-// the system's temporary directory and remove the directory once the config is loaded. Upstream
-// writes it beside the config, an untracked file of the checkout while it exists, which a Go build
-// in the checkout then stamps as a modified tree (scripts/e2e/lib/built-from.sh refuses that
-// binary). Under the nearest node_modules it would be an entry the Bun install check refuses
-// (bazel/tools/bun-checkout.sh). This file's TMPDIR is its own, so every vite-config-* directory
-// in it is a load of this file's, and the rows run one at a time.
-
 const packageDir = resolve(import.meta.dir, "../..");
 const fileTmpdir = temporaryTmpdir("config-load-tmpdir");
 const trees = temporaryDirectories("config-load-tree");
 
-/** The vite-config-* directories in this file's TMPDIR. */
 function bundleDirectories(): string[] {
   return readdirSync(tmpdir())
     .filter((name) => name.startsWith("vite-config-"))
     .sort();
 }
 
-// Read by the probe config as it is evaluated, while its bundle exists: what sits beside it, in the
-// node_modules above it, and in each vite-config-* directory of TMPDIR, with the bundle's time and
-// random suffix taken out.
 const PROBE = `import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

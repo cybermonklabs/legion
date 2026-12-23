@@ -31,65 +31,10 @@ import { isPhone, PHONE_WIDTH } from "./reading-pane";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The rewrite badge in the card's top row: on every surface that draws an ask's card, on the
- * desktop's 1440 px window and a phone's own screen, and on two desktop cards at exactly 32rem
- * of ask body - the reading pane's, and the Dashboard tab's inside `NoTooltips` asked by a
- * session that stamps a long title - the badge stands in the top row
- * (`[data-ask-card-end]`), after who asked and the relative time, with stable card content. Each row
- * reads the card before Rewrite, then in each badge state in turn: Rewriting… while the stand-in
- * holds a rewrite that breaks a kept part (an option's label), Rewrite failed once the server
- * refuses it, the same with the badge's layout wrapper hidden and then shown again, Rewriting…
- * again while the stand-in holds a kept rewrite, Rewritten, Original after `w`, and Rewritten
- * after a second `w`. On the phone's screen Rewrite is the card's menu item and the badge's own
- * press stands for `w`, as a phone's reader has no keys. Each row writes a picture of the card
- * in Rewriting… and in Rewritten under its output directory.
- *
- * The parts read are the top row, who asked, the time, the question, a line of its body, each
- * option, the answer box and the Answer button, which every reading must draw, and the kind,
- * the state label and the copy control, which a surface may not draw (a decision block's card
- * has no kind): each of these is recorded as drawn or absent before Rewrite, and stays so in
- * every later reading.
- *
- * In every state with a badge, the badge's box lies inside the top row's height, starts after
- * the time's box ends, and holds the time's vertical middle, so it stands on the time's line.
- * In every state the top row's height and the question's top are what they were before Rewrite,
- * except the question's top on a decision block in Original: there the block's text hides and
- * the card draws the original wording under its own top row, so that question stands under the
- * top row, and where it stands in a second reading of the state with the badge hidden
- * (`display: none`).
- * While the wording is the one before Rewrite (Rewriting… and Rewrite failed) every part read
- * stands where it stood, at its size, unless the badge has no room on its line: at any width of
- * the ask body, where the badge with its margin is wider than the room that stood free after the
- * time before Rewrite (`Reading.room`), the asker's name may give up width to it, so who asked's
- * width and the time's left edge are the two numbers that comparison leaves out, outside
- * `NoTooltips` only. Inside it every recorded box, the name and time included, stays fixed.
- * Each badge state is weighed by its own width. On an ask body narrower than 32rem, provenance
- * starts under the kind, or under the state label where no kind leads, in every state, before
- * Rewrite too; time and badge may take provenance's next line where the complete group cannot fit.
- * With the badge's wrapper hidden after Rewrite failed, every part stands as it stood before
- * Rewrite, and shown again, as it stood in Rewrite failed, the badge too, with nothing left out.
- * Rewritten after the second `w` is Rewritten before the first, part for part, the badge too.
- *
- * The desktop reading-pane fixture at exactly 32rem also requires kind, provenance, state and
- * copy to share one header line before Rewrite and through the full badge cycle.
- */
-
-/** How far two readings of one box may differ, in px. */
 const SLACK = 0.5;
 
-/** The words of the question's body the rows read, under its first line: the words before the
- *  run's link on the line `fixtureQuestion` writes for it, which are text on every surface
- *  whether or not the link is drawn as one. */
 const BODY_WORDS = "The run that found it:";
 
-/**
- * The parts of the card each reading takes, inside the frame the badge is drawn in, by a
- * selector that must match one element there. Current cards mark the asker's own name with
- * `data-ask-asker-name` in both tooltip modes. The negative-control build has no marker inside
- * `NoTooltips`, so its direct name element is selected instead. A fallback wrapper containing a
- * marked name is excluded so only the marked name matches once.
- */
 const PARTS = {
   "Answer button": "[data-ask-action]",
   "answer box": "textarea[data-ask-answer]",
@@ -99,24 +44,12 @@ const PARTS = {
     "[data-ask-card-asked] [data-ask-asker-name], [data-ask-card-asked] > span:last-child > :first-child:not(:has([data-ask-asker-name]))",
 } as const;
 
-/**
- * The parts a surface may not draw, each by a selector inside the top row that matches one
- * element where it is drawn and none where it is not: such a part is recorded as absent. The
- * kind is the group that leads the top row (`AskBody`'s `lead`, the urgency word and the kind's
- * tag), drawn by `CardAskHeader` in a span of its own under the top row's first span, beside the
- * hidden room the label and the copy control are drawn over (`aria-hidden`) and the part that
- * holds who asked and when; a decision block's card has no kind. The card's own label and copy
- * control are the top row's, which keeps out a decision block's own header.
- */
 const OPTIONAL_PARTS = {
   "copy control": "[data-ask-card-end] [data-copy-ref] button",
   kind: "[data-ask-card-end] > span:first-child > span:not([aria-hidden]):not([data-ask-card-asked])",
   "state label": "[data-ask-card-end] [data-ask-state-label]",
 } as const;
 
-/** A box as the page draws it, in px from the frame's top-left corner: a scroll of what holds
- *  the card - the page, the drawer, the reading view, the margin's sheet - moves the frame and
- *  every part in it together, and so changes no box. */
 interface Box {
   readonly height: number;
   readonly width: number;
@@ -124,21 +57,10 @@ interface Box {
   readonly y: number;
 }
 
-/** The numbers of a box a comparison leaves out, by part. */
 type Exempt = Readonly<Record<string, readonly (keyof Box)[]>>;
 
-/** The numbers a comparison of Rewriting… or Rewrite failed with the card before Rewrite leaves
- *  out, outside `NoTooltips`, where the badge is wider than the room free on its line before
- *  Rewrite: the asker's name may give up width to the badge, and the time moves left with it.
- *  Who asked keeps its left edge, its top and its height; the time its top and its size. */
 const ROOMLESS_BADGE_EXEMPT: Exempt = { "relative time": ["x"], "who asked": ["width"] };
 
-/** One reading of a card: the badge's state (`data-ask-rewrite`), box and the width it takes on
- *  its line (its layout wrapper's, margins included), null where no badge is drawn; each drawn
- *  part's box by its name; the optional parts not drawn; the ask body's width, and whether it is
- *  narrower than 32rem at the page's root font size, which the header's own container rule
- *  reads; the room free on the metadata line after the time (`readCard`); and each part a
- *  selector did not find once. */
 interface Reading {
   readonly absent: readonly string[];
   readonly badge: {
@@ -152,16 +74,12 @@ interface Reading {
   readonly room: number;
 }
 
-/** The question's own element in the frame: a decision block's text, except while the card
- *  draws the original wording in place of it, and the card's question everywhere else. */
 function questionSelector(surface: Surface, original: boolean): string {
   return surface === "decision block" && !original
     ? ":scope > [data-proof-block-content]"
     : "[data-ask-question]";
 }
 
-/** Reads every part of `hand`'s card in one pass of the page, so no frame is drawn between two
- *  of its boxes. */
 function readCard(hand: Hand, question: string, pictureExpected: boolean): Promise<Reading> {
   return hand.frame.evaluate(
     (frame, { body, optional, options, parts, picture, pictureExpected, question, slack }) => {
@@ -199,13 +117,6 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
         const element = one(name, selector);
         if (element !== undefined) elements[name] = element;
       }
-      // The room free on the metadata line after the time: up to the top row's content edge,
-      // or to a box standing beside the line on its right - the float that reserves the label
-      // and copy room from 32rem where the kind leads (`AskHeader`'s `LED`), less its own
-      // margin, or the label and copy group in the top row's own flow where nothing leads
-      // (`UNLED`), less the row's column gap. The label drawn over the reserved room is
-      // positioned, the kind floats at the line's left, and under 32rem the label stands on the
-      // row above, so none of them bounds the line.
       const end = elements["top row"];
       const time = elements["relative time"];
       let room = Number.NaN;
@@ -249,9 +160,6 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
           found[name] = boxOf(element.getBoundingClientRect());
         }
       }
-      // The ask body the header's container rule reads (`@container/ask-body`): the frame
-      // itself on the issue page's two views, else the one inside it. Its content box's width
-      // against 32rem at the page's own root font size.
       const bodies = frame.matches("[data-ask-body]")
         ? [frame]
         : [...frame.querySelectorAll("[data-ask-body]")];
@@ -271,9 +179,6 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
       const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
       const shown = one("question", question);
       if (shown !== undefined) {
-        // Every source image must have loaded pixels before geometry is compared. The editor's
-        // source-less separator is not a picture. A block's Original is its ask row's plain
-        // text, unlike the document's question, so it draws no fixture picture.
         const images = [...shown.querySelectorAll<HTMLImageElement>("img[src], img[srcset]")];
         const pictures = images.filter((image) => image.getAttribute("src") === picture);
         if (pictures.length !== (pictureExpected ? 1 : 0)) {
@@ -288,8 +193,6 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
             );
           }
         }
-        // The words' own box, read from the text that holds them: the first text node under the
-        // question whose words include them.
         const walker = document.createTreeWalker(shown, NodeFilter.SHOW_TEXT);
         let words: DOMRect | undefined;
         for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -317,7 +220,6 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
       const badges = [...frame.querySelectorAll("[data-ask-rewrite]")];
       if (badges.length > 1) faults.push(`${badges.length} badges are drawn`);
       const [badge] = badges;
-      // The width the badge takes on its line: its layout wrapper's, margins included.
       const holder = badge?.parentElement ?? badge;
       const holderStyle = holder === undefined ? undefined : getComputedStyle(holder);
       return {
@@ -352,8 +254,6 @@ function readCard(hand: Hand, question: string, pictureExpected: boolean): Promi
   );
 }
 
-/** How far `one` lies from `other`: the most any of its sides' coordinates and its size differ,
- *  leaving out the numbers `exempt` names. */
 function offset(one: Box, other: Box, exempt: readonly (keyof Box)[] = []): number {
   const fields = (["x", "y", "width", "height"] as const).filter(
     (field) => !exempt.includes(field)
@@ -367,7 +267,6 @@ function shownBox(box: Box | undefined): string {
   return `x ${px(box.x)}, y ${px(box.y)}, ${px(box.width)} × ${px(box.height)}`;
 }
 
-/** Whether two readings draw the same badge and the same parts, each box within `SLACK`. */
 function sameReading(one: Reading, other: Reading): boolean {
   const names = Object.keys(one.parts);
   return (
@@ -386,9 +285,6 @@ function sameReading(one: Reading, other: Reading): boolean {
   );
 }
 
-/** The card once it stands still: two readings a quarter second apart that agree, with every
- *  part drawn once and the badge in `state` (null where none is drawn, a hidden one included).
- *  The state is read in the same pass as the boxes, so the boxes are the state's. */
 async function settledReading(
   hand: Hand,
   question: string,
@@ -414,8 +310,6 @@ async function settledReading(
   return settled;
 }
 
-/** Holds the top row to its height before Rewrite, and the question to its top then unless
- *  `questionTop` is false. */
 function expectTopRowKept(
   what: string,
   before: Reading,
@@ -441,11 +335,6 @@ function expectTopRowKept(
     .toBeLessThanOrEqual(SLACK);
 }
 
-/** Holds the badge to the top row in `now`: inside the row's height, after the time, and around
- *  the time's vertical middle, so on the time's line; the row as tall as `before`, and the
- *  question's top where it was. Where the card draws the original wording in place of a
- *  decision block's text, `withoutBadge` is the same state read with the badge hidden, and the
- *  card's question stands under the top row instead, at the top it has there. */
 function expectBadgeInTopRow(
   what: string,
   before: Reading,
@@ -480,7 +369,6 @@ function expectBadgeInTopRow(
     .toBe(true);
   expectTopRowKept(what, before, now, { questionTop: withoutBadge === undefined });
   if (withoutBadge === undefined) return;
-  // The block's text hides, and the card draws the original wording under its own top row.
   const question = now.parts.question;
   const unbadged = withoutBadge.parts.question;
   expect
@@ -497,9 +385,6 @@ function expectBadgeInTopRow(
     .toBeLessThanOrEqual(SLACK);
 }
 
-/** On an ask body narrower than 32rem, holds who asked to the line of its own it stands on
- *  under the rest of the top row: its top at or under the kind's bottom where a kind leads,
- *  else the state label's. Nothing on a wider body. */
 function expectAskerUnderFirstLine(what: string, reading: Reading): void {
   if (!reading.body.narrow) return;
   const asker = reading.parts["who asked"];
@@ -515,8 +400,6 @@ function expectAskerUnderFirstLine(what: string, reading: Reading): void {
     .toBe(true);
 }
 
-/** The wide fixture's kind, provenance and state/copy share one line, measured from their
- *  boxes, with the entire header no taller than its copy control. */
 function expectOneHeaderLine(what: string, reading: Reading): void {
   const parts: [string, Box | undefined][] = [
     ["kind", reading.parts.kind],
@@ -545,8 +428,6 @@ function expectOneHeaderLine(what: string, reading: Reading): void {
     .toBeLessThanOrEqual(SLACK);
 }
 
-/** Holds every part `was` read, and its badge where it drew one, to its box in `now`, leaving
- *  out the numbers `exempt` names of a part. */
 function expectEveryBoxKept(
   what: string,
   was: Reading,
@@ -575,10 +456,6 @@ function expectEveryBoxKept(
     .toBeLessThanOrEqual(SLACK);
 }
 
-/** Starts Rewrite on the card and waits for the route's answer, which comes while the
- *  stand-in still holds the rewrite: on the desktop's screen `r` on the card in hand, and on
- *  the phone's the card's menu item, as a phone's reader has no keys to press (and on the
- *  margin's sheet `r` does not reach the card). */
 async function pressRewrite(
   page: Page,
   hand: Hand,
@@ -602,10 +479,6 @@ async function pressRewrite(
   expect(answer).toMatchObject({ rewrite: { state: "rewriting" } });
 }
 
-/** Optional inputs for one badge sequence: the tester's stamped title, its token owner's
- *  attribution, the ask body's content width, and whether this fixture must keep one header
- *  line. A touch fixture also sets the viewport and browser default font after the surface
- *  opens, before any reading. */
 interface BadgeFixture {
   readonly actingFor?: { readonly login: string; readonly token: string };
   readonly askerTitle?: string;
@@ -618,7 +491,6 @@ interface BadgeFixture {
   };
 }
 
-/** Takes the badge on `surface` through every state it draws and holds it to the top row. */
 async function badgeOn(
   page: Page,
   surface: Surface,
@@ -634,15 +506,11 @@ async function badgeOn(
   );
   await seedProject();
   const seeded = await seedSurface(surface, { askerTitle, askerToken: actingFor?.token });
-  // Start exactly 42 minutes after this ask, so its relative label keeps the same width during
-  // the row. Let Date.now advance: query refresh schedules later reads against that clock.
   const { created_at } = await askNow(seeded.askId);
   await page.clock.install({ time: new Date(Date.parse(created_at) + 42 * 60_000) });
   const screen: SurfaceScreen = isPhone(page) ? "phone" : "desktop";
   const hand = await openSurface(page, surface, seeded, screen);
   if (touchScreen !== undefined) {
-    // A compact default font moves every rem-based text width and container switch, while the
-    // coarse pointer's 44 px floors stay fixed. The viewport stays a phone's.
     await page.setViewportSize({ height: touchScreen.height, width: touchScreen.width });
     await setDefaultFont(page, touchScreen.rootFontPx);
     expect(isPhone(page), `the viewport stays under ${PHONE_WIDTH} px`).toBe(true);
@@ -656,9 +524,6 @@ async function badgeOn(
       "the page's touch regime"
     ).toEqual({ coarse: true, copyBox: "44px", touchFloor: true, width: touchScreen.width });
   }
-  // Size the body as `readHeader` (ask-header-geometry.ts) does, without a host's max-width or flex
-  // sizing overriding it: the card's own ask body, or the card itself where it is one (the issue
-  // page's views). The normal readings below assert its content width, not this assignment.
   let expectedBodyWidth: number | undefined;
   if (bodyWidthRem !== undefined) {
     // This evaluate writes the width it returns, so its one answer is the width it set and
@@ -688,7 +553,6 @@ async function badgeOn(
     }, bodyWidthRem);
   }
   if (askerTitle !== undefined) {
-    // The stamped title, whole, in who asked as every reading selects it.
     await expect(hand.frame.locator(PARTS["who asked"])).toContainText(askerTitle);
   }
   if (actingFor !== undefined) {
@@ -704,7 +568,6 @@ async function badgeOn(
       await expect(control).toHaveCSS("min-width", "44px");
       await expect(control).toHaveCSS("min-height", "44px");
     }
-    // The container rule reads exactly 32rem as wide, so the timestamp says its long form.
     const time = hand.frame.locator("[data-ask-card-end] time");
     await expect(time.locator('[data-time-form="long"]')).toBeVisible();
     await expect(time.locator('[data-time-form="long"]')).toHaveText("42 minutes ago");
@@ -713,9 +576,6 @@ async function badgeOn(
   const at = (state: string) => `the ${surface} in ${testInfo.project.name}, ${state}`;
   const badge = badgeOf(hand.frame);
   const question = questionSelector(surface, false);
-  // Shows the other wording: on the desktop's screen `w` on the card in hand, and on the
-  // phone's a press of the badge itself, as `ask-card-rewrite.e2e.ts` presses it, since a
-  // phone's reader has no `w`.
   const toggleWording = async () => {
     if (screen === "phone") {
       await badge.click();
@@ -725,8 +585,6 @@ async function badgeOn(
     await page.keyboard.press("w");
   };
   await expect(hand.question).toContainText(QUESTION);
-  // In hand before the first reading, as in every one after it: taking the card moves the focus
-  // into it, which may scroll what holds it and draws its focus.
   await hand.grab();
   await expect(badge, at("before Rewrite")).toHaveCount(0);
   const before = await settledReading(hand, question, null, at("before Rewrite"));
@@ -741,8 +599,6 @@ async function badgeOn(
   ).toEqual(surface === "decision block" ? ["kind"] : []);
   expectAskerUnderFirstLine(at("before Rewrite"), before);
   if (oneLine) expectOneHeaderLine(at("before Rewrite"), before);
-  // Every later reading: who asked on its line as before Rewrite, and each optional part drawn
-  // or absent as it was then.
   const read = async (state: string | null, what: string, shown = question) => {
     const reading = await settledReading(
       hand,
@@ -763,9 +619,6 @@ async function badgeOn(
       .toEqual(before.absent);
     return reading;
   };
-  // Outside NoTooltips only, who asked's width and the time's left edge may change where this
-  // state's badge, with its margin, is wider than the room free after the time before Rewrite.
-  // Inside it every box stays fixed. The room and badge width are both in the message.
   const expectKeptBesideBadge = (what: string, now: Reading) => {
     const need = now.badge?.need ?? 0;
     expectEveryBoxKept(
@@ -779,8 +632,6 @@ async function badgeOn(
     );
   };
 
-  // keptRewrite reads a decision block's question from its document too. Change only the second
-  // option's label, which the server must keep, so it refuses the rewrite without changing words.
   const broken: { options: { label: string }[] } = JSON.parse(await keptRewrite(seeded.askId));
   broken.options[1].label = "Move it first";
   await setModelRules([rewriteRule(JSON.stringify(broken), { held: true })]);
@@ -796,9 +647,6 @@ async function badgeOn(
   expectBadgeInTopRow(at("Rewrite failed"), before, failed);
   expectKeptBesideBadge(at("Rewrite failed"), failed);
 
-  // The badge taken out of the layout with the wording, the options and the rest of the card as
-  // they are: its whole layout wrapper, the badge's parent element at every build, hidden from
-  // the test page, then shown again before Rewrite runs again.
   const hidden = at("Rewrite failed, the badge's wrapper hidden");
   const wrapperDisplay = await badge.evaluate((element) => {
     const wrapper = element.parentElement;
@@ -825,7 +673,6 @@ async function badgeOn(
     "in Rewrite failed before its wrapper was hidden"
   );
 
-  // Rewrite again, the retry, which the stand-in now answers with a rewrite.
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { held: true })]);
   await pressRewrite(page, hand, seeded.askId, screen);
   await expect(badge).toHaveText("Rewriting…");
@@ -847,8 +694,6 @@ async function badgeOn(
   );
   const original = await read("original", at("Original"), questionSelector(surface, true));
   if (block) {
-    // The same state read again with the badge out of the layout, then drawn again before the
-    // wording is toggled back.
     const display = await badge.evaluate((element) => {
       const was = element.style.display;
       element.style.display = "none";
@@ -907,8 +752,6 @@ test("at exactly 32rem of reading-pane ask body the rewrite badge moves nothing 
   }
 });
 
-/** A title the tester's session stamps on its question, long enough that inside `NoTooltips`,
- *  where who asked and when are values that wrap, it takes most of a 32rem body's first line. */
 const LONG_ASKER_TITLE = "Audit coordinator for the shared verification run";
 
 // SLOW(>=2s): the Dashboard sequence reads every badge state through two rewrites.
@@ -944,12 +787,6 @@ test("on a touch screen with a 12 px default font, at exactly 32rem of reading-p
   }
 });
 
-/** The same touch-screen sequence at the browser's own 16 px default font and at a reader's
- *  20 px one, each through a token of its own. The touch floor's 44 px boxes stay fixed while
- *  32rem grows with the font, so they take a different share of the 32rem ask body at each font.
- *  From 32rem the header keeps one line only where that line holds the kind, who asked and when
- *  at its least width, the widest badge state and the label/copy group, and two lines in every
- *  state where it does not (`AskHeader.tsx`'s `CardAskHeader`). */
 for (const rootFontPx of [16, 20]) {
   // SLOW(>=2s): a token, a seed and the full reading-pane sequence with two held rewrites.
   test(`on a touch screen with a ${rootFontPx} px default font, at exactly 32rem of reading-pane ask body, an attributed session's provenance and the rewrite badge move nothing in any of its states @phone @phone-only`, async ({

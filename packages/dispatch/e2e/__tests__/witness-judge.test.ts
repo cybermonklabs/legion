@@ -13,19 +13,10 @@ import {
 } from "../witness/judge";
 import { docOf, treeOf } from "../witness/shadow";
 
-// The witness's loss judge (e2e/witness/judge.ts), over trees of the corpus's witness seeds
-// changed as a surface would show them. The fixture each row judges against is the seed's own
-// reading (`expectationOf`), and the stored surface is the seed's Yjs update read as the witness
-// reads storage (`shadow.treeOf`). The row of the measured duplicate builds the header the
-// planning probe measured, `**A**` + `**A1**`, whose text is `AA1`: `A1` is kept there and the
-// `A` is a duplicated fragment.
-
 const list = fixture("witness-L-checked-bullet-list-only");
 const emptied = fixture("witness-L-checked-none-only");
 const table = fixture("witness-T-header-delete-type");
 
-/** `tree` with each node replaced by what `change` answers for it, its children changed first: no
- *  node drops it, one node or more stand in its place. */
 function rewrite(tree: DocumentJSON, change: (node: DocumentJSON) => DocumentJSON[]): DocumentJSON {
   const walk = (node: DocumentJSON): DocumentJSON[] => {
     const content = node.content?.flatMap(walk);
@@ -36,17 +27,14 @@ function rewrite(tree: DocumentJSON, change: (node: DocumentJSON) => DocumentJSO
   return root;
 }
 
-/** The text of a node's own text children. */
 function textOf(node: DocumentJSON): string {
   return (node.content ?? []).map((child) => child.text ?? "").join("");
 }
 
-/** The stored surface of a fixture: its Yjs update, read as the witness reads storage. */
 function storedTree(entry: { readonly yjs_update_v1_b64: string }): DocumentJSON {
   return treeOf(docOf([new Uint8Array(Buffer.from(entry.yjs_update_v1_b64, "base64"))]));
 }
 
-/** The losses of a judgement, without their sentences. */
 function losses(
   surfaces: readonly SurfaceRead[],
   deleted: readonly Deletion[] = [],
@@ -65,10 +53,6 @@ const deleting = (words: readonly string[]): Deletion => ({ ...NOTHING, words })
 
 const strong: DocumentMarkJSON = { attrs: { marker: "*" }, type: "strong" };
 
-/** The table seed after its header row's delete: the first body row promoted into the header,
- *  each of its cells' paragraphs with `prefix` before its text, and the second body row after it,
- *  as the planning probe measured a header delete (`prefix` none) and two of them (a strong `A`,
- *  each writer's promoted copy of the row beside the other's). */
 function promotedTable(prefix: readonly DocumentJSON[]): DocumentJSON {
   const [intro, tableNode] = table.pm_json.content ?? [];
   const [header, firstRow, secondRow] = tableNode?.content ?? [];
@@ -173,8 +157,6 @@ test("A1 held twice in the header, none deleted: no loss, A1 duplicated", () => 
     { kind: "word", text: "A1" },
   ]);
 
-  // The measured header: both writers deleted the header row, and each inserted its own promoted
-  // copy of the first body row, so each header cell holds a strong `A` before the cell it copied.
   const measured = promotedTable([{ marks: [strong], text: "A", type: "text" }]);
   expect(expectationOf(measured).words).toEqual(["Intro", "AA1", "AA2", "B1", "B2"]);
   const merged = judge({

@@ -24,8 +24,6 @@ import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -89,7 +87,6 @@ test("a claimed issue names its holder and releases the claim from the header", 
   const view = header({ ...base, claim });
   try {
     expect(await screen.findByTitle(/Claimed by Implementer/)).toBeDefined();
-    // The chip is the only place a reader is told what a claim is.
     expect(await screen.findByTitle(/two agents never take the same work/)).toBeDefined();
     const chip = screen.getByTestId("issue-claim");
     expect(within(chip).getByRole("link", { name: "Implementer" })).toHaveAttribute(
@@ -112,8 +109,6 @@ test("a claimed issue names its holder and releases the claim from the header", 
   }
 });
 
-// A claim whose session the registry no longer lists is the one any agent may take, and the
-// Unclaimed filter counts it as free: the chip has to say so, or a reader sees held work.
 test("a holder the registry no longer lists reads as not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -135,8 +130,6 @@ test("a holder the registry no longer lists reads as not running", async () => {
   }
 });
 
-// Releasing can fail — an expired session, a 404, a dropped connection — and a button that
-// silently returns to "Release" tells a human their click did nothing.
 test("a release that fails says so and offers a retry", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -176,9 +169,6 @@ test("the claim shows the holder's live title, not the one stamped on the claim"
   }
 });
 
-// A pointer over the holder's name, most of the chip, shows the claim's own tooltip: the nearest
-// element with a `title` above the name is the chip, so what a claim is and when it was taken
-// are not hidden behind the bare name.
 test("over the holder's name the claim chip's own tooltip shows, not the name alone", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -215,10 +205,8 @@ test("an unclaimed issue shows no holder and nothing to release", async () => {
   }
 });
 
-// Missed heartbeats do not end a session; calling its claim lapsed could assign the same work twice.
 test("a holder that missed its heartbeats reads as unresponsive since its last heartbeat, not gone, and names when the claim comes free", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-  // Six minutes of silence: inside the claim's grace, so the server would still refuse a take.
   const lastSeen = Date.now() - 6 * 60_000;
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([
@@ -235,7 +223,6 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
     expect(screen.queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
     expect(screen.queryByText("not running")).not.toBeInTheDocument();
-    // The state and the moment it started, which is what tells a reader whether to wait.
     expect(stalled).toHaveTextContent("unresponsive since");
     expect(
       within(stalled)
@@ -248,8 +235,6 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
     expect(chip.getAttribute("title")).toContain(
       `last seen ${new Date(lastSeen).toLocaleString()}`
     );
-    // The wait the chip names is the sum the server refuses by, not a guess of its own, and the
-    // issue is not free until then.
     const takeableAt = lastSeen + ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS;
     expect(chip.getAttribute("title")).toContain(
       `keeps this issue until ${new Date(takeableAt).toLocaleString()}, when another agent may take it`
@@ -271,9 +256,6 @@ test("a holder that missed its heartbeats reads as unresponsive since its last h
   }
 });
 
-// Past the grace the server grants the next agent that asks the issue, so a chip that still read
-// as held would hide pickable work - the fault the Unclaimed filter had too. The holder has still
-// not ended, so it is drawn as unresponsive and not as gone.
 test("an unresponsive holder past its takeable moment reads takeable now, still unresponsive and never not running", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const lastSeen = Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
@@ -307,9 +289,6 @@ test("an unresponsive holder past its takeable moment reads takeable now, still 
   }
 });
 
-// The issue read judged the holder against its own record, by id; the agent list is a cache
-// that can be missing a session it still holds. When the two disagree the read wins, or the
-// page would call a stalled holder gone the moment the list dropped it.
 test("the issue read's own holder_state outranks an agent list that does not name the holder", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -324,7 +303,6 @@ test("the issue read's own holder_state outranks an agent list that does not nam
   try {
     const stalled = await screen.findByTestId("issue-claim-unresponsive");
     expect(screen.queryByTestId("issue-claim-lapsed")).not.toBeInTheDocument();
-    // Both moments on the chip are the read's own, not the registry's.
     expect(
       within(stalled)
         .getByTestId("issue-claim-unresponsive-since")
@@ -347,7 +325,6 @@ test("the issue read's own holder_state outranks an agent list that does not nam
   }
 });
 
-/** A registry holding one unresponsive session, as `claimIsTakeable` reads one. */
 function stalledRegistry(sessionID: string, lastSeen: number | undefined) {
   return {
     lastSeen: (id: string) => (id === sessionID ? lastSeen : undefined),
@@ -357,19 +334,12 @@ function stalledRegistry(sessionID: string, lastSeen: number | undefined) {
   };
 }
 
-// The rule the chip's tone and the Unclaimed filter share is the server's own
-// (`claimBlockedBy`): the claim holds until the holder's last registration plus the grace, and
-// is takeable after it. A holder nothing dates keeps the claim, because the server refuses that
-// take as well.
 test("claimIsTakeable follows the server's refusal: held inside the grace, takeable past it", () => {
   const now = Date.parse("2026-09-24T07:00:00Z");
   const inside = now - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000);
   const past = now - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000);
   expect(claimIsTakeable(claim, stalledRegistry("session-one", inside), now)).toBe(false);
   expect(claimIsTakeable(claim, stalledRegistry("session-one", past), now)).toBe(true);
-  // The exact moment is still the holder's: the server grants the take after it, not at it
-  // (`judgeClaim`'s `now.After(takeableAt)`), so a chip that read it free here would paint
-  // "takeable now" and list the issue as unclaimed for a take the server answers 409.
   expect(
     claimIsTakeable(
       claim,
@@ -377,7 +347,6 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
       now
     )
   ).toBe(false);
-  // One millisecond past it the server grants the take, and so does this.
   expect(
     claimIsTakeable(
       claim,
@@ -385,11 +354,8 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
       now
     )
   ).toBe(true);
-  // Nothing dates the silence, so nothing frees the claim.
   expect(claimIsTakeable(claim, stalledRegistry("session-one", undefined), now)).toBe(false);
-  // A session the latest successful read does not list at all has gone, and that claim is free.
   expect(claimIsTakeable(claim, stalledRegistry("session-two", now), now)).toBe(true);
-  // A person's claim has no session to miss a heartbeat, and only a person releases it.
   expect(
     claimIsTakeable(
       { actor: { id: "alice", kind: "user" }, at: claim.at },
@@ -399,11 +365,8 @@ test("claimIsTakeable follows the server's refusal: held inside the grace, takea
   ).toBe(false);
 });
 
-/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
- *  stop. */
 const dropped = () => new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
 
-/** One removable subscriber of CORE-1, as `GET /api/v1/issues/{key}/subscribers` lists it. */
 const planner: Subscriber = {
   last_seen: 1,
   live: true,
@@ -415,8 +378,6 @@ const planner: Subscriber = {
 
 afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
-/** Opens the header's subscriber list, in Details, and presses Planner's Unsubscribe and the
- *  dialog's Confirm, the Confirm on the held clock when `held`. */
 async function unsubscribePlanner(user: UserEvent, held: boolean) {
   await openIssueDetails(user);
   await user.click(await screen.findByRole("button", { name: /^Subscribers: 1/ }));
@@ -427,9 +388,6 @@ async function unsubscribePlanner(user: UserEvent, held: boolean) {
   await (held ? userOnFakeClock() : user).click(confirm);
 }
 
-// A release, a pin or an unsubscribe the reader stopped may have been made: the header says so,
-// and that its Retry sends the same change again - a `PUT` or a `DELETE` sends no key - rather
-// than that it failed.
 test("a release the reader stopped says Retry sends it again, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(
@@ -442,7 +400,6 @@ test("a release the reader stopped says Retry sends it again, not that it failed
     jest.useFakeTimers();
     await userOnFakeClock().click(button);
     await stopTheLateWrite(view.client);
-    // The alert's paragraph, without its Retry button's name.
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the release of this claim", "made", {
         method: "DELETE",
@@ -487,9 +444,6 @@ test("a pin the reader stopped says Retry sends it again, not that it failed", a
   }
 });
 
-// The reader can make a stopped pin again from the shell's pending writes as well as from the
-// header (`PendingWritesIndicator`'s Retry, `Writes.retry`). Once that lands the pin is saved, so
-// the header's line that Dispatch has not confirmed it goes.
 test("a stopped pin's line goes once the shell's Retry of it lands", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
@@ -550,9 +504,6 @@ test("an unsubscribe the reader stopped says Retry sends it again, not that it f
   }
 });
 
-// A `DELETE` sends no key, so one made again after an unsubscribe that landed finds the session
-// unsubscribed already and is answered `404 SUBSCRIBER_NOT_FOUND`: the unsubscribe done, which
-// the header takes as it takes a `204`, reading the subscribers again, not as a refusal.
 test("an unsubscribe answered SUBSCRIBER_NOT_FOUND is the unsubscribe done, not a refusal", async () => {
   let listed: Subscriber[] = [planner];
   const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);

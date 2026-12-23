@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# The test of near-copy-production.sh: each case runs the look with a stand-in `dispatch` first on
-# PATH, which answers `dispatch projects` and each page of `GET /api/v1/near-copy-checks` from the
-# case's own directory and reaches nothing past the host, and holds the look's exact stdout and
-# exit code.
-#
-# Usage: bash packages/dispatch/e2e/acceptance/near-copy-production.test.sh
 
 set -euo pipefail
 
@@ -16,9 +10,6 @@ trap 'rm -rf "$scratch"' EXIT
 readonly window='from=2026-12-12T00:00:00Z to=2026-12-13T00:00:00Z'
 failed=0
 
-# The stand-in: `dispatch projects` prints $STAND_IN/projects; `dispatch api --path <path>` prints
-# $STAND_IN/<project>.<after or first>.json, or fails where that file is absent, and records each
-# path it was asked for in $STAND_IN/paths.
 mkdir -p "$scratch/bin"
 cat >"$scratch/bin/dispatch" <<'STAND_IN'
 #!/usr/bin/env bash
@@ -39,16 +30,13 @@ esac
 STAND_IN
 chmod +x "$scratch/bin/dispatch"
 
-# production NAME: makes the directory of a case, $scratch/NAME, whose projects are A and B.
 production() {
   mkdir -p "$scratch/$1"
   printf 'A Project A\nB Project B: a name with words\n' >"$scratch/$1/projects"
 }
 
-# check READ_MS REASON: one check as the route answers it.
 check() { printf '{"project":"A","outcome":"not_made","reason":%s,"read_ms":%s,"read_stage":"score"}' "$2" "$1"; }
 
-# case_ NAME DIR WANT-EXIT WANT-STDOUT [VAR=VALUE...]: runs the look against the stand-in of DIR.
 case_() {
   local name="$1" dir="$2" want_code="$3" want="$4" code=0
   shift 4
@@ -64,8 +52,6 @@ case_() {
     "$want_code" "$(<"$scratch/out")" "$want" "$(<"$scratch/err")"
 }
 
-# Two pages of A, the second after its first's last check, one check that stopped at the bound
-# and one with no read_ms; B holds no check.
 production paged
 printf '{"checks":[%s,%s,%s],"next_after":"c3"}' "$(check 10 null)" "$(check 20 '"no_candidate"')" \
   "$(check 2000 '"bound"')" >"$scratch/paged/A.first.json"
@@ -93,8 +79,6 @@ case_ "fewer checks than MIN_N: UNKNOWN, never PASS" fast 2 \
 project=B n=0 timed=0 read_ms_p50=- read_ms_p95=- bound=-
 all $window projects=2 n=3 timed=3 read_ms_p50=20 read_ms_p95=30 bound=0.0% verdict=UNKNOWN: 3 checks, fewer than 200" READ_P95=30
 
-# bounded NAME BOUND: a case of 200 checks of A, BOUND of them stopped at the gate's 2 s bound and
-# the rest read in 10 ms, so the p95 (the 190th) is 10 ms whatever the bound share.
 bounded() {
   local i checks=''
   production "$1"

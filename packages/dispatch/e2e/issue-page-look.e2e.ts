@@ -25,40 +25,31 @@ import { withIssuePage } from "./issue-page-option";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { expect, type Locator, type Page, type Response, test } from "./test";
 
-/** A family name without the quotes Chromium writes around a name that holds a space. */
 function unquoted(name: string): string {
   return name.trim().replace(/^(["'])(.*)\1$/s, "$2");
 }
 
-/** Whether two family names are one family: compared whole, whatever the case. */
 function sameFamily(a: string, b: string): boolean {
   return a.toLowerCase() === b.toLowerCase();
 }
 
-/** The families a `font-family` stack names, in its order, each unquoted. A quoted name is read
- *  whole, so a comma inside one does not split it. */
 function stackFamilies(stack: string): string[] {
   return (stack.match(/"[^"]*"|'[^']*'|[^,\s][^,]*/g) ?? []).map(unquoted);
 }
 
-/** The family of every face of the document's font set, one entry per face, unquoted. A face an
- *  `@font-face` rule declares is in the set whether or not any text has asked for it. */
 async function fontSetFamilies(page: Page): Promise<string[]> {
   const families = await page.evaluate(() => [...document.fonts].map((face) => face.family));
   return families.map(unquoted);
 }
 
-/** The first family of `stack`, in the stack's order, that `held` names. */
 function firstHeld(stack: string, held: string[]): string | undefined {
   return stackFamilies(stack).find((name) => held.some((family) => sameFamily(family, name)));
 }
 
-/** The computed `font-family` stack one element draws in. */
 function stackOf(element: Locator): Promise<string> {
   return element.evaluate((node) => getComputedStyle(node).fontFamily);
 }
 
-/** The `--font-sans` custom property as `html` computes it. */
 function rootFontSans(page: Page): Promise<string> {
   return page
     .locator("html")
@@ -67,9 +58,6 @@ function rootFontSans(page: Page): Promise<string> {
 
 type ElementStack = { element: string; stack: string };
 
-/** The computed `font-family` stack of every element of the document, `html` and `body` among
- *  them, in document order, each beside the words a failure names it by: its tag, then its id,
- *  its test id or its first classes, then its place in the document. */
 function elementStacks(page: Page): Promise<ElementStack[]> {
   return page.evaluate(() =>
     Array.from(document.querySelectorAll("*"), (element, index) => {
@@ -87,8 +75,6 @@ function elementStacks(page: Page): Promise<ElementStack[]> {
   );
 }
 
-/** The first element of `stacks` whose stack names a family of `held`, in the words a failure
- *  prints, or null when no element's does. */
 function firstElementNaming(where: string, stacks: ElementStack[], held: string[]): string | null {
   for (const { element, stack } of stacks) {
     const family = firstHeld(stack, held);
@@ -99,12 +85,7 @@ function firstElementNaming(where: string, stacks: ElementStack[], held: string[
   return null;
 }
 
-// The row carries `@phone` because the elements it reads differ by viewport: on a phone the shell
-// mounts components of its own, `MarginSheet`'s phone layout among them, by `PHONE_VIEWPORT_QUERY`
-// in `web/src/features/shell/useDialog.ts`, so the phone's pages hold elements whose stacks the
-// desktop width never draws.
 // SLOW(>=2s): three pages loaded one after another, the last a project document whose editor
-// opens its live room, each read for every element's stack after its fonts are ready.
 test("no page but the new issue page takes the shipped typeface @phone", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "A page in the root's stack" });
@@ -112,7 +93,6 @@ test("no page but the new issue page takes the shipped typeface @phone", async (
     content: "# Design notes\n\nA paragraph in the root's stack.\n",
     name: "Design notes",
   });
-  // The Inbox is first, so a selector that reached every page fails on the first page loaded.
   const pages = [
     { drawn: page.locator("main").getByText("Nothing needs you"), name: "the Inbox", path: "/" },
     {
@@ -146,18 +126,12 @@ test("no page but the new issue page takes the shipped typeface @phone", async (
       firstHeld(rootSans, held),
       `${name}: --font-sans on html is \`${rootSans}\``
     ).toBeUndefined();
-    // Read after the stacks: a request is what a stack naming the face leads to, so the stacks
-    // are the first place a page that took the typeface shows it.
     expect(fontFiles.get(name), `${name}: the font files the page requested`).toEqual([]);
     await expect(page.locator("[data-issue-page]")).toHaveCount(0);
   }
 });
 
-// The row carries `@phone` for the first row's reason, and for one of the phone's own: at a phone
-// width the link back to the Inbox is the top bar's, which the shell draws below `xl` in place of
-// the navigation column the desktop width clicks.
 // SLOW(>=2s): the new issue page's own chunk and the typeface's file loaded and read, the build's
-// notices fetched, and a navigation back to the Inbox drawn and read again.
 test("the new issue page draws the whole document in the shipped typeface @phone", async ({
   context,
   page,
@@ -195,7 +169,6 @@ test("the new issue page draws the whole document in the shipped typeface @phone
     expect((await response?.body())?.subarray(0, 4).toString("latin1")).toBe("wOF2");
   }
 
-  // `body` is where `createPortal` attaches a menu, outside the page's own element.
   const drawnIn = {
     "--font-sans on html": await rootFontSans(page),
     "[data-issue-page]": await stackOf(issuePage),
@@ -214,14 +187,9 @@ test("the new issue page draws the whole document in the shipped typeface @phone
   expect(noticesText).toMatch(/^Inter@4\.1\nLicense: OFL-1\.1$/m);
   expect(noticesText).toContain("SIL OPEN FONT LICENSE Version 1.1");
 
-  // A marker on the window, which a reload would take away with the document.
   await page.evaluate(() => {
     Object.assign(window, { __noReload: 1 });
   });
-  // The new page's frame (part D) draws an icon rail in place of today's sidebar and top bar
-  // from 768 px up, whose Inbox link goes to the Inbox. Below that it draws no navigation of its
-  // own until the header's menu comes, so the row moves through the router's history there: the
-  // move a link makes, with no reload.
   const rail = page.getByTestId("icon-rail");
   // The new page was drawn above, and the shell draws the rail in the render that routes to that
   // page, from a width query read as it renders, so one count says whether this width has it.

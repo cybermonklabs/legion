@@ -23,12 +23,6 @@ import {
 } from "../process-control";
 import { eventually, rowLimit, watch } from "./bounded-subprocess";
 
-// Drives the stack pool's two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
-// `e2e/process-control.ts`) over the real round-robin proxy and two small stand-in listeners on
-// kept ports (`held-port.py keep`). Each stand-in prints the same listening report as Dispatch and
-// answers `/healthz` and `/info`, so every row tests real process-group signals, kept sockets,
-// readiness waits, proxy ordering and unexpected-exit reporting without building Go or Postgres.
-
 const heldPortScript = fileURLToPath(
   new URL("../../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
@@ -161,7 +155,6 @@ interface StandInInfo {
   readonly pid: number;
   readonly port: number;
   readonly webDist: string | null;
-  /** The `DISPATCH_TEST_SETTLE_DELAY` the stand-in was started with, as run-server.sh reads it. */
   readonly settleDelay: string | null;
 }
 
@@ -280,9 +273,6 @@ test(
   async () => {
     const workDir = makeWorkDir();
     const termSeen = join(workDir, "term-seen.json");
-    // The harness itself rather than the pool's stack, so the row holds the harness's own
-    // `firstExit()`, which an exit nobody asked for rejects, and its process control, which the
-    // stack's control server runs `/kill` through.
     const harness = await startHarness({
       listeners: twoProcessStandIns({ a: { STANDIN_TERM_SEEN: termSeen } }),
     });
@@ -305,10 +295,8 @@ test(
       expect(killed?.child.signalCode).toBe("SIGKILL");
       expect(existsSync(termSeen)).toBe(false);
       expect((await infoFrom(proxyPort, "a")).name).toBe("b");
-      // The Supervisor reads an exit before `killOne` returns from it, so a report would be here.
       expect(reported).toBeUndefined();
 
-      // Killing an already stopped process is safe, and restore keeps its original socket.
       await control.kill("a");
       await control.restore();
       const restored = await infoFrom(proxyPort, "a");
@@ -317,8 +305,6 @@ test(
       expect(restored.pid).not.toBe(before.pid);
       expect(reported).toBeUndefined();
 
-      // The same promise rejects for an exit nobody asked for, so its silence above is not a
-      // dead watch.
       process.kill(restored.pid, "SIGKILL");
       await eventually(
         "the harness to report the unexpected exit of restored Dispatch A",
@@ -338,7 +324,6 @@ test(
     const workDir = makeWorkDir();
     const healthGate = join(workDir, "health-gate");
     const healthChecked = join(workDir, "health-checked");
-    // Allow initial boot to succeed, then remove the gate before restarting.
     writeFileSync(healthGate, "ready\n");
 
     const stack = await bootControlStack({
@@ -349,7 +334,6 @@ test(
     expect(before.port).toBe(Number(stack.env.DISPATCH_E2E_PORT_A));
 
     await stopProcess("a");
-    // Remove gate and marker so the restarted process serves 503 on /healthz until released.
     rmSync(healthGate, { force: true });
     rmSync(healthChecked, { force: true });
 
@@ -360,7 +344,6 @@ test(
       existsSync(healthChecked)
     );
     expect(settled()).toBe(false);
-    // Proxy still routes around A until /healthz answers 200.
     expect((await infoFrom(proxyPort, "a")).name).toBe("b");
 
     writeFileSync(healthGate, "ready\n");
@@ -390,7 +373,6 @@ test(
 
       await stopProcess("a");
       expect(processAlive(before.pid)).toBe(false);
-      // Let any exit listener settle on the event loop.
       for (let turn = 0; turn < 2; turn++) {
         const { promise, resolve } = Promise.withResolvers<void>();
         setImmediate(resolve);
@@ -457,7 +439,6 @@ test(
     expect(restoredB.name).toBe("b");
     expect(restoredB.webDist).toBe("/initial/web-dist-b");
 
-    // Calling restore when both already run as given does nothing (same pids stay up).
     await restoreProcesses();
     expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
     expect((await infoFrom(proxyPort, "b")).pid).toBe(restoredB.pid);
@@ -474,7 +455,6 @@ test(
     const initialB = await infoFrom(proxyPort, "b");
     expect(initialA.settleDelay).toBe("250ms");
 
-    // A runs, so the start stops it and starts it again on the delay it names, as a Go duration.
     await startProcess("a", { settleDelayMs: 300_000 });
     const overriddenA = await infoFrom(proxyPort, "a");
     expect(overriddenA.pid).not.toBe(initialA.pid);
@@ -482,7 +462,6 @@ test(
     expect(overriddenA.webDist).toBeNull();
     expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
 
-    // The same start again finds A already on that delay and leaves it running.
     await startProcess("a", { settleDelayMs: 300_000 });
     expect((await infoFrom(proxyPort, "a")).pid).toBe(overriddenA.pid);
 
@@ -492,7 +471,6 @@ test(
     expect(restoredA.settleDelay).toBe("250ms");
     expect((await infoFrom(proxyPort, "b")).pid).toBe(initialB.pid);
 
-    // Calling restore when both already run as given does nothing (same pids stay up).
     await restoreProcesses();
     expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
   },
@@ -581,7 +559,6 @@ test(
       );
     }
 
-    // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
     delete process.env[stacksVariable];
     delete process.env[controlPortVariable];
     process.env.DISPATCH_E2E_REUSE_SERVERS = "1";

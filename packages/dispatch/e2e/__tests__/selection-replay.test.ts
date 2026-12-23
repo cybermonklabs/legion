@@ -1,10 +1,3 @@
-/** `e2e/tools/selection-replay.ts`: how it reads a run (the BEP, the reports, the selection), how
- *  it turns a change into UNKNOWN or a resolved figure, how it judges the content-edit controls and
- *  sums the changes, and how it makes each change's patch in a repository of the test's own. Each
- *  of the three readings a wrong figure would hide is held by a check that a deliberately wrong
- *  implementation fails in the same file: an all-cached BEP read as executed, a change that does
- *  not apply read as zero, and an empty selection read as zero rows when the selection failed. */
-
 import { afterAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -43,8 +36,6 @@ const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
 const tool = fileURLToPath(new URL("../tools/selection-replay.ts", import.meta.url));
 
 const root = mkdtempSync(join(tmpdir(), "selection-replay-test-"));
-// The rows leave a few repositories of their own; on a loaded machine their removal outlasts the
-// hook's default of five seconds, which would fail a run whose rows all passed.
 afterAll(() => rmSync(root, { force: true, recursive: true }), 60_000);
 let made = 0;
 const scratch = () => {
@@ -61,8 +52,6 @@ const shard13 = "//packages/dispatch:e2e_pull_request_shard_13";
 type Classify = typeof classify;
 type Resolve = typeof resolveChange;
 
-/** Throws unless `read` sees every result of an all-cached BEP as reused: one a disk cache served
- *  (cachedRemotely) and one the Bazel server already held (cachedLocally). */
 function checkCachedIsReused(read: Classify): void {
   const seen = read(readBep(fixture("bep-cached.jsonl")), [shard11, stub101]);
   if (seen.executed.length !== 0 || seen.missing.length !== 0 || seen.reused.length !== 2) {
@@ -70,7 +59,6 @@ function checkCachedIsReused(read: Classify): void {
   }
 }
 
-/** Throws unless a change whose diff does not apply is UNKNOWN, with the cause, and never zero. */
 function checkUnappliedIsUnknown(resolve: Resolve): void {
   const result = resolve({
     applyError: "error: patch failed: e2e/test.ts:4",
@@ -82,8 +70,6 @@ function checkUnappliedIsUnknown(resolve: Resolve): void {
   }
 }
 
-/** Throws unless an empty selection is zero rows where the selection succeeded, and UNKNOWN where
- *  it failed. */
 function checkEmptySelectionNeedsASelection(resolve: Resolve): void {
   const succeeded = resolve({ jobExit: 0, reports: {}, selectExit: 0, selected: [] });
   if (
@@ -226,8 +212,6 @@ describe("a change's figure, or UNKNOWN with its cause", () => {
     });
   });
 
-  // An executed target's row-seconds come from its own report, so one with no Playwright report
-  // has unknown row-seconds, never zero; a reused target needs none.
   test("an executed target with no Playwright report is UNKNOWN, and a reused one is zero", () => {
     const bep = (cachedLocally: boolean) =>
       JSON.stringify({ id: { testResult: { label: shard11 } }, testResult: { cachedLocally } });
@@ -526,11 +510,7 @@ describe("changes.json", () => {
 });
 
 describe("each change's patch, against the base", () => {
-  // Each row runs a dozen git commands one after another; on a loaded machine they outlast the
-  // runner's default of five seconds. The minute is their whole bound, not one command's.
   const gitRows = 60_000;
-  /** A repository of the test's own: `steps` are commits, each a map of path to text (null
-   *  deletes); answers a git runner, the repository and each commit's sha. */
   function history(...steps: readonly Record<string, string | null>[]) {
     const dir = scratch();
     const repo = join(dir, "repo");
@@ -628,8 +608,6 @@ describe("each change's patch, against the base", () => {
     gitRows
   );
 
-  // A later commit deleted a file the change only edited: the revert leaves it deleted, where
-  // the parent's copy would add back a whole spec and count its targets as the change's.
   test(
     "a revert of a file the change edited and a later commit deleted leaves it deleted",
     () => {
@@ -726,8 +704,6 @@ describe("the command line", () => {
 });
 
 describe("a whole replay, with a stand-in for browser-job.sh", () => {
-  /** A replay's own repository: its directory, git's environment there, the last commit (the
-   *  base), the changes file and the copy of the tool. */
   interface ReplayRepository {
     readonly changesFile: string;
     readonly dir: string;
@@ -736,9 +712,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     readonly replay: string;
   }
 
-  /** A repository of the test's own holding a small harness, a server file and docs, one commit
-   *  for each of `changes` after it (a path and its new text), and selection-replay.ts with the
-   *  stand-in beside it. */
   function replayRepository(changes: readonly [string, string][]): ReplayRepository {
     const dir = scratch();
     const repo = join(dir, "repo");
@@ -793,7 +766,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     }
     const tools = join(repo, "packages/dispatch/e2e/tools");
     mkdirSync(tools, { recursive: true });
-    // The tool and the modules it imports, which sit beside it.
     for (const file of ["selection-replay.ts", "bep.ts", "population-index.ts"]) {
       writeFileSync(join(tools, file), readFileSync(join(tool, "..", file), "utf8"));
     }
@@ -920,9 +892,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     rowLimit("generation")
   );
 
-  // The alone and bus step targets are tagged external, and a target that failed in the fill is
-  // not cached: Bazel runs either whenever it is selected, so the witness and spec controls must
-  // expect it to execute, or they fail by construction on the default suite.
   test(
     "a selected target the fill's cache cannot serve executes in every control, which expects it; the fill's Job has --deadline and every other Job --change-deadline",
     async () => {
@@ -992,8 +961,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     rowLimit("generation")
   );
 
-  // A replay stopped by a signal ends each browser-job.sh run it started, so their traps delete
-  // their Jobs, rather than leaving them to their deadlines.
   test(
     "a SIGTERM ends every browser-job.sh run the replay started before it exits",
     async () => {
@@ -1004,8 +971,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       const controls = ["witness", "test", "spec", "emptied"].map((name) =>
         join(made.dir, "out", "controls", name)
       );
-      // The stand-ins are processes of the replay's, not of this test's: the file each writes is
-      // the only sign it is waiting, so the test reads for it.
       const until = performance.now() + 60_000;
       while (
         !controls.every((dir) => existsSync(join(dir, "hanging"))) &&
@@ -1025,8 +990,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
     rowLimit("generation")
   );
 
-  // CI places the targets that need the host's Docker in a test-x86_64 leg, and the pod has no
-  // Docker: such a target is UNKNOWN by name, in no figure, and no cause to stop the run.
   test(
     "a selected target the pod cannot run is UNKNOWN by name and in no figure, and the change resolves on the rest",
     async () => {
@@ -1048,7 +1011,6 @@ describe("a whole replay, with a stand-in for browser-job.sh", () => {
       expect(ran.stdout).toContain(
         "  UNKNOWN in 1 changes, in no figure, since the pod cannot run them: e2e_pull_request_shard_101"
       );
-      // The change that selected it has no result for it: UNKNOWN for the set, never zero cost.
       expect(ran.stdout).toContain(
         "set last100: planned 2, resolved 1 (2 replayed as a revert, 0 applied forward), UNKNOWN 1, zero-row 0, executed row-seconds 22.0, executed share 100.0%"
       );

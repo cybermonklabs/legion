@@ -4,7 +4,6 @@ import { badgeLow, textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, textMutedOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellText } from "./block-cells";
 
-/** A timeline: each dated event of the read in its lane, oldest first, as the read ordered them. */
 export function TimelineBlock({ block }: { readonly block: BlockOf<"timeline"> }): ReactNode {
   return (
     <ol className="text-xs" data-testid="going-block-timeline">

@@ -67,10 +67,6 @@ test.each([
   }
 });
 
-/** The ages the forms are read at, each with the value and unit `Intl.RelativeTimeFormat` says
- *  it in: two-digit minutes and hours, one day back (25 hours, which rounds to a day), one week
- *  back and one month back - the three the long form says as a word ("yesterday", "last week",
- *  "last month") and the short form as a number. */
 const AGES = [
   { ago: 45 * MINUTE, unit: "minute", value: -45 },
   { ago: 23 * 60 * MINUTE, unit: "hour", value: -23 },
@@ -123,7 +119,6 @@ test("Timestamp with shortUnder draws both forms in one time, each keyed to the 
     const short = time?.querySelector('[data-time-form="short"]');
     expect(long?.textContent).toBe("45 minutes ago");
     expect(short?.textContent).toBe("45m ago");
-    // `hidden` is `display: none`, which takes the form out of the accessibility tree.
     expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
     expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
   } finally {
@@ -147,16 +142,10 @@ test("Timestamp with shortUnder draws 'just now' once, since both forms say it",
   }
 });
 
-// The shared tick reaches every timestamp on the page, a long thread's thousand and more. A tick
-// draws again only the timestamps whose words it moves, and each of them says the words of the
-// moved clock, in both forms; its instant (`dateTime`, `title`) is the same at every tick.
 test("a tick draws again only the timestamps whose words it moves, each saying the moved clock's words", () => {
   jest.useFakeTimers();
   const start = Date.now();
-  // 45 s old: "just now" now, then 1.25, 1.75, 2.25, 2.75 and 3.25 minutes old at the ticks, which
-  // round to 1, 2, 2, 3 and 3 minutes: the third and the fifth tick move none of its words.
   const turning = new Date(start - 45_000).toISOString();
-  // Three days old: the same words at every tick below.
   const standing = new Date(start - 3 * DAY).toISOString();
   const draws = new Map<string, number>();
   const count = (id: string) => draws.set(id, (draws.get(id) ?? 0) + 1);

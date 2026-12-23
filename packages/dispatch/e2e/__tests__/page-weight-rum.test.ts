@@ -6,18 +6,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// `e2e/acceptance/page-weight-rum.sh` over the saved answers of `page-weight-rum.fixture/`, which
-// it reads in place of `pup rum aggregate` under FIXTURE. Each case is one view group, /settings:
-// `gone` has 30 views whose JavaScript holds no Margin file; `fetched` has 30 views that fetched
-// `Margin-AbCdEfGh.js` 5 times (259,420 bytes, p90 51,884); `thin` has 4 views and no Margin file;
-// `no-views` has no view at all; `warned` answers its resources with a warning.
-
 const script = fileURLToPath(new URL("../acceptance/page-weight-rum.sh", import.meta.url));
 const fixtures = fileURLToPath(new URL("../acceptance/page-weight-rum.fixture", import.meta.url));
 const scratch = temporaryDirectories("page-weight-rum");
 
-/** The script over the fixture `name` (or the directory `name` names), asking for no Margin file
- *  under `--expect-none`: its exit status and the lines it printed. */
 async function rum(name: string): Promise<{ code: number; lines: string[] }> {
   const { code, stdout } = await runBounded({
     argv: ["bash", script, "--expect-none"],
@@ -34,9 +26,6 @@ async function rum(name: string): Promise<{ code: number; lines: string[] }> {
   return { code, lines: stdout.trimEnd().split("\n") };
 }
 
-// RUM returns at most the read's limit of groups and drops the rarest first, so an answer that
-// holds the whole limit may have dropped a stale file; the test writes it rather than commit
-// 10,000 lines.
 test(
   "an answer holding as many groups as the read's limit exits 2",
   async () => {
@@ -105,9 +94,6 @@ test(
   rowLimit("short")
 );
 
-// RUM drops the rarest groups first when it cuts an answer, and those are the stale files
-// --expect-none looks for, so an answer that warns, or holds as many groups as were asked for,
-// cannot show a file is gone.
 test(
   "an answer RUM cut short (a warning, or as many groups as the limit) exits 2",
   async () => {

@@ -7,19 +7,6 @@ import { oklchToSrgb8 } from "./contrast";
 import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import type { Swatch } from "./palette";
 
-/**
- * The new issue page's colour tokens, held to the approved design's table ("The colours" in the
- * spec of dispatch://INFRA-3913). `styles-css-pin.test.ts` holds each literal of `styles.css` to
- * the swatch its comment names, so a token and its swatch that change together still pass it;
- * this test holds the value itself. The design has no dark scheme: each dark value is a Tailwind
- * shade of the same hue, and the four icon-rail tokens have none, because the rail is dark in both
- * schemes.
- *
- * It holds `PAGE_COLORS` of `classes.ts` to the same table: the contrast checks there measure the
- * swatch that list names for each token in each scheme, a copy made by hand, so each swatch must
- * render the token's value or the checks measure a colour the page does not draw.
- */
-
 type DesignRow = readonly [token: string, light: string, dark?: string];
 
 const DESIGN: readonly DesignRow[] = [
@@ -74,21 +61,14 @@ const DARK = new Map(
 const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
 const stylesCss = readFileSync(STYLES_CSS_PATH, "utf8");
 
-/** A declaration of either prefix that the table does not hold fails the test. */
 const TOKEN_NAME_PATTERN = /^--color-(?:page-|icon-rail)/;
 
-/** Each declaration of `block` whose name starts `--color-page-` or `--color-icon-rail`. */
 function tokenDeclarations(block: CssBlock): (readonly [name: string, value: string])[] {
   return ruleDeclarations(block.body)
     .filter(({ property }) => TOKEN_NAME_PATTERN.test(property))
     .map(({ property, value }) => [property, value] as const);
 }
 
-/**
- * One line for each way the token declarations of `blocks` differ from `expected`, one column of
- * the table. The design's tokens of one scheme are in one block, so a second block that declares
- * any of them is a difference too.
- */
 function differences(
   scheme: "light" | "dark",
   blockName: string,
@@ -135,29 +115,18 @@ function differences(
 
 const topLevel = topLevelBlocks(withoutComments(stylesCss));
 const themeBlocks = topLevel.filter((block) => /^@theme(?:\s|$)/.test(block.prelude));
-/** The file's other dark `:root`, the pre-hydration fallback's `color` and `background`, declares
- * no token, so `differences` passes over it. */
 const darkRootBlocks = topLevel
   .filter((block) => /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/.test(block.prelude))
   .flatMap((media) => topLevelBlocks(media.body))
   .filter((rule) => rule.prelude === ":root");
 
-/** `#rrggbb` of `swatch`, by the palette's own conversion, as `styles-css-pin.test.ts` reads it. */
 function hexOf(swatch: Swatch): string {
   const channels = oklchToSrgb8(swatch.oklch).map((channel) => channel.toString(16));
   return `#${channels.map((channel) => channel.padStart(2, "0")).join("")}`;
 }
 
-/**
- * One line for each token of the table whose swatch in `PAGE_COLORS` renders another value than
- * the table's, in either scheme, for each token `PAGE_COLORS` has no swatches for, and for each
- * key of `PAGE_COLORS` the table has no token for. A key of `PAGE_COLORS` is its token's name
- * without `--color-`. A token with no dark value is dark in both schemes, so its dark swatch
- * renders its light value.
- */
 function paletteDifferences(): string[] {
   const problems: string[] = [];
-  // A key read from the table's token may name no colour of `PAGE_COLORS`.
   const pageColors: Readonly<Partial<Record<string, ColorPair>>> = PAGE_COLORS;
   for (const [token, light, dark] of DESIGN) {
     const key = token.slice("--color-".length);

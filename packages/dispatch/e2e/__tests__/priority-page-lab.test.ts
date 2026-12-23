@@ -1,18 +1,3 @@
-/** What `e2e/acceptance/priority-page-lab.sh`, the driver of the check c-paged-page, decides before
- *  it seeds anything: the form in which the checkout's web app reads the in-flight fault list,
- *  which the script's fourth step sends it in (`listAll` is the whole read in both forms). By
- *  default the checkout must export `ISSUE_PAGE_ROWS` from `web/src/api/issue-pages.ts`, and a
- *  checkout that does not cannot be measured, whatever made its import fail; `READS_WHOLE=1`,
- *  which only the check's control at the merge base sets, names the whole form, and a checkout
- *  that exports the count cannot be measured under it.
- *
- *  Every row runs the script from a checkout of its own, which holds what the script reads before
- *  its seed: `package.json`, `e2e/`, `../envoy/` and the row's `web/src/api/issue-pages.ts`, or none.
- *  Stand-ins of `bunx`, `curl`, `go` and `psql` stand ahead of PATH, each of which records its call
- *  and fails; the real `bun`, this run's own, reads the module, as the script reads it in a build
- *  Job. The stand-in `psql` refuses the run's `create database`, so a run that took its form stops
- *  there, at the seed's first step, and exits 2, having printed the form it took. */
-
 import { expect, test } from "bun:test";
 import {
   chmodSync,
@@ -31,20 +16,14 @@ import { dispatchPackage, type Printed, printed, said } from "./production-look-
 const script = join(dispatchPackage, "e2e/acceptance/priority-page-lab.sh");
 const directories = temporaryDirectories("priority-page-lab");
 
-/** The tools the script requires that a row stands in for: each records its arguments and fails. */
 const standIns = ["bunx", "curl", "go", "psql"] as const;
 
-/** The module of a checkout whose web app draws a first page of 200 rows beside its whole read. */
 const paging = "export const ISSUE_PAGE_ROWS = 200;\n";
 
-/** What one run printed, and the arguments of each call of each stand-in, a line each. */
 interface Run extends Printed {
   readonly calls: Readonly<Record<(typeof standIns)[number], readonly string[]>>;
 }
 
-/** Runs the script, as DISPATCH_E2E_CASE `label`, from a checkout whose
- *  `web/src/api/issue-pages.ts` holds `module`, or that holds none where it is undefined, with
- *  `inputs` beside a loopback DISPATCH_TEST_DATABASE_URL. */
 async function run(
   label: string,
   module: string | undefined,
@@ -101,8 +80,6 @@ async function run(
   };
 }
 
-/** What a run that took its form shows: its first line, and that its one step after the form was
- *  the seed's `create database`, which the stand-in `psql` refused. */
 const tookForm = (looked: Run) => ({
   code: looked.code,
   first: looked.lines[0],
@@ -110,8 +87,6 @@ const tookForm = (looked: Run) => ({
   sent: looked.calls.bunx.length + looked.calls.curl.length + looked.calls.go.length,
 });
 
-/** What a run that cannot measure its form shows: its exit code, whether its stderr says `reason`,
- *  and that it printed nothing and started no step after the form. */
 const refused = (looked: Run, reason: string) => ({
   code: looked.code,
   reason: looked.stderr.includes(reason),
@@ -185,8 +160,6 @@ test(
   rowLimit("short")
 );
 
-/** Exercise the driver's real verdict on the table while the whole read is held
- *  (`held_whole_read_line`) in the paged form, without its database/server setup. */
 async function heldCase(failed: number): Promise<Printed> {
   const dir = directories();
   const file = join(dir, "browser.json");
@@ -239,8 +212,6 @@ test(
   rowLimit("short")
 );
 
-/** Runs `body` in bash with the driver's lib.sh sourced, `most_rows` 200, `work` a directory of
- *  its own and `args` as its positional arguments. */
 async function libCase(body: string, ...args: string[]): Promise<Printed> {
   return printed(
     await runBounded({
@@ -286,9 +257,6 @@ test(
   rowLimit("short")
 );
 
-// A first-page read the server refused is no first page: the whole read draws the rows, and the
-// load does not show that the page reads in pages. Any read of a load that answered other than 200
-// is named, and the driver fails the run on it.
 test(
   "a load's first-page read counts only where it answered 200, and each read of a load that answered otherwise is named",
   async () => {
@@ -317,11 +285,6 @@ test(
   rowLimit("short")
 );
 
-// A read the browser cut before the server answered it is logged as closed by its client, 499
-// (`StatusClientClosed`): it answered other than 200, so `load_reads` names it as it names any
-// refused read, a cut first page is no first page, and the driver fails the run on it. The
-// browser run waits for each read of a load to settle before it closes the load, so a correct page
-// logs no 499 line; no rule here forgives one.
 test(
   "a read logged 499, closed by its client, is a read that did not answer 200: it is named, and a cut first page is no first page",
   async () => {
@@ -351,15 +314,12 @@ test(
   rowLimit("short")
 );
 
-/** A request the stand-in Dispatch of `standInDispatch` answered. */
 interface Seen {
   readonly agent: string;
   readonly path: string;
   readonly bearer: string | null;
 }
 
-/** A stand-in Dispatch on a loopback port that answers priority-01's 450 issues, whole or a page
- *  at a time, each answer after `delayMs`, and records each request it answered. */
 function standInDispatch(delayMs = 0) {
   const seen: Seen[] = [];
   const rows = (from: number, count: number) =>
@@ -385,9 +345,6 @@ function standInDispatch(delayMs = 0) {
   return { seen, server, base: `http://127.0.0.1:${server.port}` };
 }
 
-/** Runs the driver's real `listall_spans` over `api`, a checkout's web/src/api, in the paged form,
- *  three runs for priority-01 against `base`, with a bearer of `lab-token`, and then its real
- *  `listall_check` over the requests the runs recorded; and the directory it wrote. */
 async function listAllTimed(
   api: string,
   base: string
@@ -413,9 +370,6 @@ async function listAllTimed(
   return { looked, dir };
 }
 
-/** A checkout's web/src/api whose `listAll` (`everyAdvancesIssue`) reads its listing in pages of
- *  200: one after another, or its first page and then every later page at once. Its client sends
- *  `main`'s single read, and its `advancesIssuePage` the first page. */
 function pagingApi(listAll: "one after another" | "the rest at once"): string {
   const api = directories();
   writeFileSync(
@@ -462,11 +416,9 @@ function pagingApi(listAll: "one after another" | "the rest at once"): string {
   return api;
 }
 
-/** What `listall_check` prints for a `listAll` that read priority-01's 450 issues in three pages. */
 const threePages =
   "listAll: the table actions send other reads than the whole read timed here (/api/v1/issues?advances=priority-01&limit=200&offset=0 /api/v1/issues?advances=priority-01&limit=200&offset=200 /api/v1/issues?advances=priority-01&limit=200&offset=400 )";
 
-/** The spans `listall_spans` wrote to `file` of `dir`, in ms. */
 const spansOf = (dir: string, file: string) =>
   readFileSync(join(dir, file), "utf8")
     .split("\n")
@@ -542,7 +494,6 @@ test(
         "/api/v1/issues?advances=priority-01&limit=200&offset=200",
         "/api/v1/issues?advances=priority-01&limit=200&offset=400",
       ]);
-      // Two answers one after the other, each 40 ms or more after its request.
       for (const span of spansOf(dir, "listall-span")) expect(span).toBeGreaterThanOrEqual(80);
     } finally {
       await server.stop(true);

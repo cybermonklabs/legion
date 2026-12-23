@@ -36,40 +36,13 @@ import { RelatedItems } from "./RelatedItems";
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
   api.createIssue(input, bounds);
 
-/**
- * The `c` shortcut's minimal create-issue dialog: project (preselecting the route's project),
- * title, and an optional first spec line. Mounted only while open, so its draft and error state
- * start fresh each time and `useDialog` restores focus to the caller on close. A server
- * `POSSIBLE_DUPLICATE` answer is shown with its candidate and can be overridden with
- * **Create anyway** (`force`), the same path an agent takes. Success opens the new issue. While
- * a person types a title, the dialog lists the related items the check finds for it, so a
- * duplicate is seen before it is filed.
- *
- * The project is the shared list's single pick (`MultiSelect`), whose text box narrows the
- * projects as the reader types (`KEY · name`), held while the create is out. Its panel is
- * portalled out of the dialog and stands in the layer over it (`AnchoredPanel`), so its options
- * take the press rather than the backdrop, and Escape and Tab in the list are the list's: they
- * close it and leave the reader on its trigger, inside the dialog, whose own Escape and Tab
- * cycle then take over. It says the projects are loading while their read is out, and that they
- * could not be loaded where it failed, as the dialog does beside it.
- *
- * While the create is out, the reader's press stays where they made it. Title and Spec are held:
- * `aria-disabled` and read-only, never disabled. Create and Create anyway are held by
- * `aria-disabled` (`RefusableButton`'s `busy`). So the field or the button the reader submitted
- * from keeps the focus, and a submit then sends nothing. A create that lands with no answer
- * empties the title, and Create then refuses with its reason while the draft has no title or no
- * project, by `aria-disabled` too, with the focus still on it: neither button is ever `disabled`.
- */
 export function CreateIssueDialog({
   onClose,
   createIssue: create = createIssue,
   newPage = false,
 }: {
   onClose: () => void;
-  /** Write seam for tests; defaults to the real API. */
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
-  /** Whether the reader draws the new issue page (`useIssuePageChoice`). Where they do not, an
-   *  address of that page alone preselects no project, as on `main` (`unknownToShell`). */
   newPage?: boolean;
 }): ReactNode {
   const location = useLocation();
@@ -88,11 +61,8 @@ export function CreateIssueDialog({
   const [spec, setSpec] = useState("");
   const submitGuard = useSubmitGuard();
   const refusalId = useId();
-  // The dialog shows a refusal itself, beside the draft it was refused over.
   const mutation = useKeyedWrite({
     inline: true,
-    // An issue's title goes in as the characters it is: the reading list's `write-label`
-    // (`DISPATCH_READING_SURFACES`) says why.
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
     onSettled: () => submitGuard.release(),
     method: "POST",
@@ -105,8 +75,6 @@ export function CreateIssueDialog({
         navigate(buildIssuePath({ key: issue.key, kind: "issue" }));
         return;
       }
-      // Made, with no answer to open: the draft goes, so a second press makes nothing, and the
-      // dialog says what was made (`mutation.unanswered`).
       setTitle("");
       resetTextareaHistory(specRef.current?.textarea() ?? null, "");
       setSpec("");
@@ -123,8 +91,6 @@ export function CreateIssueDialog({
     available[0]?.key ??
     "";
   const trimmedTitle = title.trim();
-  // What the draft still lacks, which refuses Create and Create anyway alike; a create already
-  // in flight is the other thing that holds them, and that one is each button's `busy`.
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
   const submit = (force: boolean) =>
@@ -138,8 +104,6 @@ export function CreateIssueDialog({
     );
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // Create swallows a refused click itself, but Enter in a field submits the form without
-    // passing through it, so the form owes the same check.
     if (refusal === null && !mutation.isPending) {
       submit(false);
     }
@@ -153,10 +117,7 @@ export function CreateIssueDialog({
     <>
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        {/* The dialog scrolls: the related section grows with what the check finds, and below
-            `xl` the dialog is a full-bleed sheet, so without this the Create row - and the
-            refusal's Create anyway with it - paints past the bottom edge of a phone window with
-            nothing to scroll. The cap at `xl` leaves the wrapper's own `p-4 pt-20` outside it. */}
+        {}
         <form
           aria-label="Create issue"
           aria-modal="true"
@@ -243,8 +204,6 @@ export function CreateIssueDialog({
             duplicate === undefined ? (
               <QueryError
                 message={
-                  // A create the reader stopped may have made the issue, and Retry makes that
-                  // very press again (`retryLast`); Create is a press of its own.
                   stoppedNote(mutation, "the new issue", "made") ??
                   (mutation.error instanceof ApiError
                     ? mutation.error.message
@@ -259,8 +218,7 @@ export function CreateIssueDialog({
               </p>
             )
           ) : null}
-          {/* The reason Create and Create anyway refuse, on screen beside the draft it was
-              refused over, and the description both buttons carry. */}
+          {}
           {refusal === null ? null : (
             <p className={`text-right text-xs ${textMutedOnSurface}`} id={refusalId}>
               {refusal}

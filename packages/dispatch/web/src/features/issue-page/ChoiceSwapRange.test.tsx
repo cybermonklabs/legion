@@ -27,10 +27,6 @@ import type { IssuePageChoice } from "./stored-choice";
 const KEY = userPreferenceStorageKey("alice", "issue.page");
 const SCREEN = 844;
 
-/** The two shells' geometry, which happy-dom does not lay out. Each layout read clamps the
- *  document's scroll against the content already committed to the DOM, including the held
- *  minimum height. A destination's layout effect makes the first such read, before its parent's
- *  componentDidUpdate: a floor written after the swap cannot repair that first clamp. */
 function swappedPage({
   address = "/issues/CORE-1?tab=spec",
   from = "outline",
@@ -41,8 +37,6 @@ function swappedPage({
 }: {
   address?: string;
   from?: IssuePageChoice;
-  /** Draw nothing until `mount`, which draws in an awaited act, for a first draw that suspends:
-   *  React reports a suspension inside an act nothing awaits. */
   mountLater?: boolean;
   shorter?: number;
   suspended?: boolean;
@@ -110,8 +104,6 @@ function swappedPage({
       )
     : undefined;
 
-  /** The real stage focuses its first row; the real row hook reveals that focus in the window.
-   *  Only the window's missing layout and scroll movement are supplied by this fixture. */
   function OpeningRow(): ReactNode {
     const row = useRef<HTMLDivElement | null>(null);
     const [focused, setFocused] = useState(false);
@@ -173,8 +165,7 @@ function swappedPage({
         {viewStage ? (
           <FollowingReaderActsProvider>
             <FollowingWatch />
-            {/* Keyed as `IssueOutlinePage` keys its slots by the issue: a move to another issue
-                mounts a fresh stage, which a new following lets land. */}
+            {}
             {choice === "outline" ? (
               <OpeningStage key={pathname} />
             ) : (
@@ -251,8 +242,6 @@ function swappedPage({
     view = render(draw(), { container: host });
   };
   if (!mountLater) mount();
-  /** What another tab's write is to this one: the value changes under it, then the browser fires
-   *  `storage` on this window. */
   const storeInAnotherTab = (choice: IssuePageChoice) => {
     const previous = window.localStorage.getItem(KEY);
     window.localStorage.setItem(KEY, choice);
@@ -305,7 +294,6 @@ function swappedPage({
     storedChoice: (choice = to) => {
       act(() => storeInAnotherTab(choice));
     },
-    /** The same write, in an awaited act, for a destination that suspends. */
     storedChoiceSuspending: (choice = to) =>
       act(async () => {
         storeInAnotherTab(choice);

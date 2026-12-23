@@ -195,7 +195,6 @@ const commonPressRanks = [
   ["configured", 20, 10.5, 18, 20],
   ["all", 40, 20.5, 36, 40],
 ] as const;
-// The last three columns are the sample numbers at the median, p90 and maximum.
 export const pressRanks = {
   "inbox-open": commonPressRanks,
   "issue-a-answer": commonPressRanks,
@@ -407,8 +406,6 @@ function deployment(span: Span, server: string, browser: string): Deployment {
   };
 }
 
-/** allSteps() served by two deployments. Each RUM event's asset and each request line's pod name
- *  the deployment that `second` picks for its fixture number, whatever the event's time. */
 export function twoBuilds([first, later]: readonly [Span, Span], second: (n: number) => boolean) {
   const input = allSteps();
   const picked = (at: number) => second(Math.floor((at - window.from) / 5000));
@@ -642,7 +639,6 @@ export function deliveryLogs(
   };
   const listener = {
     insertId: `listener-${n}`,
-    // Listener completion is 5 ms after the estimated plugin receipt.
     timestamp: stamp(at + 60 + 2 * n).replace(/Z$/, "250000Z"),
     jsonPayload: {
       msg: "listener send",

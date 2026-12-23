@@ -5,18 +5,11 @@ import { fileURLToPath } from "node:url";
 
 import { probesOfFiles, refusedProbes } from "../zero-wait-probes";
 
-// A call on a probe's answer whose result decides is an instance, on the answer in place and on a
-// name bound to it alike (spec r2): `text.includes("B")` decides an `if` on one instant's read as
-// `text === "B"` does. The rows of e2e/ask-concurrent-edit.e2e.ts that branched on
-// `secondList.includes("Option B")` were members of the class this issue ends. An answer handed to
-// a function that decides inside it is the one form the check may pass, and its header names it.
 const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 const fixture = "__tests__/fixtures/zero-wait-calls.fixture.ts";
 const fixtureProbes = probesOfFiles(e2eDirectory, [fixture]);
 const fixtureLines = readFileSync(join(e2eDirectory, fixture), "utf8").split("\n");
 
-// Each line is held to the probe it plants, so a fixture edit that moved one cannot pass for the
-// scan reading it.
 test("the planted calls stand on the lines the rows below read", () => {
   const planted: [number, string][] = [
     [20, "const text = (await menu.textContent()) ?? "],

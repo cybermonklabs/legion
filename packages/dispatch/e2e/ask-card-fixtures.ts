@@ -1,19 +1,5 @@
-/** The ask card demo's fixture text: one invented project, PANE, with the questions, documents,
- *  rewrites and definitions the design's pictures show. `ask-card-pictures.e2e.ts` seeds it into
- *  the real stack and takes 25 of those pictures again from the build, and
- *  `ask-card-quote.e2e.ts` quotes three of its texts on the two views of an issue's page, each
- *  into the box that answers it.
- *
- *  Every word here is invented; no production read went into it, as in the prototype. What the
- *  prototype's stub answered by itself - a rewrite, a definition, the asking agent's answer - is
- *  here as the text the stand-in model answers or the agent sends, so the server does the work
- *  the stub faked. */
 import type { FakeSession } from "./agents";
 
-/** The design's pictures, each named as the demo's picture of the same screen is, at 1440x900
- *  and, for the two phone ones, 390x844: its 29 but the four that show a text a pre-send
- *  reviewer held or rewrote (ask-card-07, 21, 22 and 23), since that reviewer is not in this
- *  build. */
 export const PICTURES = [
   "ask-card-01-closed-inbox",
   "ask-card-02-menu-open",
@@ -46,17 +32,13 @@ export type Picture = (typeof PICTURES)[number];
 export const PROJECT = "PANE";
 export const PROJECT_NAME = "Pane rollout";
 export const READER = "alice";
-/** The people of the demo besides the reader: a question is handed on by one to another. */
 export const PEOPLE = ["bruno", "chen", "dana"] as const;
 
-/** One session of the demo: its id, and the title the card names it by. */
 export interface DemoSession {
   readonly id: string;
   readonly title: string;
 }
 
-/** The sessions that asked, and one that asked nothing and hears PANE-5 through a subscription
- *  to the issue. */
 export const MIRROR: DemoSession = {
   id: "8b3f2c1e-4d5a-4f6b-9c7d-1e2f3a4b5c6d",
   title: "lease-mirror implementer",
@@ -74,8 +56,6 @@ export const REVIEWER: DemoSession = {
   title: "lease-mirror reviewer",
 };
 
-/** Each session as the fake Envoy lists it: running on one machine, in the demo's directory,
- *  with `btw` where it takes a side question. */
 export function liveSession(session: DemoSession, sideQuestions: boolean): FakeSession {
   return {
     capabilities: sideQuestions ? ["btw"] : [],
@@ -87,7 +67,6 @@ export function liveSession(session: DemoSession, sideQuestions: boolean): FakeS
   };
 }
 
-/** The writes of a session, as the API takes its actor. */
 export function asSession(session: DemoSession) {
   return {
     actor: { id: session.id, kind: "session" as const, origin: { session_title: session.title } },
@@ -95,8 +74,6 @@ export function asSession(session: DemoSession) {
   };
 }
 
-/** One issue of the demo: its key in creation order, its title, priority and status, and how
- *  many minutes ago it was opened. */
 export interface DemoIssue {
   readonly key: string;
   readonly title: string;
@@ -152,12 +129,10 @@ export const ISSUES: readonly DemoIssue[] = [
   },
 ];
 
-/** The spec of an issue whose plan is still being written. */
 export function plainSpec(title: string): string {
   return `# ${title}\n\n## Summary\n\nThe plan for this work is still being written.\n`;
 }
 
-/** The spec of PANE-5, as its document reads: what Define reads in the read and the edit views. */
 export const SPEC_MARKDOWN = `# Lease mirror: refused-lease retries
 
 ## Summary
@@ -183,7 +158,6 @@ The mirror replays the ledger's leases onto the standby cluster. When the ledger
 :::
 `;
 
-/** The spec of PANE-1, the version its approval request is for. */
 export const LEDGER_ROLLOUT_MARKDOWN = `# Ledger rollout: mirror first
 
 ## Summary
@@ -209,10 +183,6 @@ The ledger and the lease mirror move to the new cluster one day apart. The mirro
 :::
 `;
 
-/** PANE-1's spec has four versions, the fourth of which is LEDGER_ROLLOUT_MARKDOWN and the one
- *  its approval request is for: each version's summary, oldest first. The prototype read every
- *  past version as the current text; the build keeps each version's own, so the three before the
- *  last are the plan as it grew, one requirement at a time. */
 export const LEDGER_ROLLOUT_VERSIONS: readonly { summary: string; markdown: string }[] = [
   {
     markdown: LEDGER_ROLLOUT_MARKDOWN.replace("mirror first", "ledger first").split(
@@ -238,14 +208,11 @@ export const HANDOVER_MARKDOWN = `# Lease handover
 When a mirror stops, the leases it holds go back to the ledger in one batch, so the next holder does not wait for each lease to time out.
 `;
 
-/** One question's wording: its question and options. */
 export interface Wording {
   readonly question: string;
   readonly options: readonly { label: string; description?: string }[];
 }
 
-/** The decision block in PANE-6's spec, which a person's Rewrite rewrites: the document then
- *  holds the rewritten question and options, and the agent's own wording is a key away. */
 export const COLD_START_BLOCK = "cold-start";
 export const COLD_START_ORIGINAL: Wording = {
   options: [{ label: "Full replay" }, { label: "From the snapshot" }],
@@ -267,8 +234,6 @@ export const COLD_START_REWRITTEN: Wording = {
     "Should a cold start of the mirror replay the whole ledger, or load the last snapshot and replay only what came after it?\n\nA full replay takes about 40 minutes on today's ledger. The mirror writes a snapshot every 6 hours, so loading one leaves at most 6 hours of leases to replay, about 4 minutes.\n\n**Recommended: from the snapshot.** A snapshot holds every lease a full replay would rebuild, and the mirror is back 36 minutes sooner.",
 };
 
-/** The spec of PANE-6 as the lease-mirror implementer wrote it, and its decision block as it
- *  wrote it, before a person's Rewrite. */
 export const COLD_START_MARKDOWN = `# Cold start
 
 ## Summary
@@ -282,8 +247,6 @@ ${COLD_START_ORIGINAL.options.map((option) => `- ${option.label}`).join("\n")}
 :::
 `;
 
-/** The ask the pictures turn on: short, written mid-work, with words only its agent knows, and
- *  the rewrite a person's Rewrite gives it. */
 export const FLIP: Wording & { readonly minutesAgo: number } = {
   minutesAgo: 42,
   options: [{ label: "Keep" }, { label: "Flip" }],
@@ -304,12 +267,10 @@ export const FLIP_REWRITTEN: Wording = {
     "When the ledger refuses a lease, should the mirror keep retrying it, or hand it back at once and ask again on its next cycle?\n\nThe lease handler ships once this is decided. Last week the mirror retried 412 refused leases; 9 later went through, all within 30 seconds, and each retry held a ledger connection for up to 5 seconds.\n\n**Recommended: Flip.** Those 9 would also go through on the next cycle, and handing back frees about 30 minutes of ledger connection time a day.",
 };
 
-/** The ask whose rewrite fails, as one that changed an option's label would. */
 export const ORDER_ASK: Wording = {
   options: [{ label: "Ledger first" }, { label: "Mirror first" }],
   question: "Which service moves first?",
 };
-/** The failed rewrite: it renames the first option, which a rewrite keeps byte for byte. */
 export const ORDER_BROKEN_REWRITE: Wording = {
   options: [
     {
@@ -325,14 +286,10 @@ export const ORDER_BROKEN_REWRITE: Wording = {
     "Which service moves to the new cluster first: the ledger or the mirror?\n\nThe move starts on Monday, and the two cannot move on the same day, because the mirror reads the ledger's leases while it replays. Whichever moves second is down for about 20 minutes while it reconnects.\n\n**Recommended: ledger first.** The mirror can replay from a moved ledger; the ledger cannot wait on a moved mirror.",
 };
 
-/** The approval requests: the summary each was asked with, which the server words as "Approve
- *  spec.md (version N)? <summary>". */
 export const LEDGER_APPROVAL_SUMMARY =
   "The mirror-first plan, with the hand-back of R3 and its audit.";
 export const HANDOVER_APPROVAL_SUMMARY = "The first hand-back plan.";
 
-/** The ask a person's Rewrite rewrites: the lease-tool implementer's wording, and the
- *  rewrite's. */
 export const DRY_RUN_ORIGINAL: Wording = {
   options: [{ label: "Ship as is" }, { label: "Hold" }],
   question: "Ship `--dry-run` as is, or hold it for the R3 flip audit?",
@@ -352,30 +309,21 @@ export const DRY_RUN_REWRITTEN: Wording = {
     "Should the lease tool's new `--dry-run` flag ship in Monday's release, or wait until the R3 audit has closed?\n\n`--dry-run` prints what the tool would hand back and writes nothing. The R3 audit decides whether the mirror retries a refused lease or hands it back at once, so until it closes the flag prints today's retries.\n\n**Recommended: ship it as is.** It writes nothing, so the audit cannot make it wrong, only out of date for a week.",
 };
 
-/** The question one person handed to another: it waits on bruno, and dana handed it on. */
 export const HANDED_ON: Wording = {
   options: [{ label: "One batch" }, { label: "Split by shard" }],
   question: "Can the hand-back batch hold 500 leases, or should it split them by shard?",
 };
 
-/** The lease-mirror implementer's comment on PANE-5, posted as its own plain comment: the
- *  outcome of the flip audit, a sentence of which Quote reply quotes (COMMENT_QUOTE). */
 export const COMMENT_REWRITTEN =
   "The flip audit is done. Of last week's 412 refused leases, 9 went through on a retry, all within 30 seconds, so a retry wins back very little. I recommend Flip in the open question: hand a refused lease back at once and ask again on the next cycle.";
 
-/** What each quote of Quote reply puts in its box, as the demo's run checked it. Two paragraphs
- *  of the rewritten dry-run question, the recommendation's bold kept. */
 export const DRY_RUN_QUOTE =
   "> The R3 audit decides whether the mirror retries a refused lease or hands it back at once, so until it closes the flag prints today's retries.\n>\n> **Recommended: ship it as is.** It writes nothing, so the audit cannot make it wrong, only out of date for a week.\n\n";
-/** A sentence of the comment, in its thread's reply box. */
 export const COMMENT_QUOTE =
   "> Of last week's 412 refused leases, 9 went through on a retry, all within 30 seconds, so a retry wins back very little.\n\n";
-/** The line the reader typed in the flip audit's answer box before quoting its question. */
 export const APPEND_TYPED = "Flip. One thing I can't read here:";
 export const APPEND_QUOTE = `${APPEND_TYPED}\n\n> go with B per the train?\n\n`;
 
-/** The rollout architect's note on PANE-3's Conversation tab, written 95 minutes before the
- *  pictures' moment, and its middle paragraph quoted in the tab's composer. */
 export const ORDER_MESSAGE = {
   body: "The cluster team moved the window. The ledger can move on Monday only before 10:00; after that, its next slot is Thursday.\n\nThe mirror can move on any day, so if the ledger misses Monday morning, the mirror goes first and the ledger follows on Thursday.\n\nI will keep the order the open question settles on unless the ledger misses its slot.",
   minutesAgo: 95,
@@ -383,9 +331,6 @@ export const ORDER_MESSAGE = {
 export const MESSAGE_QUOTE =
   "> The mirror can move on any day, so if the ledger misses Monday morning, the mirror goes first and the ledger follows on Thursday.\n\n";
 
-/** The question on PANE-2 the reader answered in her own words three hours ago, asked an hour
- *  before that, and the lease-tool implementer's reply under the answer an hour after it, whose
- *  list, code and bold a Quote reply keeps. */
 export const ANSWERED = {
   answer: "One line for each: why the tool leaves it alone, and the lease's id.",
   answeredMinutesAgo: 60 * 3,
@@ -398,13 +343,9 @@ export const ANSWERED = {
 export const ANSWERED_QUOTE =
   "> - `skip` and the lease's id, for a lease another holder has\n>\n> - `stale` and the id, for a lease past its renewal\n>\n> **One thing changed:** the summary line counts the skipped leases too.\n\n";
 
-/** What Define answers, by the words the reader selected: the meaning from the record, the
- *  requirement of PANE-5's spec that defines it, and the asking agent's own words where it gives
- *  them. */
 export interface DemoDefinition {
   readonly words: string;
   readonly meaning: string;
-  /** The requirement of PANE-5's spec the definition cites, by its block id. */
   readonly requirement: string;
   readonly agent?: string;
 }

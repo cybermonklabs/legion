@@ -45,18 +45,6 @@ import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites } from "../threads/thread-layout";
 import { DashboardAskBody } from "./DashboardAskBody";
 
-/**
- * A thread of what waits on the reader (dispatch://INFRA-5702/spec#b-r-in-place): a row of the
- * reader's unread `me/replies`, read through its thread's own route - the ask, the comment or the
- * message - and never through the issue's whole comments or messages list. It draws the thread's
- * first entry and each write the reader has not read, each whole, the reply control the Inbox
- * draws for that kind of thread, and a link to the whole thread at its own address. Drawing it
- * marks nothing read: a reply the reader sends moves their read mark as their own write does,
- * and the item leaves.
- */
-
-/** The texts a thread's own read holds of what its item draws, which name what the thread cites:
- *  the root's body - an ask's question - and each reply's body. */
 function threadTexts(
   root: string,
   replies: readonly { readonly body: string }[] | null | undefined
@@ -68,8 +56,6 @@ const askTexts = (read: AskRead) => threadTexts(read.ask.question, read.replies)
 const commentTexts = (read: CommentRead) => threadTexts(read.comment.body, read.replies);
 const messageTexts = (read: MessageRead) => threadTexts(read.message.body, read.replies);
 
-/** A thread's own read as `useQueries` takes it: `Read` under `Key`, selected into the thread's
- *  texts, its key tagged with what it holds as `queryOptions` tags one. */
 type ThreadTextsRead<Read, Key extends QueryKey> = UseQueryOptions<
   Read,
   Error,
@@ -78,13 +64,6 @@ type ThreadTextsRead<Read, Key extends QueryKey> = UseQueryOptions<
 > &
   QueryKeyWithDataTag<Key, Read, Error>;
 
-/** The read of a thread's own route, the one this item draws from, answering its texts
- *  (`threadTexts`) from that kind's own read, by the row's kind: Dashboard waits on it before it
- *  asks for the names those texts cite. Each `select` is one function for every render, so a read
- *  is selected again only when it changes, and a read that changes shape fails to type-check
- *  rather than answering no texts. Its type is written out, with the key type each kind's own
- *  query infers: the inferred type names a file inside TanStack Query's core, which this package
- *  does not depend on, so its declaration could not be written (TS2742). */
 export function threadQuery(
   issueKey: string,
   row: Pick<MyReplyRow, "kind" | "thread_id">
@@ -102,7 +81,6 @@ export function threadQuery(
   }
 }
 
-/** One write of a thread as the item draws it. */
 interface Entry {
   readonly author: Actor;
   readonly body: string;
@@ -111,8 +89,6 @@ interface Entry {
   readonly tree?: DisplayTree;
 }
 
-/** The writes of `entries` the reader has not read: each the thread's row reads as unread
- *  (`unreadWrites`, the one rule every surface reads it by) that the reader did not write. */
 function unreadEntries<Write extends Entry>(
   row: MyReplyRow,
   entries: readonly Write[],
@@ -143,10 +119,6 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
 }
 
 function ThreadLink({ to }: { to: string }): ReactNode {
-  // On the new page the link opens the thread's record in Threads, `/issues/<KEY>/threads/<id>`
-  // with the key and the id of the thread's own address (dispatch://INFRA-5704/spec#b-r-addresses,
-  // R12): a thread's record goes by its ask's, its first comment's or its root message's id. On
-  // today's page it keeps the thread's own address.
   const [page] = useIssuePageChoice();
   const own = /^\/issues\/([^/]+)\/(?:asks|comments|messages)\/([^/?#]+)$/.exec(to);
   if (page === "outline" && own !== null) {
@@ -168,17 +140,12 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   );
 }
 
-/** Where a reply's send is held, by the thread it answers. */
 export function replySendKey(threadId: string): readonly unknown[] {
   return ["dashboard-thread-reply", threadId];
 }
 
 const noReturn = (): void => {};
 
-/** A comment's or a message's thread, from its own read (`CommentThread`, `MessageThread`): the
- *  root and each reply the reader has not read, the Inbox's reply control for the thread, in the
- *  palette of the page it is drawn on - or, where the root's author deleted it, the reply a draft
- *  kept for it - and the link to it. */
 function ReplyThread({
   closed,
   issueKey,
@@ -192,19 +159,13 @@ function ReplyThread({
   closed: boolean;
   issueKey: string;
   palette: AskPalette;
-  /** What the root is, which names each entry's source, the reply's parent and the address. */
   parentKind: "comment" | "message";
-  /** The thread's own read (`commentQuery`, `messageQuery`), which a sent reply reads again. */
   readQuery: { readonly queryKey: QueryKey };
-  /** The replies the reader has not read. */
   replies: readonly (CommentWithTrees | MessageWithTrees)[];
   root: CommentWithTrees | MessageWithTrees;
-  /** How a reply into a targeted message's thread is delivered. */
   thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
-  // Quote reply (`threads/quote-reply.ts`): the thread's words go into its reply
-  // box, while the root takes a reply and none of the box's is out.
   const { sending } = useSending(replySendKey(root.id));
   const entry = (post: CommentWithTrees | MessageWithTrees) => (
     <EntryView
@@ -214,9 +175,6 @@ function ReplyThread({
     />
   );
   return (
-    // The thread's writes and the shared reply box are not the page's words, so the item wears
-    // the mark of a value, as the margin's own cards do (`IssueMargin.tsx`); each entry's line
-    // and the link mark the page's own words inside it (`EntryView`, `ThreadLink`).
     <div className="space-y-2" {...authorText}>
       <QuotableText
         onQuote={
@@ -313,8 +271,6 @@ function MessageThread({
   if (read === undefined) return null;
   const root = read.message;
   const all = read.replies ?? [];
-  // A reply into a targeted thread is delivered as the thread's newest attempt was, which is how
-  // the Inbox's thread addresses one.
   const last = newestAttempt([root, ...all]);
   const target = root.target;
   return (
@@ -335,10 +291,6 @@ function MessageThread({
   );
 }
 
-/** An ask's thread, from its own read: the ask by its body (`DashboardAskBody`), in the
- *  palette of the page it is drawn on, each reply the reader has not read, the reply control
- *  while the ask takes one, and the link to it. Named apart from the Inbox's `AskThread`, which
- *  the composer census tells mounts apart by. */
 function AskThreadItem({
   issueKey,
   palette,
@@ -350,10 +302,6 @@ function AskThreadItem({
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
-  // Quote reply (`threads/quote-reply.ts`): an open ask's replies quote into the
-  // ask body's answer box, as its question and options do; a settled ask's record and replies
-  // into the thread's reply box, while no reply is out. Each box is named for this item alone,
-  // since the page can draw the same ask elsewhere beside it.
   const quoteInstance = useId();
   const answerQuoteKey = useMemo<MutationKey>(
     () => ["ask-answer-quote", row.thread_id, quoteInstance],
@@ -364,8 +312,6 @@ function AskThreadItem({
     [quoteInstance, row.thread_id]
   );
   const { sending: replySending } = useSending(["ask-reply", row.thread_id]);
-  // The thread is this item's own read, under the key the ask's form reads it by
-  // (`DashboardAskBody`), so the form reads no thread of its own and the ask it draws is this one.
   const read = useQuery(askThreadQuery(row.thread_id)).data;
   const open = read?.ask.state === "open";
   const takesQuote = read !== undefined && !open && takesReply(read.ask) && !replySending;
@@ -376,7 +322,6 @@ function AskThreadItem({
   const ask = read.ask;
   const replies = unreadEntries(row, read.replies ?? [], viewer);
   return (
-    // As `ReplyThread`'s: the ask body and the entries mark their own words.
     <div className="space-y-2" {...authorText}>
       <DashboardAskBody
         ask={ask}
@@ -412,9 +357,6 @@ function AskThreadItem({
   );
 }
 
-/** One thread item, by its kind. A row of any other kind draws nothing here. Its text names,
- *  including its citations and reply quote, stay passive (`CachedNaming`), as Dashboard's
- *  `agentNames="cache"` convention requires. A draft's addressed parties still read their states. */
 export function ThreadItem({
   closed,
   issueKey,
@@ -422,11 +364,8 @@ export function ThreadItem({
   row,
   viewer,
 }: {
-  /** The issue is closed, which takes replies all the same; the composer says so itself. */
   closed: boolean;
   issueKey: string;
-  /** The palette an ask's body and a comment's or a message's reply control draw in
-   *  (`DashboardAskBody`, `MentionComposer`): `main`'s unless the list hands the page's. */
   palette?: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;

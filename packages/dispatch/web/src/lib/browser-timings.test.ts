@@ -298,8 +298,6 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
       request_route: "/api/v1/agents/{session_id}/messages",
     });
 
-    // Dispatch's replay of the answer it kept for the key answers the run: its mark says so and
-    // counts the attempts, and names the replay's own timing ID.
     const replayed = "00000000-0000-4000-8000-000000000015";
     await send(
       "replay",
@@ -449,7 +447,6 @@ test("a live Send's own row, which keeps its id after storage, is saved once it 
   const id = "00000000-0000-4000-8000-000000000021";
   const earlier = "00000000-0000-4000-8000-000000000022";
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
-  // `UserMessage` draws the person's Send under its `send:` id from the press on.
   const sendRow = (rowKey: string) => {
     const row = document.createElement("div");
     row.dataset.agentTurn = "user";
@@ -469,7 +466,6 @@ test("a live Send's own row, which keeps its id after storage, is saved once it 
   try {
     history.replaceState(null, "", path);
     startBrowserVisit(path, "/agents/:sessionId/live", "live", undefined);
-    // A Send saved before this press names its message too, and is no candidate.
     const before = sendRow("earlier");
     before.dataset.dispatchTurn = `dispatch:${earlier}`;
     delete before.dataset.sendHeld;
@@ -490,7 +486,6 @@ test("a live Send's own row, which keeps its id after storage, is saved once it 
     );
     const row = sendRow("kept");
     await frames(2);
-    // The read can name the stored message while the write is still out: still held.
     row.dataset.dispatchTurn = `dispatch:${id}`;
     answer.resolve(
       Response.json({ id }, { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 })
@@ -566,7 +561,6 @@ test("an Inbox read opts in on every attempt for its press and joins the answeri
         request_route: "/api/v1/asks/{id}",
       },
     });
-    // The transport asks again after a no-route answer, and that attempt is timed too.
     const retried = press();
     expect((await client.getAsk("fixture", retried)).ask.id).toBe(answer.ask.id);
     expect(retried?.request).toEqual({
@@ -598,7 +592,6 @@ test("an Inbox read opts in on every attempt for its press and joins the answeri
 test.each(["unique", "ambiguous", "identity change"] as const)(
   "a measured draw across navigation keeps only a unique Event Timing match (%s)",
   async (outcome) => {
-    // Each case needs its own page-lifetime observer and pending press state.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?event-${outcome}`);
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
     const mark = spyOnTimingMarks();
@@ -750,7 +743,6 @@ test("only an issue Conversation answer marks its own visible completion", async
     if (timing === undefined) throw new Error("Answer request was not tracked");
     expect(timing.attempt()).toEqual([DISPATCH_TIMING_HEADER, "1"]);
 
-    // A live update draws the completion before the POST can confirm it.
     const result = document.createElement("p");
     result.dataset.askAnswerAt = at;
     result.dataset.askAnswerResult = id;
@@ -892,7 +884,6 @@ test.each([
 test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
   "first-screen mark on %s uses only an observed paint or a saved frame bound",
   async (outcome) => {
-    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${outcome}`);
     const main = document.createElement("main");
     main.id = "main-content";
@@ -958,7 +949,6 @@ test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-o
 test.each(["before the visit starts", "while the watch is running"] as const)(
   "an Inbox settled without content %s ends only its current watch, with no bound or late paint",
   async (settled) => {
-    // Each case needs its own visit and observer, independent of the process's other timing rows.
     const timings: typeof BrowserTimings = await import(
       `./browser-timings.ts?without-content-${settled}`
     );
@@ -976,7 +966,6 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
       }
       timings.startBrowserVisit("/", "/", "inbox", undefined);
       if (settled === "while the watch is running") {
-        // A hold of another screen cannot end this watch.
         expect(screen.pendingFrame).toBeDefined();
         release = timings.holdFirstScreenWithoutContent("inbox");
       }
@@ -992,7 +981,6 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
 
       release?.();
       release = undefined;
-      // The released state must not suppress a later visit in the same main.
       screen.now.mockReturnValue(0);
       screen.observe("/credentials/next", timings.observeBrowserTimings);
       timings.startBrowserVisit("/credentials/next", "/credentials/*", "inbox", undefined);
@@ -1011,22 +999,14 @@ test.each(["before the visit starts", "while the watch is running"] as const)(
   }
 );
 
-// The Inbox's Comment and Message rows (`/?type=comment,message`, also reached from `/replies`)
-// can draw their first row twice, and Chromium can deliver the first paint's Element Timing entry
-// after the row is drawn again, with `element` null, because its element is no longer connected.
-// A mark of the redraw overstates the first screen, so the mark keeps the paint of the first
-// eligible row, whether a frame of the watcher found the first row or the row was added after the
-// watcher's frame callback and painted before its next one.
 test.each(["on the page when the visit starts", "added after a frame callback"] as const)(
   "an Inbox first screen whose first row, %s, is drawn again before Chromium reports it keeps the first paint",
   async (first) => {
-    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?redrawn-${first}`);
     const main = document.createElement("main");
     main.id = "main-content";
     const list = document.createElement("ul");
     main.append(list);
-    // A row's age carries the Inbox's Element Timing name, as `Inbox.tsx` draws it.
     const row = () => {
       const item = document.createElement("li");
       const age = document.createElement("time");
@@ -1044,10 +1024,8 @@ test.each(["on the page when the visit starts", "added after a frame callback"] 
       const onPage = first === "on the page when the visit starts" ? row() : undefined;
       timings.startBrowserVisit("/", "/", "inbox", undefined);
       screen.runFrame(16);
-      // Otherwise the row comes in after the watcher's frame callback, which found no row.
       const firstRow = onPage ?? row();
       await Promise.resolve();
-      // The list is drawn again: its first row leaves the page before Chromium reports it.
       list.replaceChildren();
       const redrawn = row();
       await Promise.resolve();
@@ -1197,7 +1175,6 @@ test.each([
         seq: 1,
         v: 1,
       };
-      // Native message IDs are local to a session. The other visible pane already shows this ID.
       draw(other, renderedId, "assistant");
       tracker.observe(reply, performance.now() - 1, roundTrip);
       await frames();

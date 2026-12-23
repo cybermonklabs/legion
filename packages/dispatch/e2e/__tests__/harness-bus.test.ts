@@ -8,8 +8,6 @@ import { stackBus } from "../harness-bus";
 
 const makeDirectory = temporaryDirectories("harness-bus-");
 
-// The harness reads the port from natsd's output, not from a socket. Keep the stand-in alive
-// after it writes the logs so a refusal must come from the startup bound, not a child exit.
 function standInNatsd(provisioned: boolean) {
   const dir = makeDirectory();
   writeFileSync(

@@ -6,14 +6,11 @@ import { createIssue, createProject } from "./api";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The no-write check the dialog asks, for any project. A glob would read `?` as a wildcard. */
 const relatedRoute = /\/api\/v1\/projects\/[^/]+\/related(\?|$)/u;
 
 const astrolabeTitle = "Astrolabe drift spoils the mooring calibration";
 const zeppelinTitle = "Zeppelin ballast valve sticks in the cold";
 
-/** The check the dialog asks for a title holding `word`, awaited where the row needs its answer
- *  to have reached the page. */
 function checkFor(page: Page, word: string): Promise<unknown> {
   return page.waitForResponse(
     (response) =>
@@ -22,12 +19,6 @@ function checkFor(page: Page, word: string): Promise<unknown> {
   );
 }
 
-/** Hold the page's clock still, so a check about the debounce cannot race it. `install()` alone
- * leaves the clock running at real speed; `pauseAt` is what stops it. It takes a time on the
- * page's own installed clock, and the Node process's `Date.now()` can already be behind that
- * clock, which would ask it to move backwards, so the lead of a second is past any skew. It runs
- * every page timer that falls due inside the jump; at both call sites the title box is still
- * empty, so no check is armed and the jump arms none. */
 async function pauseClock(page: Page): Promise<void> {
   await page.clock.pauseAt(Date.now() + 1000);
 }
@@ -47,7 +38,6 @@ async function seedProject(): Promise<{ astrolabe: string; zeppelin: string }> {
   return { astrolabe: astrolabe.key, zeppelin: zeppelin.key };
 }
 
-/** The create dialog, opened with `c` from the shell, and its title box and related section. */
 async function openCreateDialog(
   page: Page
 ): Promise<{ dialog: Locator; related: Locator; title: Locator }> {
@@ -68,8 +58,6 @@ test("a title checked before an issue was filed is checked again, not answered f
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    // The dialog waits out `RELATED_DEBOUNCE_MS` before it checks a title; that is a page timer,
-    // so the page's own clock is what spends it.
     await page.clock.install();
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
@@ -82,9 +70,6 @@ test("a title checked before an issue was filed is checked again, not answered f
     await page.keyboard.press("Escape");
     await expect(first.dialog).toHaveCount(0);
 
-    // Filed between the two checks, as a colleague's issue would be. The section is advice about
-    // what exists now, so the second draft of the same title must be checked again rather than
-    // answered from what the dialog already held for it.
     const filed = await createIssue({
       project: "CORE",
       spec: "The astrolabe drifts while the mooring mast is calibrated.",
@@ -100,12 +85,8 @@ test("a title checked before an issue was filed is checked again, not answered f
   }
 });
 
-/** The phone-sized window the dashboard's own sheet layout is for: the dialog is full-bleed
- *  below `xl`, so everything it offers has to stand in these 667 pixels. */
 const phone = { height: 667, width: 375 };
 
-/** Four long-titled issues on one subject, so the check fills the section with its three items
- *  and the title typed in the dialog is a possible duplicate of them. */
 async function seedCrowdedProject(): Promise<void> {
   await createProject({ key: "CORE", name: "Core" });
   for (let index = 0; index < 4; index += 1) {
@@ -118,9 +99,6 @@ async function seedCrowdedProject(): Promise<void> {
   }
 }
 
-/** A control a person can press: brought into view as a browser brings it, it stands whole in
- *  the window. A dialog that scrolls meets this; one that paints past the bottom edge with
- *  nothing to scroll does not. */
 async function expectReachable(control: Locator, page: Page, what: string): Promise<void> {
   await control.scrollIntoViewIfNeeded();
   const box = await control.boundingBox();
@@ -151,8 +129,6 @@ test("the dialog's own actions stay in the window once the section fills", async
       "Create"
     );
 
-    // The refusal and its override sit below the section too, and the override is the only way
-    // past a possible duplicate - which is what a title this close to the listed items gets.
     await title.press("Enter");
     const anyway = dialog.getByRole("button", { name: "Create anyway" });
     await expect(anyway).toBeAttached();
@@ -169,8 +145,6 @@ test("a title whose rare words match an existing issue lists it with its link", 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    // The dialog waits out `RELATED_DEBOUNCE_MS` before it checks a title; that is a page timer,
-    // so the page's own clock is what spends it.
     await page.clock.install();
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
@@ -181,15 +155,12 @@ test("a title whose rare words match an existing issue lists it with its link", 
     const hit = related.getByRole("link", { name: `${seeded.astrolabe} ${astrolabeTitle}` });
     await expect(hit).toBeVisible();
     await expect(hit).toHaveAttribute("href", `/issues/${seeded.astrolabe}`);
-    // The draft must survive the click, so the link leaves this tab alone.
     await expect(hit).toHaveAttribute("target", "_blank");
     await expect(related.getByRole("link", { name: new RegExp(seeded.zeppelin) })).toHaveCount(0);
     await page.screenshot({
       path: testInfo.outputPath(`create-issue-related-${testInfo.project.name}.png`),
     });
 
-    // The control: a title sharing no rare word with anything in the project says so, in words
-    // that cannot be read as a check that never ran.
     await title.fill("Repaint the tender's bollards");
     await page.clock.runFor(RELATED_DEBOUNCE_MS);
     await expect(related.getByText(/searched .*and found nothing\.$/u)).toBeVisible();
@@ -204,8 +175,6 @@ test("typing sends one check per pause, never one per keystroke", async ({ brows
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    // The debounce is the subject, so the page's timers are this test's to drive: wall-clock
-    // typing would race the very timer being measured.
     await page.clock.install();
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
@@ -222,13 +191,11 @@ test("typing sends one check per pause, never one per keystroke", async ({ brows
     await expect(title).toHaveValue("Astrolabe drift");
     expect(checks).toBe(0);
 
-    // Fifteen keystrokes and all but the last millisecond of the rest have asked nothing.
     await page.clock.runFor(RELATED_DEBOUNCE_MS - 1);
     expect(checks).toBe(0);
     await page.clock.runFor(1);
     await expect.poll(() => checks).toBe(1);
 
-    // The pause is over, so nothing more is asked while the title stands.
     await page.clock.runFor(RELATED_DEBOUNCE_MS * 3);
     expect(checks).toBe(1);
   } finally {
@@ -247,10 +214,6 @@ test("an answer that arrives after the title changed is not shown for the new ti
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
 
-    // The first title's check is held, then released while the box already holds the second
-    // one - inside its debounce window, so the first check is still the one in flight and its
-    // answer really does land under the dialog's eyes. Released any later, react-query would
-    // have aborted it and the gate would never be asked.
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const { promise: firstAsked, resolve: asked } = Promise.withResolvers<string>();
     await page.route(relatedRoute, async (route) => {
@@ -269,13 +232,6 @@ test("an answer that arrives after the title changed is not shown for the new ti
     expect(await firstAsked).toBe("Astrolabe drift during mooring");
 
     await title.fill("Zeppelin ballast valve");
-    // Nothing on the page says a dropped answer was seen, so the row waits for the held answer
-    // to reach the page, lets react-query deliver it, and then gives the render a margin. The
-    // delivery needs a tick because react-query batches its notifications on a zero-delay
-    // timer, and this page's timers are the test's; one millisecond is nowhere near the second
-    // title's own 400 ms pause, which must not fire yet. The margin is Node's clock, since a
-    // page-side wait would never return. It is proven by the mutation the pull request
-    // records: with the display gate removed, this assertion fails, three runs of three.
     const answered = checkFor(page, "Astrolabe");
     release();
     await answered;
@@ -285,24 +241,13 @@ test("an answer that arrives after the title changed is not shown for the new ti
     // clock, since the page's is the test's and a page-side wait would never return.
     await sleep(250);
 
-    // The answer that landed is the first title's, so the dialog still says it is checking and
-    // shows no link to the issue that answer named.
     await expect(related.getByText("Checking for related items…")).toBeVisible();
     await expect(related.getByRole("link", { name: new RegExp(seeded.astrolabe) })).toHaveCount(0);
-    // While a check is out the section is busy, so a screen reader is not read "Checking for
-    // related items…" at every pause in someone's typing; it hears the answer alone.
     await expect(related).toHaveAttribute("aria-busy", "true");
 
-    // The second title's own pause then brings its own answer, and the dropped one never appears.
     const second = checkFor(page, "Zeppelin");
     await page.clock.runFor(RELATED_DEBOUNCE_MS);
     await second;
-    // react-query hands the answer to the dialog on a zero-delay timer of this page's clock, which
-    // the test holds, and the page sets that timer only once it has read the answer, which can be
-    // after Node saw the response arrive: a single millisecond moved before then fires nothing,
-    // and the link never draws. So the clock moves a millisecond at a time until it does; the
-    // title stands, so no time moved here can start another check. Each pass is a tick and one
-    // read, so the poll looks again a frame later rather than on Playwright's backoff.
     const answer = related.getByRole("link", { name: `${seeded.zeppelin} ${zeppelinTitle}` });
     await expect
       .poll(

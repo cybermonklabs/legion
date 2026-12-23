@@ -5,10 +5,6 @@ import { midnightToSeedAfter, ROW_CLOCK_REACH_MS, utcDay } from "../visual-day";
 
 const at = (iso: string): number => Date.parse(iso);
 
-/** The heading a visual row draws over an event of the seed: the event's day against the day of
- *  the row's page clock at its furthest, as the Activity tab and the priority margin read it.
- *  Each day is the UTC day, which is the local day of a page drawn in UTC, as the rows are; so
- *  the reading does not move with the zone this test runs in. */
 function headingAtReach(eventAt: number, seededAt: number): string {
   return dayLabel(utcDay(eventAt), utcDay(seededAt + ROW_CLOCK_REACH_MS));
 }

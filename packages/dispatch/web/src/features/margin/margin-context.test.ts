@@ -5,8 +5,6 @@ import type { RemarkRefusal } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_CLOSED_REFUSAL, REANCHOR_IN_PROGRESS, REANCHOR_REFUSALS } from "./margin-context";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -21,8 +19,6 @@ const REASONS: readonly RemarkRefusal["refused"][] = [
   "unsurrounded",
 ];
 
-/** The sentence a comment whose words are gone has always read, which the document rows measure
- *  (`packages/dispatch/e2e/compose-wait.e2e.ts`): every other refusal is built around it. */
 test("a comment whose words are gone reads exactly as it always has", () => {
   expect(REANCHOR_REFUSALS.gone("comment")).toBe(
     "The text you selected was changed or deleted, so this comment has nothing to attach to. " +
@@ -101,8 +97,6 @@ test("no re-anchor refusal calls an ask or a suggestion a comment, and each keep
           miscalled: false,
         });
       }
-      // Whichever of the three the reader meets, the draft is where they left it and a fresh
-      // selection is the way out.
       expect({ kind, reason, ends: text.endsWith("select the text again to attach it.") }).toEqual({
         kind,
         reason,
@@ -117,8 +111,6 @@ test("no re-anchor refusal calls an ask or a suggestion a comment, and each keep
   }
 });
 
-/** Words still on the page were not changed or deleted, and saying so sends the reader looking
- *  for an edit nobody made: that sentence belongs to `"gone"` alone. */
 test("only the refusal for words that read nowhere says they were changed or deleted", () => {
   for (const kind of KINDS) {
     expect({ kind, says: REANCHOR_REFUSALS.gone(kind).includes("was changed or deleted") }).toEqual(
@@ -140,12 +132,6 @@ test("only the refusal for words that read nowhere says they were changed or del
   }
 });
 
-/** The refusal for a block that still reads the words while nothing around them says which
- *  reading was the reader's: the word in front of their own reading was edited, or their own
- *  sentence was deleted and the reading left is one they never selected
- *  (`packages/dispatch/e2e/compose-wait.e2e.ts`). Both are the text around their words changing,
- *  and neither is the words being taken out of the document, so it must say neither that nor
- *  that the words moved. */
 test("the refusal for changed surroundings tells the reader what did change, and what did not", () => {
   for (const kind of KINDS) {
     const text = REANCHOR_REFUSALS.unsurrounded(kind);
@@ -158,13 +144,6 @@ test("the refusal for changed surroundings tells the reader what did change, and
   }
 });
 
-/** The refusal for two readings the same text surrounds - two of the reader's own block, or two
- *  of the document once that block is gone, both of them readings a kept placement answers:
- *  the text the reader read beside their words reads beside both, so the sentence may say
- *  neither that their surroundings changed nor that the words moved - the document step runs
- *  only once their own block is gone or no longer reads them, and nothing there says where
- *  their words sit now. What it has to say is the one true thing left: the words read in more
- *  than one place alike, so nothing says which of them the draft is about. */
 test("the refusal for readings nothing tells apart says why, and claims no edit", () => {
   for (const kind of KINDS) {
     const text = REANCHOR_REFUSALS.ambiguous(kind);
@@ -178,12 +157,6 @@ test("the refusal for readings nothing tells apart says why, and claims no edit"
   }
 });
 
-/** The refusal for a send whose composer kept nothing of where the reader selected - a selection
- *  across a block break, or a send held since before the placement was kept - whose words read
- *  in more than one place. Nothing was remembered to compare the text around those readings
- *  with, and that text is not the same from one to the next, so saying they read alike would be
- *  false; what is true is that the words read in more than one place and nothing kept of the
- *  selection says which was theirs. Their words never moved, and nobody deleted them. */
 test("the refusal for readings nothing was kept to tell apart claims no likeness, edit or move", () => {
   for (const kind of KINDS) {
     const text = REANCHOR_REFUSALS.unremembered(kind);
@@ -198,10 +171,6 @@ test("the refusal for readings nothing was kept to tell apart claims no likeness
   }
 });
 
-/** The compose whose document is not on screen: the margin has no editor to read the words
- *  with, so it knows nothing about them, and the way out is opening that document rather than
- *  selecting text in the one the reader is looking at. The draft-kept promise stays; the tail
- *  every other refusal ends on would be the wrong instruction here. */
 test("the refusal for a document that is not open says so, and names opening it as the way out", () => {
   expect(DOCUMENT_CLOSED_REFUSAL("comment")).toBe(
     "The document you selected the text in is not open, so there is nothing here to attach " +
@@ -219,9 +188,6 @@ test("the refusal for a document that is not open says so, and names opening it 
   }
 });
 
-/** What the composer reads while the margin waits for the reader's own document to bind its
- *  editor, in place of the server's words for a mark they never saw. Not a refusal: it asks
- *  nothing of them, claims nothing about their words, and the send goes again by itself. */
 test("the sentence for a recovery still running names what is being attached, and asks nothing", () => {
   expect(REANCHOR_IN_PROGRESS("comment")).toBe(
     "Re-attaching this comment to the text you selected, and sending it again…"

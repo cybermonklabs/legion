@@ -93,8 +93,6 @@ import {
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
 
-// Seeding writes go through the round-robin proxy, so either process may take them; run only when
-// both processes serve this tree, as in CI's dashboard run.
 test.skip(
   binaryB !== undefined || webDistOf("a") !== webDistOf("b"),
   "requires both Dispatch processes to serve this tree"
@@ -220,8 +218,6 @@ test("task drawing/search-ask against the reference: each ask hit draws as the h
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
-  // `ask-answer-text`'s task holds no block; an answer written with a task form over a heading
-  // holds the start's state and block to that fixture's.
   const seeded = await seedOriginAsks(
     [...ASK_SEARCH.eligible, ...ASK_SEARCH.controls],
     [answerFormFixture()]
@@ -237,7 +233,6 @@ test("task drawing/search-ask against the reference: each ask hit draws as the h
 });
 
 // SLOW(>=2s): fourteen documents, one comment naming each, and each hover card opened on two
-// contexts.
 test("task drawing/inline-fragment against the reference: the hover card draws the target's spec as the head draws it without the form's comment", async ({
   browser,
 }, testInfo) => {
@@ -377,7 +372,6 @@ test("task drawing/headline against the reference: the picker's ask row projects
 for (const fixture of formFixtures()) {
   for (const transition of [...TRANSITIONS, ...COMPOSITIONS]) {
     // SLOW(>=2s): a document seeded with the fixture's tree, opened live, and its view read after
-    // every keyboard or input method step.
     test(`task drawing/transition ${transition.name} in ${fixture.name}: the head draws each html node as the predicate reads its own tree after ${readAfter(transition)}`, async ({
       browser,
     }, testInfo) => {
@@ -398,7 +392,6 @@ for (const fixture of formFixtures()) {
 
   for (const row of SELECTIONS) {
     // SLOW(>=2s): a document seeded with the fixture's tree, opened live, and its view and the
-    // comment's box read after each key.
     test(`task drawing/transition ${row.name} in ${fixture.name}: ${row.key} from ${row.offset === 0 ? "before" : "after"} the comment puts a ${row.kind} selection over it and its box draws a mark, which ${row.onward} past it takes away, as the head draws each html node as the predicate reads its own tree after every key`, async ({
       browser,
     }, testInfo) => {
@@ -418,7 +411,6 @@ for (const fixture of formFixtures()) {
   }
 
   // SLOW(>=2s): a document seeded, a peer page typing into it, and the head's view read after
-  // every key of the peer's.
   test(`task drawing/transition remote-text in ${fixture.name}: a peer's words beside the comment show it and their removal hides it again`, async ({
     browser,
   }, testInfo) => {
@@ -438,7 +430,6 @@ for (const fixture of formFixtures()) {
 }
 
 // SLOW(>=2s): a document seeded with a task after a plain item, opened live, and its view read
-// after the key.
 test("task drawing/transition move-or-untask: Backspace joins the form's paragraph into the plain item above, and the comment it no longer qualifies shows", async ({
   browser,
 }, testInfo) => {
@@ -469,13 +460,11 @@ test("task drawing/transition move-or-untask: Backspace joins the form's paragra
   await evidence.attach();
 });
 
-// A row that fails part-way still attaches what it recorded.
 // biome-ignore lint/correctness/noEmptyPattern: the hook takes no fixture, only the row's info.
 test.afterEach(async ({}, testInfo) => {
   await attachRowEvidence(testInfo);
 });
 
-// The capture writes the hiding-off snapshot from the steps the transition rows recorded.
 test.afterAll(() => {
   if (capturingTransitions) writeCapturedTransitions();
 });

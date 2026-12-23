@@ -2,10 +2,6 @@ import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { masked, named, rowLimit, runBounded } from "./bounded-subprocess";
 
-// A child that is still sleeping when its own bound passes must say what it had written and which
-// processes were live, rather than leave a later reader with only its command and elapsed time.
-// The markers are passed through the environment so a failure that prints them proves it read the
-// child's pipes; the password proves each reported line was masked before it reached the public log.
 test(
   "a bounded child at its bound reports its last output and the processes it still runs",
   async () => {
@@ -48,10 +44,6 @@ test(
 );
 
 test("a child's name hides each password libpq reads and keeps the rest", () => {
-  // Each URL that carries a password is built from its parts, as replace-blocks-guard.test.ts
-  // builds its own, so this source holds no `user:password@host` literal for a credential scanner
-  // to stop on. Every password here is made up, and the forms include each one that file gives
-  // its driver.
   const withPassword = (password: string) =>
     `postgres://legion_test:${password}@127.0.0.1:5433/mine`;
   const hiddenUrl = withPassword("***");
@@ -125,8 +117,6 @@ test("a child's name hides each password libpq reads and keeps the rest", () => 
       "postgres://legion_test@127.0.0.1:5433/mine",
       "postgres://legion_test@127.0.0.1:5433/mine",
     ],
-    // Over-masked on purpose: a password may hold `/` or `?`, so an `@` later in the word reads
-    // as the end of one, and the port and the path go with it.
     "a URL with no password and an at sign in its query": [
       "postgres://127.0.0.1:5433/mine?application_name=a@b",
       "postgres://127.0.0.1:***@b",
@@ -178,16 +168,11 @@ test("a child's name hides each password libpq reads and keeps the rest", () => 
       "-XdPGPASSWORD=sekrit",
       "-XdPGPASSWORD=***",
     ],
-    // psql's `-1` is an option too, and groups with `-d` as a letter does.
     "the keyword form after psql's -1 grouped with -d": ["-1dpassword=sekrit", "-1dpassword=***"],
-    // Over-masked on purpose: after `-`, any run of letters reads as options, so a longer key that
-    // ends in a secret key is hidden too.
     "a longer key that ends in a secret key, after a short option": [
       "-dmypassword=x",
       "-dmypassword=***",
     ],
-    // A key after `-` stands after a character no key holds, so a long option hides as the
-    // keyword form does.
     "the keyword form as a long option": ["--password=sekrit", "--password=***"],
     "short options that hold no secret key": [
       "-dbname=x -dmydb -dpasswords=x -Xdbname=x",
@@ -199,11 +184,6 @@ test("a child's name hides each password libpq reads and keeps the rest", () => 
     "A child's name, which the cost line and a failure print on the run's stderr, still holds a " +
       "password of the form named, or hides other than what this row expects of that form."
   ).toEqual(Object.fromEntries(Object.entries(forms).map(([form, [, shown]]) => [form, shown])));
-  // `named` itself, for what it does beyond `masked` with an argument: each argument is masked on
-  // its own, so an empty `password=` at the end of one leaves the next whole; an argument that
-  // assigns PGPASSWORD, as `env` or a shell's `-c` takes it, hides its value; and a line break in
-  // an argument is escaped only after `masked` has read it. What `named` prints of the
-  // environment is the last row of this file.
   expect(
     {
       emptyInAnArgument: named({
@@ -242,10 +222,6 @@ test("a child's name hides each password libpq reads and keeps the rest", () => 
 });
 
 test("a child's name hides the sslpassword libpq reads, as it hides password", () => {
-  // `sslpassword` is the libpq connection parameter that holds the password of the client's SSL
-  // key, in the keyword form and as a URL query parameter alike, and libpq reads it beside
-  // `password`. `packages/envoy/loadtest/guard.go` counts it as a secret beside `password` too.
-  // Every password here is made up.
   const forms: Record<string, readonly [text: string, shown: string]> = {
     "the sslpassword keyword": [
       "host=127.0.0.1 sslpassword=sekrit dbname=mine",
@@ -268,16 +244,6 @@ test("a child's name hides the sslpassword libpq reads, as it hides password", (
 });
 
 test("a child's name prints an environment value only for a variable that tells runs apart", () => {
-  // The cost line and a failure print on the run's stderr, which CI keeps in a public log, so
-  // `named` prints an environment entry's value only where its variable tells one run of a command
-  // from another (`runTellingVariables`), and every other entry by its name alone: a token no mask
-  // knows, a connection string that holds a password, and PGPASSWORD alike. A caller whose runs
-  // differ only in such a name tells them apart by DISPATCH_E2E_CASE, whose value prints. A name
-  // the caller takes away prints as `NAME=`. `named` prints every name the caller gave but HOME,
-  // PATH and TMPDIR, which it leaves out because a caller writes them only to give a child a home,
-  // a path or a temporary directory, never to tell two runs apart. A value that prints is masked
-  // as an argument is, and is quoted as JSON writes it where it is empty or holds whitespace or a
-  // `"`, so `NAME=""` is an empty value and never a name taken away. Every value here is made up.
   const from = import.meta.url;
   expect(
     {

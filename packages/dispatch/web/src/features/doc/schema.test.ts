@@ -4,9 +4,6 @@ import type { BlockAttributeKind, BlockElementVersions, BlockSchema } from "../.
 import { compiledBlockSchema } from "./schema";
 import { schemaCreatable } from "./schema-creatable";
 
-/** The compiled manifest as the build that introduces one more typed block, "future", declares
- *  it: the version raised by one, and the block read from that version and created from it
- *  (`creatable`) or from the version after it. */
 function withFutureBlock(creatable: boolean): BlockSchema {
   const version = compiledBlockSchema.version + 1;
   return {
@@ -26,13 +23,10 @@ function withFutureBlock(creatable: boolean): BlockSchema {
   };
 }
 
-/** The manifest with its version raised by one and nothing else changed: the next release's
- *  build, which creates each element this one reads and creates only from that version. */
 function raisedByOne(schema: BlockSchema): BlockSchema {
   return { ...schema, version: schema.version + 1 };
 }
 
-/** The manifest with the named attributes of the typed block `type` taken out. */
 function withoutAttributes(schema: BlockSchema, type: string, names: string[]): BlockSchema {
   return {
     ...schema,
@@ -49,17 +43,10 @@ function withoutAttributes(schema: BlockSchema, type: string, names: string[]): 
   };
 }
 
-/** The versions an element of the manifest declares: read from `since` and created from
- *  `creatable_since`, each 1 where the manifest names none, as `schemaCreatable` reads them. */
 function versionsOf(element: BlockElementVersions): { creatable: number; since: number } {
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-// R is the newest `since` among elements this page may create, not the manifest's version. At 22
-// it is 18, check's branches; the task's issue, size, plan_role and ci_repo, read from earlier
-// versions, are created from 19 too; the task's pull_request, read from 20, is created from 23, and
-// its attests and workspace, read from 20 and 22, from 24.
-// Removing the newest element the page creates drops R to the next one's `since`.
 test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -115,17 +102,12 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     );
   }
 
-  // The decision group has been creatable since 15. Each element below was read from an earlier
-  // version and is created from 19.
   for (const element of [decision, reading, shaped, ...Object.values(decision.attributes)]) {
     expect(versionsOf(element)).toEqual({ creatable: 15, since: 12 });
   }
   expect(versionsOf(planRole)).toEqual({ creatable: 19, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
-  // The manifest stages three elements, each created only after this version: the task's attests
-  // and workspace from 24 and its pull_request from 23, in the attributes' order. The issue-tree
-  // form of needs stages apart (issue_tree_creatable_since).
   const creatableVersions = [
     ...(compiledBlockSchema.nodes ?? []),
     ...(compiledBlockSchema.marks ?? []),
@@ -171,19 +153,15 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       creatable_since: creatable,
     });
   }
-  // The task's issue is read from 17 and created from 19.
   expect(task.attributes.issue).toEqual({
     kind: "issue",
     since: 17,
     creatable_since: 19,
   });
-  // At versions 17 and 18, size cannot be created and does not raise R without skills and docs.
   for (const reads of [17, 18]) {
     const schema = { ...compiledBlockSchema, version: reads };
     expect(schemaCreatable(withoutAttributes(schema, "plan_task", ["skills", "docs"]))).toBe(12);
   }
-  // At 19, size becomes creatable. Without the newer branches and issue it raises R to 16;
-  // removing size too exposes ci_repo at 14.
   const withoutBranchesAndTaskFields = withoutAttributes(
     withoutBranches(compiledBlockSchema),
     "plan_task",
@@ -206,8 +184,6 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   }
   expect(versionsOf(program).since).toBe(versionsOf(subject).since);
 
-  // Before the decision group becomes creatable, each earlier task attribute counts toward R; the
-  // elements created from 19 and the decision group count for nothing.
   const newestFirst = ["merges", "owner", "parent"];
   const nextCreated = [owner, parent, subject];
   for (const reads of [12, 13, 14]) {
@@ -225,12 +201,8 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       schemaCreatable(withoutCreatedFrom19(withoutDecisionGroup(schema)))
     );
   }
-  // Version 15 creates the decision group, whose first reader is version 12.
   expect(schemaCreatable({ ...compiledBlockSchema, version: 15 })).toBe(12);
 
-  // At 18, skills and docs set R at 16; size and the other elements created from 19 count for
-  // nothing. Without task metadata, the decision group still sets R at 12; removing that group
-  // exposes the previously created task attributes.
   const before: BlockSchema = { ...compiledBlockSchema, version: 18 };
   expect(schemaCreatable(before)).toBe(16);
   expect(schemaCreatable(withoutCreatedFrom19(before))).toBe(16);
@@ -239,10 +211,6 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
-  // At 22, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
-  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their reader order. Version 19 has that R too.
-  // The version above creates the task's pull_request, which sets R to its since.
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);

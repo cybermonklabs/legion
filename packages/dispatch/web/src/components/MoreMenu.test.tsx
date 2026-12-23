@@ -44,7 +44,6 @@ test("its items are menu items, a check item where the action carries a checked 
     const lanes = within(menu).getByRole("menuitemcheckbox", { name: "Lanes" });
     expect(icebox).toHaveAttribute("aria-checked", "false");
     expect(lanes).toHaveAttribute("aria-checked", "true");
-    // The menu opens with the focus on its first item, and the arrows walk the rest.
     expect(mark).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(icebox).toHaveFocus();

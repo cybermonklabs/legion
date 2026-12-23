@@ -1,19 +1,11 @@
-/**
- * The draft matrix's coverage list, ask card (INFRA-1503): each composer census item that
- * `draft-matrix.ask.test.tsx` answers for, held to one of its tests or to one of the numbered
- * reasons below, as `__tests__/composer-census/coverage.ts` says.
- */
 import { answers, type CoverageEntry, cells } from "../../__tests__/composer-census/coverage";
 
-/** The hosts as the matrix file's titles name them. */
 const ANSWER = "Ask answer";
 const REPLY = "Ask reply";
 const COLLAPSED = "Ask reply, collapsed";
 
-/** Each cell writes its draft typed (the file's header). */
 const TYPED = ["typed"];
 
-/** The numbered reasons, said here alone, which the matrix file's header points to. */
 const REASONS = {
   1: "1. Which side of the ask's thread the answer field sits on, and which end of the thread the reply composer sits at (`answerFirst`, `composerFirst`), is the reader's thread order (`useThreadOrder`), which the card never sets: a pick in the Inbox's display menu changes it for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). The card hands its body the thread with the order's side (`AskBodyProps.thread`, `AskBodyProps.answerFirst`), and the body draws, under the question, the form that holds its answer field and the thread as one list of two blocks, each keyed by a literal of its own (`answer`, `thread`), so a pick moves the answer field past the thread on screen with both still mounted. Inside a thread a pick moves the reply composer to the thread's other end, which ends its mount at one end and starts it at the other, for the same ask, and the composer drawn there holds the ask's one draft (`useReplyDraft(ask.id)`), as the composer of a card ended and drawn again does; the shell draws no card before it knows who is signed in, and another person's sign-in forgets every ask draft (`DraftStore.signedIn`).",
   2: '2. Each host draws its cards with one thread, a literal of its own (`thread="collapsed"` in the Conversation and a decision block, `thread="inline"` or the default elsewhere), so no card moves its reply composer between its inline thread and its collapsed one (the card draws `AskThreadDisclosure` or `AskThread` by its `thread` alone); both composers hold the ask\'s one draft (`useReplyDraft(ask.id)`).',
@@ -27,15 +19,12 @@ const REASONS = {
   10: "10. The Inbox reading pane's approval request draws its ask's inline thread alone (`AskThread`), with no card (`ApprovalExchange` in `ReadingPane.tsx`): its reply composer standing under the open ask too (`repliesWhileOpen`, a literal of its own, which no card passes), from its own read of the ask's thread (6), in the reader's order (1). Its column keys it by its request's ask (`<ApprovalExchange key={ask.id}>` in `ApprovalBody`), so it is never drawn for another ask, and the ask the thread stands under (`current`) is that ask, as the read reads it once settled: its composer holds the ask's one draft (`useReplyDraft(ask.id)`), as every other composer of the ask does, and the census follows it no further up (`APPROVAL_EXCHANGE` in `__tests__/composer-census/trees.ts`), as it follows a card no further.",
 } as const;
 
-/** The answer field's mount, which the ask body draws, with the ask body's own items about it;
- *  and the reply composer's in each thread. */
 const ANSWER_MOUNT = "AskBody <MentionField askAnswer={true}>";
 const ANSWER_FIELD = `AskBody | ${ANSWER_MOUNT}`;
 const INLINE_COMPOSER = "AskThread | AskThread <AskReplyComposer>";
 const COLLAPSED_COMPOSER = "AskThreadDisclosure | AskThreadDisclosure <AskReplyComposer>";
 
 export const coverage: readonly CoverageEntry[] = [
-  // The answer field, in its body, whose form the card holds.
   ...answers(
     `AskCard | ${ANSWER_MOUNT} | address prop | useAskAnswerForm({ ask })`,
     cells(`${ANSWER} · the card drawn for another ask, then back`, TYPED)
@@ -57,7 +46,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${ANSWER} · the page reloaded, then back`, TYPED)
   ),
 
-  // The reply composer, in the card's inline thread.
   ...answers(
     `${INLINE_COMPOSER} | address prop | ask={ask}`,
     cells(`${REPLY} · the card drawn for another ask, then back`, TYPED)
@@ -75,7 +63,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${REPLY} · the page reloaded, then back`, TYPED)
   ),
 
-  // The reply composer, behind the collapsed thread's Write a reply.
   ...answers(
     `${COLLAPSED_COMPOSER} | address prop | ask={ask}`,
     cells(`${COLLAPSED} · the card drawn for another ask, then back`, TYPED)
@@ -107,8 +94,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${COLLAPSED} · the page reloaded, then back`, TYPED)
   ),
 
-  // Where the card draws its inline thread: under its record, and in its body while the ask takes
-  // an answer.
   ...answers('AskCard | AskThread | conditional | !(thread === "collapsed") ? …', {
     reason: REASONS[2],
   }),
@@ -139,8 +124,6 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[8],
   }),
 
-  // Where the card draws its collapsed thread: under its record, and in its body while the ask
-  // takes an answer.
   ...answers('AskCard | AskThreadDisclosure | conditional | (thread === "collapsed") ? …', {
     reason: REASONS[2],
   }),
@@ -173,7 +156,6 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[8],
   }),
 
-  // Where the body draws the thread the card hands it: under the question, beside its form.
   ...answers("AskBody | AskThread | conditional | (inBlock) ? …", { reason: REASONS[3] }),
   ...answers("AskBody | AskThread | conditional | !(inBlock) ? …", { reason: REASONS[3] }),
   ...answers("AskBody | AskThread | conditional | !(thread === undefined) ? …", {
@@ -209,7 +191,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),
 
-  // Where the reading pane's approval request draws the inline thread, with no card.
   ...answers("ApprovalExchange | AskThread | address prop | ask={current}", {
     reason: REASONS[10],
   }),
@@ -227,7 +208,6 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[10] }
   ),
 
-  // Where the collapsed thread draws `AskThread` for its replies alone.
   ...answers("AskThreadDisclosure | AskThread | conditional | !(replyCount === 0) ? …", {
     reason: REASONS[9],
   }),

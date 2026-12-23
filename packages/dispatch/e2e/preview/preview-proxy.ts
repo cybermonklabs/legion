@@ -1,17 +1,3 @@
-/** The preview's tailnet door: `tailscale serve` sends https://$PREVIEW_HOST/ to this listener on
- *  127.0.0.1:$PREVIEW_PROXY_PORT, which forwards it to the dev sign-in server at its own loopback
- *  origin, $PREVIEW_TARGET. Under dev sign-in the server answers only its own Host, takes a write
- *  only from its own Origin, and refuses a sign-in that carries a forwarding header
- *  (packages/envoy/internal/dispatch/routes/devsignin.go), so this proxy sends the target's Host,
- *  drops the forwarding headers `tailscale serve` adds, rewrites the page's Origin to the target's,
- *  and turns a redirect to the target's origin into a path. Another Host is answered 421.
- *
- *  Dev sign-in lets whoever reaches it sign in as any person it names, and the node's tag is
- *  reached by more than members' own devices (README.md, "Who reaches it"). So the proxy answers
- *  only a request that carries `Tailscale-User-Login`: `tailscale serve` deletes any value a client
- *  sends and sets it only for a member's own device, never for a tagged node or a source behind a
- *  subnet router (tailscale ipn/ipnlocal/serve.go, addTailscaleIdentityHeaders). Any other request
- *  is answered 403 MEMBER_DEVICE_ONLY. */
 import {
   forwardedHeaders,
   isWebSocketUpgrade,
@@ -31,8 +17,6 @@ function required(name: string): string {
 const target = new URL(required("PREVIEW_TARGET"));
 const host = required("PREVIEW_HOST").toLowerCase();
 const origin = `https://${host}`;
-/** `devsignin.go`'s forwarding headers; `tailscale serve` also adds its identity headers,
- *  `Tailscale-User-*`, which are dropped as well. */
 const forwarding: Record<string, true> = {
   forwarded: true,
   via: true,

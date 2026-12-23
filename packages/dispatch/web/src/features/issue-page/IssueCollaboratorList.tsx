@@ -22,8 +22,6 @@ import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
-/** The page's word for each Legion role's list, and for each way a collaborator worked the
- *  issue: every token the contract declares has one. */
 const ROLE_WORDS: Readonly<Record<LegionRole, string>> = CONTROL_LABELS.collaborator_roles;
 const REASON_WORDS: Readonly<
   Record<NonNullable<IssueCollaboratorPerson["reasons"]>[number], string>
@@ -37,10 +35,6 @@ function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** One collaborator's row: who, then the line that says how they worked the issue, on the
- *  page's paper inside its line. `data-collaborator` marks the row's own name, which a test
- *  selects instead of the row's shape, since the detail line can name another session (the one
- *  that replaced this row's). */
 function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
   return (
     <li className={`min-w-0 rounded-lg border p-3 break-words ${pageLineBorder} ${pagePaperBg}`}>
@@ -76,42 +70,18 @@ function Worked({
   );
 }
 
-/**
- * Everyone who worked the issue, running or not (`GET /issues/{key}/collaborators`): Legion's
- * agents by role, other agent sessions, and people. Each agent is an `AgentName` link to its live
- * conversation, its running state from the agents registry, so a replaced or stopped agent is one
- * click from the conversation it had; a person is their login as plain text, as everywhere.
- *
- * It is drawn in the People section of the issue page's one right-hand panel, behind that
- * section's own disclosure (`details-more.tsx`), where the nine-tab
- * page gave it a tab of its own. Each of its three lists is drawn 20 at a time with Show more
- * under it (`useListPages`), Legion's agents as one list across their roles. What a read answered
- * stays drawn when a later read fails, and no failure is said over it; the failure and its Retry
- * are drawn only while no read has answered.
- */
 export function IssueCollaboratorList({
   issueKey,
   owner,
 }: {
   issueKey: string;
-  /** The control that opens the list, which the focus goes to when the list's Retry goes. */
   owner: RefObject<HTMLElement | null>;
 }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));
-  // Each list's pages, which hold the box its entries are drawn in, where a press of its Show
-  // more finds the first entry it drew.
   const legionPages = useListPages();
   const otherPages = useListPages<HTMLUListElement>();
   const peoplePages = useListPages<HTMLUListElement>();
-  // The Retry the reader pressed goes with its line once the read lands, and the focus with it:
-  // the focus goes to the control that opens the list rather than fall to the page, as Unpin in
-  // Pinned hands it on (`IssuePins.tsx`). It is never disabled while it reads again, so a read
-  // that fails again leaves the focus on it: Chromium drops the focus of a focused button that
-  // turns disabled to the page. It reads busy then, and a press while the list is read joins
-  // that read rather than ending it and sending another (`retryRead`).
   const retry = useRetryHandOff(() => owner.current);
-  // The failure line stands in place of the loading line while the read stands failed
-  // (`standsFailed`).
   const failure = standsFailed(query) ? (
     <DetailsErrorLine
       failure={query.errorUpdateCount}
@@ -159,8 +129,6 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_legion}</SectionHeading>
           {groupsDrawn(sections.legion, ({ agents }) => agents, legionPages.drawn).map(
             ({ entries, group: { role } }) => {
-              // A role the deployment defines has no word of the page's, so its list is titled
-              // with its own name, as the collaborators tab titles it.
               const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
               return (
                 <section aria-label={word} className="space-y-2" key={role}>

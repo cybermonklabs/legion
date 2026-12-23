@@ -7,9 +7,6 @@ import type { FakeModelRequests, FakeModelRule } from "../fake-model";
 import { withoutHarnessPort } from "../harness-ports";
 import { eventually, rowLimit } from "./bounded-subprocess";
 
-// The stand-in model is the browser harness's own fixture (e2e/fake-model.ts), so these tests run
-// here, against a stand-in of their own on a port the OS chooses, read from its listening line, as
-// e2e/__tests__/fake-envoy.test.ts runs the fake Envoy.
 const fakeModelModule = fileURLToPath(new URL("../fake-model.ts", import.meta.url));
 
 let origin = "";
@@ -90,7 +87,6 @@ test(
       250
     );
 
-    // A delayed answer belongs to the request object of the old state, not the reset's list.
     const oldAnswer = post("/chat/completions", { messages: [], model: "before-reset" });
     await eventually("the second call to arrive before reset", async () => {
       const seen = await requestsSeen();
@@ -111,8 +107,6 @@ test(
   rowLimit("short")
 );
 
-/** Posts a streamed request for `model` and answers the text of each delta of the reply, in
- *  either protocol, and how many milliseconds after the request each one arrived. */
 async function streamedPieces(
   path: string,
   model: string
@@ -158,9 +152,6 @@ async function streamedPieces(
   return { arrived, pieces };
 }
 
-// The stand-in runs in a process of its own, so its pace is read on the platform clock. A piece can
-// only arrive after it was sent, so a piece's arrival measured from the request is a bound the
-// stand-in's pace sets, whatever the machine's load.
 test(
   "a reply with chunkMs streams its text in pieces of 20 characters, each that long after the one before",
   async () => {
@@ -186,7 +177,6 @@ test(
         text,
       ]);
     }
-    // The record of a slow call holds its whole answer once its last piece is sent.
     await eventually("the slow calls' whole answers to be recorded", async () => {
       const { requests } = await requestsSeen();
       return requests.filter((request) => request.answer?.includes("ccccc")).length === 4;

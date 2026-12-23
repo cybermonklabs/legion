@@ -1,19 +1,7 @@
-/**
- * The composer census (INFRA-1503), its first part: the program it reads. Every module under the
- * root it is given, tests left out, parsed into syntax trees (no type checker), its imports
- * resolved by path, and its components and their uses indexed, so that the census sees exactly
- * the files under that root. `trees.ts`, with its walk up (`walk.ts`), `forms.ts` and
- * `lifetime.ts` read the census's items out of it, and `census.ts` names them.
- *
- * The census lives here. It began as a scratch script outside the repository (version 2 at
- * dispatch://INFRA-1503/artifact/composer-census-ts), which this module replaces as its source,
- * so that `composer-census.test.ts` runs it at every head.
- */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import * as ts from "typescript";
 
-/** A test, a test helper, a fixture or a coverage list, which the census leaves out. */
 export function isTestPath(rel: string): boolean {
   return (
     /\.test\.tsx?$/.test(rel) ||
@@ -25,8 +13,6 @@ export function isTestPath(rel: string): boolean {
 }
 
 function listFiles(root: string, dir: string, out: string[]): string[] {
-  // Sorted, so that the census meets the mounts and the places they are drawn in one order on
-  // every machine.
   for (const name of readdirSync(dir).sort()) {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) listFiles(root, full, out);
@@ -38,11 +24,9 @@ function listFiles(root: string, dir: string, out: string[]): string[] {
 interface Binding {
   readonly from: string | undefined;
   readonly name: string;
-  /** An import's module as the import names it, a library's where `from` is undefined. */
   readonly spec?: string;
 }
 
-/** A module, by its path under the root, which is also its syntax tree's file name. */
 export interface Mod {
   readonly rel: string;
   readonly sf: ts.SourceFile;
@@ -52,19 +36,14 @@ export interface Mod {
   readonly stars: string[];
 }
 
-/** A component, or a hook read as one: a top-level function of a module, or a class component
- *  read through its `render`. */
 export interface Comp {
   readonly id: string;
   readonly name: string;
   readonly mod: Mod;
   readonly fn: ts.SignatureDeclaration & { body?: ts.Node };
-  /** A class component's class, whose `render` is `fn`: its props are `this.props`, and its
-   *  state `this.state`. */
   readonly cls?: ts.ClassDeclaration;
 }
 
-/** One place a component is drawn: a JSX element whose tag names it. */
 export interface Use {
   readonly element: ts.Node;
   readonly mod: Mod;
@@ -142,7 +121,6 @@ function readStatements(mods: ReadonlyMap<string, Mod>, mod: Mod): void {
   }
 }
 
-/** The function a top-level declaration holds, through `memo(...)` and `forwardRef(...)`. */
 export function componentFunction(node: ts.Node): Comp["fn"] | undefined {
   if (ts.isFunctionDeclaration(node) && node.body !== undefined) return node;
   if (!ts.isVariableDeclaration(node) || node.initializer === undefined) return undefined;
@@ -156,7 +134,6 @@ export function componentFunction(node: ts.Node): Comp["fn"] | undefined {
   return undefined;
 }
 
-/** A class component's `render`: a top-level class with a `render` method. */
 function classRender(node: ts.Node): ts.MethodDeclaration | undefined {
   if (!ts.isClassDeclaration(node)) return undefined;
   return node.members.find(
@@ -167,7 +144,6 @@ function classRender(node: ts.Node): ts.MethodDeclaration | undefined {
   );
 }
 
-/** Reads every module under `root`, tests left out, with its components and their uses. */
 export function readProgram(root: string): Program {
   const mods = new Map<string, Mod>();
   for (const path of listFiles(root, root, [])) {
@@ -226,7 +202,6 @@ export function readProgram(root: string): Program {
   return program;
 }
 
-/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant. */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
@@ -256,8 +231,6 @@ function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefin
   return undefined;
 }
 
-/** The declaration that the export `name` of `mod` stands for, by its id (`<module>#<name>`),
- *  followed through re-exports, and through a `lazy()` constant to the component it loads. */
 export function resolveExport(
   program: Program,
   mod: Mod,
@@ -281,7 +254,6 @@ export function resolveExport(
   return undefined;
 }
 
-/** The declaration a name of `mod` stands for, by its id (`<module>#<name>`). */
 export function resolveLocal(
   program: Program,
   mod: Mod,
@@ -298,7 +270,6 @@ export function resolveLocal(
     : resolveExport(program, target, imported.name, depth + 1);
 }
 
-/** The declaration an id (`<module>#<name>`) names. */
 export function declOf(program: Program, id: string | undefined): ts.Node | undefined {
   if (id === undefined) return undefined;
   const at = id.lastIndexOf("#");
@@ -333,15 +304,12 @@ export function spreads(element: ts.Node): ts.JsxSpreadAttribute[] {
   );
 }
 
-/** The component a JSX tag names, by its id, or undefined for an element or a library one. */
 export function tagComp(program: Program, mod: Mod, element: ts.Node): string | undefined {
   const tag = tagOf(element);
   if (tag === undefined || !ts.isIdentifier(tag) || !/^[A-Z]/.test(tag.text)) return undefined;
   return resolveLocal(program, mod, tag.text);
 }
 
-/** The top-level component a node sits in: only top-level component functions and class
- *  components' `render`s are indexed, so the first one found going up is it. */
 export function compOf(program: Program, node: ts.Node): Comp | undefined {
   let current: ts.Node | undefined = node;
   while (current !== undefined) {
@@ -352,11 +320,8 @@ export function compOf(program: Program, node: ts.Node): Comp | undefined {
   return undefined;
 }
 
-/** A top-level function or constant of a module, which a component the module's own or an
- *  importer's uses as a helper. */
 export type ModuleHelper = ts.FunctionDeclaration | ts.VariableDeclaration;
 
-/** Whether `node` is a declaration of a named top-level function or constant. */
 export function isModuleHelper(node: ts.Node): node is ModuleHelper {
   if (ts.isFunctionDeclaration(node)) {
     return node.name !== undefined && ts.isSourceFile(node.parent);
@@ -369,7 +334,6 @@ export function isModuleHelper(node: ts.Node): node is ModuleHelper {
   );
 }
 
-/** The top-level function or constant a node outside every component sits in, if any. */
 function moduleHelperOf(node: ts.Node): ModuleHelper | undefined {
   let found: ModuleHelper | undefined;
   for (let current: ts.Node = node; !ts.isSourceFile(current); current = current.parent) {
@@ -378,18 +342,14 @@ function moduleHelperOf(node: ts.Node): ModuleHelper | undefined {
   return found;
 }
 
-/** A module helper's name. */
 export function helperName(helper: ModuleHelper): string {
   return helper.name?.getText() ?? "";
 }
 
-/** A module helper's id, which its module's components and its importers resolve it by. */
 export function helperId(program: Program, helper: ModuleHelper): string {
   return `${modOf(program, helper).rel}#${helperName(helper)}`;
 }
 
-/** Whether an identifier names something where it stands, rather than reading a value: a
- *  declaration, a property, an attribute or a tag. */
 function namesHere(node: ts.Identifier): boolean {
   const parent = node.parent;
   if (ts.isPropertyAccessExpression(parent)) return parent.name === node;
@@ -420,9 +380,6 @@ function namesHere(node: ts.Identifier): boolean {
 
 const refsMemo = new WeakMap<Program, Map<string, ts.Identifier[]>>();
 
-/** Every identifier of the program that reads the top-level declaration `id` (`<module>#<name>`)
- *  as a value, under whatever name its module knows it by: its own module's and its importers'.
- *  A JSX tag is no such read: a component's tags are its uses (`Program.usesById`). */
 export function moduleRefs(program: Program, id: string): readonly ts.Identifier[] {
   const memo = refsMemo.get(program) ?? new Map<string, ts.Identifier[]>();
   refsMemo.set(program, memo);
@@ -460,10 +417,6 @@ export function moduleRefs(program: Program, id: string): readonly ts.Identifier
   return out;
 }
 
-/** The components a node is drawn in: the one it sits in, or, in a helper of its module (a
- *  top-level function or constant), each component that reads the helper, however many helpers
- *  away. None for a node outside both, as the root `main.tsx` renders, or in a class's method
- *  other than its `render`. */
 export function drawnIn(program: Program, node: ts.Node, seen = new Set<ts.Node>()): Comp[] {
   const comp = compOf(program, node);
   if (comp !== undefined) return [comp];
@@ -483,20 +436,15 @@ export function modOf(program: Program, node: ts.Node): Mod {
   return mod;
 }
 
-/** Where a node is, as `<path under the root>:<line>`: for a reader of a failure, never a key. */
 export function where(node: ts.Node): string {
   const sf = node.getSourceFile();
   const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
   return `${sf.fileName}:${line}`;
 }
 
-/** A node's own text with its whitespace run together, the form an item's key holds it in. */
 export function text(node: ts.Node): string {
   return node.getText().replace(/\s+/g, " ").trim();
 }
-
-// ---------------------------------------------------------------------------------------------
-// Scope: what an identifier inside a component names.
 
 export type Found =
   | { readonly kind: "prop"; readonly prop: string }
@@ -544,7 +492,6 @@ function declaredIn(statements: readonly ts.Statement[], name: string): Found | 
   return undefined;
 }
 
-/** `this.props` or `this.state` in a class component. */
 export function isThis(
   node: ts.Node,
   member: "props" | "state"
@@ -556,8 +503,6 @@ export function isThis(
   );
 }
 
-/** A class component's local read out of `this.props` (`const { children } = this.props`) is
- *  the prop it names, as a function component's parameter is. */
 function classProp(found: Found, comp: Pick<Comp, "cls">): Found {
   if (comp.cls === undefined || found.kind !== "local") return found;
   const init = found.decl.initializer;
@@ -568,9 +513,6 @@ function classProp(found: Found, comp: Pick<Comp, "cls">): Found {
   return { kind: "prop", prop: (top.propertyName ?? top.name).getText() };
 }
 
-/** What `ident` names inside `comp`: one of its props, a local, a parameter of a function inside
- *  it, or something of its module or the globals. Looked up from a module's top level (`{ mod }`,
- *  no `fn`), a name no function or block binds is the module's. */
 export function lookup(
   ident: ts.Identifier,
   comp: Pick<Comp, "cls" | "mod"> & { readonly fn?: ts.Node }
@@ -615,7 +557,6 @@ export function lookup(
   return { kind: "global" };
 }
 
-/** The identifiers an expression reads, leaving out property names, keys, JSX tags and types. */
 export function readIdentifiers(root: ts.Node, skipFunctions = false): ts.Identifier[] {
   const out: ts.Identifier[] = [];
   const visit = (node: ts.Node) => {
@@ -665,14 +606,11 @@ const ROUTE_HOOKS = new Set([
 const QUERY_HOOKS = new Set(["useQuery", "useSuspenseQuery", "useQueries", "useInfiniteQuery"]);
 const MEMO_HOOKS = new Set(["useMemo", "useCallback", "useDeferredValue"]);
 
-/** One thing an expression depends on: a prop of its component by name, or another source
- *  (a state, the route, a read, a hook, a ref, a list's item, a parameter) the walk stops at. */
 export interface Dep {
   readonly kind: "prop" | "state" | "route" | "query" | "hook" | "ref" | "list item" | "param";
   readonly name: string;
 }
 
-/** The props and state a class component's expression reads through `this`. */
 function classReads(root: ts.Node): Dep[] {
   const deps: Dep[] = [];
   const visit = (node: ts.Node) => {
@@ -692,7 +630,6 @@ function classReads(root: ts.Node): Dep[] {
   return deps;
 }
 
-/** What an expression inside `comp` depends on: its props, state, route, reads and hooks. */
 export function dependsOn(root: ts.Node, comp: Comp, seen = new Set<ts.Node>()): Dep[] {
   const deps: Dep[] = comp.cls === undefined ? [] : classReads(root);
   for (const ident of readIdentifiers(root)) {
@@ -752,8 +689,6 @@ export function dependsOn(root: ts.Node, comp: Comp, seen = new Set<ts.Node>()):
           deps.push({ kind: "list item", name: ident.text });
           deps.push(...dependsOn(parent.expression.expression, comp, seen));
         } else if (helper !== undefined) {
-          // A helper, the component's own or its module's: each call the component makes hands
-          // the parameter its argument.
           for (const call of callsOf(helper, comp)) {
             const argument = call.arguments[found.index];
             if (argument !== undefined) deps.push(...dependsOn(argument, comp, seen));

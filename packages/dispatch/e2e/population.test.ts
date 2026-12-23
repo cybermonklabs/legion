@@ -1,9 +1,3 @@
-// The population index (//packages/dispatch:e2e_population) is what every check of the browser
-// suite counts targets from, so a spec that no target runs, or a target whose projects are not
-// the ones its runner selects, is a check reading a population that is not the suite. These tests
-// hold the index to this package's spec files, to the lane projects of
-// .github/scripts/dispatch-browser-shard-suite.sh, and to the projects each step target's own
-// runner names.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,10 +6,8 @@ import { fileURLToPath } from "node:url";
 import { verifiedGithubSpecs } from "./configurations";
 import { specFiles } from "./no-browser-rows";
 
-/** packages/dispatch, the directory the index names paths from. */
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
 
-/** The index as the rule writes it, beside this package in the target's copy. */
 type Population = {
   readonly targets: readonly {
     readonly label: string;
@@ -31,10 +23,6 @@ type Population = {
   }[];
 };
 
-/** The step targets the index gives projects that no command of theirs names, each with the
- *  runner that selects them: a package.json script, or a script of this package. The index's
- *  projects for such a target are the `--project=` names of that runner, and a target the index
- *  holds that is missing here fails the test rather than going unchecked. */
 const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
@@ -44,15 +32,8 @@ const stepRunners: Record<string, string> = {
   "//packages/dispatch:e2e_visual": "file:e2e/visual-run.sh",
 };
 
-/** The projects a two-process run takes, which its runner names in no `--project`: the config's
- *  `multiprocessProjects`. A run under DISPATCH_E2E_PROCESSES=2 selects these alone; a runner that
- *  names no project and is no two-process run selects projects this test does not know. */
 const twoProcessProjects = ["chromium"];
 
-/** The spec files e2e/playwright.config.ts runs only under an environment variable, each with the
- *  assignments that admit it and the text of the config's gate. A target whose data names such a
- *  spec and whose own command sets none of them never runs it, and an index that placed the spec
- *  under it would give the spec a target no run has. */
 const gatedSpecs: readonly {
   readonly matches: (spec: string) => boolean;
   readonly gate: string;
@@ -70,17 +51,12 @@ const gatedSpecs: readonly {
   },
 ];
 
-/** Every project `text` names with `--project=<name>`, once each, in the order it first names
- *  them: a command that runs Playwright several times names its project in each run. */
 function projectsNamed(text: string): string[] {
   return [
     ...new Set([...text.matchAll(/--project=([a-z][a-z0-9-]*)/gu)].map((match) => match[1] ?? "")),
   ];
 }
 
-/** The text of the BUILD rule named `target`, from the line that names it to the line that closes
- *  the rule: what the target's own command names is in it. A target the file does not hold is a
- *  reading of nothing, so it answers undefined and the caller fails rather than passing. */
 function buildBlock(build: string, target: string): string | undefined {
   const start = build.indexOf(`name = "${target}"`);
   if (start < 0) return undefined;
@@ -88,10 +64,6 @@ function buildBlock(build: string, target: string): string | undefined {
   return end < 0 ? undefined : build.slice(start, end);
 }
 
-/** The text of what the target named `target` runs: its BUILD rule, and each script of this
- *  package that its `command` names, since a command that hands its run to a script
- *  (e2e/verified-github-run.sh) sets the run's environment there. A named script this package
- *  does not hold throws rather than reading as a command that sets nothing. */
 function commandText(target: string): string {
   const block = buildBlock(buildFile, target) ?? "";
   const command = /\n {4}command = ([\s\S]*?)(?:\n {4}[a-z_]+ = |$)/u.exec(block)?.[1] ?? "";
@@ -100,8 +72,6 @@ function commandText(target: string): string {
   return [block, ...scripts].join("\n");
 }
 
-/** The index at `path`, refused where it is not the two lists the rule writes: a test that read
- *  a shape of its own would count over nothing and pass. */
 function readPopulation(path: string): Population {
   const value: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (
@@ -117,7 +87,6 @@ function readPopulation(path: string): Population {
   return value as Population;
 }
 
-/** This package's scripts, which name the projects of a target that runs one of them. */
 function readScripts(path: string): Record<string, string> {
   const value: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (typeof value !== "object" || value === null || !("scripts" in value)) {
@@ -126,12 +95,6 @@ function readScripts(path: string): Record<string, string> {
   return value.scripts as Record<string, string>;
 }
 
-/** The projects `.github/scripts/dispatch-browser-shard-suite.sh` runs for `lane` and `stack`:
- *  the `--project` names of its one `projects="..."` assignment, the full lane's, split by the
- *  script's own rule that a `stub*` project is the stub stack's and every other project the real
- *  stack's. The script runs the full lane alone, so another lane, an assignment the script does not
- *  make exactly once, or one that names no project is a reading of nothing, and it throws rather
- *  than answering an empty list. */
 function suiteProjects(script: string, lane: string, stack: string): string[] {
   if (lane !== "full") {
     throw new Error(
@@ -261,7 +224,6 @@ test("each target's projects are the ones its runner selects", () => {
     const lane = target.tags.find((tag) => tag.startsWith("e2e-lane:"))?.slice("e2e-lane:".length);
     const project = target.tags.find((tag) => tag.startsWith("e2e-project:"));
     let expected: string[];
-    // The layout lane's project is explicit in its Bazel target's command.
     if (lane === "layout") {
       expected = ["chromium-layout"];
       if (target.stack !== "real") faults.push(`${target.label} must run a real stack`);
@@ -315,9 +277,6 @@ test("each target's projects are the ones its runner selects", () => {
   ).toEqual([]);
 });
 
-// A target whose data names a spec the config runs only under an environment variable, and whose
-// command never sets it, never runs that spec: the index would still give the spec that target, so
-// "every spec has a target" could not fail when the target that does run it drops it.
 test("a spec the config runs only under an environment variable is in the index only under targets whose command sets it", () => {
   const config = readFileSync(join(packageDir, "e2e/playwright.config.ts"), "utf8");
   const faults: string[] = [];

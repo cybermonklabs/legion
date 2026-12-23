@@ -1,6 +1,3 @@
-/** The reader's refusals and its whole-log framing, read against one real run's evidence. Each
- *  describe starts only the runs its rows read; negative controls are re-signed by the
- *  independent writer of `module-timing-wire.ts`. */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -62,7 +59,6 @@ describe("evidence of one real run", () => {
   test(
     "reader rejects unknown frame references",
     () => {
-      // Positive controls: the producer's own bytes and their independent re-encoding both read.
       expect(readModuleTimingRecords(writeBlock(wire))).toEqual([observed]);
       expect(readModuleTimingRecords(writeBlock(encodeBlock(observed)))).toEqual([observed]);
       for (const ctx of ["missing-context", undefined, 7])
@@ -247,8 +243,6 @@ describe("evidence of one real run", () => {
             Number.MAX_SAFE_INTEGER + 1,
           ])
             refuse({ [field]: { ...first[field], [counter]: invalid } }, `${field} CPU`);
-          // JSON.stringify maps non-finite numbers to null. Overflow a JSON number instead
-          // and re-sign the real block so the reader must refuse an actual Infinity.
           const frames = framedLines(
             evidence(observed, [
               { ...first, [field]: { ...first[field], [counter]: null } },
@@ -447,14 +441,11 @@ describe("evidence of one real run", () => {
           .split("\n")
           .map((line) => wrap(`\u001b[0m${line}\r`))
           .join("\n");
-        // Positive control: the real frames are detected and read inside this envelope.
         expect(framedLines(framed)).toEqual(framedLines(run.stderr));
         expect(readModuleTimingRecords(framed)).toEqual([observed]);
-        // Quoted metadata and an indented copy of a real frame are ordinary lines.
         const ordinary = [wrap(quoted), wrap(`  ${begin}`), wrap(`metadata ${begin}`), framed];
         expect(framedLines(ordinary.join("\n"))).toEqual(framedLines(run.stderr));
         expect(readModuleTimingRecords(ordinary.join("\n"))).toEqual([observed]);
-        // An unknown kind at a message start is malformed framing, not ordinary output.
         expect(() =>
           readModuleTimingRecords(
             [wrap("DISPATCH_E2E_MODULE_TIMING_UNKNOWN {}"), framed].join("\n")
@@ -489,11 +480,7 @@ describe("evidence of one real run", () => {
             wrap(quoted, "\ufeff"),
             ...lines.map((line, index) => (index === at ? changed : wrap(line, "\ufeff"))),
           ].join("\n");
-        // Positive control: one U+FEFF opens every line, BEGIN, RECORD and END included, and a
-        // quoted copy of a frame that holds U+FEFF stays ordinary output.
         expect(readModuleTimingRecords(marked())).toEqual([observed]);
-        // A second U+FEFF, one after the envelope, or one in the payload is message text: the
-        // frame becomes ordinary output, or its payload is not what the footer signed.
         for (const changed of [
           wrap(record, "\ufeff\ufeff"),
           wrap(`\ufeff${record}`, "\ufeff"),

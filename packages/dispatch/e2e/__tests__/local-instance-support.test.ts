@@ -26,7 +26,6 @@ import { bounds, eventually, rowLimit, runBounded, watch } from "./bounded-subpr
 
 const makeDirectory = temporaryDirectories("local-instance-support");
 
-/** True while any process of group `pgid` is alive: signal 0 to the group reaches every member. */
 function groupAlive(pgid: number): boolean {
   try {
     process.kill(-pgid, 0);
@@ -36,9 +35,6 @@ function groupAlive(pgid: number): boolean {
   }
 }
 
-/** The pid a real child process writes to `path` as one whole line, as `echo` writes it: a file
- *  not yet ending in its newline is not read as a pid. A write another process makes raises no
- *  event here, so the file is read until it holds one. */
 async function pidFrom(path: string): Promise<number> {
   const read = () =>
     Bun.file(path)
@@ -57,27 +53,14 @@ function processAlive(pid: number): boolean {
   }
 }
 
-/** The pid of a process the supervisor started. `node:child_process` types it as optional, since
- *  a process that never started has none; one the supervisor handed back is running, so a missing
- *  pid is this test's own failure. */
 function pidOf(running: { readonly child: { readonly pid?: number } }): number {
   const { pid } = running.child;
   if (pid === undefined) throw new Error("the supervisor started a process with no pid");
   return pid;
 }
 
-/** How long each `sleep` the `Supervisor.stop` rows start runs, and how long the held process's
- *  `read` waits for the line that releases it, in seconds: the limit of the first of those
- *  rows, the largest of the three, so every such sleep and `read` outlasts its own row. A sleep no
- *  stop ended is then still running at every check its row makes, and never meets a check that it
- *  is gone by ending on its own. No held process ends by itself inside its row either: the line
- *  that releases it ends it, or the row's own kill does, and where the run is killed first it
- *  ends by itself once its `read` gives up, after its row. */
 const outlastsRow = rowLimit("short", "short", "short", "short", "short") / 1000;
 
-/** Sends SIGKILL to `pid`, a process or, when negative, a process group, where it is still
- *  alive: what a stop under test left behind, so a failed row leaves no sleep running. A process
- *  the stop ended answers ESRCH, which is no failure; any other error is the row's own. */
 function killLeft(pid: number): void {
   try {
     process.kill(pid, "SIGKILL");
@@ -86,33 +69,17 @@ function killLeft(pid: number): void {
   }
 }
 
-/** One macrotask turn. It resolves on a `setImmediate`, which comes only once the microtask
- *  queue has drained, and which Bun's fake clock leaves real, so every promise already chained,
- *  however deep, has run by then without a fake clock moving. The `untilInterrupted` row waits
- *  two turns before it stops listening for an unhandled rejection: Bun 1.4.4 reports one within
- *  the first turn, and the second keeps the row from resting on which turn that is. */
 const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Runs every row of the calling `describe` on Bun's fake timers. A wait's deadline, its sleeps
- *  and each read's budget are `setTimeout`s and `Date.now()` readings, so a row moves the clock
- *  with `jest.advanceTimersByTime` and decides by where the clock stands, never by how fast the
- *  machine runs. */
 function onFakeClock(): void {
   beforeEach(() => {
     jest.useFakeTimers();
   });
-  // A fake clock left behind stops the timers of every row the same worker runs after this one.
   afterEach(() => {
     jest.useRealTimers();
   });
 }
 
-/** Moves the fake clock `ms` on one millisecond at a time, and lets what each step released run
- *  before the next, so a sleep or a read the helper starts inside the span is timed from the
- *  moment it starts. One jump is not enough: once the process has spawned a child, Bun fires
- *  every timer of the span before the helper's continuations run, and the next sleep then
- *  starts at the end of the span. Each step ends on `nextTurn`, so every promise the helper
- *  chained runs as far as it goes before the clock moves again. */
 async function pass(ms: number): Promise<void> {
   await nextTurn();
   for (let step = 0; step < ms; step += 1) {
@@ -121,9 +88,6 @@ async function pass(ms: number): Promise<void> {
   }
 }
 
-/** Moves the fake clock on as `pass` does until `waiting` settles, and answers how far it had
- *  moved by then, in milliseconds. A wait still unsettled once the clock has moved `limitMs`
- *  fails here, naming that limit, rather than on the runner's timeout. */
 async function clockWhenSettled(waiting: Promise<unknown>, limitMs: number): Promise<number> {
   const started = Date.now();
   const settled = watch(waiting);
@@ -135,11 +99,9 @@ async function clockWhenSettled(waiting: Promise<unknown>, limitMs: number): Pro
   if (!settled()) {
     throw new Error(`the wait had not settled once the fake clock moved ${limitMs} ms`);
   }
-  // The clock moves only in the loop above, so it still reads the moment the wait settled.
   return Date.now() - started;
 }
 
-/** The message `waiting` rejects with, which must be an Error. */
 async function rejectionOf(waiting: Promise<unknown>): Promise<string> {
   const error = await waiting.then(
     () => undefined,
@@ -149,24 +111,11 @@ async function rejectionOf(waiting: Promise<unknown>): Promise<string> {
   return (error as Error).message;
 }
 
-/** The bound each wait's never-holding row gives it, and how long past that bound the wait may
- *  still give up: within one second, as each wait's own interval keeps it. */
 const neverHoldsBoundMs = 2_000;
 const pastBoundMs = 1_000;
 
-/** How far a never-holding row moves the clock before it stops waiting: past the bound and the
- *  margin the row asserts, so a wait that gives up late fails that assertion, and only a wait
- *  that never gives up fails on this limit. */
 const unsettledLimitMs = neverHoldsBoundMs + 2 * pastBoundMs;
 
-/** A `Supervisor.stop` the row started and did not await. A stop that never sees a leader exit
- *  never returns, so the row waits for `returned` with `eventually`, which fails naming the stop,
- *  rather than awaiting a promise that only the runner's clock ends. `read` runs in the stop's own
- *  settle handler, the moment the stop returns: the runtime reaps a child and raises its exit
- *  only between macrotasks, so nothing ends after the return and before `read`, and `atReturn`
- *  answers what `read` saw then. The handlers below catch every outcome, so the promise never
- *  rejects unhandled while the row fails on another line: a stop that throws counts as returned,
- *  and `forced` and `atReturn` throw what it threw. */
 function underway<Read>(
   stopping: Promise<boolean>,
   read: () => Read
@@ -211,8 +160,6 @@ afterEach(async () => {
 });
 
 describe("Supervisor.stop", () => {
-  // The row holds the leader past the SIGTERM until the row lets it go, so the row, and not the
-  // scheduler, decides that the leader exits last, and the row catches a stop that skips it.
   test(
     "ends every process group it started, a grandchild included, when the leader process exits last",
     async () => {
@@ -220,21 +167,11 @@ describe("Supervisor.stop", () => {
       const pidFile = join(directory, "leader.pid");
       const heldPidFile = join(directory, "held.pid");
       const release = join(directory, "release");
-      // The held leader ignores SIGTERM and exits once the row writes a line to the FIFO
-      // `release`, or once `outlastsRow` has passed, so it ends by itself after the row when
-      // the run is killed. It opens the FIFO for reading and writing, so its open waits for no
-      // writer, and the row's write finds a reader as long as the held leader runs. It writes
-      // its pid once it ignores SIGTERM.
       const hold = `mkfifo ${shellQuote(release)}; exec 3<> ${shellQuote(release)}; trap '' TERM; echo $$ > ${shellQuote(heldPidFile)}; read -t ${outlastsRow} _ <&3`;
       const made = supervisor();
       const leaderRunning = made.start(
         "leader",
-        [
-          "bash",
-          "-c",
-          // The sleep starts ahead of the trap, so it does not ignore SIGTERM too.
-          `sleep ${outlastsRow} & echo $! > ${shellQuote(pidFile)}; ${hold}`,
-        ],
+        ["bash", "-c", `sleep ${outlastsRow} & echo $! > ${shellQuote(pidFile)}; ${hold}`],
         "/"
       );
       const quietRunning = made.start("quiet", ["sleep", `${outlastsRow}`], "/");
@@ -249,24 +186,17 @@ describe("Supervisor.stop", () => {
         expect(groupAlive(leader)).toBe(true);
         expect(groupAlive(quiet)).toBe(true);
 
-        // The force-kill fires at half the short bound, inside the waits below: a stop that
-        // leaves one group to it rather than to SIGTERM fails on `forced`, or on the held
-        // leader's exit before the row let it go. Each leader is the supervisor's own child, so
-        // the runtime has reaped it by the return of a stop that waited for both.
         const stop = underway(made.stop(bounds.short / 2), () => ({
           leader: processAlive(leader),
           quiet: groupAlive(quiet),
         }));
         await eventually(`the quiet process ${quiet} to exit on the stop's SIGTERM`, quietExited);
-        // A stop that waited for that leader alone settles in the microtasks its exit
-        // released, and one macrotask turn runs them all.
         await nextTurn();
         expect(
           processAlive(heldPid),
           `the held leader ${heldPid} exited before the row let it go`
         ).toBe(true);
         expect(stop.returned(), `the stop returned while leader ${heldPid} still ran`).toBe(false);
-        // Non-blocking, so a FIFO with no reader fails the open rather than hanging the row.
         const released = openSync(release, constants.O_WRONLY | constants.O_NONBLOCK);
         try {
           writeSync(released, "\n");
@@ -287,10 +217,6 @@ describe("Supervisor.stop", () => {
           false
         );
 
-        // The grandchild is no child of the supervisor: once its parent is gone, its zombie
-        // answers `kill(pid, 0)` until init reaps it, which raises no event here and can come
-        // after the return. So the leader's group, the grandchild in it, is read until it is
-        // gone.
         await eventually(
           `the group of the leader ${leader}, its grandchild ${alone} included, to end`,
           () => !groupAlive(leader) && !processAlive(alone)
@@ -301,9 +227,6 @@ describe("Supervisor.stop", () => {
         if (grandchild !== undefined) killLeft(grandchild);
       }
     },
-    // Five waits the short bound of `eventually` ends, one after another: the grandchild's pid
-    // in its file, the held leader's pid in its file, the quiet process's exit, the stop's
-    // return, then the leader's group leaving the process table.
     rowLimit("short", "short", "short", "short", "short")
   );
 
@@ -313,8 +236,6 @@ describe("Supervisor.stop", () => {
       const made = supervisor();
       const quiet = pidOf(made.start("quiet", ["sleep", `${outlastsRow}`], "/"));
       try {
-        // The force-kill fires after the short bound, past the wait below, so a stop that waits
-        // for that delay rather than for the leader to exit fails on the wait, naming the stop.
         const stop = underway(made.stop(2 * bounds.short), () => groupAlive(quiet));
         await eventually(
           `the stop of the quiet process ${quiet} to return before its force-kill`,
@@ -325,7 +246,6 @@ describe("Supervisor.stop", () => {
         killLeft(-quiet);
       }
     },
-    // The wait for the stop's return, which the short bound of `eventually` ends.
     rowLimit("short")
   );
 
@@ -343,9 +263,6 @@ describe("Supervisor.stop", () => {
         pid = await pidFrom(pidFile);
         made.interrupt();
         await expect(step).rejects.toBeInstanceOf(Interrupted);
-        // The force-kill fires after the short bound, past the wait below, as in the row above.
-        // So a stop that waits for that delay, and a stop whose SIGTERM does not end the step,
-        // both fail at that wait, by name: neither returns before the force-kill.
         const group = pid;
         const stop = underway(made.stop(2 * bounds.short), () => groupAlive(group));
         await eventually(`the stop of the interrupted step ${pid} to return`, stop.returned);
@@ -354,8 +271,6 @@ describe("Supervisor.stop", () => {
         if (pid !== undefined) killLeft(-pid);
       }
     },
-    // Two waits the short bound of `eventually` ends, one after the other: the step's pid in its
-    // file, then the stop's return.
     rowLimit("short", "short")
   );
 });
@@ -409,8 +324,6 @@ describe("databaseUrlRefusal", () => {
   });
 });
 
-/** The quoting cases dev-postgres.sh's `quote` is held to as well, so the two copies of the rule
- *  cannot drift apart. */
 const quoteCases = (await Bun.file(
   new URL("../../../envoy/scripts/fixtures/shell-quote.json", import.meta.url)
 ).json()) as { word: string; quoted: string }[];
@@ -436,10 +349,6 @@ describe("shellQuote", () => {
   );
 });
 
-// `agentViewRefusal` opens a real live socket, and this package's test preload replaces
-// `WebSocket` with a stub for the web unit tests (`web/src/__tests__/setup.ts`), which never
-// connects. So these rows run it in a child process, as `bun run dispatch:local` does, against a
-// stand-in Dispatch this process serves.
 const supportModule = new URL("../local-instance-support.ts", import.meta.url).pathname;
 
 describe("agentViewRefusal", () => {
@@ -450,10 +359,6 @@ describe("agentViewRefusal", () => {
     for (const server of servers.splice(0)) server.stop();
   });
 
-  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` within `boundMs`,
-   *  read from a process with the runtime's own WebSocket: its refusal, or null for none,
-   *  and how long the call took there, in whole milliseconds rounded up. `prelude` is script
-   *  that process runs before it imports `agentViewRefusal`. */
   async function answerFrom(
     baseUrl: string,
     headers: Record<string, string>,
@@ -478,20 +383,10 @@ describe("agentViewRefusal", () => {
     return JSON.parse(stdout) as { readonly refusal: string | null; readonly elapsedMs: number };
   }
 
-  /** The refusal `agentViewRefusal` writes when its own bound, `neverHoldsBoundMs`, passes before
-   *  Dispatch's first frame: no other path of it writes this text, and it is written from the
-   *  bound the call was given, not from how long the call took. */
   const boundRefusal = (received: string) =>
     `Dispatch's first frame for the agent view of ${SESSION} (subscription ` +
     `local-instance-smoke) had not come after 2.0 s; ${received}`;
 
-  /** An `answerFrom` prelude under which the client's bound passes only once its socket has read a
-   *  frame. `agentViewRefusal` sets one timer, its bound, and the timer still runs for the bound the
-   *  call was given; its callback then waits for the socket's first `message` event, so a frame the
-   *  peer sent comes before the bound's refusal however late a loaded machine delivers it. The
-   *  module reads the global `WebSocket` when it is imported, so the prelude replaces it first. The
-   *  prelude's listener is added before the module's own, so it resolves on the next turn, once the
-   *  module's listener has counted the frame. */
   const boundAfterFirstFrame =
     "const read = Promise.withResolvers();\n" +
     "const RuntimeWebSocket = WebSocket;\n" +
@@ -504,8 +399,6 @@ describe("agentViewRefusal", () => {
     "const runtimeSetTimeout = setTimeout;\n" +
     "globalThis.setTimeout = (run, ms) => runtimeSetTimeout(() => read.promise.then(run), ms);\n";
 
-  /** `answerFrom`'s refusal, where the first frame gets the short bound, which the child's own
-   *  bound ends too, so no row reads a stall of this machine as Dispatch's silence. */
   async function refusalFrom(
     baseUrl: string,
     headers: Record<string, string>,
@@ -513,8 +406,6 @@ describe("agentViewRefusal", () => {
   ): Promise<string | null> {
     return (await answerFrom(baseUrl, headers, sessionId, bounds.short)).refusal;
   }
-  /** A Dispatch whose live socket answers the agent view's subscribe with `answer`, recording the
-   *  headers of the upgrade and every frame it was sent. */
   function dispatchAnswering(
     answer: (socket: ServerWebSocket<undefined>, sub: string) => void
   ): FakeDispatchServer<unknown> {
@@ -585,10 +476,6 @@ describe("agentViewRefusal", () => {
   test(
     "a live socket that cannot be opened at all says so",
     async () => {
-      // A port this row holds bound and never listens on (`refusingOrigin`), so the socket's
-      // connection is refused, and no other process can bind it to answer the socket some other way.
-      // The refusal names the runtime's own reason, so a port another server took, which answers
-      // the upgrade with a status of its own, would fail this row.
       expect(await refusalFrom(refusingOrigin(), {}, SESSION)).toBe(
         "the live socket could not be opened (Failed to connect)"
       );
@@ -613,11 +500,6 @@ describe("agentViewRefusal", () => {
         neverHoldsBoundMs,
         boundAfterFirstFrame
       );
-      // The stand-in answers the subscribe with a frame of another subscription and with nothing
-      // else, and the client's bound passes only once its socket has read that frame
-      // (`boundAfterFirstFrame`), so the bound's refusal names it. How long the call took past the
-      // bound is no part of the refusal: a loaded machine runs the timer late. The one reading kept
-      // is the client's own: it does not answer before its bound.
       expect(refusal).toBe(boundRefusal(`the socket received 1 other frame, the last ${other}`));
       expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
     },
@@ -629,8 +511,6 @@ describe("agentViewRefusal", () => {
     async () => {
       const dispatch = dispatchAnswering(() => undefined);
       const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
-      // The stand-in takes the upgrade and the subscribe and sends no frame, so the socket has
-      // received nothing whenever the client's timer runs.
       expect(refusal).toBe(boundRefusal("the socket received nothing"));
       expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
     },
@@ -641,8 +521,6 @@ describe("agentViewRefusal", () => {
 describe("awaitSeededInbox", () => {
   onFakeClock();
 
-  /** Five rows like the seed's: four of its own asks, the runbook's on a document and no issue,
-   *  and the spec's decision row, declared by its block id on its issue. */
   const declared: readonly SeededInboxRow[] = [
     { askId: "ask-blocking", kind: "ask", made: "the blocking ask on CORE-2" },
     { askId: "ask-snoozed", kind: "ask", made: "the snoozed ask on CORE-3" },
@@ -660,7 +538,6 @@ describe("awaitSeededInbox", () => {
     id: "ask-decision",
     issue_key: "CORE-1",
   };
-  /** The four rows ahead of the decision row, which is the one a short set lacks. */
   const shortSet: readonly InboxRowRead[] = [
     { block_id: null, id: "ask-blocking", issue_key: "CORE-2" },
     { block_id: null, id: "ask-snoozed", issue_key: "CORE-3" },
@@ -674,18 +551,13 @@ describe("awaitSeededInbox", () => {
   ];
   const wholeSet: readonly InboxRowRead[] = [...shortSet, decisionRow];
   const missingDecision = "    - the spec decision block on CORE-1 (block b-9f3c1a)";
-  /** The fact the wait reads, which its failure starts with. */
   const fact = "inbox rows: the Inbox lists exactly the 5 rows the seed declares";
-  /** The closing line of every failure before the owner's: how many rows the seed declares. */
   const declares = "  the seed declares 5 rows.";
   const owner =
     "  These rows are written by the seed (packages/dispatch/e2e/workspace.ts) and by Dispatch's " +
     "own document settlement, not by the change under test.";
-  /** For every row that waits out its deadline: 300 ms on the moved clock. */
   const quick = { boundMs: 300, intervalMs: 20 };
 
-  /** A reader that answers `answer(call)` for its 1-based call, or throws it when it is an error,
-   *  and counts its calls. */
   function reader(answer: (call: number) => readonly InboxRowRead[] | Error) {
     const made = {
       calls: 0,
@@ -699,8 +571,6 @@ describe("awaitSeededInbox", () => {
     return made;
   }
 
-  /** Moves the clock `ms` on and checks that `waiting` has settled by then, so a wait that never
-   *  ends fails on this line rather than on the runner's timeout. */
   async function settledAfter(ms: number, waiting: Promise<unknown>): Promise<void> {
     const settled = watch(waiting);
     await pass(ms);
@@ -710,9 +580,6 @@ describe("awaitSeededInbox", () => {
     ).toBe(true);
   }
 
-  /** Moves the clock to 1 ms short of `deadline` and checks that `waiting` has not settled, then
-   *  1 ms and `interval` more and checks that it has: it settles at its deadline, or, where
-   *  `interval` is given, no later than one interval past it. */
   async function settlesAt(
     deadline: number,
     waiting: Promise<unknown>,
@@ -732,7 +599,6 @@ describe("awaitSeededInbox", () => {
     ).toBe(true);
   }
 
-  /** The message `waiting` rejects with, which must be an Error ending in the owner line. */
   async function failureOf(waiting: Promise<unknown>): Promise<string> {
     const message = await rejectionOf(waiting);
     expect(message.split("\n").at(-1)).toBe(owner);
@@ -742,14 +608,12 @@ describe("awaitSeededInbox", () => {
   test("a row that arrives late is waited for", async () => {
     const inbox = reader((call) => (call < 3 ? shortSet : wholeSet));
     const waiting = awaitSeededInbox(declared, inbox.read, { boundMs: 10_000, intervalMs: 20 });
-    // Reads at 0, 20 and 40 ms.
     await settledAfter(40, waiting);
     const match = await waiting;
     expect(match.line).toBe("inbox rows: 5 of 5 declared rows matched in 3 reads");
   });
 
   test("the right number of rows with one not declared names it and the absent row", async () => {
-    // The stray row carries the declared block id on another issue, so it is not the decision row.
     const stray: InboxRowRead = { block_id: "b-9f3c1a", id: "ask-stray", issue_key: "CORE-7" };
     const inbox = reader(() => [...shortSet, stray]);
     const waiting = awaitSeededInbox(declared, inbox.read, quick);
@@ -809,8 +673,6 @@ describe("awaitSeededInbox", () => {
   });
 
   test("a wait given the browser rows' bound ends at its 15 s", async () => {
-    // `e2e/workspace.e2e.ts` passes its project's expect timeout, so this deadline is the one
-    // its seed's wait has.
     const inbox = reader(() => shortSet);
     const waiting = awaitSeededInbox(declared, inbox.read, { boundMs: expectTimeout });
     await settlesAt(15_000, waiting);
@@ -841,7 +703,6 @@ describe("awaitSeededInbox", () => {
       { boundMs: 10_000, intervalMs: 20, signal: stopping.signal }
     );
     await asked.promise;
-    // The clock does not move after the abort: "at once" is before any timer fires.
     stopping.abort();
     await settledAfter(0, waiting);
     await expect(waiting).rejects.toBeInstanceOf(Interrupted);
@@ -852,7 +713,6 @@ describe("awaitSeededInbox", () => {
       call <= 3 ? new Error("GET /api/v1/inbox failed: 502 bad gateway") : wholeSet
     );
     const waiting = awaitSeededInbox(declared, inbox.read, { boundMs: 10_000, intervalMs: 20 });
-    // Reads at 0, 20, 40 and 60 ms.
     await settledAfter(60, waiting);
     const match = await waiting;
     expect(inbox.calls).toBe(4);
@@ -926,8 +786,6 @@ describe("awaitSeededInbox", () => {
   });
 
   test("a read that hangs near the deadline holds the wait one interval past it at most", async () => {
-    // Short sets answer at once for the first 200 ms; the read that starts after that never
-    // answers, and may take only the time the deadline leaves it, not a whole deadline.
     const started = Date.now();
     let calls = 0;
     const read = (): Promise<readonly InboxRowRead[]> => {
@@ -957,8 +815,6 @@ describe("awaitSeededInbox", () => {
   });
 
   test("the wait ends at the deadline and starts no read after it", async () => {
-    // Reads at 0 ms and at 200 ms; the second sleep is cut to the 100 ms the deadline leaves, so
-    // no third read starts at 400 ms with no time left to answer in.
     const inbox = reader(() => shortSet);
     const waiting = awaitSeededInbox(declared, inbox.read, { boundMs: 300, intervalMs: 200 });
     await settlesAt(300, waiting);
@@ -994,8 +850,6 @@ describe("awaitSeededInbox", () => {
       intervalMs: 5_000,
       signal: stopping.signal,
     });
-    // The first read has answered, and once its promises have run the helper is in its 5 s
-    // sleep. The clock does not move after the abort: "at once" is before any timer fires.
     await asked.promise;
     await nextTurn();
     stopping.abort();
@@ -1028,8 +882,6 @@ describe("awaitSeededInbox", () => {
 describe("awaitDecisionBlock", () => {
   onFakeClock();
 
-  /** A read of an issue's open asks that answers `answer(call)` for its 1-based call, and counts
-   *  its calls. */
   function openAsks(answer: (call: number) => readonly OpenAskRead[]) {
     const made = {
       calls: 0,
@@ -1046,7 +898,6 @@ describe("awaitDecisionBlock", () => {
       call < 3 ? [] : [{ block_id: "b-9f3c1a", id: "ask-decision" }]
     );
     const waiting = awaitDecisionBlock("CORE-1", asks.read, neverHoldsBoundMs);
-    // Reads at 0, 100 and 200 ms.
     expect(await clockWhenSettled(waiting, neverHoldsBoundMs)).toBe(200);
     expect(await waiting).toBe("b-9f3c1a");
     expect(asks.calls).toBe(3);
@@ -1091,7 +942,6 @@ describe("awaitPostgres", () => {
         `  the last read failed: ${refused(attempts.length)}`,
       ].join("\n")
     );
-    // Attempts at 0, 500, 1000 and 1500 ms, each given the time the deadline left it then.
     expect(attempts).toEqual(
       [2_000, 1_500, 1_000, 500].map((limitMs) => ({ limitMs, query: "select 1" }))
     );

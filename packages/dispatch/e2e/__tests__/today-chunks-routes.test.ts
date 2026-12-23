@@ -3,24 +3,9 @@ import { expect, test } from "bun:test";
 import { routeChunkRule } from "../../web/scripts/today-chunks";
 import { ANSWERS, ANSWERS_SRC, chunk, INBOX, ISSUE, lookup } from "./route-chunk-fixtures";
 
-// Rule (5) of web/scripts/today-chunks.ts, which scripts/build-checks.sh, in
-// //packages/dispatch:build, runs on the build: each route of ROUTES loads as its entry says,
-// judged from the HTML entry chunk, the
-// one the first load runs. A lazy route's module is in a chunk that the HTML entry chunk reaches
-// only through a dynamic import, a chunk of its own or one it shares, so the first load does not
-// download its page; an eager route's module is no dynamic entry and is in a chunk that the HTML
-// entry chunk imports statically, so its page is there at the first load.
-// The rows hand the rule small manifests of the shape `readManifest` parses and, for each key of
-// the manifest, the modules of its chunk below the repository's root, as `readChunk` lists them,
-// written by hand, so each break is held without a build.
-
-/** The reader of each chunk's modules by its manifest key, from a list given for every key of the
- *  manifest. */
 const modulesFrom = (modules: Readonly<Record<string, readonly string[]>>) =>
   lookup(modules, "modules");
 
-/** Holds that the rule broke, and that each break names the route `id`, as a word of its own
- *  rather than inside a module's path, and so names no other route. */
 function expectBreaksOf(result: { readonly breaks: readonly string[] }, id: string): void {
   expect(result.breaks.length, `the rule gives no break for the route ${id}`).toBeGreaterThan(0);
   const naming = new RegExp(`(?<![\\w/.-])${id}(?![\\w/.-])`);
@@ -40,7 +25,6 @@ const ISSUE_SOURCE = "packages/dispatch/web/src/features/issue-page/IssuePage.ts
 const ANSWERS_LINE =
   "rule (5): route answers lazy src/features/answers/AnswersPage.tsx in assets/AnswersPage-c3.js";
 
-/** The entry chunk, which imports the Answers page dynamically and `imports` statically. */
 const entryChunk = (imports: string[] = []) =>
   chunk("assets/index-a1.js", {
     dynamicImports: [ANSWERS_SRC],
@@ -49,14 +33,10 @@ const entryChunk = (imports: string[] = []) =>
     src: "index.html",
   });
 
-/** The Answers page's own chunk, a dynamic entry. */
 const answersChunk = () =>
   chunk("assets/AnswersPage-c3.js", { isDynamicEntry: true, src: ANSWERS_SRC });
 
 test("C1: a manifest in which every lazy route's module is in a chunk that the entry chunk reaches only through a dynamic import (one of them a shared chunk with no `src` key of its own, as the issue page's is) and every eager route's module is in a chunk of the entry's static closure gives no break and one line for each route, each naming its chunk", () => {
-  // The Answers page in a dynamic entry of its own, and the Issue page's code in a shared chunk
-  // with no src, as the build makes it when another chunk imports the page's modules too: the
-  // entry chunk reaches both through a dynamic import, and holds the Inbox page itself.
   const manifest = new Map([
     [
       "index.html",
@@ -87,7 +67,6 @@ test("C1: a manifest in which every lazy route's module is in a chunk that the e
 });
 
 test("C2: a lazy route whose module is in a chunk of the entry's static closure breaks, naming the route, and so does a lazy route whose module is in no chunk the entry reaches", () => {
-  // The Answers page bundled into the entry chunk, as a static import of it makes it.
   const bundledManifest = new Map([
     ["index.html", chunk("assets/index-a1.js", { isEntry: true, src: "index.html" })],
   ]);
@@ -101,8 +80,6 @@ test("C2: a lazy route whose module is in a chunk of the entry's static closure 
     "rule (5): route inbox eager src/inbox-page.tsx in assets/index-a1.js",
   ]);
 
-  // The Issue page's own chunk is a dynamic entry of the manifest, but no chunk the entry chunk
-  // reaches imports it, so no load of the app downloads the page.
   const unreachedManifest = new Map([
     ["index.html", entryChunk()],
     [ANSWERS_SRC, answersChunk()],
@@ -125,8 +102,6 @@ test("C2: a lazy route whose module is in a chunk of the entry's static closure 
 });
 
 test("C3: an eager route whose module is a dynamic entry breaks, naming the route", () => {
-  // The Inbox page's chunk is a dynamic entry that the entry chunk also imports statically, so
-  // only the dynamic entry breaks the rule: the module is still in the entry's static chunks.
   const manifest = new Map([
     ["index.html", entryChunk([INBOX_SRC])],
     [ANSWERS_SRC, answersChunk()],

@@ -59,9 +59,6 @@ test("tablet keeps the Conversation readable and exposes the review sheet", asyn
   });
 });
 
-// An unanchored comment deep link focuses its Conversation turn, rather than opening a
-// review-sheet comment. The compact sheet must remain visibly openable and pointer-reachable
-// on that route.
 test("a comment deep link keeps the compact review-panel toggle hit-testable", async ({
   page,
   scene,

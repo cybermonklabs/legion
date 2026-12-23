@@ -27,13 +27,9 @@ import {
 } from "./markdown-table-places";
 import { expect, test } from "./test";
 
-/** A short repository and path, so the body with a citation stays under the 240 characters the
- *  `referenced-by-excerpt` place allows it. */
 const REPO = "acme/p";
 const PATH = "a.go";
 
-/** The standalone link each place draws as its snippet, and the link inside a sentence it must
- *  leave a link. */
 function linksAt(pinned: string) {
   return {
     inSentence: `https://github.com/${REPO}/blob/${pinned}/${PATH}#L1-L2`,
@@ -41,12 +37,8 @@ function linksAt(pinned: string) {
   };
 }
 
-/** The corpus's one callout holding two paragraphs (`pmdoc/testdata/corpus`), whose placeholders
- *  stand for the standalone link and the sentence that cites the backlink's target. */
 const CITING_CALLOUT = fixture("callout-holding-two-paragraphs").markdown;
 
-/** `markdown` with its one `placeholder` replaced by `text`: a fixture that holds the placeholder
- *  other than once is refused, so a changed corpus file cannot leave a body unfilled. */
 function filled(markdown: string, placeholder: string, text: string): string {
   if (markdown.split(placeholder).length !== 2) {
     throw new Error(`the citing callout holds ${placeholder} other than once: ${markdown}`);
@@ -54,10 +46,6 @@ function filled(markdown: string, placeholder: string, text: string): string {
   return markdown.replace(placeholder, () => text);
 }
 
-/** The body every place holds: the standalone link alone in its paragraph, then a sentence with
- *  the other link inside it. A backlink citation puts both paragraphs in the corpus's callout,
- *  one top-level block, so its excerpt holds the snippet and spans enough source lines to offer
- *  Show more. */
 function placeMarkdown(pinned: string) {
   const links = linksAt(pinned);
   return (citation?: string) => {
@@ -71,8 +59,6 @@ function placeMarkdown(pinned: string) {
   };
 }
 
-/** Seeds the fake GitHub's PUBLIC repository holding PATH at a commit of its own, and a project
- *  Alice sees whose default repository it is; answers the commit. */
 async function seedPlaces(): Promise<string> {
   const pinned = randomBytes(20).toString("hex");
   await seedFakeGithub({
@@ -89,16 +75,12 @@ async function seedPlaces(): Promise<string> {
   return pinned;
 }
 
-/** The snippet figure of `scope` whose header links to `href`. */
 function figureFor(scope: Locator, href: string): Locator {
   return scope
     .locator("figure[data-github-snippet]")
     .filter({ has: scope.page().locator(`figcaption a[href="${href}"]`) });
 }
 
-/** Holds `place` to drawing the standalone link as its source lines under a header that links to
- *  GitHub, and the link inside a sentence as an ordinary link; in an editor, the snippet is a
- *  widget the editor does not edit, beside the paragraph it keeps as written. */
 async function checkPlace(
   place: string,
   scope: Locator,
@@ -118,7 +100,6 @@ async function checkPlace(
   await expect(figure.locator("pre code"), `${place}: the source lines`).toHaveText(
     linesOf(10, 12).join("\n")
   );
-  // The page has handled each answer it got, so a snippet of the in-sentence link would be drawn.
   await snippetAnswersHandled(scope.page());
   await expect(
     scope.locator(`a[href="${links.inSentence}"]`).first(),
@@ -168,7 +149,6 @@ test.describe("a pinned snippet draws in every block-body place", () => {
         },
         {
           everyMount: true,
-          // The outline's page, which holds the new issue page's turns, handoffs and Details.
           preparePage: (outline) => watchSnippetAnswers(outline.context()),
         }
       );
@@ -195,7 +175,6 @@ test.describe("a pinned snippet draws in an ask text Dashboard's renderer draws 
           await checkPlace(name, scope, mount, pinned);
         },
         {
-          // The outline's page, which holds the Threads view.
           preparePage: (outline) => watchSnippetAnswers(outline.context()),
           rowText: place,
         }
@@ -205,9 +184,6 @@ test.describe("a pinned snippet draws in an ask text Dashboard's renderer draws 
   }
 });
 
-/** A gate over every snippet request of the pages it is attached to: while it is shut each one
- *  waits at the page, so a place opens with its links not yet drawn; `open` lets the waiting
- *  requests and every later one through, and `shut` makes the next ones wait again. */
 function snippetGate() {
   let opened = false;
   let waiting: Route[] = [];
@@ -252,7 +228,6 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       expect(mount, `${place}: an editor mount`).toBe("editor");
       if (stored === undefined) throw new Error(`${place}: an editor mount with no stored source`);
       visited.push(place);
-      // The mount is open and its snippet read waits at the page: nothing is drawn yet.
       await expect
         .poll(() => gate.waiting(), `${place}: the snippet read the mount sent`)
         .toBeGreaterThan(0);
@@ -275,7 +250,6 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       );
       await gate.open();
       await checkPlace(place, scope, mount, pinned);
-      // Drawing the snippet changed neither the editor's document nor the source the server keeps.
       expect(
         (await editorDocument(scope)).markdown,
         `${place}: the editor's document after the snippet drew`
@@ -286,7 +260,6 @@ test("the five Proof editor mounts draw pinned snippets", async ({ browser, page
       gate.shut();
     },
     {
-      // The outline's page, which holds the new issue page's editor box.
       preparePage: async (outline) => {
         await installEditorHandles(outline);
         await gate.attach(outline);

@@ -6,20 +6,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// `bun run typecheck` has to check every file on every run. `tsc -b` holds a program up to date
-// from its own root files, its project files and its references, and a file the program reaches
-// through a linked workspace package (`@legion/contracts` serves its `src/*.ts`) or through
-// `paths` is none of those, so a build over the `.tsbuild/` an earlier run left would pass a
-// change there unchecked. The row runs the package's real script, read from its manifest, in a
-// scratch tree laid out so that the script runs unchanged: a stand-in of `gen-api.ts` that does
-// nothing, a solution of one composite program that imports a linked package serving its `.ts`
-// source, and the compiler this package resolves, linked where `bunx tsc` finds it first, so
-// nothing is installed and nothing is fetched.
-
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const scratch = temporaryDirectories("typecheck-script");
 
-/** The `typecheck` script of `packages/dispatch/package.json`. */
 function typecheckScript(): string {
   const manifest: { scripts?: Record<string, string> } = JSON.parse(
     readFileSync(join(dispatchPackage, "package.json"), "utf8")
@@ -31,23 +20,18 @@ function typecheckScript(): string {
   return script;
 }
 
-/** The directory of the `typescript` package this package resolves. */
 const typescript = dirname(Bun.resolveSync("typescript/package.json", dispatchPackage));
 
-/** Writes `text` at `path`, with the directories above it. */
 function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 }
 
-/** Links `path` to `target`, with the directories above it. */
 function link(target: string, path: string): void {
   mkdirSync(dirname(path), { recursive: true });
   symlinkSync(target, path);
 }
 
-/** Lays out the scratch tree under `root` with `script` as the package's `typecheck`, and answers
- *  its `packages/dispatch` and the linked package's `index.ts`. */
 function layOut(root: string, script: string): { dispatch: string; library: string } {
   const dispatch = join(root, "packages/dispatch");
   const lib = join(root, "packages/lib");
@@ -95,7 +79,6 @@ function layOut(root: string, script: string): { dispatch: string; library: stri
   return { dispatch, library: join(lib, "index.ts") };
 }
 
-/** `bun run typecheck` in `dispatch`: one stand-in and two small tsc runs. */
 async function typecheck(dispatch: string): Promise<{ code: number; stdout: string }> {
   const { code, stdout } = await runBounded({
     argv: [process.execPath, "run", "typecheck"],

@@ -9,18 +9,8 @@ import { roleToken } from "@legion/contracts";
 import type { FakeInterest, FakeSession } from "../agents";
 import { withoutHarnessPort } from "../harness-ports";
 
-// The fake Envoy is the browser harness's own fixture (e2e/fake-envoy.ts) and no browser varies
-// it, so these tests run here: each starts a fake of its own on a port of its own rather than
-// reseeding the listener a browser run shares. With the fake Envoy port unset under every name
-// this stack carries it under, the fake binds a port the OS chooses, and the test reads it from
-// the fake's listening line. The fake is a `bun` process of its own, as the harness starts it,
-// and this file asks with `Bun.fetch`, which is also what the global `fetch` is here: this half
-// loads no preload and registers no DOM, so nothing puts happy-dom's `fetch` on globalThis.
 const fakeEnvoyModule = fileURLToPath(new URL("../fake-envoy.ts", import.meta.url));
 
-/** A fake Envoy of the test's own, listening, and the way to stop it. It is started with no bus,
- *  whatever the shell running the tests exported, so no claim a test asks for reaches a NATS
- *  server another stack's Dispatch reads. */
 async function startFakeEnvoy(): Promise<{
   origin: string;
   port: number;
@@ -55,8 +45,6 @@ async function startFakeEnvoy(): Promise<{
   }
 }
 
-/** A fixture write to the fake listening at `origin`: a PUT, or the PATCH that changes one seeded
- *  session (`/__fixture/sessions/<id>`). */
 function putFixture(
   origin: string,
   path: string,
@@ -73,9 +61,6 @@ function putFixture(
 test("an interests seed whose body arrives during a session reseed is kept", async () => {
   const { origin, port, stop } = await startFakeEnvoy();
   try {
-    // The interests PUT's headers go first and its body last, with a whole session reseed in
-    // between: `conversation.e2e.ts` and `inbox.e2e.ts` send the two seeds at once, and a client
-    // that splits a request's headers from its body puts the reseed inside the handler's await.
     const interests: FakeInterest[] = [{ session_id: "e2e-interest", topics: ["dispatch.CORE"] }];
     const body = JSON.stringify(interests);
     const answered = Promise.withResolvers<number>();
@@ -93,9 +78,6 @@ test("an interests seed whose body arrives during a session reseed is kept", asy
       }
     ).on("error", answered.reject);
     interestsPut.flushHeaders();
-    // Long enough for the fixture to have entered the handler and be waiting on the body. A
-    // reseed that lands before the handler starts cannot show the loss, so too short a wait
-    // passes a broken fixture, never fails a sound one.
     await sleep(100);
     const sessions: FakeSession[] = [{ session_id: "e2e-reseeded", title: "Reseeded" }];
     const reseed = await putFixture(origin, "/__fixture/sessions", sessions);
@@ -110,10 +92,6 @@ test("an interests seed whose body arrives during a session reseed is kept", asy
   }
 });
 
-// The refilling answer carries the real listener's `Retry-After: 5` (writeListRefilling) unless a
-// test sets its own with the state: a row that waits through several refilling reads waits each
-// one's two retries, and only the row pinning what Dispatch passes on needs the listener's 5. The
-// figure outlives a session reseed, as the state does, and a value no header can carry is refused.
 test("the refilling list answer carries Retry-After 5 unless a test set its own", async () => {
   const { origin, stop } = await startFakeEnvoy();
   const reads = () =>
@@ -144,7 +122,6 @@ test("the refilling list answer carries Retry-After 5 unless a test set its own"
     }
     expect((await reads()).map((answer) => answer.headers.get("Retry-After"))).toEqual(["1", "1"]);
 
-    // Set back to the listener's own figure by a state that names none.
     expect((await putFixture(origin, "/__fixture/lists", { state: "refilling" })).status).toBe(200);
     expect((await reads()).map((answer) => answer.headers.get("Retry-After"))).toEqual(["5", "5"]);
   } finally {
@@ -152,8 +129,6 @@ test("the refilling list answer carries Retry-After 5 unless a test set its own"
   }
 });
 
-/** A send to `target` as Dispatch's listener client writes one, under `key`, asking for a
- *  session that is running now when `connectedOnly` is set. */
 function send(origin: string, target: string, key: string, connectedOnly = false) {
   return Bun.fetch(`${origin}/v1/messages/send`, {
     body: JSON.stringify({
@@ -171,12 +146,6 @@ function send(origin: string, target: string, key: string, connectedOnly = false
   });
 }
 
-// A stopped session is one the listener knows only by its known-session record: the per-session
-// route answers it only to a read with `stopped` in its `include=` list
-// (`include=unresponsive,stopped`, as Dispatch's delivery read asks), a send to it is stored and
-// answered 200 `state: "stopped"` beside `recipient_state: "gone"`, and a send that asked for a
-// running session is refused 409 with nothing stored. An entry still in place whose plugin has
-// gone - the probe's no-responders - answers `stopped` with its own age's state.
 test("a stopped session is read only with stopped in include=, and a send to it is stored, or refused under connected_only", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -202,7 +171,6 @@ test("a stopped session is read only with stopped in include=, and a send to it 
       title: "Stopped",
       topics: [],
     });
-    // The list holds the sessions that are running, whatever a caller asks for.
     const listed = await Bun.fetch(`${origin}/v1/sessions?include=unresponsive,stopped`);
     expect(await listed.json()).toMatchObject([{ session_id: "crashed", state: "live" }]);
 
@@ -219,7 +187,6 @@ test("a stopped session is read only with stopped in include=, and a send to it 
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual({ error: "the session is stopped" });
 
-    // The entry the registry still reads live, whose send finds no plugin.
     expect(
       (await putFixture(origin, "/__fixture/sessions/crashed", { send_state: "stopped" }, "PATCH"))
         .status
@@ -230,7 +197,6 @@ test("a stopped session is read only with stopped in include=, and a send to it 
     expect(await crashed.json()).toMatchObject({ recipient_state: "live", state: "stopped" });
     expect((await send(origin, "crashed", "key-4", true)).status).toBe(409);
 
-    // Started again, the session is a running one on every route.
     expect(
       (await putFixture(origin, "/__fixture/sessions/stopped", { stopped: false }, "PATCH")).status
     ).toBe(200);
@@ -243,13 +209,8 @@ test("a stopped session is read only with stopped in include=, and a send to it 
   }
 });
 
-/** The Dispatch post a role publish here delivers, named as Dispatch's store names a message: by
- *  its kind and its UUID in lower case. */
 const DELIVERED_POST = { id: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c", kind: "message" } as const;
 
-/** A role publish as Dispatch's listener client writes one for a role it keeps a message for,
- *  under a key of the role's own, with `fields` added to it or written over its own: Dispatch's
- *  own names no source session, sets `keep` and names the post it delivers (`dispatch_post`). */
 function publish(origin: string, role: string, fields: Record<string, unknown> = {}) {
   return Bun.fetch(`${origin}/v1/messages/publish`, {
     body: JSON.stringify({
@@ -266,12 +227,6 @@ function publish(origin: string, role: string, fields: Record<string, unknown> =
   });
 }
 
-// The publish route for a role topic, as Dispatch uses it to keep a message for a Legion role no
-// live session holds while the role's read says its project answers
-// (packages/envoy/cmd/listener/confirmed.go roleSend): a role no live session holds keeps
-// Dispatch's publish of a post, answered 202 `kept` with the end of its hour, unless the publish
-// asked `keep: false`, which keeps nothing and is the role lookup's 404; a role a live session
-// holds takes it, answered 200 naming that holder. Every publish is recorded.
 test("a role publish is kept while no live session holds the role, and every publish is recorded", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -334,18 +289,11 @@ test("a role publish is kept while no live session holds the role, and every pub
   }
 });
 
-/** The fake's answer to a read of `path`, its status and its body. */
 async function readAt(origin: string, path: string) {
   const answer = await Bun.fetch(`${origin}${path}`);
   return { body: (await answer.json()) as Record<string, unknown>, status: answer.status };
 }
 
-// The role lookup's 404 of a role no live session holds says whether a Legion daemon takes a send
-// for it (listenerwire.RoleRefusal.Answering): `answering: true` for a Legion role token while the
-// Legion projects answer, whether nobody claims the role or its holder is not live, and no
-// `answering` key at all otherwise, as the real 404 leaves a false out. A role that is no Legion
-// role token has no Legion project to answer for it, and the publish route's 404 never carries
-// the key. The flag outlives a session reseed, and a value that is not a boolean is refused.
 test("the role lookup's no-holder 404 says answering while the Legion projects answer, and leaves it out otherwise", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -359,7 +307,6 @@ test("the role lookup's no-holder 404 says answering while the Legion projects a
     );
     const lookup = (role: string) => readAt(origin, `/v1/roles/${role}`);
 
-    // Control: while the projects do not answer, neither 404 carries the key.
     for (const role of [planner, reviewer]) {
       const { body, status } = await lookup(role);
       expect(status).toBe(404);
@@ -402,14 +349,6 @@ test("the role lookup's no-holder 404 says answering while the Legion projects a
   }
 });
 
-// The per-session read's 404 of a Legion agent that has gone says that a send to it would now go
-// to its daemon (listenerwire.NoLiveSessionRefusal.Handoff), by the test the send applies: the
-// session is a Legion agent's (`legion_agent`), the Legion projects answer, and it has gone, its
-// record absent or known only by its known-session record. Such a send is handed off, answered 200
-// with the session as recipient, `recipient_state: "gone"` and no `state`, unless it asked for a
-// running session. Short of any of the three, the 404 has no `handoff` key and the send is
-// answered as before: a session that is not a Legion agent's, an agent past the live window that
-// has not gone, and every session while the projects do not answer. A reseed clears the mark.
 test("a gone Legion agent's 404 says handoff while the Legion projects answer, and a send to it is handed off", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -438,8 +377,6 @@ test("a gone Legion agent's 404 says handoff while the Legion projects answer, a
       }
     };
 
-    // Control: while the projects do not answer, no 404 carries the key and the gone agent's send
-    // is refused.
     await withoutHandoff(["agent", "stopped-agent", "quiet-agent", "person"]);
     expect((await send(origin, "agent", "key-1")).status).toBe(404);
 
@@ -473,7 +410,6 @@ test("a gone Legion agent's 404 says handoff while the Legion projects answer, a
       recipient: "stopped-agent",
       recipient_state: "gone",
     });
-    // A send that asked for a running session is not handed off.
     expect((await send(origin, "stopped-agent", "key-4", true)).status).toBe(409);
     expect((await send(origin, "agent", "key-5", true)).status).toBe(404);
     expect((await send(origin, "person", "key-6")).status).toBe(404);
@@ -486,24 +422,10 @@ test("a gone Legion agent's 404 says handoff while the Legion projects answer, a
   }
 });
 
-/** The end of the listener's no-holder error for a role publish that names no source session and
- *  delivers no Dispatch post (`noSourceSessionNotKept` in
- *  packages/envoy/cmd/listener/confirmed.go). */
 const NOTHING_KEPT =
   "; nothing was kept, because the publish names no source_session: " +
   "a kept copy that no session took within its hour would expire with no notice to its sender";
 
-// A publish that names no source session is kept for a role no live session holds only when it
-// delivers a Dispatch post (packages/envoy/cmd/listener/confirmed.go roleSend.keepTellsNobody):
-// without one, no dead letter could tell anyone its copy's hour ended, so it keeps nothing and is
-// answered the no-holder 404 - unclaimed, or holder_lapsed for a holder that is not live - its
-// error saying why, which is what a Dispatch that stopped sending the post would be answered. A
-// publish naming its sender's session is kept as before. A publish that asks `keep: false` keeps
-// nothing whatever it delivers, and is answered the same no-holder 404 with no such ending. A post
-// the route does not take - on a topic that is not a role's, from a source other than dispatch,
-// beside a source_session, or naming no comment or message by its lower-case UUID - is refused
-// 400 naming dispatch_post (packages/envoy/cmd/listener/api.go refuseDispatchPost). Every publish
-// is recorded.
 test("a role publish naming no source session is kept only for a Dispatch post, and a post the route does not take is refused", async () => {
   const { origin, stop } = await startFakeEnvoy();
   try {
@@ -609,17 +531,14 @@ test("a role claim on the bus names the live holder the role lookup answers, and
       Bun.fetch(`${origin}/__fixture/role-claims/${role}`, { method });
     const lookup = async () => (await Bun.fetch(`${origin}/v1/roles/shared`)).json();
 
-    // A role no running session holds has no holder to claim it for, bus or none.
     const unheld = await claim("nobody-holds");
     expect(unheld.status).toBe(404);
     expect(await unheld.json()).toEqual({ error: "no live holder for role nobody-holds" });
-    // A held role is refused without a bus, writing nothing, and the lookup answers as before.
     const noBus = { error: "this listener has no bus: DISPATCH_E2E_NATS_URLS is unset" };
     const refused = await claim("shared");
     expect(refused.status).toBe(409);
     expect(await refused.json()).toEqual(noBus);
     expect(await lookup()).toMatchObject({ holder: "first" });
-    // The holder a claim names is the one the lookup answers, which moves once the first stops.
     expect(
       (await putFixture(origin, "/__fixture/sessions/first", { live: false }, "PATCH")).status
     ).toBe(200);
@@ -627,8 +546,6 @@ test("a role claim on the bus names the live holder the role lookup answers, and
     const release = await claim("shared", "DELETE");
     expect(release.status).toBe(409);
     expect(await release.json()).toEqual(noBus);
-    // The read of what the outbox published is refused the same way, whatever it narrows to: a
-    // bus row on a stack with no bus must fail on it, never read it as nothing sent.
     for (const path of ["/__fixture/bus-frames", "/__fixture/bus-frames?session=first"]) {
       const frames = await Bun.fetch(`${origin}${path}`);
       expect(frames.status).toBe(409);

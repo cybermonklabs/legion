@@ -1,67 +1,31 @@
-/** The test targets of `packages/dispatch` and `packages/proof-editor` that run a command of the
- *  two packages, read out of their `BUILD.bazel` files: each `bun_script_test`, `bun_test`
- *  or `planted_fault_tests` call unless it is tagged `manual`.
- *
- *  CI runs each of them: the `targets` job of `.github/workflows/ci.yaml` selects every test target
- *  a change reaches from the graph, and `bazel/test-inventory.sh` holds every tracked test file to
- *  a target, so a test leg runs the target where a change reaches it. So a target here is a CI step of the Bazel form, as a
- *  workflow step's `run:` is one, and the census reads both: the `scripts` group's first kind of
- *  place, and `scripts/check-programs.ts`'s programs CI compiles.
- *
- *  The command attributes must be literals: `name`, `script` and `directory` are strings
- *  (`script` may be `None`), and `bun_args`, `command` and `tags` are lists of strings.
- *  The reader refuses a computed value rather than skipping a step it cannot read.
- *  It evaluates no Starlark and reads no other attribute.
- *
- *  - `bun_script_test`: `command` where given, else `bun run <script, else name> <bun_args...>`.
- *  - `bun_test`: `bun run <script> <bun_args...>`, `script` being `test` where not given, and
- *    `bun test <bun_args...>` where `script = None`.
- *  - `planted_fault_tests`: the required `command`. The macro appends a patch path to
- *    each generated test's invocation. The census needs only the shared command prefix.
- *
- *  Each runs from `directory` where given (a path from the repository's root, `.` the root
- *  itself), else from the directory of its `BUILD.bazel`. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** The two packages whose `BUILD.bazel` files the reader reads, repository-relative. */
 export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
 
-/** Macros that declare commands for CI tests, including the generated fault suite. */
 const MACROS = ["bun_script_test", "bun_test", "planted_fault_tests"] as const;
 type Macro = (typeof MACROS)[number];
 
-/** The attributes the reader takes a command from; it reads no other. */
 const READ = new Set(["name", "script", "directory", "bun_args", "command", "tags"]);
 
-/** One target: where it stands, the command it runs and the directory it runs that from. */
 export interface BazelStep {
-  /** The `BUILD.bazel` file, repository-relative. */
   readonly build: string;
-  /** The target's label, `//<package>:<name>`. */
   readonly label: string;
-  /** The directory the command runs from, repository-relative; `""` is the root. */
   readonly directory: string;
-  /** The command's words, as the macro passes them. */
   readonly words: readonly string[];
 }
 
-/** What the reader read: the targets, and each package whose `BUILD.bazel` it found none of. */
 export interface BazelSteps {
   readonly steps: readonly BazelStep[];
   readonly missing: readonly string[];
 }
 
-/** A Starlark value the reader takes: a string, `None`, or a list of strings. */
 type Literal = string | null | readonly string[];
 
-/** Whether `value` is a list: `Array.isArray` narrows no readonly array out of a union. */
 function isList(value: Literal | undefined): value is readonly string[] {
   return Array.isArray(value);
 }
 
-/** The text of `source` with each comment blanked out, its strings left whole, so an index into
- *  one is an index into the other. */
 function withoutComments(source: string): string {
   let out = "";
   let quote: string | null = null;
@@ -85,7 +49,6 @@ function withoutComments(source: string): string {
   return out;
 }
 
-/** The index of the bracket that closes the one at `at` in `source`, which holds no comment. */
 function closing(source: string, at: number): number {
   let depth = 0;
   for (let index = at; index < source.length; index++) {
@@ -100,7 +63,6 @@ function closing(source: string, at: number): number {
   throw new Error(`a bracket at ${at} is never closed`);
 }
 
-/** The top-level arguments of a call's text between its parentheses, split at their commas. */
 function callArguments(text: string): string[] {
   const parts: string[] = [];
   let start = 0;
@@ -121,8 +83,6 @@ function callArguments(text: string): string[] {
   return parts.map((part) => part.trim()).filter((part) => part !== "");
 }
 
-/** The value of one plain string literal, `"..."` or `'...'` with no prefix and no third quote,
- *  else undefined. */
 function stringLiteral(text: string): string | undefined {
   const match = /^(["'])((?:\\.|(?!\1)[^\\\n])*)\1$/s.exec(text);
   if (match === null || text.startsWith('"""') || text.startsWith("'''")) return undefined;
@@ -131,7 +91,6 @@ function stringLiteral(text: string): string | undefined {
   );
 }
 
-/** The literal `text` writes, or undefined where it writes anything else. */
 function literal(text: string): Literal | undefined {
   if (text === "None") return null;
   const string = stringLiteral(text);
@@ -141,7 +100,6 @@ function literal(text: string): Literal | undefined {
   return items.every((item): item is string => item !== undefined) ? items : undefined;
 }
 
-/** The target one call of `macro` writes, or what the reader refuses in it. */
 function readCall(
   build: string,
   pkg: string,
@@ -198,9 +156,6 @@ function readCall(
   };
 }
 
-/** The targets of the two packages' `BUILD.bazel` files in the repository at `repoRoot`. A
- *  package with no `BUILD.bazel` is in `missing`; a target the reader cannot read throws, naming
- *  its file and what it refused. */
 export function bazelSteps(repoRoot: string): BazelSteps {
   const steps: BazelStep[] = [];
   const missing: string[] = [];

@@ -27,8 +27,6 @@ for (const control of realStackControls) {
 const controls = witnessMode ? witnessControls : oneShapeControls;
 
 for (const witnessCase of witnessCases) {
-  // A case's controls and orders run on one worker, in order, so the producers its steps qualify
-  // once on that worker serve every row of the case (e2e/witness/gestures.ts, `prepareSteps`).
   test.describe(() => {
     test.describe.configure({ mode: "default" });
 

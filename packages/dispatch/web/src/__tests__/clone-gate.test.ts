@@ -1,28 +1,3 @@
-/**
- * The scan and the marks of the clone gate (packages/dispatch/web/scripts/clone-gate.ts, its
- * parts (1) and (2)), and the base its ratchet reads on a `workflow_dispatch` run and on a merge
- * group (part (3)). The scan finds a copy in each file it lists, whatever ignore file, git
- * attribute or jscpd configuration sits beside it, and fails by name on a listed file it cannot
- * read. A copy kept on purpose passes only between a start mark that says why on its own line (up
- * to the first end of a block comment, a `*` followed by a `/`, or to the end of the line) and an
- * end mark, and the gate reads marks only in the files its scan reads, so a test file, which the
- * scan leaves out, holds no mark the gate reads.
- *
- * Each row runs the gate's own script, copied into a git repository of the row's own laid out as
- * packages/dispatch and packages/proof-editor are, which starts with a baseline that holds no
- * clone. Every row but the `workflow_dispatch`, pull request, merge-group and no-base ones takes
- * the head commit as the ratchet's base, so only the scan and the marks decide it; those rows
- * commit a baseline that grew and read their base from the event, or pass the no-base fact of a
- * run outside CI, CI_COMPARISON_KIND=none, under which the ratchet compares nothing and every
- * other part still decides. The merge-group rows read their base through
- * .github/scripts/edited-migrations-base.sh, copied into the repository beside the gate, which
- * holds main's tip at refs/remotes/origin/main as a CI job's history step leaves it. The pull
- * request row runs the gate in the checkout a CI job makes of the repository: a clone one commit
- * deep, as actions/checkout leaves it, with the real .github/scripts/fetch-main-history.sh run in
- * it. That checkout holds the base commit and no copy of the base's baseline, which git fetches
- * from the repository as the ratchet reads it; a checkout the history step did not run in holds
- * no base, which the gate refuses by name rather than fetching it.
- */
 import { expect, test } from "bun:test";
 import { chmodSync, copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -33,18 +8,13 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
-/** The repository's own .github/scripts: the merge-group rows copy its base script, and the pull
- *  request row runs its history step. */
 const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
 
-/** git and node themselves, never a mise shim, since each row's home is its own: jscpd's
- *  launcher runs under `#!/usr/bin/env node`. */
 const GIT = hostTool("git");
 const NODE = hostTool("node");
 
-/** The jscpd that `bun install` linked, where the gate itself looks for it. */
 const JSCPD = Bun.which("jscpd", {
   PATH: [
     join(PACKAGE_DIR, "node_modules", ".bin"),
@@ -54,7 +24,6 @@ const JSCPD = Bun.which("jscpd", {
 
 const scratch = temporaryDirectories("clone-gate-marks-");
 
-/** A function of well over the gate's 50 tokens, which the rows copy. */
 const ORIGINAL = [
   "export function summarize(rows: { name: string; size: number; tags: string[] }[]): string[] {",
   "  const out: string[] = [];",
@@ -80,8 +49,6 @@ function run(cwd: string, env: Record<string, string>, cmd: string[], stdin?: Ui
   return out;
 }
 
-/** A repository whose one commit holds the gate, an empty baseline, the original function under
- *  the dashboard's src and a small file under the proof editor's. */
 function repository(): Repository {
   if (GIT === null || NODE === null) throw new Error("this host has no git or no node");
   if (JSCPD === null) throw new Error("jscpd is not installed: run `bun install`");
@@ -113,14 +80,12 @@ function repository(): Repository {
   return repo;
 }
 
-/** `lines` written to a file below packages/dispatch, left untracked as a change under review is. */
 function plant(repo: Repository, path: string, lines: string[]): void {
   const file = join(repo.dispatch, path);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, `${lines.join("\n")}\n`);
 }
 
-/** Every file of the row's repository committed, as a change that merged is. */
 function commit(repo: Repository, message: string): void {
   if (GIT === null) throw new Error("this host has no git");
   const root = resolve(repo.dispatch, "..", "..");
@@ -138,9 +103,6 @@ function commit(repo: Repository, message: string): void {
   ]);
 }
 
-/** The gate with `args` and, given `ci`, those variables. The arguments are `--base HEAD` by
- *  default, or none given `ci`, so it reads its base from the event, or the no-base fact, as a CI
- *  run does. */
 function gate(
   repo: Repository,
   ci?: Record<string, string>,
@@ -218,8 +180,6 @@ test("a mark in a file the scan leaves out is no mark the gate reads", () => {
 });
 
 test("a mark with no reason fails in each kind of file the scan reads", () => {
-  // jscpd's typescript format reads `.mts` and `.cts` files as well as `.ts`, and honours a mark
-  // in them, so the gate reads the marks there too.
   for (const name of ["planted.mts", "planted.cts"]) {
     const unmarked = repository();
     plant(unmarked, `web/src/${name}`, ORIGINAL);
@@ -267,8 +227,6 @@ test("a mark in a file git calls binary is still read", () => {
 });
 
 test("a jscpd configuration beside the gate hides no copy", () => {
-  // jscpd reads `.jscpd.json` and the `jscpd` key of `package.json` in the directory it runs in,
-  // packages/dispatch, and merges them into the options the gate gives it.
   const byConfigFile = repository();
   plant(byConfigFile, "web/src/planted.ts", ORIGINAL);
   plant(byConfigFile, ".jscpd.json", [JSON.stringify({ ignore: ["**/planted.ts"] })]);
@@ -350,7 +308,6 @@ test("a listed path with non-UTF-8 bytes fails by name", () => {
     [GIT, "hash-object", "-w", "--stdin"],
     Buffer.from("export const cafe = 1;\n")
   ).trim();
-  // The path goes into the index alone, since a file system may refuse a name that is not UTF-8.
   run(
     root,
     repo.env,
@@ -389,9 +346,6 @@ test("a workflow_dispatch that names migration-base compares the push with that 
   expect(itself.code).toBe(0);
 });
 
-// A pull request's run checks out the merge ref GitHub built on the base branch's tip, and the
-// ratchet reads the base's baseline at the merge ref's first parent. Only the history step puts
-// that commit in the checkout, and only without its files.
 test("a pull request reads its base's baseline in the checkout CI makes, and a checkout without the base is refused", () => {
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
@@ -442,9 +396,6 @@ test("a pull request reads its base's baseline in the checkout CI makes, and a c
   expect(holds(cut, `${base}^{commit}`)).toBe(false);
 });
 
-// The queue builds the second group on the head of the first, E1, which the second group's
-// payload names as its base_sha. Compared with E1, the second group's own entry grows nothing and
-// passes; the queue could then land E1's grown baseline on the second group's pass.
 test("a merge group behind another holds the ratchet to main's commit under it, not to the head of the group ahead", () => {
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
@@ -473,9 +424,6 @@ test("a merge group behind another holds the ratchet to main's commit under it, 
   expect(behind.code).toBe(1);
 });
 
-// The bot dispatches a merge group's CI with the base it read, and the base script accepts one
-// older than main's commit under the group (main moved after the read). Compared with that older
-// commit, an entry that re-adds a copy main removed since would pass the ratchet.
 test("a dispatch of a merge-group ref holds the ratchet to main's commit under it, not to an older migration-base", () => {
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
@@ -516,7 +464,6 @@ test("a dispatch of a merge-group ref holds the ratchet to main's commit under i
   expect(dispatched.code).toBe(1);
 });
 
-/** The base script, copied into the row's repository at `root`. */
 function baseScripts(root: string): void {
   const into = join(root, ".github", "scripts", "edited-migrations-base.sh");
   mkdirSync(dirname(into), { recursive: true });
@@ -524,18 +471,11 @@ function baseScripts(root: string): void {
   chmodSync(into, 0o755);
 }
 
-/** The row's repository at `root` with main's tip at refs/remotes/origin/main, where a CI job's
- *  history step (.github/scripts/fetch-main-history.sh) leaves it and the base script reads it. */
 function originMain(repo: Repository, root: string): void {
   if (GIT === null) throw new Error("this host has no git");
   run(root, repo.env, [GIT, "update-ref", "refs/remotes/origin/main", "refs/heads/main"]);
 }
 
-/** What a CI job makes of the row's repository at `root`: actions/checkout's clone of main, one
- *  commit deep, then, given `history`, the real .github/scripts/fetch-main-history.sh run in it,
- *  as each job of ci.yaml that reads history runs it. The repository serves a filtered fetch and
- *  any commit reachable from a ref by its sha, as GitHub does. No clone carries jscpd, so it is
- *  linked in as `repository()` links it. */
 function ciCheckout(repo: Repository, root: string, history: boolean): Repository {
   if (GIT === null || JSCPD === null) throw new Error("this host has no git or no jscpd");
   run(root, repo.env, [GIT, "config", "uploadpack.allowFilter", "true"]);
@@ -554,9 +494,6 @@ function ciCheckout(repo: Repository, root: string, history: boolean): Repositor
     into,
   ]);
   if (history) {
-    // The history step's own pkill and pgrep, after a fetch that does not complete, would kill
-    // every git process of the machine the test runs on (fetch-main-history.test.sh), so
-    // stand-ins that find no process come first on its PATH.
     const stubs = scratch("history-stubs");
     for (const tool of ["pkill", "pgrep"]) {
       writeFileSync(join(stubs, tool), "#!/usr/bin/env bash\nexit 1\n");
@@ -572,8 +509,6 @@ function ciCheckout(repo: Repository, root: string, history: boolean): Repositor
   return { dispatch, env: repo.env };
 }
 
-/** Whether the row's checkout holds `object` itself: lazy fetching is off, so the look does not
- *  fetch the object it asks about. */
 function holds(repo: Repository, object: string): boolean {
   if (GIT === null) throw new Error("this host has no git");
   const done = Bun.spawnSync({
@@ -586,8 +521,6 @@ function holds(repo: Repository, object: string): boolean {
   return done.exitCode === 0;
 }
 
-/** A repository whose head commits a baseline that grew: the ratchet refuses it against its
- *  first commit, which it returns. */
 function grownBaseline(): { repo: Repository; before: string } {
   if (GIT === null) throw new Error("this host has no git");
   const repo = repository();
@@ -603,7 +536,6 @@ function grownBaseline(): { repo: Repository; before: string } {
 
 test("the no-base fact compares no base and reads no event, and the scan, marks and head baseline still decide", () => {
   const { repo, before } = grownBaseline();
-  // The repository has no origin, so a local run's `git merge-base HEAD origin/main` fails.
   const local = gate(repo, {});
   expect(local.out).toContain("a local run's base is `git merge-base HEAD origin/main`");
   expect(local.code).toBe(1);
@@ -617,7 +549,6 @@ test("the no-base fact compares no base and reads no event, and the scan, marks 
   expect(none.out).toMatch(/clone scan: read [1-9]\d* files/);
   expect(none.out).not.toContain("is new");
   expect(none.code).toBe(0);
-  // An event in the environment is not read: its payload is not there.
   const event = gate(repo, {
     CI_COMPARISON_KIND: "none",
     GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -650,6 +581,5 @@ test("the no-base fact beside --base, and the fact of another value, fail", () =
     expect(other.out).toContain(`CI_COMPARISON_KIND is "${kind}": a run with no base passes none`);
     expect(other.code).toBe(1);
   }
-  // The control: the same tree compared with itself passes.
   expect(gate(repo).code).toBe(0);
 });

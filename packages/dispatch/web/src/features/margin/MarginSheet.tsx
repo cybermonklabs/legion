@@ -50,18 +50,13 @@ import type {
 type MarginDialog = "review" | "thread";
 
 export interface MarginSheetModel {
-  /** A reader navigation closing a host in this commit, never an automatic address correction. */
   readerNavigated: () => boolean;
   actions: {
-    /** The composer's Close, Escape and Discard: the open compose ends unsaved, and a refusal the
-     *  store holds for the document goes, its mark with it. */
     closeComposer: (composer: MarginComposer) => void;
     onAction: (id: string, action: MarginItemAction) => void;
-    /** The kind switch of the composer on the document `artifact` (`retypeCompose`). */
     onComposerKindChange: (artifact: string, kind: ComposerKind) => string | undefined;
     onEdit: SaveCommentEdit;
     onRetryAction: () => void;
-    /** Discard my draft on a draft the compose kept for words of the document (`keptDrafts`). */
     discardKeptDraft: (away: AwayDraft) => void;
     onUnpin: (eventId: number) => void;
     onUnpinConversation: (id: string) => void;
@@ -72,19 +67,13 @@ export interface MarginSheetModel {
     onEditingChange: (id: string | undefined) => void;
     onToggleResolved: () => void;
   };
-  /** The composer on the open document, if the reader has one there. */
   composer: MarginComposer | undefined;
   items: {
     actionFailure: CommentActionFailure | undefined;
     answeredAsksPending: boolean;
-    /** The margin has not yet arrived on the open document (`useMarginSheet`): its threads are
-     *  not in, or it has not yet shown again what it holds there, a compose that comes back with
-     *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
     arriving: boolean;
     commentsError: boolean;
     commentsPending: boolean;
-    /** The decisions beside the spec's blocks, in the spec's order; none beside any other
-     *  document. */
     decisions: readonly DecisionMarginItem[];
     historicalAsks: Ask[];
     marginRef: RefObject<HTMLElement | null>;
@@ -92,8 +81,6 @@ export interface MarginSheetModel {
     issueError: boolean;
     owner: MarginOwner | undefined;
     issuePending: boolean;
-    /** What the margin's compose kept for words of the open document (`AwayDraft.anchor`), which
-     *  the margin draws while no compose is open there. */
     keptDrafts: readonly AwayDraft[];
     needsYou: Ask[];
     onSelectCard: (id: string, blockID?: string) => void;
@@ -103,7 +90,6 @@ export interface MarginSheetModel {
     pinnedConversations: PinnedConversationCard[];
     pinnedIds: string[];
     resolvedThreads: Thread[];
-    /** Retracted and withdrawn asks hidden behind the same toggle as resolved threads. */
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
@@ -119,26 +105,15 @@ export interface MarginSheetModel {
     savingCommentEditId: string | undefined;
     hoveredItemId: string | undefined;
     hoveredMarkId: string | undefined;
-    /** The address's landing on a card beside its document, keyed per navigation, once the
-     *  margin holds that card (`useMarginSheet.ts`); undefined while the address names none. In
-     *  the new issue page's Details, a closed drawer opens for it (`Margin.tsx`). */
     landedCard: string | undefined;
-    /** The item marked by the address, distinguished from a reader's pick by `Margin.tsx`;
-     *  see the module doc of `components/focus-place.ts`. */
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;
   };
   sheet: {
-    /** The accepted reader close, cleared by the next opening of that dialog. */
     closedByReader: (dialog: MarginDialog) => boolean;
-    /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
-     *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
-     *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
-     *  brings back what its reply kept. */
     closeThread: () => void;
     expanded: boolean;
-    /** That reply is out: Back holds. */
     replySending: boolean;
     thread: Thread | undefined;
     toggle: (expanded?: boolean) => void;
@@ -153,46 +128,15 @@ export interface MarginSheetModel {
   };
 }
 
-/** The document element's attribute that says a margin sheet stands expanded, which
- *  `styles.css` docks the editor's selection bar by. */
 const SHEET_EXPANDED_ATTRIBUTE = "data-margin-sheet-expanded";
 
 interface MarginSheetProps {
-  /** The desktop margin is collapsed to its rail: the sheet stays mounted, hidden, holding only
-   *  its composer. */
   collapsed?: boolean;
   desktopControl?: ReactNode;
-  /** The sheet is the body of the new issue page's Details drawer (`Margin.tsx`'s
-   *  `DetailsDrawer`): a box that scrolls inside the drawer at every width, with no sheet of its
-   *  own below `xl`, which draws only what the page put in the margin's slot - the slot's fill,
-   *  handed this sheet's content - and nothing while the page has put nothing there
-   *  (R14). False everywhere else. */
   drawer?: boolean;
   model: MarginSheetModel;
 }
 
-/**
- * The document's review margin. Its groups, in this order (the layout rule of
- * `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
- *
- * 1. Compact toggle: below `xl`, the sheet's handle and its Open / Close review panel button,
- *    one row at the foot of the screen while the sheet is collapsed.
- * 2. Tabs and desktop control: the margin's tabs, then the control that collapses the margin to
- *    its rail. The control is drawn from `xl` up only; below it the tabs have the row alone.
- * 3. Filter and Clear: while a reader has filtered the margin to one block from the document,
- *    "References for this block" and Clear filter, on a row of their own under the tabs; the
- *    words wrap inside their item, and Clear keeps its place at the row's end.
- * 4. Composer and content: the margin's compose, then the cards of the open tab, one per line.
- * 5. Phone thread: on a phone an opened thread is a full-screen view in place of the body, with
- *    its own composer at the foot; Back returns to the list.
- *
- * Below `xl` the margin is a sheet fixed at the foot of the screen, collapsed to its toggle or
- * expanded as a modal dialog up to 85dvh; from `xl` up it is a sticky column beside the
- * document. While it is expanded it publishes its height as `--margin-sheet-height`, and marks
- * the document element (`data-margin-sheet-expanded`), and below `80rem` the editor's selection
- * bar docks 12 px above the sheet's top edge (`styles.css`), so the bar neither covers the
- * sheet's controls nor leaves the reader's reach.
- */
 export function MarginSheet({
   collapsed = false,
   desktopControl,
@@ -237,11 +181,7 @@ export function MarginSheet({
   } = model;
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
-  // Below `xl` the margin is a sheet at the foot of the screen, except in Details, which is the
-  // same box at every width.
   const compactSheet = isCompactViewport && !drawer;
-  // Details is on screen only while it is open: a composer mounted in a closed Details takes the
-  // focus once the drawer opens for it (`Margin.tsx`), not while it is hidden.
   const marginDrawer = useMarginDrawer();
   const drawerOpen = marginDrawer?.open === true;
   const sheetDragOrigin = useRef<number | undefined>(undefined);
@@ -261,8 +201,6 @@ export function MarginSheet({
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
   })`;
-  // The selected thread stays in the model, with its reply's send name and draft, while Details
-  // is closed. A hidden drawer hosts no phone modal.
   const phoneThread = !drawer || drawerOpen ? sheet.thread : undefined;
   if (phoneThread !== undefined && visibleArtifact === undefined) {
     throw new Error("A phone margin thread requires its visible artifact.");
@@ -281,21 +219,8 @@ export function MarginSheet({
     open: threadOpen,
     restoreFocusTo: restoreThread,
   });
-  // What the margin's own tabs give way to: the rail it collapses to, or a phone margin thread.
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
-  // Collapsed below `xl`, the sheet is a bar fixed at the foot of the screen, in the foot's page
-  // layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook
-  // holds its band, its box on the screen, and the floats keep clear of it. Expanded, it is a
-  // modal sheet over the page, and adds nothing. The dialog's container is this same `<aside>`.
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  // How tall the sheet stands while it is the modal one, on the document element as
-  // `--margin-sheet-height`. The editor's selection bar is no element of ours - the library
-  // fixes it at the foot of a touch screen, where this sheet is - so `styles.css` lifts the bar
-  // above the sheet by this height, and the reader can still send a selection of the document to
-  // the margin's view while the panel is open (dispatch://INFRA-5200). A ResizeObserver on the
-  // sheet publishes it, since the sheet's height follows its content up to 85dvh with no render
-  // of this component: a card's own state, a picture loading, or the dvh changing as a phone's
-  // toolbar collapses all change it.
   const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -313,11 +238,6 @@ export function MarginSheet({
       root.style.removeProperty("--margin-sheet-height");
     };
   }, [dialog.containerRef, modalSheet]);
-  // Whether a sheet stands expanded, on the document element, which `styles.css` reads to dock
-  // the editor's selection bar: by the sheet's own expanded state alone, in Details and the
-  // column as in the compact sheet, the state its `data-expanded` says. An attribute rather than
-  // a `:has()` search for the sheet: under one, every element the page adds would have the
-  // browser search the whole document for it again.
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
@@ -395,10 +315,7 @@ export function MarginSheet({
             </button>
           </>
         ) : null}
-        {/* The tabs and what they show. Mounted under a phone margin thread and under the
-            collapsed rail too, holding only the composer then, so an unsent draft survives
-            whatever the margin shows over it; a send it has out, and that send's refusal, are the
-            held-send store's, and survive anything. */}
+        {}
         <SheetBody
           className={sheet.expanded ? "px-4 pb-4 xl:px-0 xl:pb-0" : "hidden xl:block"}
           drawer={drawer}
@@ -475,10 +392,7 @@ export function MarginSheet({
               )}
             </>
           )}
-          {/* Keyed by its document and its compose: a newer compose on the document is the host's
-              move for the one before it, so it draws a composer of its own, which takes nothing
-              of that compose's draft, while Send, a kind switch and a re-written mark keep the
-              one the reader is writing in. */}
+          {}
           {composer === undefined ? null : (
             <MarginComposerSlot
               composer={composer}
@@ -494,10 +408,7 @@ export function MarginSheet({
               }
             />
           )}
-          {/* With no compose open on the document, what the margin's compose kept for its words
-              is drawn here: the compose that held it ended with nothing the reader pressed - a
-              reload, a sign-in after a lapse, its issue's closing - and nothing else would show
-              it until the next compose on the document. */}
+          {}
           {composer === undefined && visibleArtifact !== undefined ? (
             <MarginKeptDrafts
               drafts={keptDrafts}
@@ -568,10 +479,7 @@ export function MarginSheet({
                 Back
               </button>
             </header>
-            {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-                Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
-                controls from its head to its foot, the Tab stops that bring each part into view,
-                and the arrow keys scroll the box from any of them. */}
+            {}
             <div className="min-h-0 flex-1 overflow-y-auto px-4" tabIndex={-1}>
               <ThreadCard
                 actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
@@ -605,13 +513,6 @@ export function MarginSheet({
   );
 }
 
-/**
- * The box under the sheet's head: the margin's tabs, its composer and its cards. Everywhere but
- * the new issue page's Details it is the sheet's own box. In Details it draws only what the page
- * put in the margin's slot (`margin-slot.tsx`), which is handed this content and answers what is
- * drawn in its place, and nothing while the page has put nothing there, so the content is drawn
- * once per load rather than plain first and again inside the page's panel (R14).
- */
 function SheetBody({
   children,
   className,

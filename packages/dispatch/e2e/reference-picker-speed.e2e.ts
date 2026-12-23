@@ -9,10 +9,8 @@ import { withBlock } from "../web/src/features/refs/block-reference";
 import { buildDispatchReference, nodeRouteFromHref } from "../web/src/features/refs/routes";
 import { commentField, isKeywords, refPicker } from "./ref-picker";
 
-// A Playwright trace records typed queries and server responses, which can contain private data.
 test.use({ trace: "off", screenshot: "off", video: "off" });
 
-// This driver measures a signed-in deployment. It never seeds or resets the database.
 test("a selectable keyword result appears within 400 ms of typing", async ({ browser }) => {
   test.skip(
     !process.env.DISPATCH_SEARCH_ISSUE,

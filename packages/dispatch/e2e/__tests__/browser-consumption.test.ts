@@ -1,5 +1,3 @@
-/** Controls for the served-body comparison, independent of Playwright's navigation machinery.
- *  The real cross-build and two-build rows exercise that machinery against the test proxy. */
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 

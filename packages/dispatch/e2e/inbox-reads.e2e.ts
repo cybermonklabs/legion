@@ -9,15 +9,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 import { describeReads, INBOX, recordWireReads } from "./wire-reads";
 
-// Use the reviewed-route inventory so new routes join this check without a second list.
-// Keep findings soft so a run reports every route that reads the Inbox.
-
-/** The router path of the one page that lists the Inbox (`<InboxPage />` at `/`, `app.tsx`). The
- *  router's `/credentials/*` draws it too, which `reviewRoutes` excludes for that reason. */
 const INBOX_PAGE = "/";
-/** The most routes one row opens, so each row stays well inside the per-row budget (`testTimeout`,
- *  e2e/playwright.config.ts) after the corpus it seeds: a route costs one load and its settled
- *  page. */
 const ROUTES_PER_ROW = 6;
 
 for (const routes of routeRows(ROUTES_PER_ROW)) {
@@ -55,7 +47,6 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
 }
 
 // SLOW(>=2s): the issue's Conversation loaded, and the Inbox drawer opened over it and its rows
-// drawn.
 test("the Inbox drawer opened over an issue page reads the Inbox", async ({ browser }) => {
   const { askId, issueKey } = await seedAsk("Does the drawer list this question?");
   const alice = await asUser(browser, "alice");

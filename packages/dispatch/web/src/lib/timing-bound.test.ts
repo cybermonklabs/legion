@@ -25,8 +25,6 @@ import type * as BrowserTimings from "./browser-timings";
 import { identifyBrowserUser, startBrowserVisit, timeInboxRead } from "./browser-timings";
 import type { rumMark } from "./rum";
 
-/** Moves the harness's held clock (`now`, its `performance.now()`), which starts at 0:
- *  `performance.now()` reads `at`, and every timer due by `at` runs. */
 function heldClock(now: Mock<() => number>): (at: number) => void {
   let clock = 0;
   return (at) => {
@@ -36,9 +34,6 @@ function heldClock(now: Mock<() => number>): (at: number) => void {
   };
 }
 
-/** The Inbox's own open timing (`useInboxOpenTiming`) under `client`, with no row selected yet.
- *  `open(id, at)` presses the row `id` with a trusted click at `at` ms, selects it and gives the
- *  open it times. */
 function inboxOpens(client: QueryClient, pane: HTMLElement) {
   const hook = renderHook(
     ({ selected }: { selected?: string }) => useInboxOpenTiming(selected, { current: pane }),
@@ -63,9 +58,6 @@ function inboxOpens(client: QueryClient, pane: HTMLElement) {
   };
 }
 
-// A failed attempt ends no write: the write store tries it again under its key, and each attempt
-// is timed for the press. A write that ends with no answer, as a refusal ends it, ends its press's
-// run (`endNamedWrite`), and that press gives no mark.
 test.each([
   ["answered", "shown"],
   ["still out", "shown"],
@@ -79,7 +71,6 @@ test.each([
 ] as const)(
   "a comment whose result has not drawn at its bound sends one over-bound mark unless its write was refused or its view was not shown throughout (request %s, view %s)",
   async (request, view) => {
-    // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(
       `./browser-timings.ts?write-bound-${request}-${view}`
     );
@@ -151,7 +142,6 @@ test.each([
       if (view !== "shown" || request === "refused") {
         expect(mark).not.toHaveBeenCalled();
       } else if (request === "answered" || request === "retry answered") {
-        // An over-bound mark names the request that answered, and counts no attempts.
         const ms = request === "answered" ? 500 : 300;
         expect(mark.mock.calls).toEqual([
           [
@@ -165,7 +155,6 @@ test.each([
         ]);
       }
 
-      // An answer after the bound gives the run no second mark.
       if ((request === "still out" || request === "retry still out") && out !== undefined) {
         answer(out);
       }
@@ -178,13 +167,9 @@ test.each([
   }
 );
 
-// The retry that answers a comment's write names the request its result waited for: by its
-// timing ID, or, for Dispatch's replay of the answer it kept for the write's key, by its route and
-// the replay. Either way the mark counts the attempts, and its request's time is the retry's own.
 test.each(["with its timing ID", "as Dispatch's replay"] as const)(
   "a comment whose first attempt fails and whose retry is answered %s sends one measured mark naming the retry",
   async (answered) => {
-    // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?retried-${answered}`);
     const main = document.createElement("main");
     main.id = "main-content";
@@ -279,7 +264,6 @@ test.each([
     const pane = document.createElement("section");
     const client = new QueryClient();
     try {
-      // This visit starts no first-screen watcher: no load or press opened it.
       identifyBrowserUser(undefined);
       Object.defineProperty(document, "hidden", { configurable: true, value: false });
       history.replaceState(null, "", "/");
@@ -300,8 +284,6 @@ test.each([
             timing.received(response);
             timing.answered(response, { ask: { id: "row-1" } });
           }
-          // A failed attempt leaves the open to the read's retry, timed too, which this row never
-          // makes: with no attempt out and no query waiting, the open names no read at its bound.
           if (outcome === "read failed") timing.failed();
         }
         if (outcome === "selection moved on") opens.hook.rerender({ selected: "row-2" });
@@ -337,24 +319,18 @@ test.each([
   }
 );
 
-/** The answer to one attempt of the open's read: a refusal the page's query client asks again
- *  (`queryRetry`), the ask itself, or an answer the row gives later. */
 type ReadAnswer = "refused" | "the ask" | Promise<Response>;
 
 const ASK = { ask: { id: "row-1" } };
 
-/** A refusal of the ask's read that the page asks again after (`isRetryableQueryError`). */
 function refusal(): Response {
   return Response.json({ code: "INTERNAL", error: "Refused." }, { status: 500 });
 }
 
-/** happy-dom lays nothing out, so the card gets a box on the page, where a draw can see it. */
 function laidOut(element: HTMLElement | null): void {
   if (element !== null) element.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
 }
 
-/** The reading pane of the ask `row-1` as the Inbox draws it for its open: the ask's card once
- *  its read has the ask, and an alert in its place once that read has failed for good. */
 function AskPane(): ReactNode {
   const { open, thread } = useInboxAskRead("row-1");
   useInboxOpenResult(open, thread.data, "row-1", "ask");
@@ -364,14 +340,9 @@ function AskPane(): ReactNode {
 }
 
 const MESSAGES_KEY = ["issue-messages", "EXAMPLE-1"] as const;
-/** The issue's message list as its read answers it (`listIssueMessages`): with the root of the
- *  thread `row-1`, or with another thread's root alone. */
 const WITH_ROOT = [{ message: { id: "row-1" } }];
 const WITHOUT_ROOT = [{ message: { id: "another-thread" } }];
 
-/** Fills the page's cache with the issue's message list `list` before the press, as a visit to
- *  the issue left it; `stale`, as the live feed leaves a list it marked stale, so the thread's
- *  read asks for it again as it mounts. */
 function cachedList(list: readonly object[], stale: boolean): (client: QueryClient) => void {
   return (client) => {
     client.setQueryData(MESSAGES_KEY, list);
@@ -379,25 +350,17 @@ function cachedList(list: readonly object[], stale: boolean): (client: QueryClie
   };
 }
 
-/** Gives the thread's root a box below the fold, where a frame does not see it drawn. */
 function belowTheFold(element: HTMLElement | null): void {
   if (element !== null) {
     element.getBoundingClientRect = () => new DOMRect(0, window.innerHeight, 20, 20);
   }
 }
 
-/** The reading pane of the issue message thread `row-1` as the Inbox draws it for its open: the
- *  pane's own result hook, which has no result for a thread (`ReadingPane`), around the thread's
- *  body. */
 function MessageThreadPane(): ReactNode {
   useInboxOpenResult(use(InboxOpenContext), undefined, "row-1", "ask");
   return createElement(MessageThread);
 }
 
-/** The body of the issue message thread `row-1` as the Inbox reads and draws it
- *  (`MessageThreadBody`): its result is the issue's message list once that list holds the
- *  thread's root, an alert takes its place once the list's read has failed for good, and the root
- *  draws below the fold. */
 function MessageThread(): ReactNode {
   const timing = useInboxOpenRead(MESSAGES_KEY, DISPATCH_TIMING_GET_ROUTES.issueMessages);
   const messages = useQuery({
@@ -417,7 +380,6 @@ function MessageThread(): ReactNode {
   return createElement("div", { "data-inbox-thread": "row-1", ref: belowTheFold }, "Hello.");
 }
 
-/** What a row reads and moves on an Inbox visit of `withInboxOpen`. */
 interface InboxOpenPage {
   readonly attempts: () => number;
   readonly mark: Mock<typeof rumMark>;
@@ -428,14 +390,6 @@ interface InboxOpenPage {
   readonly to: (at: number) => Promise<void>;
 }
 
-/** Runs `body` on an Inbox visit whose open of the row `row-1`, pressed at 100 ms, draws `Pane` in
- *  its reading pane, which reads the row as the page does: through the Inbox's own hooks, the
- *  page's query client with its two retries 500 ms apart (`appQueryClient`), and the API client's
- *  transport, which times each attempt the open passes its press to. Each attempt takes the next
- *  of `answers`. `cached` fills the page's cache before the press. `to` moves the held clock
- *  inside `act` and lets the read and the pane go on as far as they can. `refresh(queryKey)` asks
- *  for that query again, as an invalidation does (`invalidateQueries`). `reselect(at)` selects the
- *  row `row-2` at `at`, which takes the pane away, and presses `row-1` again at once. */
 async function withInboxOpen(
   Pane: () => ReactNode,
   answers: readonly ReadAnswer[],
@@ -463,7 +417,6 @@ async function withInboxOpen(
   const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation((key, press) =>
     transport.listIssueMessages(key, press)
   );
-  /** The row's pane drawn for `open`, or no pane. */
   const readingPane = (open: InboxOpenTiming | undefined) =>
     createElement(
       QueryClientProvider,
@@ -474,7 +427,6 @@ async function withInboxOpen(
     );
   const unmounts: (() => void)[] = [];
   try {
-    // This visit starts no first-screen watcher: no load or press opened it.
     identifyBrowserUser(undefined);
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
     history.replaceState(null, "", "/");
@@ -485,7 +437,6 @@ async function withInboxOpen(
     unmounts.push(opens.hook.unmount);
     const view = render(readingPane(opens.open("row-1", 100)), { container: pane });
     unmounts.push(view.unmount);
-    // A first attempt whose answer is there answers before the clock moves.
     await act(settle);
     await body({
       attempts: () => attempts,
@@ -520,7 +471,6 @@ async function withInboxOpen(
   }
 }
 
-/** `withInboxOpen` on the open of the ask `row-1`, whose pane is the ask's (`AskPane`). */
 function withAskOpen(
   answers: readonly ReadAnswer[],
   body: (page: InboxOpenPage) => Promise<void>
@@ -528,9 +478,6 @@ function withAskOpen(
   return withInboxOpen(AskPane, answers, body);
 }
 
-// An Inbox open whose read answers on its first attempt with its timing ID names that request in
-// its measured mark: its timing ID, route and time. Its mark counts no attempts: a measured mark
-// without `request_attempts` was answered on its first attempt.
 test("an Inbox open whose first attempt answers with its timing ID sends one measured mark that names it and no attempt count", async () => {
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
   const first = Promise.withResolvers<Response>();
@@ -559,10 +506,6 @@ test("an Inbox open whose first attempt answers with its timing ID sends one mea
   });
 });
 
-// A read the page asks again after a failed attempt still draws the open's result, and the retry
-// goes out timed for the open's press: the open's mark names the retry's read, with the attempts
-// the read took, and at the bound says the retry is still out. The harness's retry answers with
-// no timing ID, so its route alone names it.
 test("an Inbox open whose read fails once and whose retry draws its result before the bound sends one measured mark", async () => {
   await withAskOpen(["refused", "the ask"], async ({ attempts, mark, pane, runFrame, to }) => {
     await to(600);
@@ -608,7 +551,6 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
       ],
     ]);
 
-    // The retry answers and the card draws after the bound: the run has sent its one mark.
     retry.resolve(Response.json(ASK));
     await to(16_000);
     expect(pane.querySelector("[data-ask-card]")).not.toBeNull();
@@ -619,8 +561,6 @@ test("an Inbox open whose read fails once and whose retry draws its result past 
   });
 });
 
-// The retry's answer with its timing ID joins the mark to the retry's own log line, and the
-// request's time counts from the retry's start, not from the first attempt's.
 test("an Inbox open whose retry answers with its timing ID sends one measured mark that joins the retry", async () => {
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
   const retry = Promise.withResolvers<Response>();
@@ -651,9 +591,6 @@ test("an Inbox open whose retry answers with its timing ID sends one measured ma
   });
 });
 
-// An open pressed while its row's read is still out waits on that read without timing it. While
-// that read is out, the open's bound says so, with its route; drawn, the open's mark names no
-// request, not even by the timing ID the read answered with for the press that timed it.
 test.each(["still out at its bound", "answered before its bound"] as const)(
   "an Inbox open pressed while its row's read is out, a read %s, names that read only while it is out",
   async (read) => {
@@ -715,8 +652,6 @@ test("an Inbox open whose read is refused on its first attempt and on both retri
   });
 });
 
-// An open pressed while its row's read is still out waits on that read without timing it: when
-// the page gives the read up, the open has nothing to draw.
 test("an Inbox open pressed while its row's read is still out, a read then refused to the end, sends no mark", async () => {
   const first = Promise.withResolvers<Response>();
   await withAskOpen(
@@ -738,11 +673,6 @@ test("an Inbox open pressed while its row's read is still out, a read then refus
   );
 });
 
-// The open's result waits on its read only while the result has no data. Once it has, a later
-// read of the same query, such as the refresh an invalidation asks for, is not that read: an open
-// whose result had its data and had not drawn at its bound names no request of its own there,
-// and no pending read, even while that refresh is out. The reading pane's own result hook, which
-// has no result for a thread, does not make the result wait again.
 test.each(["its own read", "the cache"] as const)(
   "an Inbox open whose result came from %s and has not drawn at its bound sends one over-bound mark naming no refresh still out",
   async (source) => {
@@ -753,8 +683,6 @@ test.each(["its own read", "the cache"] as const)(
       MessageThreadPane,
       own ? [first.promise, again.promise] : [again.promise],
       async ({ attempts, mark, pane, refresh, runFrame, to }) => {
-        // The open's own read answers with no timing ID, so the open can name no request of its
-        // own.
         if (own) {
           first.resolve(Response.json(WITH_ROOT));
           await to(400);
@@ -780,10 +708,6 @@ test.each(["its own read", "the cache"] as const)(
   }
 );
 
-// A list the cache holds can lack the thread's root: the open's result then waits for the list's
-// refetch, which the open does not time, as it waits on a read already out at its press. Still
-// out at the bound, that refetch is named by its route alone, as pending; refused to the end, it
-// leaves the open nothing to draw, and the open sends no mark.
 test.each(["still out at its bound", "refused to the end"] as const)(
   "an Inbox open whose cached list lacks its thread's root waits on the list's refetch, a refetch %s",
   async (refetch) => {
@@ -809,7 +733,6 @@ test.each(["still out at its bound", "refused to the end"] as const)(
               },
             ],
           ]);
-          // The refetch answers with the root after the bound: the run has sent its one mark.
           again.resolve(Response.json(WITH_ROOT));
           await to(16_000);
           expect(pane.querySelector('[data-inbox-thread="row-1"]')).not.toBeNull();
@@ -831,10 +754,7 @@ test.each(["still out at its bound", "refused to the end"] as const)(
   }
 );
 
-// The result watch keeps at most 32 candidate rows: past them it cannot tell which is the
-// comment's, so the comment may have drawn in time.
 test("a comment whose result cannot be told apart among more than 32 new rows sends no mark at its bound", async () => {
-  // A static import would share the page-lifetime state across rows.
   const tag = "write-bound-overflow";
   const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${tag}`);
   const main = document.createElement("main");
@@ -875,12 +795,9 @@ test("a comment whose result cannot be told apart among more than 32 new rows se
   }
 });
 
-// Past 32 live result watchers the oldest stops. A result nothing watches any more can draw in
-// time unseen, so that watcher's press gives no mark at its bound.
 test.each(["an Inbox open", "a comment"] as const)(
   "%s whose result watcher a 33rd watcher stopped sends no mark at its bound",
   async (kind) => {
-    // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?evicted-${kind}`);
     const main = document.createElement("main");
     main.id = "main-content";
@@ -899,7 +816,6 @@ test.each(["an Inbox open", "a comment"] as const)(
         for (let open = 0; open <= 32; open++) {
           const press = timings.beginNamedPress("dispatch.inbox.open", event);
           if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
-          // The first open's bound is the one armed: the other 32 only watch for their results.
           if (open === 0) {
             timings.armInboxOpenBound(
               press,
@@ -932,11 +848,6 @@ test.each(["an Inbox open", "a comment"] as const)(
           timing.received(response);
           timing.answered(response, { id: "00000000-0000-4000-8000-000000000021" });
         };
-        // "first" arms its bound before "evicted" and starts its watcher after it, so the 33rd
-        // press's bound ends the bound of "first", and its watcher stops the watcher of "evicted".
-        // The write of "first" is answered before the others are pressed, so it leaves the 32
-        // writes whose attempts are timed, and no press takes another's place there. Each other
-        // write is refused once every watcher has started, which ends its run.
         press("first");
         press("evicted");
         const evicted = attempt("evicted");
@@ -960,13 +871,9 @@ test.each(["an Inbox open", "a comment"] as const)(
   }
 );
 
-// A held Send the person discards before its first attempt never goes out (`HeldSends.discard`),
-// and a write the page lets go with an attempt out takes no answer of it: either way the write
-// store ends the Send's run as the write ends (`endNamedWrite`), and its press gives no mark.
 test.each(["before its attempt", "with its attempt out"] as const)(
   "a live Send whose write ends %s sends no mark, even at its bound",
   async (when) => {
-    // Each case needs its own page-lifetime state.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?dropped-${when}`);
     const main = document.createElement("main");
     main.id = "main-content";
@@ -1020,7 +927,6 @@ test.each(["before its attempt", "with its attempt out"] as const)(
 test.each(["shown", "hidden", "left"] as const)(
   "a first screen with no draw at its bound sends one over-bound mark there only on a page still shown (%s)",
   async (page) => {
-    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?bound-${page}`);
     const main = document.createElement("main");
     main.id = "main-content";
@@ -1048,7 +954,6 @@ test.each(["shown", "hidden", "left"] as const)(
           : []
       );
 
-      // The page draws after the bound: the run has sent its one mark, or none.
       const content = document.createElement("h1");
       content.setAttribute("elementtiming", "issue-page-content");
       content.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
@@ -1067,13 +972,9 @@ test.each(["shown", "hidden", "left"] as const)(
   }
 );
 
-// A direct load is timed from 0, though the app's script may start the watcher seconds later. A
-// route that replaces its own address hands its start to the page it lands on, and with it what
-// is left of that start's bound.
 test.each(["a load whose watcher starts at 4 s", "a replace 3 s into the load"] as const)(
   "a first screen's bound counts from its start, not from its watcher (%s)",
   async (start) => {
-    // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?bound-${start}`);
     const main = document.createElement("main");
     main.id = "main-content";
@@ -1107,7 +1008,6 @@ test.each(["a load whose watcher starts at 4 s", "a replace 3 s into the load"] 
 );
 
 test("a frame bound saved before the bound and still waiting for its paint there is sent as the measured draw", async () => {
-  // A static import would share the page-lifetime observer across cases.
   const tag = "frame-bound-at-bound";
   const timings: typeof BrowserTimings = await import(`./browser-timings.ts?${tag}`);
   const main = document.createElement("main");

@@ -12,13 +12,6 @@ import {
 } from "../chromium-network";
 import { runBounded } from "./bounded-subprocess";
 
-/** e2e/chromium-netlink.c, the library every Chromium of the browser suite preloads
- *  (e2e/chromium-network.ts), driven here through Python, whose `socket.socket` makes each socket
- *  with the C library's `socket`, the call the library takes the place of. Chromium itself is no
- *  instrument here: what it does with a socket refused is what the browser rows read, and a row
- *  here could only read whether a host's network changed while it ran. These rows hold the library
- *  to the one thing it does: of the sockets a process makes, it refuses NETLINK_ROUTE alone. */
-
 const python = hostTool("python3");
 const missing = [
   ...(process.platform === "linux" ? [] : ["Linux, whose loader reads LD_PRELOAD"]),
@@ -40,8 +33,6 @@ afterAll(() => {
   if (live) removeChromiumNetlinkLibrary();
 });
 
-// The library lives in a directory of the run's own, which no other user reads, and the build
-// refuses a directory already there rather than write a library into it.
 test.skipIf(!live)(
   "the library is built in a directory this run made and this user alone reads",
   () => {
@@ -50,10 +41,6 @@ test.skipIf(!live)(
   }
 );
 
-/** Runs, in a process of its own whose environment names `named` as the run's library, the
- *  module's build and then its removal, and prints `built`, or the build's error, and then whether
- *  the named file is still there. The module names its library as it loads, so each case needs a
- *  process of its own. */
 async function withNamedLibrary(named: string): Promise<string> {
   const module = fileURLToPath(new URL("../chromium-network.ts", import.meta.url));
   const script = `
@@ -79,8 +66,6 @@ async function withNamedLibrary(named: string): Promise<string> {
   return run.stdout;
 }
 
-// A library the caller names (e2e/visual-run.sh builds one on the host for the container it runs
-// Playwright in) is used as given: the run builds nothing, and its teardown leaves it in place.
 test("a library the caller names is neither built nor removed", async () => {
   const directory = mkdtempSync(join(tmpdir(), "chromium-netlink-named-"));
   try {
@@ -92,8 +77,6 @@ test("a library the caller names is neither built nor removed", async () => {
   }
 });
 
-// A named library this process cannot read stops the run at its setup, by name: a loader skips a
-// preload it cannot open with no sound, and Chromium would then meet every change of the network.
 test("a library the caller names that is missing stops the run by name", async () => {
   const directory = mkdtempSync(join(tmpdir(), "chromium-netlink-named-"));
   try {
@@ -106,9 +89,6 @@ test("a library the caller names that is missing stops the run by name", async (
   }
 });
 
-/** Makes a socket of each kind and prints the kind's name and `made`, or the error that refused
- *  it: a TCP socket, a NETLINK_KOBJECT_UEVENT socket (Chromium's device monitor's family) and a
- *  NETLINK_ROUTE socket, in that order. */
 const sockets = `
 import socket
 for name, family, kind, protocol in [

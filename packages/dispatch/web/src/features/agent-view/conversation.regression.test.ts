@@ -4,11 +4,6 @@ import type { AgentStreamFrame } from "@legion/contracts";
 
 import { applyFrames, EMPTY_CONVERSATION, toThreadMessages } from "./conversation";
 
-/**
- * assistant-ui accepts `status` on an assistant message only, and throws `status is only
- * supported for assistant messages` otherwise — which took down the whole page, not one turn,
- * the first time a human's own message reached the thread.
- */
 describe("a human's own message in the thread", () => {
   test("carries no status", () => {
     const user: AgentStreamFrame = {

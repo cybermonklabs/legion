@@ -40,20 +40,14 @@ import {
 } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
 
-// No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** An 80-character path with no space, which no line of a narrow box can hold; the browser may
- *  break it at its hyphens. */
 const PATH = "packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh";
 
-/** A 75-character path with no space and no hyphen, which the browser does not break. */
 const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwithalongpath.sh";
 
-/** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
 
-/** A row of chips that scrolls sideways: the defect the judgement controls below list. */
 const chipStrip = {
   body: `<div data-testid="strip" style="overflow-x: auto; white-space: nowrap; width: 200px">${entries(12)}</div>`,
   kind: "box-scroll",
@@ -61,7 +55,6 @@ const chipStrip = {
   name: "a row of chips that scrolls sideways",
 } as const;
 
-/** Each defect the rule names, the page that draws it, and the breach it must be reported as. */
 const defects: readonly DrawnBreach[] = [
   {
     body: '<div data-testid="wide" style="height: 20px; width: 900px"></div>',
@@ -80,8 +73,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a box that scrolls for a row beside its data table",
   },
   {
-    // The box's own loose text runs past it beside a data table that does too: the table is
-    // exempt and the text is not.
     body:
       `<div data-testid="loose" style="overflow-x: auto; white-space: nowrap; width: 200px">${LONG}` +
       `<table><tr><td style="white-space: nowrap">${LONG}</td></tr></table></div>`,
@@ -98,7 +89,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a box that scrolls for an inline svg icon",
   },
   {
-    // The chip inside the cut block, through a span, is cut because the block is: one breach.
     body:
       '<div style="overflow: hidden; width: 200px">' +
       '<div data-testid="cut" style="height: 20px; width: 400px">a block wider than its box ' +
@@ -108,8 +98,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a block cut off by the box that clips it, and the chip it holds",
   },
   {
-    // A truncating block wider than the box that cuts it: its ellipsis is drawn at its own edge,
-    // which the box cuts away with the rest.
     body:
       '<div style="overflow: hidden; width: 100px">' +
       '<div data-testid="own-ellipsis" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 300px">' +
@@ -125,9 +113,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a line of text its own box cuts with no ellipsis",
   },
   {
-    // The Inbox card row's reply chip on production at 400 px: a pill that starts its truncating
-    // span's line and is wider than the span, so it is pushed out of its row (point 2 of the
-    // rule); the span's ellipsis stands in for text, not for a control.
     body:
       '<span style="display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 150px">' +
       '<span data-testid="chip" style="border-radius: 9999px; display: inline-flex">' +
@@ -137,8 +122,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a chip wider than the truncating box whose line it starts",
   },
   {
-    // A row laid out from its end: the first of two 300 px buttons ends up left of the viewport,
-    // where no scroll reaches, and the document is no wider than the viewport.
     body:
       '<div style="display: flex; justify-content: flex-end; width: 340px">' +
       '<button data-testid="first" style="flex-shrink: 0; width: 300px" type="button">first</button>' +
@@ -148,16 +131,12 @@ const defects: readonly DrawnBreach[] = [
     name: "an element left of the viewport, which no scroll reaches",
   },
   {
-    // A fixed box that runs past the viewport's right edge only: it is cut there, and a fixed
-    // layer adds nothing to the page's width, so no page scroll reaches it.
     body: '<div data-testid="layer-box" style="height: 20px; left: 100px; position: fixed; top: 0; width: 400px"></div>',
     kind: "clipped",
     locator: '[data-testid="layer-box"]',
     name: "a box on a fixed layer past the viewport's right edge",
   },
   {
-    // A two-line clamp whose first line is an 80-character path: the clamp draws its ellipsis
-    // on its last line only, so the path is cut bare.
     body:
       '<p data-testid="clamp" style="-webkit-box-orient: vertical; -webkit-line-clamp: 2; display: -webkit-box; overflow: hidden; width: 200px">' +
       `${PATH} and the words of a second line that the clamp ends with its ellipsis</p>`,
@@ -166,9 +145,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a line-clamped box that cuts a line above its last",
   },
   {
-    // A two-line clamp that holds "The first line, then" and a path with no space and no
-    // hyphen: the text needs no more than its two lines, so the clamp hides none, draws no
-    // ellipsis, and the path on its last line is cut bare.
     body:
       '<p data-testid="clamp-hides-none" style="-webkit-box-orient: vertical; -webkit-line-clamp: 2; display: -webkit-box; overflow: hidden; width: 200px">' +
       `The first line, then ${BARE_PATH}</p>`,
@@ -177,7 +153,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a line-clamped box that hides no line and cuts its last",
   },
   {
-    // A strip of pictures each narrower than the box: a row, which scrolls as one.
     body:
       '<div data-testid="thumbs" style="display: flex; overflow-x: auto; width: 200px">' +
       `${`<img alt="" height="40" src="${PIXEL}" style="flex-shrink: 0" width="40">`.repeat(12)}</div>`,
@@ -186,7 +161,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a strip of pictures each narrower than the box that scrolls for them",
   },
   {
-    // Three pictures each wider than the box, side by side: a row, which scrolls as one.
     body:
       '<div data-testid="wide-strip" style="display: flex; overflow-x: auto; width: 200px">' +
       `${`<img alt="" height="10" src="${PIXEL}" style="flex-shrink: 0" width="250">`.repeat(3)}</div>`,
@@ -195,8 +169,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a strip of pictures each wider than the box that scrolls for them",
   },
   {
-    // One picture narrower than the box, pushed past its edge by the margin before it: the box
-    // scrolls for the row, not for a picture too wide for it.
     body:
       '<div data-testid="pushed-picture" style="overflow-x: auto; width: 200px">' +
       `<img alt="" height="10" src="${PIXEL}" style="display: block; margin-left: 100px" width="150"></div>`,
@@ -205,7 +177,6 @@ const defects: readonly DrawnBreach[] = [
     name: "one picture narrower than the box, pushed past its edge",
   },
   {
-    // A chip, then a picture wider than the box: the box scrolls for the row the chip begins.
     body:
       '<div data-testid="chip-then-picture" style="display: flex; overflow-x: auto; width: 200px">' +
       '<span style="flex-shrink: 0; width: 150px">a chip</span>' +
@@ -215,7 +186,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a chip, then a picture wider than the box",
   },
   {
-    // A narrow picture, then a wide one: only the wide one runs past, but the box scrolls for both.
     body:
       '<div data-testid="narrow-then-wide" style="display: flex; overflow-x: auto; width: 200px">' +
       `<img alt="" height="10" src="${PIXEL}" style="flex-shrink: 0" width="50">` +
@@ -225,7 +195,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a narrow picture, then a wide one",
   },
   {
-    // A wide picture pushed further by a large margin: the box scrolls past what the picture needs.
     body:
       '<div data-testid="wide-pushed" style="display: flex; overflow-x: auto; width: 200px">' +
       `<img alt="" height="10" src="${PIXEL}" style="flex-shrink: 0; margin-left: 300px" width="250"></div>`,
@@ -246,7 +215,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a closed group past its own cap of three",
   },
   {
-    // A group that raises its own cap past the rule's ten, and shows as many as it declares.
     body: `<div data-layout-group="checks" data-layout-max="11">${entries(11)}</div>`,
     kind: "group-over-cap",
     locator: '[data-layout-group="checks"]',
@@ -265,8 +233,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a group declaring a cap of nought",
   },
   {
-    // Three entries, each marked as a "+N" control as a copied list item would be: none of them
-    // is counted, so the group would show any number while closed and pass.
     body:
       '<div data-layout-group="links">' +
       Array.from(
@@ -279,14 +245,12 @@ const defects: readonly DrawnBreach[] = [
     name: "a group with more than one child marked data-layout-more",
   },
   {
-    // A code block may scroll its lines, not cut them.
     body: `<pre data-testid="cut-pre" style="overflow: hidden; width: 100px">${"x".repeat(100)}</pre>`,
     kind: "clipped",
     locator: '[data-testid="cut-pre"]',
     name: "a code block that cuts its text with no ellipsis",
   },
   {
-    // An ellipsis stands in for text: a picture its box cuts loses what it does not stand for.
     body:
       '<div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">' +
       `<img alt="" data-testid="cut-picture" height="10" src="${PIXEL}" width="300"></div>`,
@@ -295,7 +259,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a picture cut by a box whose ellipsis stands in for text",
   },
   {
-    // A picture pushed out of its row by the chip before it, in a row with no ellipsis.
     body:
       '<div style="display: flex; overflow: hidden; width: 200px">' +
       '<span style="flex-shrink: 0; width: 150px">a chip</span>' +
@@ -305,15 +268,12 @@ const defects: readonly DrawnBreach[] = [
     name: "a picture pushed out of its row",
   },
   {
-    // The cross-family review's probe: a fixed 100 px box whose own unspaced text runs past the
-    // viewport, while the box itself fits.
     body: `<div data-testid="fixed-text" style="left: 10px; position: fixed; top: 0; white-space: nowrap; width: 100px">${"x".repeat(100)}</div>`,
     kind: "clipped",
     locator: '[data-testid="fixed-text"]',
     name: "a fixed box's own text that runs past the viewport",
   },
   {
-    // A strip of chips in a table's cell: the table may scroll in its own box, the strip may not.
     body:
       '<table><tr><td><div data-testid="cell-strip" style="overflow-x: auto; width: 100px">' +
       '<span style="display: inline-block; width: 300px">a strip of chips</span></div></td></tr></table>',
@@ -322,7 +282,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a strip of chips that scrolls in a table's cell",
   },
   {
-    // A strip of chips in a card of a board's lanes: the lanes may scroll, the card's strip may not.
     body:
       '<div data-layout-scroll="board" style="overflow-x: auto; width: 300px">' +
       '<div data-testid="card-strip" style="overflow-x: auto; width: 100px">' +
@@ -332,9 +291,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a strip of chips that scrolls in a board's card",
   },
   {
-    // An issue map's row of cards in a box that scrolls and is not marked as the map's own box:
-    // only the mark lets a map wider than its tab scroll sideways (the same box, marked, is among
-    // the allowed cases below).
     body:
       '<div data-testid="unmarked-map" style="overflow-x: auto; width: 200px">' +
       '<div style="display: flex; gap: 48px; width: max-content">' +
@@ -345,8 +301,6 @@ const defects: readonly DrawnBreach[] = [
     name: "an issue map's row of cards in a box not marked as the map's",
   },
   {
-    // An unmarked box that scrolls around a marked map wider than itself: the mark excuses the
-    // map's own box alone, never a box around it.
     body:
       '<div data-testid="around-map" style="overflow-x: auto; width: 200px">' +
       '<div data-layout-scroll="map" style="overflow-x: auto; width: 400px">' +
@@ -358,7 +312,6 @@ const defects: readonly DrawnBreach[] = [
     name: "an unmarked box that scrolls around a marked map wider than itself",
   },
   {
-    // A strip of chips in a card of a marked map: the map's box may scroll, the card's strip may not.
     body:
       '<div data-layout-scroll="map" style="overflow-x: auto; width: 300px">' +
       '<div data-testid="map-strip" style="overflow-x: auto; width: 100px">' +
@@ -368,8 +321,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a strip of chips that scrolls in a marked map's card",
   },
   {
-    // A chip inside an inline span the box's ellipsis excuses: the span's text is the ellipsis's
-    // to stand in for, the chip is still pushed out of its row.
     body:
       '<span style="display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 150px">' +
       '<span>Reply from a long sender name <span data-testid="chip-in-span" style="display: inline-flex">' +
@@ -379,8 +330,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a chip inside an inline span a truncating box excuses",
   },
   {
-    // Text in a block child of a truncating box: the box's ellipsis stands in for its own inline
-    // text alone, so the block's line is cut bare.
     body:
       '<div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">' +
       `<div data-testid="block-text">${"x".repeat(100)}</div></div>`,
@@ -389,8 +338,6 @@ const defects: readonly DrawnBreach[] = [
     name: "text in a block child of a truncating box",
   },
   {
-    // A span in a block child of a truncating box: it draws in the block's lines, which the box's
-    // ellipsis does not reach (`text-overflow` is not inherited), so it is cut bare.
     body:
       '<div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">' +
       `<div><span data-testid="span-in-block">${LONG}</span></div></div>`,
@@ -399,8 +346,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a span in a block child of a truncating box",
   },
   {
-    // The same in a flex row: the `min-w-0` item shrinks to the row, and its span draws in the
-    // item's lines; a flex container has no lines for its ellipsis.
     body:
       '<div style="display: flex; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">' +
       `<div style="min-width: 0"><span data-testid="span-in-flex-item">${LONG}</span></div></div>`,
@@ -409,9 +354,6 @@ const defects: readonly DrawnBreach[] = [
     name: "a span in a min-width-0 flex item of a truncating box",
   },
   {
-    // A highlighted line of a code block whose overflow is visible: the block cuts nothing, so the
-    // box around it cuts the highlight's span, and that box's ellipsis does not reach the block's
-    // lines.
     body:
       '<div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">' +
       `<pre style="margin: 0"><span data-testid="highlight-in-pre">${LONG}</span></pre></div>`,
@@ -421,26 +363,19 @@ const defects: readonly DrawnBreach[] = [
   },
 ];
 
-/** Every case the rule allows, on one page: none of them may be reported. */
 const allowed = [
   `<span style="display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">${LONG}</span>`,
   `<span style="display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px">Opened by <a href="#x">${LONG}</a></span>`,
   `<pre style="overflow-x: auto; width: 200px">${LONG}</pre>`,
   `<div style="overflow-x: auto; width: 200px"><pre>${LONG}</pre></div>`,
-  // A highlighted code block that scrolls its own lines: its spans are its own to scroll.
   `<pre style="overflow-x: auto; width: 200px"><span>${LONG}</span> <span>${LONG}</span></pre>`,
-  // A truncating block inside a truncating box, Tailwind's most common nested truncation: the
-  // inner block clips its own text and draws its own ellipsis.
   `<div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px"><div style="overflow: hidden; text-overflow: ellipsis">${LONG}</div></div>`,
-  // A link in a wrapper that draws no box (`display: contents`): it draws in the box's own lines.
   `<span style="display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px"><span style="display: contents"><a href="#x">${LONG}</a></span></span>`,
   `<div style="overflow-x: auto; width: 200px"><table><tr><td style="white-space: nowrap">${LONG}</td></tr></table></div>`,
   '<div style="overflow-x: auto; width: 200px"><div role="grid" style="height: 20px; width: 400px"></div></div>',
   `<div style="overflow-x: auto; width: 200px"><img alt="" height="10" src="${PIXEL}" style="display: block" width="400"></div>`,
-  // An icon's own drawing past its box: the svg cuts it, as a picture may.
   '<svg height="20" width="20"><rect height="10" width="40" x="-10" y="0"></rect></svg>',
   '<div data-layout-scroll="board" style="overflow-x: auto; width: 200px"><div style="display: flex; height: 20px; width: 800px"></div></div>',
-  // An issue map's own box, marked: a map wider than its tab scrolls sideways inside it.
   '<div data-layout-scroll="map" style="overflow-x: auto; width: 200px">' +
     '<div style="display: flex; gap: 48px; width: max-content">' +
     '<a href="#map-1" style="display: block; width: 256px">MAP-1 Pin the toolchain</a>' +
@@ -448,15 +383,10 @@ const allowed = [
   `<div data-layout-group="labels" data-layout-open>${entries(15)}<button data-layout-more type="button">Show fewer</button></div>`,
   `<div data-layout-group="components">${entries(10)}<button data-layout-more type="button">+5</button></div>`,
   `<div style="position: relative">A label<span style="clip: rect(0, 0, 0, 0); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px">${LONG}</span></div>`,
-  // The shell's skip link: Tailwind's `sr-only`, given a touch target's size by the shell.
   `<a href="#main-content" style="clip-path: inset(50%); height: 44px; overflow: hidden; position: absolute; white-space: nowrap; width: 44px">Skip to content, ${LONG}</a>`,
   `<div style="overflow: hidden; width: 200px"><details><summary>More</summary><div style="width: 400px">${LONG}</div></details></div>`,
   `<p style="-webkit-box-orient: vertical; -webkit-line-clamp: 2; display: -webkit-box; overflow: hidden; width: 200px">${LONG} ${LONG}</p>`,
-  // A clamp whose path, broken at its hyphens, runs onto a third line, which the clamp hides: it
-  // draws its ellipsis on its last visible line, so the cut there is marked.
   `<p style="-webkit-box-orient: vertical; -webkit-line-clamp: 2; display: -webkit-box; overflow: hidden; width: 200px">The first line, then ${PATH}</p>`,
-  // A fixed layer inside the viewport, one wholly left of it as a closed drawer is, a fixed box
-  // whose own text wraps inside it, and one that ends its own text with an ellipsis.
   '<div style="left: 20px; position: fixed; top: 20px; width: 300px">A dialog inside the viewport</div>',
   '<div style="left: 0; position: fixed; top: 0; transform: translateX(-100%); width: 300px">A closed drawer</div>',
   `<div style="left: 10px; position: fixed; top: 60px; width: 100px">${LONG}</div>`,
@@ -482,8 +412,6 @@ test("the layout measure reports nothing of what the rule allows", async ({ page
   expect([...reading.groups].sort()).toEqual(["components", "labels"]);
 });
 
-/** The rules of the built sheets that set a font stack the pin does not open, each with why the
- *  page never draws in it: the stack is overridden, or it is a face the build ships itself. */
 const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: string }[] = [
   {
     property: "--font-sans",
@@ -507,11 +435,6 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
 ];
 
-/** Every font stack the style rules of the page's sheets set - `font-family`, and the custom
- *  properties that hold a stack (`--font-*`, `--default-*font-family`) - whose first family is
- *  not one of `pinned`, written as `selector { property: value }`. A value that is a keyword
- *  (`inherit`, `revert-layer`, ...) or a `var()` names no family of its own. The walk goes into
- *  `@layer`, `@media`, `@supports` and nested rules. Runs in the page. */
 function unpinnedStacks(pinned: readonly string[]): string[] {
   const found: string[] = [];
   const keyword = /^(inherit|initial|unset|revert|revert-layer)$/;
@@ -530,8 +453,6 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
       if (rule instanceof CSSStyleRule) {
         read(rule, "font-family");
         for (const property of rule.style) {
-          // A family variable (`--font-sans`, `--font-family`, `--default-mono-font-family`), not
-          // a size, a weight (`--font-weight-bold`) or a style.
           if (
             /^--(font-(?!size$|weight$|style$|stretch$)[a-z]+|default-(mono-)?font-family)$/.test(
               property
@@ -548,13 +469,6 @@ function unpinnedStacks(pinned: readonly string[]): string[] {
   return found;
 }
 
-// Every font stack the app's built sheets set opens with a family the layout rows declare a
-// pinned face for, or is one of the overridden rules named above, so no browser - a Mac's
-// included, which resolves a keyword such as `ui-monospace` or `-apple-system` itself - draws a
-// reading's text in a face of its own. The row walks every rule of the sheets the rows load
-// (this tree's dist's `assets/`), reads the computed stack of the root's text, Tailwind's
-// `font-mono` and `font-sans`, the `code` that takes `font-mono`, the editor's code and a
-// document's words, and shows that a sheet that adds an unpinned stack fails it.
 test("every font stack the app sets opens with a pinned face", async ({ page }) => {
   const assets = join(webDistOf("a"), "assets");
   const sheets = readdirSync(assets).filter((name) => name.endsWith(".css"));
@@ -576,7 +490,6 @@ test("every font stack the app sets opens with a pinned face", async ({ page }) 
     found.filter((stack) => !overridden.some((rule) => stack.startsWith(rule)));
   const found = await page.evaluate(unpinnedStacks, [...PINNED_FAMILIES]);
   expect(unexplained(found)).toEqual([]);
-  // Each overridden rule named above is still in the sheets: one that left them goes from the list.
   expect(overridden.filter((rule) => !found.some((stack) => stack.startsWith(rule)))).toEqual([]);
   const firsts = await page.evaluate(() =>
     [...document.querySelectorAll("[data-font]")].map((element) => [
@@ -586,7 +499,6 @@ test("every font stack the app sets opens with a pinned face", async ({ page }) 
   );
   expect(firsts).toHaveLength(6);
   expect(firsts.filter(([, first]) => !PINNED_FAMILIES.includes(first ?? ""))).toEqual([]);
-  // A sheet that adds a stack of its own, as a new library's would, is read and refused.
   await page.addStyleTag({
     content: "@layer extra { .new-stack { font-family: Georgia, serif; } }",
   });
@@ -595,9 +507,6 @@ test("every font stack the app sets opens with a pinned face", async ({ page }) 
   ]);
 });
 
-// A page that scrolls sideways reads the same scrolled as not: the measure reads the elements
-// the page holds in the document, so a window a state left scrolled to the right reports the one
-// page-scroll breach and the same cut at the page's left edge.
 test("a window scrolled sideways reads as it does unscrolled", async ({ page }) => {
   const row =
     '<div data-testid="left-cut" style="height: 10px; margin-left: -60px; width: 100px"></div>' +
@@ -613,17 +522,6 @@ test("a window scrolled sideways reads as it does unscrolled", async ({ page }) 
   expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
-// A row that measures text pins its faces before its first load (`pinFontFaces`), and holds
-// that each pinned face is in the document it reads (`expectPinnedFaces`), as a layout reading
-// does of the document current when it reads. The check passes once the faces are made, and
-// again after the next load, with no font file requested; a face missing from the document fails
-// it, as a sheet that never reached the page would, and so does a face made from bytes the
-// browser cannot read. And a page can replace its document after `page.goto` returns: the app
-// reloads when a lazy chunk fails to download, which a loaded box provokes
-// (`net::ERR_NETWORK_CHANGED`, seen in a trace of the agents row). The layout sheet and the faces
-// reach the new document without another call, so the reading taken there is still in the pinned
-// faces and with no transitions. Plant each fault after the page loads so the controls do
-// not depend on the execution order of two Playwright init scripts.
 test("a pinned face that does not load fails a reading, and the layout sheet reaches a document the page replaces", async ({
   page,
 }) => {
@@ -675,8 +573,6 @@ test("a pinned face that does not load fails a reading, and the layout sheet rea
   await expect(expectPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
-// A page that loaded a document before its first pin is refused: that document drew in other
-// faces, and a width the page measured then would stay.
 test("pinFontFaces refuses a page that loaded a document before its first pin", async ({
   page,
 }) => {
@@ -690,35 +586,14 @@ test("pinFontFaces refuses a page that loaded a document before its first pin", 
   );
 });
 
-/** The poll of the settle wait from which the settle row lets the shown document's own count
- *  read, and then the Inbox mark, go: the wait answers on two final readings in a row
- *  (`waitForInboxCountUnmarked`), so one that ignored the read or the mark answers in its second
- *  poll, and one that reads it begins its third still holding. */
 const LET_GO_AT_POLL = 3;
 
-// The settle wait of a page answered from routes holds while an element carries the Inbox
-// number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
-// page shows sent is in flight, and never for a read of a document the page replaced: such a read
-// stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
-// it would never settle. The read here is the number's count of the asks waiting on the reader
-// (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
-// sent before its successor's navigation request, and one sent after it and before the successor
-// commits. The shown document's own read is held first, with no mark on the page; then, with no
-// read in flight, the page's one element carries the mark. The wait must hold through each.
-//
-// The bound. The wait has no window, so each half's bound is the moment the row lets the read or
-// the mark go: a wait that reads it returns after that moment, and one that ignored it would
-// return in its second poll, which reads the number final again, before it. The row lets each go
-// once the wait has begun its third poll (`LET_GO_AT_POLL`), counted where each poll begins, at
-// its read of the requests in flight, or once the wait has answered, whichever comes first.
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
   const html = (read: string) =>
     `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
-  // The first load is answered; the reload's document request is held, so the replaced document
-  // is still there to send a read after its successor's navigation request.
   const successor = Promise.withResolvers<Route>();
   let documents = 0;
   await page.route(`${origin}/`, async (route) => {
@@ -734,9 +609,6 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   const requests = await trackDocumentRequests(page);
   await page.goto(`${origin}/`);
   await expect.poll(() => reads.length).toBe(1);
-  // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
-  // after its successor's navigation request: Playwright evaluates nothing in a page whose
-  // navigation is pending.
   await page.evaluate(() => {
     window.location.reload();
     setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
@@ -749,8 +621,6 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   if (before === undefined || after === undefined || shown === undefined) {
     throw new Error(`the page sent ${reads.length} count reads, where the row reads three`);
   }
-  // The control's premise: both reads of the replaced document are still listed, answered by
-  // nothing and failed by nothing, and the second was sent after the successor's own request.
   const listed = await page.requests();
   for (const read of [before, after]) {
     expect(listed.includes(read.request())).toBe(true);
@@ -759,7 +629,6 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
 
   const drawn = { ready: (current: Page) => [current.getByRole("main")] };
-  // The requests in flight as the wait reads them, each poll's reading counted.
   let polls = 0;
   let letGo: { readonly at: number; readonly reached: () => void } | undefined;
   const counted: RouteAnsweredRequests = {
@@ -770,7 +639,6 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
       return requests.inFlight();
     },
   };
-  /** Settles once the wait has begun its `LET_GO_AT_POLL`th poll from now, or has answered. */
   const heldUntil = (settled: Promise<unknown>): Promise<unknown> => {
     const reached = Promise.withResolvers<void>();
     letGo = { at: polls + LET_GO_AT_POLL, reached: reached.resolve };
@@ -787,7 +655,6 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   await settledOnRead;
   expect(order).toEqual(["read answered", "settled on the read"]);
 
-  // The mark, with nothing in flight: the shown read has had its answer.
   const marked = page.getByRole("main");
   await marked.evaluate((element) => element.setAttribute("data-inbox-count-pending", ""));
   const settledOnMark = waitForRouteSettled(page, drawn, counted).then(() =>
@@ -814,13 +681,10 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one",
     { place, type: "too-few-elements" },
   ]);
   expect(judgeReading(place, blank)[0]?.message).toContain("fewer than 100");
-  // A route that names a lower floor for itself is still refused below it.
   expect(judgeReading(place, blank, { minElements: 40 })[0]?.message).toContain("fewer than 40");
-  // The shell does not count: a blank region inside a shell of 200 elements is still blank.
   await page.evaluate(() => {
     document.body.insertAdjacentHTML(
       "afterbegin",
-      // Spaced, so the shell's 200 words wrap and the one failure is the blank region's.
       `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
     );
   });
@@ -831,7 +695,6 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one",
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);
 
-  // Nothing accepts a breach: a row of chips that scrolls sideways fails the reading.
   const scrolled = await measure(page, `${chipStrip.body}${entries(120)}`);
   expect(failureIdentities(judgeReading(place, scrolled))).toEqual([
     { count: 1, element: chipStrip.locator, kind: "box-scroll", place, type: "breach" },
@@ -840,7 +703,6 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one",
 
 test("a layout reading counts the breaches of one element as one failure", async ({ page }) => {
   const place = { route: "counted", width: 360 } as const;
-  // Two cut blocks in one named region, whose nearest name is the region's.
   const cut = '<div style="height: 20px; width: 400px">a block wider than its box</div>';
   const two = await measure(
     page,
@@ -866,7 +728,6 @@ test("a layout reading fails on a required group no shown entry marks, and names
     `<div data-layout-group="labels">${entries(3)}</div>${entries(120)}`
   );
   expect(judgeReading(place, marked, { groups: ["labels"] })).toEqual([]);
-  // A marked copy the page does not show - hidden, or in a closed Details - marks nothing.
   for (const hidden of [
     `<div data-layout-group="labels" style="display: none">${entries(3)}</div>`,
     `<details><summary>Labels</summary><div data-layout-group="labels">${entries(3)}</div></details>`,
@@ -877,8 +738,6 @@ test("a layout reading fails on a required group no shown entry marks, and names
     ]);
   }
 
-  // Two elements past the viewport inside one region: one named for itself, one named for the
-  // region. Each is reported by its own locator, so the region's does not swallow the other's.
   const scrolled = await measure(
     page,
     `<div data-testid="region"><div data-testid="deep" style="height: 10px; width: 900px"></div>` +
@@ -894,8 +753,6 @@ test("a layout reading fails on a required group no shown entry marks, and names
   );
 });
 
-/** `count` closed groups of eleven, each with a "+1" control as `CappedGroup` draws it: it reads
- *  `aria-expanded="false"`, names its group in `aria-controls`, and opens it when pressed. */
 function closedGroups(count: number): string {
   return Array.from(
     { length: count },
@@ -913,15 +770,12 @@ test("openCappedGroups opens every closed group, one press each, and stops at it
   expect(await openCappedGroups(page, { atLeast: 3 })).toBe(3);
   expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(0);
   expect(await openCappedGroups(page, { atLeast: 0 })).toBe(0);
-  // A state that needs a group to open fails where none is closed.
   await expect(openCappedGroups(page, { atLeast: 1 })).rejects.toThrow("fewer than 1");
 
-  // Kept to one group by name, it leaves the others closed.
   await measure(page, closedGroups(3));
   expect(await openCappedGroups(page, { atLeast: 1, group: "g2" })).toBe(1);
   expect(await page.locator("[data-layout-group]:not([data-layout-open])").count()).toBe(2);
 
-  // Past its bound it throws rather than pressing on.
   await measure(page, closedGroups(3));
   await expect(openCappedGroups(page, { atLeast: 0, maxPresses: 2 })).rejects.toThrow(
     "still closed"

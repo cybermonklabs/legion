@@ -1,17 +1,3 @@
-/**
- * The half of the editor import rule Biome does not see. No file under `web/src` but
- * `features/doc/editor.ts`, the editor widget module, imports the editor stack - `prosemirror-*`,
- * `yjs`, `y-prosemirror`, `y-protocols`, `@milkdown/*`, `@hocuspocus/*` - in any form: it reaches
- * it through `@legion/proof-editor`, and `packages/dispatch` declares none of those libraries.
- * Biome's `noRestrictedImports` (the root `biome.json`) refuses an import, an `export … from` and
- * an `import()` of them. At 2.5.15 it reads no `import("yjs").Doc` type and lets a CommonJS
- * `require("yjs")` through, so this refuses those, and every other form again.
- *
- * `bun web/scripts/check-editor-imports.ts` (the last step of `bun run lint`), from any directory:
- * prints each forbidden import as `<file>:<line>:<col> editor-import-rule: forbidden import
- * "<specifier>"` and exits 1 on any; prints how many files it read, and exits 1 when it read none.
- */
-
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import * as ts from "typescript";
@@ -21,7 +7,6 @@ const WIDGET_MODULE = "features/doc/editor.ts";
 const EDITOR_STACK =
   /^(?:prosemirror-[^/]+|yjs|y-prosemirror|y-protocols|@milkdown\/[^/]+|@hocuspocus\/[^/]+)(?:\/|$)/;
 
-/** The module specifier `node` names, where it is an import of any form. */
 function specifierOf(node: ts.Node): ts.Expression | undefined {
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return node.moduleSpecifier;
   if (ts.isExternalModuleReference(node)) return node.expression;

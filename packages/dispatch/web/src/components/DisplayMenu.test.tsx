@@ -58,8 +58,6 @@ test("the panel is drawn only while the menu is open, under the trigger's own co
   try {
     const trigger = screen.getByRole("button", { name: "View" });
     expect(trigger).toHaveAttribute("data-control", "display-menu");
-    // One name per control: the display menu is found by its own, not by the button it is built
-    // from, so a row looking for a page's display menu cannot land on a column filter.
     expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
@@ -74,11 +72,6 @@ test("the panel is drawn only while the menu is open, under the trigger's own co
   }
 });
 
-// The trigger's look, the height of a choice's row and a section's heading are the host's to
-// give: a trigger with a look of its own carries that class alone, in place of the trigger's own;
-// a page that draws its list lines at heights of its own gives each row its height in place of
-// the menu's 44 px (`min-h-11`); and a section with no heading - a lone choice that stands for
-// every other - draws no `legend`, where a section with one draws it.
 test("a host's trigger class and row height take the place of the menu's own, and only a section with a heading draws a legend", async () => {
   const user = userEvent.setup();
   const ALL: DisplayMenuSection = {
@@ -121,8 +114,6 @@ test("a host's trigger class and row height take the place of the menu's own, an
   }
 });
 
-// A section's heading is written in sentence case ("Sort by") and drawn as written, as the
-// page's other headings are.
 test("a section's heading shows its words as written, not in capitals", async () => {
   const user = userEvent.setup();
   const view = render(<Host sections={[SORT, SHOW]} />);
@@ -196,7 +187,6 @@ test("each section is a group of radios whose checked one is the section's value
     expect(show.getByRole("radio", { name: "Inbox" })).toBeChecked();
     expect(show.getByRole("radio", { name: "Dismissed" })).not.toBeChecked();
 
-    // Two sections, two picks: choosing in one leaves the other's radio alone.
     expect(sort.getAllByRole("radio").length).toBe(2);
     expect(show.getAllByRole("radio").length).toBe(2);
   } finally {
@@ -222,7 +212,6 @@ test("choosing an option calls that section's onChange with the option's value",
     expect(sorts).toEqual(["newest"]);
     expect(shows).toEqual([]);
 
-    // A choice leaves the panel open: a reader setting the order usually sets the next thing too.
     expect(screen.getByRole("dialog", { name: "View" })).toBeTruthy();
     await user.click(screen.getByRole("radio", { name: "Dismissed" }));
     expect(shows).toEqual(["dismissed"]);
@@ -232,7 +221,6 @@ test("choosing an option calls that section's onChange with the option's value",
   }
 });
 
-// A host that keeps the taken value, as a page keeps the view it is on.
 function ChoosingHost({
   onChange,
   onChosenPress,
@@ -263,9 +251,6 @@ function ChoosingHost({
   );
 }
 
-// A menu of one pick whose choices are places (`closeOnChoice`) opens with the focus on the
-// choice that is taken, and a choice ends it: a press on another choice, or on the taken one,
-// closes it with the focus back on the trigger.
 test("a menu a choice ends opens on the taken choice, and a choice or a press of the taken one closes it with the focus on the trigger", async () => {
   const user = userEvent.setup();
   const sorts: string[] = [];
@@ -304,10 +289,6 @@ test("a menu a choice ends opens on the taken choice, and a choice or a press of
   }
 });
 
-// Where a choice ends the menu, Enter on a choice is a press on it, as on a menu button's item:
-// on the taken one it presses that one, on another it chooses it, and either closes the menu
-// with the focus back on the trigger. In any other menu Enter on a radio does nothing, so the
-// Inbox's View menu keeps its keys.
 test("in a menu a choice ends, Enter presses the focused choice and closes the menu on the trigger, and in any other menu it does nothing", async () => {
   const user = userEvent.setup();
   const sorts: string[] = [];
@@ -371,12 +352,6 @@ test("in a menu a choice ends, Enter presses the focused choice and closes the m
   }
 });
 
-// Where a choice ends the menu, Space on the taken choice is a press on it, as Enter is. A checked
-// radio takes Space as no change, and Chromium and WebKit send no click for it, so the key itself
-// presses the choice, here as it goes down with no click after it. It prevents the key's default,
-// so letting it go sends no click where Firefox would send one: none on the choice, which would
-// press it again, and none on the trigger the focus is back on, which would open the menu again.
-// Space on another choice is the browser's own check, which chooses it.
 test("in a menu a choice ends, Space on the taken choice presses it once and closes the menu on the trigger, and on another choice chooses it", async () => {
   const user = userEvent.setup();
   const sorts: string[] = [];
@@ -420,10 +395,6 @@ test("in a menu a choice ends, Space on the taken choice presses it once and clo
   }
 });
 
-// An input method's Enter confirms what it composes and its Space turns it into words, marked
-// `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari sends
-// it (WebKit bug 165004): on the taken choice of a menu a choice ends, each is the method's and
-// presses nothing, and the plain key after it presses the choice and closes the menu.
 test("in a menu a choice ends, an input method's Enter or Space on the taken choice presses nothing, and the plain key after it presses it", async () => {
   const user = userEvent.setup();
   const presses: string[] = [];
@@ -461,8 +432,6 @@ test("in a menu a choice ends, an input method's Enter or Space on the taken cho
   }
 });
 
-// A press on the choice that is taken changes nothing, so `onChange` hears nothing of it; a
-// section that wants to hear it says so (`onChosenPress`). The panel stays open, as on any choice.
 test("a press on the taken choice tells the section's onChosenPress and not its onChange", async () => {
   const user = userEvent.setup();
   const changed: string[] = [];
@@ -495,8 +464,6 @@ test("a press on the taken choice tells the section's onChosenPress and not its 
   }
 });
 
-// What a choice draws after its words - a count with its noun and a coloured flag - is read with
-// the words as the radio's name, words first.
 test("a choice's detail is drawn after its words, and its radio is named by both", async () => {
   const user = userEvent.setup();
   const view = render(

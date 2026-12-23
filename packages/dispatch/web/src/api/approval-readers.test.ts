@@ -8,7 +8,6 @@ import { createApiClient, type FetchImplementation } from "./client";
 
 type Json = Record<string, unknown>;
 
-/** A Dispatch that answers every request with `body` and `status`, recording what it was sent. */
 function answering(body: unknown, status = 200) {
   const requests: { path: string; trees: string | null; method: string }[] = [];
   const fetchImpl: FetchImplementation = async (input, init) => {
@@ -22,14 +21,6 @@ function answering(body: unknown, status = 200) {
   return { api: createApiClient(fetchImpl), requests };
 }
 
-// The web app's reads and review writes (T1 of the approval reader inventory,
-// `packages/contracts/src/approval-readers.test.ts`) parse JSON and cast it to the generated type:
-// no schema reads the answer, so every member Dispatch sends reaches the page and none is
-// refused. The page asks for the display trees, so Dispatch answers the trees wrapper; each
-// answer here is one Dispatch's own route gave (`packages/contracts/fixtures/approval-readers`),
-// as captured and with members a later Dispatch may add. Own and carried approvals both read
-// approved, by the same person; carries_version names the carried approval's original version,
-// and its reason explains the carry.
 test("baseline web client reads own and carried approvals", async () => {
   const reads = artifactReads as Record<string, Json>;
   for (const [scenario, body] of Object.entries(reads)) {

@@ -7,12 +7,6 @@ import { useRef } from "react";
 import { userOnFakeClock } from "../../__tests__/user";
 import { useMotionHold } from "./motion-hold";
 
-/**
- * `card` is what the one hover card is doing while the harness renders: none, the card a
- * reference in this list opened (`RefPreview` marks that reference with `aria-describedby`
- * while its card is shown), or a card some other surface opened. The card itself is never
- * inside the list - it is `fixed` over the page - so it is rendered beside the root here too.
- */
 function Harness({
   card = "none",
   data,
@@ -46,7 +40,6 @@ function Harness({
   );
 }
 
-/** What the list is showing: the data the hold has adopted. */
 function shown(): string | null {
   return screen.getByTestId("motion-data").textContent;
 }
@@ -218,7 +211,6 @@ test.each(["pointerUp", "pointerCancel"] as const)(
       fireEvent.pointerMove(root);
       act(() => jest.advanceTimersByTime(400));
       expect(shown()).toBe("first");
-      // End outside with no click: user-event has no cancel, and its mouse release adds a click.
       fireEvent[release](document.body);
       act(() => jest.advanceTimersByTime(0));
       expect(shown()).toBe("second");
@@ -241,7 +233,6 @@ test.each([
     fireEvent.pointerDown(screen.getByRole("button", { name: "Pick" }), { button: 0 });
     view.rerender(<Harness data="first" onPick={onPick} />);
     expect(shown()).toBe("");
-    // End outside with no click: user-event has no cancel, and its mouse release adds a click.
     fireEvent[ending](document.body);
     act(() => jest.advanceTimersByTime(0));
     expect(shown()).toBe("first");
@@ -251,8 +242,6 @@ test.each([
   }
 });
 
-// These are the shared press reader's synthetic interruption sequences, not observations of a
-// browser's native menu or drag.
 for (const [name, button, end] of [
   // Delay contextmenu until after the held interval; user-event opens it on right-button down.
   ["press lifetime H5 contextmenu", 2, () => fireEvent.contextMenu(document.body, { button: 2 })],
@@ -282,7 +271,6 @@ for (const [name, button, end] of [
         act(() => jest.advanceTimersByTime(400));
         expect(shown()).toBe(initial ?? "");
         end();
-        // The answer can arrive after the interruption, but before its adoption task.
         view.rerender(<Harness data="first" onPick={onPick} />);
         act(() => jest.advanceTimersByTime(0));
         expect(shown()).toBe("first");
@@ -473,9 +461,6 @@ test("without pointer movement, the next render adopts data synchronously", () =
   }
 });
 
-// The Inbox draws its whole list, and the reading column under it, from what the hold gives: a
-// refetch that lands with the pointer at rest is drawn in one render, never in a second one that
-// catches the hold's own state up with it.
 test("without pointer movement, each new answer draws the list once", () => {
   const drawn: (string | undefined)[] = [];
   function Counted({ data }: { data: string | undefined }) {
@@ -505,14 +490,10 @@ test("the pointer moving onto the card a row opened keeps the hold until it sett
     view.rerender(<Harness card="own" data="second" />);
     expect(shown()).toBe("first");
 
-    // The card opened under the resting pointer, so the next move lands inside it and the list
-    // is left. The reader left nothing: the card is the row's own.
     // user-event has no bare pointerleave: unhover sends a mouse sequence and can set no relatedTarget.
     fireEvent.pointerLeave(root, { relatedTarget: card });
     expect(shown()).toBe("first");
 
-    // Nothing more is heard from the pointer while it is over the card, so the settle ends the
-    // hold as it ends any other.
     act(() => {
       jest.advanceTimersByTime(399);
     });

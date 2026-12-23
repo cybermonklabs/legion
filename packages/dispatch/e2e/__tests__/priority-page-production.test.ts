@@ -1,19 +1,3 @@
-/** What `e2e/acceptance/priority-page-production.sh` decides, the probe of the priority page's
- *  first-rows request in production that the check c-paged-page-production runs: each look that
- *  waits (exit 3), each look that cannot measure (exit 2), and the verdict a look reads from the
- *  probe's access log lines (exit 0 or 1).
- *
- *  Every row runs the script with stand-ins for each program that reaches past this host, as
- *  `priority-list-production.test.ts` does (`production-look-fixture.ts`'s `standInFunctions`):
- *  `curl`, which answers /healthz, the priorities and the issue list and records each request;
- *  `gh`, which answers GitHub's compare; `gcloud`, which answers the read of the fleet's
- *  announcement with the row's entries and each read of the access log with the row's lines, the
- *  probe id its filter names put in each; `sleep`, which records its argument and returns at once;
- *  and, where a row names one, `date`, the host's clock. The request the probe must send is the
- *  one the fixture beside the script holds (`priority-page-request.json`), which this file reads
- *  as data (`pageRequest`); the web package's `web/src/api/issue-pages.test.ts` holds that fixture
- *  equal to the page's own first-page request. This file imports nothing of the web package. */
-
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -56,14 +40,11 @@ import {
 
 const directories = temporaryDirectories("priority-page-production");
 
-/** The inputs every look requires, and the bearer, which is made up. */
 const required: Readonly<Record<string, string>> = {
   ...requiredInputs,
   DISPATCH_TOKEN: "not-a-real-bearer",
 };
 
-/** GET /api/v1/priorities as the stand-in answers it: the second priority holds the most open
- *  issues, 609, counted over every status of `work.by_status`, which names the open ones alone. */
 const priorities = JSON.stringify({
   priorities: [
     { id: "small-priority", work: { by_status: { todo: 3, in_progress: 1 } } },
@@ -74,49 +55,28 @@ const priorities = JSON.stringify({
   ],
 });
 
-/** The script's directory, from the package root. */
 const acceptance = "e2e/acceptance";
 
-/** The page's first-page request as the fixture beside the script holds it, read as data: its rows
- *  per page, its path and query with `{priority}` and `{rows}` where the priority's id and the rows
- *  go, and the headers sent with it, `Name: value` each. */
 const pageRequest = JSON.parse(
   readFileSync(join(dispatchPackage, acceptance, "priority-page-request.json"), "utf8")
 ) as { readonly rows: number; readonly path: string; readonly headers: readonly string[] };
-/** The first page's request on `largest-priority`, as the probe must send it. */
 const pagedPath = pageRequest.path
   .replace("{priority}", "largest-priority")
   .replace("{rows}", String(pageRequest.rows));
-/** The request `main`'s page sends first, unpaged (`advancesIssuesQuery`), which only
- *  BEFORE_DEPLOY=1 sends. */
 const unpagedPath = "/api/v1/issues?advances=largest-priority&open=true";
 
-/** What the stand-ins answer in one look. */
 interface Production {
-  /** The status GitHub's compare answers, `ahead` unless given. */
   readonly compare?: string;
-  /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
   readonly announcement?: Announcement;
-  /** Whether /healthz gives no answer at all. */
   readonly healthzUnanswered?: boolean;
-  /** The status GET /api/v1/priorities answers, 200 unless given. */
   readonly prioritiesStatus?: number;
-  /** Whether curl times every issue read at 1.5 s; else at 40 ms. */
   readonly slow?: boolean;
-  /** The status every issue read answers, 200 unless given. */
   readonly issueStatus?: number;
-  /** Whether every issue read answers a page that holds no issue. */
   readonly noIssue?: boolean;
-  /** Whether this look must send nothing: `curl` then records the request and fails. */
   readonly sendsNothing?: boolean;
-  /** The access log's lines, `@PROBE@` standing for the probe id. */
   readonly log?: readonly string[];
-  /** Whether each read of the access log is refused. */
   readonly logRefused?: boolean;
-  /** What the host's clock answers `date -u +%s`, where a row names it; else the clock's own. */
   readonly clock?: string;
-  /** The text of the fixture beside the script, where a row names one: the look then runs the
-   *  script from a directory of its own that holds it. Else the script's own fixture. */
   readonly fixture?: string;
 }
 
@@ -127,7 +87,6 @@ function standIns(dir: string, production: Production): Record<string, string> {
   const page = JSON.stringify({ issues, total: issues.length, limit: pageRequest.rows, offset: 0 });
   const list = JSON.stringify(issues);
   const curl = [
-    // Every argument, the headers among them, before `curlArguments` reads them away.
     'local argv="$*"',
     ...curlArguments,
     `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`,
@@ -162,9 +121,6 @@ function standIns(dir: string, production: Production): Record<string, string> {
   );
 }
 
-/** What one look did: what it printed, and what the stand-ins recorded in the row's directory:
- *  each request `curl` was asked for and its arguments, the arguments of each `gh` and `gcloud`
- *  call, and each pause `sleep` was asked for. */
 interface Look extends Printed {
   readonly requests: readonly { readonly agent: string; readonly url: string }[];
   readonly argv: readonly string[];
@@ -173,8 +129,6 @@ interface Look extends Printed {
   readonly sleeps: readonly string[];
 }
 
-/** The script to run: the package's own, or, where `production` names a fixture, the script and
- *  `lib.sh` linked into a directory of `dir`'s beside that fixture. */
 function scriptOf(dir: string, production: Production): string {
   const script = join(acceptance, "priority-page-production.sh");
   if (production.fixture === undefined) return script;
@@ -186,9 +140,6 @@ function scriptOf(dir: string, production: Production): string {
   return join(own, "priority-page-production.sh");
 }
 
-/** One look: the script run from the package root with the stand-ins of `production` in its
- *  environment, the required inputs with `inputs` over them (an undefined one taken away), and
- *  `label` as DISPATCH_E2E_CASE. */
 async function look(
   label: string,
   production: Production,
@@ -215,14 +166,11 @@ async function look(
   };
 }
 
-/** The host's clock around a look, in whole seconds: no earlier than the look's start and no later
- *  than its end. */
 function clock(): { from: number; to: () => number } {
   const from = Math.floor(Date.now() / 1000);
   return { from, to: () => Math.ceil(Date.now() / 1000) };
 }
 
-/** An access log line of a read of the probe `probe` that took `elapsed`. */
 function line(
   elapsed: number,
   {
@@ -245,9 +193,6 @@ function line(
   });
 }
 
-/** Lines the gcloud filter may hand back that are no read of the probe's: another route, another
- *  method, another probe, another message. Each is over 200 ms and answered 500, so counting any
- *  of them changes the verdict. */
 const otherLines = [
   line(9000, { status: 500, route: "/api/v1/issues/{key}" }),
   line(9000, { status: 500, method: "POST" }),
@@ -255,27 +200,22 @@ const otherLines = [
   'time=2026-11-25T09:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" user_agent=priority-page-production/@PROBE@',
 ];
 
-/** The fleet's announcement four hours ago: its three hours have passed. */
 const servedLong = (): Announcement => [
   announcementEntry(Math.floor(Date.now() / 1000) - 4 * 3600, fleetSha),
 ];
 
-/** The regular expression of the check's `run`, the line it greps the log for. */
 const passing = /^the first rows: p90 [0-9]+ ms over 200 reads, at most 200 ms$/;
 
-/** The lines of the verdict a look reads from the log. */
 function verdict(run: Look): string[] {
   return run.lines.filter((text) => text.startsWith("the first rows: "));
 }
 
-/** The issue list reads a look sent, by path. */
 function readsOf(run: Look): string[] {
   return run.requests
     .filter(({ url }) => url.includes("/api/v1/issues?"))
     .map(({ url }) => url.slice(dispatchUrl.length));
 }
 
-/** The inputs of a look that replays a probe of `fleetSha` made `ago` seconds before now. */
 function replaying(ago: number, stopped = "none"): Record<string, string> {
   return {
     PROBE_ID: `${fleetSha}/0123456789abcdef`,
@@ -284,7 +224,6 @@ function replaying(ago: number, stopped = "none"): Record<string, string> {
   };
 }
 
-/** The `gcloud logging read` of the probe `probe`'s lines, from `at` to two hours after it. */
 function probeRead(probe: string, at: string): string[] {
   return accessLogRead(
     `textPayload:"user_agent=priority-page-production/${probe}"`,
@@ -843,9 +782,6 @@ for (const [label, compare, inputs] of [
   );
 }
 
-// A replay of a probe that stopped where the server was not slow owes a new probe, an hour from
-// now by the host's clock: a clock that answers no count of seconds there ends the look, which
-// cannot measure, rather than naming a time an hour after the epoch.
 test(
   "a clock that answers no count of seconds for the line a waiting look ends on cannot measure",
   async () => {

@@ -18,17 +18,10 @@ import { expect, test } from "@playwright/test";
 
 import { expectQueriesSettled, LOAD_QUIET_MS, watchApiRequests } from "./traffic";
 
-/** The write the document the row leaves sends: a small `PUT`, which `send` in
- *  `web/src/api/client.ts` lets finish as the page goes (`keepalive`), here to a route that never
- *  answers. */
 const HELD_WRITE = "/api/v1/me/issues/QUIET-1/state";
 
-/** The read the document the row opens sends as it loads, which answers after `READ_MS`. */
 const SLOW_READ = "/api/v1/issues/QUIET-1";
 
-/** Longer than the quiet window `expectQueriesSettled` waits out on a page with no query
- *  activity, so a rule that leaves the new document's read out of the count goes quiet before the
- *  read answers, and the row fails. */
 const READ_MS = 2 * LOAD_QUIET_MS;
 
 const LEAVING = `<!doctype html><title>Leaving</title><script>
@@ -39,13 +32,9 @@ const ARRIVING = `<!doctype html><title>Arriving</title><script>
 fetch(${JSON.stringify(SLOW_READ)});
 </script>`;
 
-/** A document that sends nothing, and the address a navigation from it is answered 204 at, so no
- *  new document is committed. */
 const STAYING = `<!doctype html><title>Staying</title>`;
 const NO_CONTENT = "/no-content";
 
-/** The row's own server: it holds `HELD_WRITE` unanswered, answers `SLOW_READ` after `READ_MS`,
- *  answers `NO_CONTENT` with 204, and serves the three documents. */
 async function serveQuietPages(): Promise<{
   readonly close: () => Promise<void>;
   readonly origin: string;
@@ -61,7 +50,6 @@ async function serveQuietPages(): Promise<{
       return;
     }
     if (request.url === SLOW_READ) {
-      // The read is answered late on purpose: the row reads whether the quiet window waits for it.
       setTimeout(() => {
         readAnsweredAt = Date.now();
         response.end("{}");
@@ -92,7 +80,6 @@ async function serveQuietPages(): Promise<{
 }
 
 // SLOW(>=2s): two loads from the row's own server, a read held twice the quiet window, and the
-// quiet window after it.
 test("a write its document let finish as it went holds no later load open, and the new document's read does", async ({
   page,
 }) => {
@@ -118,11 +105,7 @@ test("a write its document let finish as it went holds no later load open, and t
   }
 });
 
-// A navigation answered 204 commits no document, and Playwright reports a `pushState` as a
-// `framenavigated` too: a rule that kept the 204 navigation as the frame's would read the
-// `pushState` to its URL as that navigation's commit and stop counting the live document's read.
 // SLOW(>=2s): one load from the row's own server, a read held twice the quiet window, and the
-// quiet window after it.
 test("a navigation that commits nothing leaves a later pushState to its URL ending no count", async ({
   page,
 }) => {
@@ -155,8 +138,6 @@ test("a navigation that commits nothing leaves a later pushState to its URL endi
     await page.evaluate((to) => {
       history.pushState(null, "", to);
     }, NO_CONTENT);
-    // The staying document's title, read in the page: a web-first assertion on the page waits
-    // for the 204 navigation to finish first, which it never does.
     await expectQueriesSettled(page, traffic, () =>
       expect.poll(() => page.evaluate(() => document.title)).toBe("Staying")
     );

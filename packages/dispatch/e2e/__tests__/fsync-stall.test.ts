@@ -6,9 +6,6 @@ import { join } from "node:path";
 import { buildStallLibrary } from "../disk-stall";
 import { rowLimit } from "./bounded-subprocess";
 
-// The build makes its directory readable by every user and a container mounts all of it, so a
-// directory holding a developer's own files is refused before anything changes in it: its mode
-// and its contents are what they were. The refusal comes before `cc`, so the row needs none.
 test(
   "a stall directory that holds files of its own is refused and keeps its mode",
   async () => {

@@ -1,73 +1,3 @@
-/**
- * The clone gate refuses a new copy of code, of 50 tokens and 5 lines or more, in the production
- * `.ts`, `.mts`, `.cts` and `.tsx` files of the dashboard (`packages/dispatch/web/src`) and of the
- * proof editor (`packages/proof-editor/src`), and it refuses any growth of the committed baseline,
- * `web/scripts/jscpd-baseline.json`, which holds the copies that were there before the gate. A
- * copy kept on purpose sits between a `jscpd:ignore-start` mark that says why on its own line and
- * a `jscpd:ignore-end` mark. The removal of a copy the baseline holds passes.
- *
- * jscpd's fingerprint is a hash of the clone's text, so editing inside one of the copies the
- * baseline holds, where both sides still hold a copy of 50 tokens and 5 lines or more, makes a
- * new fingerprint: the gate refuses it as a new copy and `--update-baseline` fails the ratchet.
- * This is the design: remove the copy, or put it between a `jscpd:ignore-start` mark that says
- * why on its line and a `jscpd:ignore-end` mark.
- *
- * `bun run check:clones [--base <rev>] [--update-baseline]`, from packages/dispatch; the script
- * runs jscpd and git in packages/dispatch whatever the caller's directory. Each run does the three
- * parts below and prints every fault it finds, each (but the `UNKNOWN` line) as a GitHub
- * annotation that reads as plain text off CI too:
- *
- * (1) The scan: the scan and the marks read one list of files, the `.ts`, `.mts`, `.cts` and
- *     `.tsx` files under the two `src` folders that git tracks, or that are untracked and not
- *     ignored by git, less the tests (`SCAN_IGNORE`). jscpd is given those files by path, so no
- *     ignore file and no git attribute hides one from it or from the marks, and each jscpd run
- *     reads a configuration file the gate writes empty for it (`--config`), so no `.jscpd.json`
- *     and no `jscpd` key of a `package.json` in packages/dispatch changes its options. A file
- *     over `MAX_FILE_BYTES`, a file that is not valid UTF-8 and a listed path whose bytes are not
- *     valid UTF-8 each fail by name, so no listed file passes unread. jscpd compares the
- *     typescript files with the tsx ones (`--cross-formats`), so a copy from a `.ts` file into a
- *     `.tsx` file is found. It reads the baseline on disk with `--fail-on-new-clones`.
- *     A clone whose fingerprint the baseline does not hold is new, and its line names both files
- *     by their paths below the repository's root, with their lines. An empty file list, or a scan
- *     that read no file, prints a line that starts `UNKNOWN`: it looked for no copy, so it fails.
- * (2) The marks: it reads each `jscpd:ignore-start` in that same list of files, and each mark it
- *     reads carries a reason on its own line: a letter or a digit in the text after the mark, up
- *     to the first end of a block comment (a `*` followed by a `/`) after it on that line, or to
- *     the end of the line where none follows, whatever comment the mark is in.
- * (3) The ratchet: the baseline on disk holds no fingerprint that the base's baseline does not
- *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
- *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
- *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
- *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
- *     origin's main, which .github/scripts/edited-migrations-base.sh finds in the history the
- *     checkout holds, run from the repository's root, and not the payload's
- *     `merge_group.base_sha`, the head of the group ahead: a group then holds every entry ahead of
- *     it to the ratchet too), and the same commit on a `workflow_dispatch` of a merge-group ref
- *     (`refs/heads/gh-readonly-queue/...`), not its `migration-base`, which the base script
- *     accepts when it is older and which could hold a copy
- *     main has since removed; the first parent of a pull request's merge ref (on `pull_request` or
- *     `pull_request_review`), the commit any other `workflow_dispatch` names in ci.yaml's
- *     `migration-base` input, read from the event payload (the bypass check of
- *     .github/workflows/main-bypass-check.yaml passes the commit main pointed at before a push that
- *     skipped the merge queue), and HEAD itself on a `schedule` run and on a `workflow_dispatch`
- *     that names none; and on a local run (no GITHUB_EVENT_NAME)
- *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
- *     checkout does not hold is refused by name: a CI job's step that runs
- *     .github/scripts/fetch-main-history.sh after actions/checkout leaves HEAD's and main's whole
- *     history in the checkout without the files, and the gate makes no fetch of its own; a base
- *     file such a checkout lacks, git fetches from origin as the ratchet reads it. A base with no
- *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
- *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
- *     ever.
- *
- * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
- * `--update-baseline`), then runs the three parts, so in a run with a base the ratchet still
- * refuses a baseline that grew; in a run with no base the ratchet compares nothing. Run it after
- * removing a copy and commit the file it writes; never edit the file by hand.
- *
- * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
- * that read no file), and 2 with a usage line on an argument it does not know.
- */
 import {
   mkdtempSync,
   readFileSync,
@@ -81,27 +11,18 @@ import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-/** packages/dispatch, where jscpd and git run; its real path, as git and jscpd print paths. */
 const PACKAGE_DIR = realpathSync(resolve(import.meta.dir, "..", ".."));
 
 const BASELINE = "web/scripts/jscpd-baseline.json";
 
 const SCAN_ROOTS = ["web/src", "../proof-editor/src"] as const;
 
-/** jscpd 5.4.3 reads `.ts`, `.mts` and `.cts` as typescript and `.tsx` as tsx, and compares the
- *  two formats with each other only under `--cross-formats`. */
 const SCAN_EXTENSIONS: ReadonlySet<string> = new Set([".ts", ".mts", ".cts", ".tsx"]);
 
 const SCAN_IGNORE = ["**/*.test.*", "**/__tests__/**"] as const;
 
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
-/** The options of every jscpd run here, the gate's and `--update-baseline`'s: one list, so the
- *  baseline is recorded with the options it is read with. `--min-lines` is jscpd's default,
- *  written out so it cannot drift. jscpd's default `--max-size` of 1 MiB skips the files of 1 to
- *  2 MiB that Biome's 2 MiB `files.maxSize` admits, so MAX_FILE_BYTES is set above Biome's limit
- *  and `scanFiles` refuses a larger file. `--absolute` gives full paths that `repoPath` turns into
- *  paths below the repository's root. */
 const JSCPD_OPTIONS: readonly string[] = [
   "--min-tokens",
   "50",
@@ -120,23 +41,18 @@ const JSCPD_OPTIONS: readonly string[] = [
   BASELINE,
 ];
 
-/** The mark that opens a copy kept on purpose; the closing one is `jscpd:ignore-end`. */
 const MARK_START = "jscpd:ignore-start";
 
 const USAGE = "usage: bun run check:clones [--base <rev>] [--update-baseline]";
 
-/** The script, below the repository's root, that finds main's commit under a merge group. */
 const BASE_SCRIPT = ".github/scripts/edited-migrations-base.sh";
 
-/** What to do about a new copy, in each fault that names one. */
 const ADVICE =
   "remove the copy, or put it between a `jscpd:ignore-start` mark that says why on its line and a `jscpd:ignore-end` mark; an edit inside a copy the baseline holds reads as a new copy too, and passes only in the same two ways";
 
-/** What to do about a baseline that grew, in each fault that names a fingerprint. */
 const RATCHET_ADVICE =
   "the baseline only shrinks, and an edit inside a copy it holds makes a new fingerprint: remove the copy, or put it between a `jscpd:ignore-start` mark that says why on its line and a `jscpd:ignore-end` mark; after removing a copy, write the baseline again with `bun run check:clones --update-baseline`";
 
-/** A baseline as jscpd writes it: `{"version": 1, "fingerprints": {"<fingerprint>": <count>}}`. */
 interface Baseline {
   readonly version: 1;
   readonly fingerprints: ReadonlyMap<string, number>;
@@ -156,7 +72,6 @@ interface Ran {
   stderr: string;
 }
 
-/** The ratchet's base: a commit, a fault, or the no-base fact with its reason. */
 type Base = { sha: string; what: string } | { error: string } | { none: string };
 
 type Side =
@@ -201,8 +116,6 @@ function parseJson(text: string): { value: unknown } | { why: string } {
   }
 }
 
-/** A GitHub error annotation, `::error file=<path>,line=<n>::<message>`, escaped as the runner
- *  reads one. */
 function annotation(message: string, file?: string, line?: number): string {
   const escaped = (text: string): string =>
     text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
@@ -213,9 +126,6 @@ function annotation(message: string, file?: string, line?: number): string {
   return `::error${where}::${escaped(message)}`;
 }
 
-/** `command` run in `cwd` (PACKAGE_DIR unless given) with its output kept, and `env` over this
- *  process's environment. GIT_TERMINAL_PROMPT=0, so a fetch that needs credentials fails by name
- *  rather than waiting on a prompt no one answers. */
 function run(command: string[], cwd: string = PACKAGE_DIR, env: Record<string, string> = {}): Ran {
   try {
     const done = Bun.spawnSync({
@@ -249,14 +159,11 @@ function said(command: string, done: Ran): string {
   return `${command} exited ${done.code} (${oneLine(done.stderr || done.stdout) || "no output"})`;
 }
 
-/** `path` below the repository's root, as `git diff --name-only` names a file, where it is under
- *  that root, and as given otherwise. */
 function repoPath(top: string, path: string): string {
   const below = relative(top, path);
   return below.startsWith("..") || isAbsolute(below) ? path : below;
 }
 
-/** The jscpd that `bun install` linked: packages/dispatch's, else the repository root's. */
 function findJscpd(top: string): string | null {
   const bins = [join(PACKAGE_DIR, "node_modules", ".bin"), join(top, "node_modules", ".bin")];
   return Bun.which("jscpd", { PATH: bins.join(":") });
@@ -283,8 +190,6 @@ function parseBaseline(text: string): Baseline | string {
   return { version: 1, fingerprints };
 }
 
-/** What a baseline holds, as the ratchet's line prints it: `none`, or the sum of its counts with
- *  its count of fingerprints. */
 function describeBaseline(baseline: Baseline | null): string {
   if (baseline === null) return "none";
   let clones = 0;
@@ -292,9 +197,6 @@ function describeBaseline(baseline: Baseline | null): string {
   return `${clones} clones (${baseline.fingerprints.size} fingerprints)`;
 }
 
-/** The ratchet: one fault for each fingerprint of the head that the base does not hold, and one
- *  for each the head counts more times than the base does. Fewer or lower entries pass, and a
- *  base with no baseline (null) passes any head. */
 function compareBaselines(base: Baseline | null, head: Baseline): string[] {
   if (base === null) return [];
   const faults: string[] = [];
@@ -349,8 +251,6 @@ function parseReport(text: string): Report | string {
   return { sources, clones, newClones, duplicates };
 }
 
-/** Files for both the scan and the marks: relative to PACKAGE_DIR for jscpd and readFileSync,
- *  paired with their repository paths for SCAN_IGNORE and fault output. */
 function scanFiles(top: string, fault: Fault): ScanFile[] | null {
   const done = git([
     "ls-files",
@@ -365,7 +265,6 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
     fault(annotation(`clone gate: could not list files: ${said("git ls-files", done)}`));
     return null;
   }
-  // git's names are read as bytes, so a name that is not UTF-8 is told from one that spells U+FFFD.
   const utf8 = new TextDecoder("utf-8", { fatal: true });
   const lossy = new TextDecoder();
   const unscanned = SCAN_IGNORE.map((pattern) => new Bun.Glob(pattern));
@@ -424,9 +323,6 @@ function scanFiles(top: string, fault: Fault): ScanFile[] | null {
   return files;
 }
 
-/** `body` given JSCPD_OPTIONS with `--config` naming an empty configuration file, and the
- *  directory that holds it, removed after `body`. Without `--config`, jscpd merges a `.jscpd.json`
- *  and the `jscpd` key of a `package.json` in packages/dispatch into the options it is given. */
 function inRunDirectory(body: (options: readonly string[], dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "clone-gate-"));
   try {
@@ -438,8 +334,6 @@ function inRunDirectory(body: (options: readonly string[], dir: string) => void)
   }
 }
 
-/** `--update-baseline`: jscpd rewrites the baseline from the tree on disk and prints how many
- *  fingerprints it added and removed. */
 function updateBaseline(
   jscpd: string,
   paths: readonly string[],
@@ -464,10 +358,8 @@ function updateBaseline(
   });
 }
 
-/** Part (1): jscpd over the listed files with the baseline on disk; each new clone is a fault. */
 function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault): void {
   inRunDirectory((options, out) => {
-    // Paths after `--fail-on-new-clones` would be read as its optional number, so they come first.
     const done = run([
       jscpd,
       ...paths,
@@ -523,7 +415,6 @@ function scan(jscpd: string, paths: readonly string[], top: string, fault: Fault
   });
 }
 
-/** Part (2): each `jscpd:ignore-start` mark in the listed files says why on its own line. */
 function marks(files: readonly ScanFile[], fault: Fault): void {
   const utf8 = new TextDecoder("utf-8", { fatal: true });
   let found = 0;
@@ -578,8 +469,6 @@ function marks(files: readonly ScanFile[], fault: Fault): void {
   console.log(`clone marks: ${found} ${MARK_START} marks, ${bare} without a reason`);
 }
 
-/** A commit the checkout holds, or a refusal naming it. The look runs with lazy fetching off, so
- *  a partial clone answers with the commits it holds rather than fetching this one from origin. */
 function held(sha: string, what: string): Base {
   const look = run(["git", "cat-file", "-e", `${sha}^{commit}`], PACKAGE_DIR, {
     GIT_NO_LAZY_FETCH: "1",
@@ -609,10 +498,6 @@ function headBase(why: string): Base {
   return { sha, what: `HEAD (${sha})` };
 }
 
-/** Main's commit under this merge group: the merge base of HEAD with origin's main, which
- *  BASE_SCRIPT prints, run from the repository's root, out of the history the checkout holds:
- *  HEAD's whole history and main's at refs/remotes/origin/main. Its messages are printed as they
- *  came; its stdout is the base. */
 function mergeGroupBase(top: string): Base {
   const what = "main's commit under this merge group";
   const head = git(["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -629,7 +514,6 @@ function mergeGroupBase(top: string): Base {
   return { sha, what: `${what} (${sha})` };
 }
 
-/** The commit the ratchet reads the base's baseline at; see the header's part (3). */
 function baseCommit(given: string | undefined, top: string): Base {
   const comparison = process.env.CI_COMPARISON_KIND;
   if (comparison !== undefined) {
@@ -646,7 +530,6 @@ function baseCommit(given: string | undefined, top: string): Base {
     return { none: "this run has no base (CI_COMPARISON_KIND=none)" };
   }
   if (given !== undefined) {
-    // Lazy fetching off, as in `held`: a partial clone answers with the commits it holds.
     const done = run(
       ["git", "rev-parse", "--verify", "--end-of-options", `${given}^{commit}`],
       PACKAGE_DIR,
@@ -670,9 +553,6 @@ function baseCommit(given: string | undefined, top: string): Base {
   }
   if (event === "merge_group") return mergeGroupBase(top);
   if (event === "pull_request" || event === "pull_request_review") {
-    // The parents are read off the commit object, which `git cat-file commit HEAD` prints as it
-    // stands, so they are the merge ref's own however the checkout's refs stand. A merge ref is a
-    // merge commit, so a HEAD with fewer than two parents is no merge ref.
     const what = "the commit GitHub built this pull request's merge ref on";
     const done = git(["cat-file", "commit", "HEAD"]);
     if (done.code !== 0) return { error: `could not read ${what}: ${said("git cat-file", done)}` };
@@ -722,7 +602,6 @@ function describeSide(side: Side): string {
   return describeBaseline(side.kind === "read" ? side.baseline : null);
 }
 
-/** The base's baseline, read from git at `sha` by its path below the repository's root. */
 function baseSide(sha: string, path: string, fault: Fault): Side | null {
   const listed = git(["ls-tree", "--full-tree", sha, "--", path]);
   if (listed.code !== 0) {
@@ -748,7 +627,6 @@ function baseSide(sha: string, path: string, fault: Fault): Side | null {
   return sideOf(blob.stdout);
 }
 
-/** The baseline on disk: the working tree's, not HEAD's blob. */
 function headSide(path: string): Side {
   try {
     return sideOf(readFileSync(join(PACKAGE_DIR, BASELINE), "utf8"));
@@ -758,7 +636,6 @@ function headSide(path: string): Side {
   }
 }
 
-/** The faults of the head's own baseline, which the ratchet reads with a base or without one. */
 function headFaults(head: Side, path: string, fault: Fault): void {
   if (head.kind === "none") {
     fault(
@@ -859,8 +736,6 @@ function main(given: string | undefined, update: boolean): number {
   return faults === 0 ? 0 : 1;
 }
 
-/** The command line, or the usage and exit 2: `parseArgs` refuses an unknown flag and a flag
- *  whose value is missing. */
 function readArguments(): { base: string | undefined; update: boolean } {
   try {
     const { values } = parseArgs({

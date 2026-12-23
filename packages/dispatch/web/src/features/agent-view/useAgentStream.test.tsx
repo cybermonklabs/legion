@@ -50,8 +50,6 @@ afterEach(() => {
   sockets.restore();
 });
 
-/** `useAgentStream` on the tab's socket, watching the session `rerender` names. `onRender` is
- *  told each time the hook's component renders. */
 function renderStream(session: string, onRender: () => void = () => {}) {
   return renderHook(
     ({ id }: { id: string }) => {
@@ -67,7 +65,6 @@ function renderStream(session: string, onRender: () => void = () => {}) {
   );
 }
 
-/** The id of `session`'s live view subscription, as the page last sent it on `socket`. */
 function subscription(socket: FakeLiveSocket, session: string): string {
   const sent = socket
     .subscribes()
@@ -77,8 +74,6 @@ function subscription(socket: FakeLiveSocket, session: string): string {
   return sent.sub;
 }
 
-/** The replay Dispatch passes on after a subscription. Dispatch relays the session's frames
- *  unread, so a frame may be one the view drops. */
 function replay(
   socket: FakeLiveSocket,
   session: string,
@@ -121,7 +116,6 @@ function pressEarlier(stream: AgentStreamState): Promise<void> {
   return control.load(() => {});
 }
 
-/** Dispatch passing on the relay's answer to whether `session` answers on its control subject. */
 function responder(socket: FakeLiveSocket, session: string, responding: boolean): void {
   act(() =>
     socket.receive({
@@ -133,15 +127,10 @@ function responder(socket: FakeLiveSocket, session: string, responding: boolean)
   );
 }
 
-/** Lets the reads the hook issues by itself run one after another: a press reading on, a line's
- *  automatic reads. A read whose answer the row holds back stays out. */
 async function settleReads(): Promise<void> {
   for (let round = 0; round < 10; round += 1) await act(async () => {});
 }
 
-// `replays` is what tells the transcript it was rebuilt, so it counts the first subscription's
-// replay and the one that follows each time the socket sends the subscription again - here after
-// Dispatch rotated the socket at its age, which the page answers by reopening at once.
 test("rotation counts each replay and keeps turns and metadata that the new replay omits", () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();
@@ -178,7 +167,6 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
   expect(result.current.conversation.commands).toEqual(commands);
   expect(result.current.conversation.context).toBeUndefined();
 
-  // A rolling downgrade can temporarily serve a replay without a conversation id.
   replay(second, PLANNER, { frames: [turn("legacy", 3, 25)] });
   expect(result.current.conversation.messages.map(({ id }) => id)).toEqual([
     "kept",
@@ -186,8 +174,6 @@ test("rotation counts each replay and keeps turns and metadata that the new repl
     "legacy",
   ]);
 
-  // A branch change while the viewer was away can be discovered from a delayed replay.
-  // Live frames of the new branch can arrive first, even if that smaller replay omits them.
   act(() => second.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
   const third = sockets.latest();
   act(() => third.open());
@@ -241,13 +227,11 @@ test.each([true, false])(
       });
       expect(socket.subscribes()).toHaveLength(1);
 
-      // The relay still has its first answer: the next tick sends only a watch to the new process.
       if (announcesChain) liveFrame(socket, PLANNER, chain("same chain", 100));
       const notice: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: 103, v: 1 };
       liveFrame(socket, PLANNER, notice);
       expect(socket.subscribes()).toHaveLength(2);
 
-      // Live turns can arrive before the new subscription's replay. The gap still starts after t2.
       responder(socket, PLANNER, false);
       liveFrame(socket, PLANNER, turn("t6", 6, 104));
       expect(result.current.history.gaps).toEqual([{ beforeMessageId: "t6", kind: "waiting" }]);
@@ -288,7 +272,6 @@ test("an initial replay covers its queued notice even when a history page is sti
   responder(socket, PLANNER, true);
   replay(socket, PLANNER, {
     earlier: "before newest",
-    // The newest live frame does not itself give the sequence of the unwatched writes.
     frames: [turn("newest", 4, 104)],
     unwatchedThrough: 103,
   });
@@ -316,14 +299,11 @@ test("a publisher's first watch asks a mounted view to recover turns missed acro
     frames: [turn("t1", 1, 12), turn("t2", 2, 13)],
     unwatchedThrough: initialNotice.seq,
   });
-  // The relay forwards the explicit replay before the queued frames.
   liveFrame(socket, PLANNER, initialChain);
   liveFrame(socket, PLANNER, initialNotice);
   expect(socket.subscribes()).toHaveLength(1);
   expect(result.current.replays).toBe(1);
 
-  // A process wrote t3 while unwatched and exited. Its replacement's first watch
-  // announces state to the already open relay, which did not ask for a replay.
   const restartedChain = chain(initialChain.id, 100);
   const restartedNotice: AgentStreamReplayNeededFrame = { kind: "replay-needed", seq: 101, v: 1 };
   liveFrame(socket, PLANNER, restartedChain);
@@ -391,10 +371,6 @@ test.each([true, false])(
       const { result } = renderStream(PLANNER);
       const socket = sockets.latest();
       act(() => socket.open());
-      // No relay of this build sends a live turn between the responder verdict and the replay. A
-      // Dispatch process of an older build, which retries the replay asynchronously but does not
-      // hold the session's frames for it, can send one while a release rolls, when two builds
-      // serve at once. So the page's fallback for a live turn before the replay still runs.
       responder(socket, PLANNER, true);
       liveFrame(socket, PLANNER, turn("t3", 3, 103));
       expect(result.current.replays).toBe(0);
@@ -493,7 +469,6 @@ test("only a new valid reply in the front live view gives a display mark", async
         })
       );
     const invalid = { ...snapshot("new", 3), publishedAt: undefined, v: 2 };
-    // The winning snapshot has no output, but its earlier replay snapshot does.
     replay(socket, PLANNER, {
       earlier: null,
       frames: [snapshot("replayed", 1), snapshot("replayed", 2, ""), invalid],
@@ -515,13 +490,11 @@ test("only a new valid reply in the front live view gives a display mark", async
       reason: "missing_relay",
     });
 
-    // The replay retains a reply we already heard, even though its snapshot has no output.
     replay(socket, PLANNER, { earlier: null, frames: [snapshot("new", 3, "")] });
     frame(snapshot("new", 4));
     await paint();
     expect(mark).toHaveBeenCalledTimes(1);
 
-    // A pending live draw must not complete against the rebuilt transcript.
     const pending = snapshot("pending", 5);
     frame(pending);
     replay(socket, PLANNER, { earlier: null, frames: [pending] });
@@ -529,8 +502,6 @@ test("only a new valid reply in the front live view gives a display mark", async
     await paint();
     expect(mark).toHaveBeenCalledTimes(1);
 
-    // Valid replies received outside the active session or while the tab is hidden must not
-    // give a mark later, when their next snapshot arrives in the front view.
     open(REVIEWER);
     frame(snapshot("dormant", 5));
     open(null);
@@ -546,7 +517,6 @@ test("only a new valid reply in the front live view gives a display mark", async
     await paint();
     expect(mark).toHaveBeenCalledTimes(1);
 
-    // The last replay omitted "new", so its previous membership no longer suppresses a mark.
     frame(snapshot("new", 9));
     await paint();
     expect(mark).toHaveBeenCalledTimes(2);
@@ -563,7 +533,6 @@ test("only a new valid reply in the front live view gives a display mark", async
   }
 });
 
-/** Real socket and hook, with only the two browser draw samples on a controlled clock. */
 function timedLiveReply() {
   const main = document.createElement("main");
   main.id = "main-content";
@@ -781,9 +750,6 @@ test("an undrawn reply times out silently and releases its first RTT wait", () =
   }
 });
 
-// The hook watches the session it is given now: another id lets the old subscription go and sends
-// one for the new session, whose view starts over - nothing heard, nothing refused - so a session
-// Dispatch refused reads as connecting again when the page comes back to it.
 test("another session id unsubscribes the old view, subscribes the new one, and starts it afresh", () => {
   const { rerender, result } = renderStream(PLANNER);
   const socket = sockets.latest();
@@ -809,9 +775,6 @@ test("another session id unsubscribes the old view, subscribes the new one, and 
   expect(result.current).toMatchObject({ replays: 0, status: "connecting" });
 });
 
-// The relay's word that nobody answers the session's control subject is a status of its own, and
-// the session speaking again - any frame, or a later answer of `true` - takes it back to live
-// without a reconnect. A lost socket outranks it, and a refusal outranks everything.
 test("a session nobody answers reads not-answering until it speaks, under a lost socket and a refusal", async () => {
   const { result } = renderStream(PLANNER);
   const first = sockets.latest();
@@ -843,8 +806,6 @@ test("a session nobody answers reads not-answering until it speaks, under a lost
   act(() => second.open());
   expect(result.current.status).toBe("not-answering");
 
-  // Refused, the view lets its subscription go and the socket, holding nothing else, closes a
-  // microtask later: the act awaits that too.
   await act(async () =>
     second.receive(
       errorFrame(subscription(second, PLANNER), "STREAM_UNAVAILABLE", "the relay is down")
@@ -853,9 +814,6 @@ test("a session nobody answers reads not-answering until it speaks, under a lost
   expect(result.current).toMatchObject({ responding: false, status: "unavailable" });
 });
 
-// The socket's state also carries what the delivery pages show - the last change time, how long
-// it has been lost - which moves with every delivery delta. The live view reads only whether the
-// socket is connected, so none of that re-renders it.
 test("a change to the socket's state other than its connection re-renders nothing", () => {
   let renders = 0;
   renderStream(PLANNER, () => {
@@ -901,10 +859,6 @@ test("a settled replay can probe history without treating a relay failure as an 
   }
 });
 
-// The probe goes through the real client: it sends the probe header and names only `before`, so an
-// older Dispatch serves it too. The hook reads each answer a Dispatch of either build can give: a
-// page with no `supported` (a session that serves history), the newer build's unsupported answer
-// and the older build's 409.
 test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with no supported"])(
   "a history support probe sends its header and reads %s",
   async (answer) => {
@@ -941,8 +895,6 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
         [`/api/v1/agents/${PLANNER}/stream/history?before=probe`, "true"],
       ]);
       expect(result.current.history).toEqual({
-        // A page with no `supported` is a session that serves history: with a held turn and no
-        // cursor yet, the control waits for one.
         control:
           answer === "a page with no supported"
             ? { disabled: true, kind: "waiting" }
@@ -952,7 +904,6 @@ test.each(["an unsupported answer", "an older Dispatch's refusal", "a page with 
       });
       expect(result.current.status).toBe("live");
       expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["kept"]);
-      // The older Dispatch's 409 reaches the hook as the refusal it is; the client hides nothing.
       if (answer === "an older Dispatch's refusal") {
         expect(errors).toHaveLength(1);
         expect(errors[0]).toMatchObject({ code: "AGENT_HISTORY_NO_ANSWER", status: 409 });
@@ -991,8 +942,6 @@ test.each([undefined, true])(
       expect(result.current.history.control).toEqual({ kind: "unavailable" });
       await act(async () => replay(socket, PLANNER, { frames: [turn("kept", 1, 1)] }));
       expect(read).toHaveBeenCalledTimes(2);
-      // Supported again: the control leaves `unavailable`, and with a held turn and no cursor yet
-      // it waits for one, as for any session that serves history.
       expect(result.current.history).toEqual({
         control: { disabled: true, kind: "waiting" },
         gaps: [],
@@ -1181,10 +1130,6 @@ test("a turn received before the missing first replay stays on the older side of
   }
 });
 
-// While the session holds an older turn, the top says so and has a control that reaches it, also
-// in a view that does not know yet whether its first turn is the session's first. Here the first
-// replay never arrived, t3 came live, and the reconnect replay starts at t5: t1 and t2 are older
-// than t3.
 test("a view whose first replay never arrived shows the top line while older turns exist", async () => {
   const pages = new Map<string, { earlier?: string; frames: AgentStreamFrame[] }>([
     ["before t5", { earlier: "before t3", frames: [turn("t3", 3, 1), turn("t4", 4, 1)] }],
@@ -1224,7 +1169,6 @@ test("a view whose first replay never arrived shows the top line while older tur
       const shown = result.current.conversation.messages.length;
       await act(() => pressEarlier(result.current));
       const control = result.current.history.control;
-      // A press adds at least one turn or shows an error.
       expect(
         result.current.conversation.messages.length > shown ||
           (control?.kind === "page" && control.error)
@@ -1244,9 +1188,6 @@ test("a view whose first replay never arrived shows the top line while older tur
   }
 });
 
-// A press reads on past a page the session answered with an older cursor and no turn, such as a
-// page of tool results, and keeps the reader's place until a page adds a turn. Only a read that
-// fails shows the error.
 test("a top press reads on past a page with no turn and shows an error only for a failed read", async () => {
   type Page = Awaited<ReturnType<typeof api.getAgentStreamHistory>>;
   const page = (earlier: string, frames: AgentStreamFrame[]): Page => ({
@@ -1288,7 +1229,6 @@ test("a top press reads on past a page with no turn and shows an error only for 
     });
 
     await act(async () => continuation.resolve(page("before t2", [older])));
-    // The press kept the reader's place before each page it applied, t2's page among them.
     expect(shownAtKeepPlace).toEqual([2, 2]);
     expect(ids()).toEqual(["t2", "t3", "t4"]);
     expect(result.current.history.control).toMatchObject({
@@ -1299,7 +1239,6 @@ test("a top press reads on past a page with no turn and shows an error only for 
     await act(async () => {});
     expect(read).toHaveBeenCalledTimes(2);
 
-    // A duplicate page reads on too; the continuation read that fails shows the top's error.
     await act(() => pressEarlier(result.current));
     await act(async () => {});
     expect(read.mock.calls.map((call) => call[1])).toEqual([
@@ -1319,9 +1258,6 @@ test("a top press reads on past a page with no turn and shows an error only for 
   }
 });
 
-// While the page is away, the session can write more than one replay holds, so the replay of the
-// reconnect starts after the newest turn the view kept. The turns between are still on the host:
-// the view keeps its turns and must still reach those, not draw the two runs as one conversation.
 test("a replay that starts after every turn the view kept leaves the turns between reachable", async () => {
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
     frames: [turn("t1", 1, 1), turn("t2", 2, 1), turn("t3", 3, 1)],
@@ -1490,7 +1426,6 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       { beforeMessageId: "t5", error: false, kind: "gap" },
     ]);
     await act(async () => {});
-    // The tail page adds t6 but does not prove adjacency to t5. The next page does.
     expect(result.current.history.gaps).toMatchObject([
       { beforeMessageId: "t5", error: false, kind: "gap" },
       { beforeMessageId: "t6", error: false, kind: "gap" },
@@ -1513,8 +1448,6 @@ test("a failed native restore leaves a pageable gap before the first new live tu
       "t5",
       "t6",
     ]);
-    // The held turn keeps the live snapshot: neither the replayed snapshot nor the page's
-    // transcript copy replaces it.
     expect(result.current.conversation.messages.find(({ id }) => id === "t5")).toEqual(
       snapshot.message
     );
@@ -1610,7 +1543,6 @@ test("a same-session notice clears turns and results, cancels a pending page, an
       earlier: "fresh cursor",
       frames: [turn("new tail", 2, 21)],
     });
-    // A frame and announcement queued before the replay cannot bring the old chain back.
     liveFrame(socket, PLANNER, turn("queued old live turn", 4, 19));
     liveFrame(socket, PLANNER, chain("old", 10, true));
     await act(async () => {
@@ -1674,13 +1606,6 @@ test.each([true, false])("a duplicate page needs coverage to clear a gap (%s)", 
   }
 });
 
-// t2 and its result r1 arrive live, a restarted session replays only its tail cursor, a press
-// reads it, and t3 arrives live before the answer [r1]. The press reads on at the line before t3
-// to the session's first record, but no page proves which record precedes t3, so the line keeps
-// its error. A retry reads the same page again and can prove no more there, so it asks for a
-// fresh replay, whose cursor's page proves that r1 precedes t3. That replay starts a new
-// connection, which drops every proof, the proof that t2 precedes r1 among them, so the next
-// automatic read proves it again and closes the line.
 test("a retry of a gap whose read reached the first record asks for a replay that closes it", async () => {
   type Page = Awaited<ReturnType<typeof api.getAgentStreamHistory>>;
   const page = (earlier: string | undefined, frames: AgentStreamFrame[]): Page => ({
@@ -1704,7 +1629,6 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
     ]),
     "before t3": page("before r1", [stored]),
   };
-  // The tail as the restarted session held it before it wrote t3, answered once t3 has arrived.
   const tail = Promise.withResolvers<Page>();
   const read = spyOn(api, "getAgentStreamHistory").mockImplementation(async (_session, before) => {
     if (before === "tail") return tail.promise;
@@ -1754,8 +1678,6 @@ test("a retry of a gap whose read reached the first record asks for a replay tha
     responder(socket, PLANNER, true);
     replay(socket, PLANNER, { earlier: "before t3", frames: [turn("t3", 4, 4)] });
     await settleReads();
-    // An end drops every proof. The proof that t2 precedes r1 came from a page of the subscription
-    // the retry ended, so a page of the new one, before r1, proves it again.
     expect(read.mock.calls.map((call) => call[1])).toEqual([
       "tail",
       "before r1",
@@ -1846,7 +1768,6 @@ function historyPage(earlier: string | undefined, frames: AgentStreamFrame[]): H
   };
 }
 
-/** a20's tool results r<first> to r<last>, stamped after a20 as the host stamps them. */
 function toolResults(first: number, last: number): AgentStreamFrame[] {
   return Array.from({ length: last - first + 1 }, (_, offset): AgentStreamFrame => {
     const at = 20_010 + first + offset;
@@ -1860,9 +1781,6 @@ function toolResults(first: number, last: number): AgentStreamFrame[] {
   });
 }
 
-// The host's order once U is published: u10, a20, U at 20005, r1–r60, a100. A relay `ended` is an
-// end of the view's connection to the session: it stops the read in flight, and the view drops
-// what the replay before it proved, so the line before a100 stays until a page delivers U.
 test("a relay ended frame stops the read and drops what the connection proved", async () => {
   const u10 = turn("u10", 10_000, 10_000);
   const a20 = turn("a20", 20_000, 20_000);
@@ -1882,14 +1800,12 @@ test("a relay ended frame stops the read and drops what the connection proved", 
       act(() =>
         socket.receive({ type: "ended", sub: subscription(socket, PLANNER), reason: "behind" })
       );
-    // Meanwhile r40–r60, U and a100 are published.
     const resubscribed = () => {
       responder(socket, PLANNER, true);
       replay(socket, PLANNER, { earlier: "before:r40", frames: [...toolResults(40, 60), a100] });
     };
     const ids = () => result.current.conversation.messages.map(({ id }) => id);
     responder(socket, PLANNER, true);
-    // The view opens during the tool batch, before U is published.
     replay(socket, PLANNER, { earlier: null, frames: [u10, a20, ...toolResults(1, 39)] });
     expect(result.current.history).toEqual({ control: undefined, gaps: [], pages: 0 });
 
@@ -1900,15 +1816,11 @@ test("a relay ended frame stops the read and drops what the connection proved", 
     await settleReads();
     expect(read.mock.calls.map((call) => call[1])).toEqual(["before:r40"]);
 
-    // The relay ends the view again while that read is out: the read stops, and its answer is
-    // dropped.
     ended();
     expect(read.mock.calls[0]?.[2]?.aborted).toBe(true);
     await act(async () => stopped.resolve(historyPage("before:r22", toolResults(22, 39))));
     expect(result.current.history.pages).toBe(0);
 
-    // r22–r39 lie side by side, but nothing the new connection read joins them to a20: the line
-    // stays, with the page's cursor and no error, and the next automatic read goes out.
     resubscribed();
     await settleReads();
     expect(read.mock.calls.map((call) => call[1])).toEqual([
@@ -1929,9 +1841,6 @@ test("a relay ended frame stops the read and drops what the connection proved", 
   }
 });
 
-// Every press of the top control reads on, whatever cursor it reads. a20 arrives live before the
-// first replay, and the replay holds only tool results, so the top control reads the pending
-// line's cursor before:r40.
 test("a press of a pending top control reads on through pages of tool results to a turn, with no error", async () => {
   const u10 = turn("u10", 10_000, AGENT_STREAM_TRANSCRIPT_SEQ);
   const a20 = turn("a20", 20_000, 20_000);
@@ -1954,7 +1863,6 @@ test("a press of a pending top control reads on through pages of tool results to
 
     await act(() => pressEarlier(result.current));
     await settleReads();
-    // The page gave an older cursor and no turn, so the press reads it by itself.
     expect(read.mock.calls.map((call) => call[1])).toEqual(["before:r40", "before:r22"]);
     expect(result.current.history.control).toMatchObject({
       disabled: true,
@@ -1964,7 +1872,6 @@ test("a press of a pending top control reads on through pages of tool results to
 
     await act(async () => continuation.resolve(historyPage("before:r1", toolResults(1, 21))));
     await settleReads();
-    // u10 is a turn: the press stops there, and the top offers the next page with no error.
     expect(read.mock.calls.map((call) => call[1])).toEqual([
       "before:r40",
       "before:r22",
@@ -1981,7 +1888,6 @@ test("a press of a pending top control reads on through pages of tool results to
   }
 });
 
-/** A plugin whose pages of tool results go round two cursors, A and B, from `first`. */
 function spyOnCursorsGoingRound(first: string) {
   const pages: Partial<Record<string, HistoryAnswer>> = {
     [first]: historyPage("A", toolResults(1, 1)),
@@ -1995,8 +1901,6 @@ function spyOnCursorsGoingRound(first: string) {
   });
 }
 
-// Within one press, and within one line's automatic reads, the reads stop when the session gives
-// back a cursor that run has read, and that place shows its error.
 test("a press whose pages go round two cursors stops at the repeat with an error", async () => {
   const read = spyOnCursorsGoingRound("before t3");
   try {
@@ -2035,8 +1939,6 @@ test("a line's automatic reads stop at a repeated cursor, and a retry press asks
       { beforeMessageId: "t9", disabled: false, error: true, kind: "gap" },
     ]);
 
-    // The press starts a new run: B gives A, new to it, and the automatic read of A gives B, which
-    // the run has read. The retry can prove no more, so it asks for a fresh replay instead.
     const sub = subscription(second, PLANNER);
     await act(() => {
       const gap = result.current.history.gaps[0];
@@ -2054,16 +1956,12 @@ test("a line's automatic reads stop at a repeated cursor, and a retry press asks
   }
 });
 
-// The relay can report a responder with no replay (`onResponder`), which pauses the view as every
-// end does. A pending line's walk ends there too, but the line must stand: no replay may follow to
-// find the hole after t2 again, so the next live turn turns the pending line into its line.
 test("a pending line stands across a responder with no replay, and the next live turn draws it as a line", () => {
   const { result } = renderStream(PLANNER);
   const socket = sockets.latest();
   act(() => socket.open());
   responder(socket, PLANNER, true);
   replay(socket, PLANNER, { earlier: null, frames: [turn("t1", 1, 1), turn("t2", 2, 2)] });
-  // An empty replay with a cursor leaves a pending line after t2.
   responder(socket, PLANNER, true);
   replay(socket, PLANNER, { earlier: "tail", frames: [] });
   expect(result.current.history.gaps).toEqual([]);

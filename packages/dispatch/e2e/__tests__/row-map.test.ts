@@ -1,22 +1,3 @@
-/** This test generates the row map itself on each run. It reads no map from a file.
- *
- *  `e2e/tools/row-map.ts` generates the map, and the test reads the map from the tool's output.
- *  Git does not keep `e2e/row-map.md`. A map that drifts from the suite is worse than none: it
- *  reads as a current account of what moved and what did not, so a row added, moved or tagged
- *  since would be covered by a sentence nobody wrote about it. A map generated on each run does
- *  not drift.
- *
- *  The test fails on each refusal of the tool. Among the refusals are:
- *
- *  - A note for a row that does not exist.
- *  - A recording that no row owns.
- *  - A missing, empty, repeated or disagreeing `@stack` declaration.
- *  - Real-stack rows in a file that does not declare `@stack real`.
- *  - An `@stack real` declaration for a file that the listed projects should run but do not.
- *
- *  Two rows check what the declaration reader reads and what faults it reports.
- */
-
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,25 +11,17 @@ import { retained } from "./playwright-listing";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
-/** The generation of the map. It starts once, when this file loads, and each row that reads the
- *  map awaits it. `bunfig.toml` runs the rows in random order, so no row depends on another. */
 const generation = retained(
   runBounded({
     argv: ["bun", "e2e/tools/row-map.ts"],
     bound: "generation",
     cwd: dispatchPackage,
-    // The generation lists the config in a subprocess of its own, and a listing runs no
-    // `globalSetup`, so it starts no stack and nothing of this shell's environment reaches it.
     env: { HOME: process.env.HOME ?? "", PATH: process.env.PATH ?? "" },
     from: import.meta.url,
-    // The two listings are bounded children of the generation, so their cost lines are in its
-    // stderr. This brings them up to the reader rather than losing them with the rest of it.
     relaysLines: true,
   })
 );
 
-/** Each refusal of the tool stops it with a non-zero code and its reason on stderr, so this row
- *  fails on each refusal and shows the reason. */
 test(
   "a fresh generation of the row map refuses nothing",
   async () => {
@@ -58,10 +31,6 @@ test(
   rowLimit("generation")
 );
 
-/** A row the map says is unchanged is a row no reviewer looks at, so a row whose assertions
- *  did move must carry its own note and not that sentence. The generation writes one or the
- *  other. This row holds the map that the generation prints to that rule, which is the half a
- *  reader of k2 depends on. */
 test(
   "a row with a note carries it in the map, and is not called unchanged",
   async () => {
@@ -70,7 +39,6 @@ test(
     const lines = stdout.split("\n").filter((line) => line.startsWith("| `e2e/"));
     expect(lines.length, "the map's moved table is empty").toBeGreaterThan(0);
     for (const [key, note] of Object.entries(movedRowNotes)) {
-      // The first separator only: a row inside a `describe` carries more of them in its title.
       const separator = key.indexOf(" › ");
       const file = key.slice(0, separator);
       const title = key.slice(separator + " › ".length);

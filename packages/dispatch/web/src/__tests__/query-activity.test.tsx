@@ -11,11 +11,6 @@ import type { DispatchEvent } from "../api/types";
 import { realClock, tick } from "./fake-clock";
 import { type FakeLiveSockets, installFakeLiveSockets } from "./live-socket-harness";
 
-// The test build's activity reading (`api/query-activity.ts`) counts what the page owes before a
-// load is done. From an event's frame to the start of the read it refreshes nothing is in flight,
-// while the live feed holds the event for its batch window and the refresh scheduler then holds
-// the read back for its one-a-second rule, so the reading counts both.
-
 let sockets: FakeLiveSockets;
 
 beforeEach(() => {
@@ -26,7 +21,6 @@ afterEach(() => {
   sockets.restore();
 });
 
-/** Another person's change to issue CORE-1, which refreshes the page's read of it. */
 const UPDATED = {
   actor: { id: "alice", kind: "user" },
   created_at: "2026-09-23T00:00:00Z",
@@ -42,7 +36,6 @@ const UPDATED = {
 test("an event's refresh is counted held, then owed, until its read starts", async () => {
   jest.useFakeTimers();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The feed first, so the scheduler records when the read's first fetch began.
   const hook = renderHook(() => useEventFeed(), {
     wrapper: ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

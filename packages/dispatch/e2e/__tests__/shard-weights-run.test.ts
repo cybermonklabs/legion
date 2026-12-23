@@ -1,7 +1,3 @@
-/** Which artifact `e2e/tools/shard-weights.ts` reads for a run `--run` names, or why it refuses
- *  the run (`namedArtifactOf`), over GitHub's answers captured on 2026-11-27 under
- *  `fixtures/shard-weights-run/`: the `dispatch-browser-report-1` artifacts of full-lane run
- *  46005406939 and of run 46048358172, which uploaded none, and run 46005406939's own answer. */
 import { expect, mock, test } from "bun:test";
 
 import { namedArtifactOf } from "../tools/shard-weights";
@@ -28,8 +24,6 @@ test("a run whose answer lists no artifact is refused", () => {
 });
 
 test("an artifact whose workflow_run is null is read at the commit of the run's own answer", () => {
-  // The first capture with one field changed: when inspected, live GitHub Actions held neither an
-  // artifact whose `workflow_run` is null nor an expired dispatch-browser-report-1 artifact.
   const answer = { ...activeAnswer, artifacts: [{ ...activeArtifact, workflow_run: null }] };
   const runAnswerOf = mock(() => runAnswer);
   expect(namedArtifactOf(46005406939, answer, runAnswerOf)).toEqual({
@@ -41,8 +35,6 @@ test("an artifact whose workflow_run is null is read at the commit of the run's 
 });
 
 test("a run whose every listed artifact has expired is refused", () => {
-  // The first capture with one field changed: when inspected, live GitHub Actions held neither an
-  // artifact whose `workflow_run` is null nor an expired dispatch-browser-report-1 artifact.
   const answer = { ...activeAnswer, artifacts: [{ ...activeArtifact, expired: true }] };
   expect(namedArtifactOf(46005406939, answer, () => runAnswer)).toEqual({
     refusal: expect.stringContaining("has expired"),

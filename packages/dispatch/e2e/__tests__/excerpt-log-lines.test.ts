@@ -11,8 +11,6 @@ const COMMENT_EVENT = "dispatch: a graph excerpt's cut holds the task form's emp
 const MISS_EVENT =
   "dispatch: a graph excerpt keeps the task form's empty comment with no whole text to decide it";
 
-/** A report of one row whose evidence owes, for each of `reads`, a comment event and a miss of
- *  its cause for its node, or, where its cause is null, no miss, which it names absent. */
 function report(...reads: readonly { node: string; cause: string | null }[]): unknown {
   const evidence = reads.map(({ cause, node }) => ({
     owed_log: {

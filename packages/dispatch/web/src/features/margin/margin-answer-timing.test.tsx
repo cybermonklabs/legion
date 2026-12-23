@@ -23,8 +23,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A press the browser made: React hands the handlers this native event, and the named presses
- *  time only trusted ones. */
 function trustedClick(target: Element): void {
   const event = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
   Object.defineProperty(event, "isTrusted", { value: true });
@@ -87,7 +85,6 @@ test.each(tabs)("the %s margin uses a fixed action without a named mark", async 
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([
     { ...ask, last_reply: null },
   ]);
-  // Use the real transport and a valid response timing ID. A margin answer must not opt in.
   const answerPath = `/api/v1/asks/${ask.id}/answer`;
   async function answerFetch(input: RequestInfo | URL): Promise<Response> {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
