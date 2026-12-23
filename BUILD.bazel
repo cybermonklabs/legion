@@ -1,7 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -13,48 +12,16 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
-#
-# go_deps gives the v2 Go module to the gazelle Bazel module, but the repository config omits
-# its nested go.mod, so resolve this package through that module rather than a go_repository.
-# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
-#
-# A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
-#
-# A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
-# directory in its test's data and makes no package of it.
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
-#
-# Sources outside Gazelle's root-workspace targets: untested modules, source fixtures, and
-# standalone modules whose own harness builds or tests them.
-# Each still declares its files as data, so a source change reaches the harness that reads it.
 # gazelle:exclude docs/research
-# gazelle:exclude packages/envoy-client/test/fixtures
-# gazelle:exclude packages/envoy/alerts/check
-# gazelle:exclude packages/pi-legion/scripts/skill-scenarios
-# gazelle:exclude scripts/nats-census
-# gazelle:exclude scripts/red-at-base
-#
-# .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
-# the order of that file's lists.
 # gazelle:exclude .github/scripts
-#
-# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
-# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
-# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
-# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
-# The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
-# 0.54.0's own test rule, which runs the same Gazelle with the same configuration (update, -mode
-# diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
-# BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
-# BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
-# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    size = "small",
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )

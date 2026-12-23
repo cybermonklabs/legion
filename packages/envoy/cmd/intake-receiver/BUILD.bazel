@@ -35,8 +35,22 @@ go_binary(
     x_defs = _EVENT_LINES,
 )
 
+_SHORT_BOUNDS = [
+    ("main.drainLimitBuild", "1s"),
+    ("main.storeCheckBoundBuild", "2s"),
+    ("main.githubBoundBuild", "1s"),
+]
+
+# keep
+go_binary(
+    name = "intake-receiver_test_short_bounds",
+    embed = [":intake-receiver_lib"],
+    x_defs = {key: value for key, value in _SHORT_BOUNDS},
+)
+
 go_test(
     name = "intake-receiver_test",
+    size = "small",
     srcs = [
         "cli_test.go",
         "cloudrun_test.go",
@@ -47,31 +61,33 @@ go_test(
     ],
     data = [
         ":intake-receiver",
+        ":intake-receiver_test_short_bounds",
         ":intake_receiver_test_event_lines",
     ],  # keep
     embed = [":intake-receiver_lib"],
-    # Its tests start the receivers Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go
-    # build, against NATS servers they start in the process, so they run in the sandbox and Bazel
-    # can reuse their result.
-    env = {"ENVOY_TEST_BINARIES": json.encode([
-        {
-            "binaries": [{
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-intake-receiver",
+        "binaries": [
+            {
                 "flags": [],
                 "path": "$(rlocationpath :intake-receiver)",
-            }],
-            "command": "envoy-intake-receiver",
-        },
-        {
-            "binaries": [{
+            },
+            {
                 "flags": [
                     "-ldflags",
-                    " ".join(["-X %s=%s" % (name, value) for name, value in _EVENT_LINES.items()]),
+                    " ".join(["-X %s=%s" % (key, value) for key, value in _SHORT_BOUNDS]),
+                ],
+                "path": "$(rlocationpath :intake-receiver_test_short_bounds)",
+            },
+            {
+                "flags": [
+                    "-ldflags",
+                    " ".join(["-X %s=%s" % (key, value) for key, value in _EVENT_LINES.items()]),
                 ],
                 "path": "$(rlocationpath :intake_receiver_test_event_lines)",
-            }],
-            "command": "envoy-intake-receiver-event-lines",
-        },
-    ])},  # keep
+            },
+        ],
+    })},  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

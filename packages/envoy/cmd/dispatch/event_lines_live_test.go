@@ -223,25 +223,30 @@ func (r *eventLinesRig) blocked(t *testing.T) {
 	r.requireRoleSend(t, fact, "its event is published")
 }
 
-// row is the forward that waits past unnamedForwardBound: the comment mentions two roles no claim
-// holds and whose lookups the listener never answers, so their attempts name no session and no one
-// key stands for them, and the forward waits for them. The attempts are aged past the bound, as
+// row is the forward that waits past unnamedForwardBound. The batch holds a copy as a
+// comment_fallback_copies row, and waits for an unnamed mention, only on an event with no delivery
+// intent (destinations.hasIntents), and this build commits one for each mention a comment is
+// written with, so the comment is written as a build before delivery intents wrote it
+// (olderBuildComment). It mentions two roles no claim holds, so their attempts name no session
+// and no one key stands for them, and the forward waits for them: the batch reads the event and
+// leaves it blocked, with no attempt counted. The attempts are then aged past the bound, as
 // agedUnnamedAttempts (internal/dispatch/outbox) ages them, with their claims written a claim
-// lapse ahead: such a claim reads live to the outbox and to the delivery sweep, as that fixture's
-// claim written just now does, and lies past the window the mention sender's own writes are scoped
-// to (model.DeliveryClaimSinceSQL), so the sender, whose lookups end unanswered, leaves the
-// attempts pending whenever its writes come. The batch then holds the forward as a
-// comment_fallback_copies row; the attempts stay owed, so no fallback pass publishes the row.
-// The batch writes the route's line once the row's insert has committed (holdFallbackCopy), so
-// the line can reach the copy after the test reads the row, and the hold's moment is the row's
-// created_at: a line stamped before it was written before the hold.
+// lapse ahead: such a claim reads live, as that fixture's claim written just now does, for two
+// lapses, so the outbox waits on the attempts as owed and the intent pass, which adopts an older
+// build's attempt only once its claim has lapsed, adopts neither for the rest of the run. The
+// batch then holds the forward as a comment_fallback_copies row; the attempts stay owed, so no
+// fallback pass publishes the row. The batch writes the route's line once the row's insert has
+// committed (holdFallbackCopy), so the line can reach the copy after the test reads the row, and
+// the hold's moment is the row's created_at: a line stamped before it was written before the hold.
 func (r *eventLinesRig) row(t *testing.T) {
-	commentID, eventID := r.comment(t, r.issues[rowRole], "For the row route.", "role:"+unnamedFirst, "role:"+unnamedSecond)
+	commentID, eventID := r.olderBuildComment(t, r.issues[rowRole], "For the row route.", "role:"+unnamedFirst, "role:"+unnamedSecond)
 	r.rowComment = commentID
 	fact := routeFact{name: "row", role: rowRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
+	r.awaitEvent(t, eventID, "read and left waiting for its unnamed mentions",
+		"published_at is null and attempt_count = 0 and next_attempt_at is not null")
 	if _, err := r.database.Pool.Exec(context.Background(), `
-		update comment_deliveries set state = 'pending', created_at = now() - interval '3 minutes', claimed_at = now() + $2::interval
+		update comment_deliveries set created_at = now() - interval '3 minutes', claimed_at = now() + $2::interval
 		where comment_id = $1
 	`, commentID, model.DeliveryClaimLapse); err != nil {
 		t.Fatalf("age the row route's attempts past the bound with live claims: %v", err)

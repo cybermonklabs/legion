@@ -132,8 +132,9 @@
 # holds the zip the primary serves to the row's `primary_digest` and the member to the row's
 # digest.
 # DuckDB takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that run
-# DuckDB as a declared input (bazel/tools/defs.bzl's duckdb tool): as for a jj row, it holds the
-# tarball the primary serves to the row's `primary_digest` and the member to the row's digest.
+# DuckDB as a declared input (`//bazel/tools:duckdb`, which the linequery, listener and Dispatch
+# tests take as data and name in DUCKDB): as for a jj row, it holds the tarball the primary serves
+# to the row's `primary_digest` and the member to the row's digest.
 #
 # WHY THE BUN, jj, watchman AND DuckDB ROWS PIN THE INSTALLED BINARY AND NOT AN ARCHIVE.
 # Each of those rows has two sources that serve different archives of the same program: a GitHub
@@ -952,12 +953,13 @@ tools:
     mirror_from: https://github.com/buchgr/bazel-remote/releases/download/v2.6.4/bazel-remote-2.6.4-linux-arm64
     mirror_member: ""
 
-  # nats-server, the NATS server the real-hub topology test runs
-  # (packages/envoy/internal/topology/realhub): the upstream release of the version linked into Go
-  # tests and run by the clustered hub. bazel/ci_tools.bzl's ci_tools_archive reads this row, which
-  # MODULE.bazel names to it for the repository nats_server_linux_amd64. The tarball holds the
-  # binary at nats-server-v2.15.4-linux-amd64/nats-server, and the digest is the one the release's
-  # own SHA256SUMS gives for it.
+  # nats-server, the upstream release of the version the Go modules require. The modules replace
+  # nats-server with the nats-server fork's release, and every Bazel test that starts a 2.15.4
+  # nats-server binary and the nats-hub image run that release (//bazel/tools:nats_server_2_15_4,
+  # //bazel/images/nats-hub), so no test or script reads this row: only
+  # .github/scripts/fetch-ci-tool.sh's nats-server tool does, for a person who runs it. The tarball
+  # holds the binary at nats-server-v2.15.4-linux-amd64/nats-server, and the digest is the one the
+  # release's own SHA256SUMS gives for it.
   - name: nats-server
     version: 2.15.4
     digest: f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
@@ -973,9 +975,8 @@ tools:
     mirror_member: ""
 
   # nats-server for an arm64 machine: the release of the row above, built for arm64, which
-  # bazel/ci_tools.bzl's ci_tools_archive reads for the repository nats_server_linux_arm64 that
-  # MODULE.bazel names it to; the real-hub test's BUILD.bazel picks one of the two repositories by
-  # the target platform. The digest is the one the release's own SHA256SUMS gives for this tarball.
+  # .github/scripts/fetch-ci-tool.sh's nats-server tool reads on aarch64. The digest is the one the
+  # release's own SHA256SUMS gives for this tarball.
   - name: nats-server-aarch64
     version: 2.15.4
     digest: 8ce448e40add804c5ed7be3fffe6d0e821d62afe4206c3241dad5c1266434d93

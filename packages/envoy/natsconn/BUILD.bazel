@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "natsconn_test",
+    size = "small",
     srcs = ["connection_test.go"],
     embed = [":natsconn"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],

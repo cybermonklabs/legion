@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -70,8 +72,8 @@ const (
 	rowRole          = "evl-row"
 	twinRole         = "evl-twin"
 	releasedRole     = "evl-released"
-	// The two roles the row route's comment mentions, which no claim holds and whose lookups the
-	// listener does not answer, so their attempts name no session.
+	// The two roles the row route's comment mentions, which no claim holds, so their attempts
+	// name no session.
 	unnamedFirst  = "evl-unnamed-first"
 	unnamedSecond = "evl-unnamed-second"
 	// twinClaimant claims the twin route's issue; its copy waits on the comment's mention of it.
@@ -409,6 +411,58 @@ func (r *eventLinesRig) comment(t *testing.T, key, body string, targets ...strin
 	return commentID, r.eventOf(t, "comment.created", commentID)
 }
 
+// olderBuildComment writes a comment of the test's login on issue key with body, mentioning each
+// of targets, as a build before delivery intents committed it, in one transaction: the comment,
+// each mention and its attempt 1, pending, claimed now and naming no session, and its
+// comment.created event, with no delivery intent. It answers the comment's id and its event's id.
+func (r *eventLinesRig) olderBuildComment(t *testing.T, key, body string, targets ...string) (commentID, eventID string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	author := model.Actor{Kind: "user", ID: dispatchTestLogin}
+	encoded, err := json.Marshal(author)
+	if err != nil {
+		t.Fatalf("encode the comment's author: %v", err)
+	}
+	tx, err := r.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the older build's comment: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.QueryRow(ctx, `
+		insert into comments (issue_key, author, body) values ($1, $2, $3) returning id::text
+	`, key, encoded, body).Scan(&commentID); err != nil {
+		t.Fatalf("write the older build's comment on %s: %v", key, err)
+	}
+	mentions := make([]model.Mention, 0, len(targets))
+	for _, target := range targets {
+		mentions = append(mentions, model.Mention{Target: target, Delivery: "steer"})
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')
+		`, commentID, target); err != nil {
+			t.Fatalf("write the mention of %s: %v", target, err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+			values ($1, $2, 1, 'steer', 'pending', now())
+		`, commentID, target); err != nil {
+			t.Fatalf("write the attempt of the mention of %s: %v", target, err)
+		}
+	}
+	event, err := events.NewBroker().Append(ctx, tx, model.Event{
+		IssueKey: &key, Type: "comment.created", Actor: author,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: commentID, IssueKey: &key, Author: author, Body: body, Mentions: mentions,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("append the comment.created event of %s: %v", commentID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the older build's comment: %v", err)
+	}
+	return commentID, strconv.FormatInt(event.ID, 10)
+}
+
 // eventOf is the id of the event of type typ about comment commentID.
 func (r *eventLinesRig) eventOf(t *testing.T, typ, commentID string) string {
 	t.Helper()
@@ -508,10 +562,9 @@ func number(value any) float64 {
 
 // eventLinesListener is a stand-in Envoy listener for the comment mentions of the role routes:
 // every session it is asked about is live and takes a steer; a role it names the holder of answers
-// that holder, the row route's two unnamed roles are held until the lookup's request ends, and
-// every other role is one no claim names; a send to a session it takes is answered at once, and
-// every other send it holds until its request ends, which leaves the mention's attempt pending
-// under its sender's claim.
+// that holder, and every other role is one no claim names; a send to a session it takes is
+// answered at once, and every other send it holds until its request ends, which leaves the
+// mention's attempt pending under its sender's claim.
 type eventLinesListener struct {
 	url string
 
@@ -530,8 +583,6 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 		switch {
 		case r.Method == http.MethodGet && lookup:
 			_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"agent","capabilities":["steer"]}`, session)
-		case r.Method == http.MethodGet && roleLookup && (role == unnamedFirst || role == unnamedSecond):
-			<-r.Context().Done()
 		case r.Method == http.MethodGet && roleLookup:
 			l.mu.Lock()
 			holder := l.holders[role]

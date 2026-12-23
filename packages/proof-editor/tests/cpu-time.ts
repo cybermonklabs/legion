@@ -24,7 +24,7 @@ import process from "node:process";
  * 17.20 for the read-only engine's chain of 15,999 list markers on one line. A cost that grows
  * with the square of its input reads about 64 at this step, on the other side of the bound.
  */
-export const growthStep = 8;
+const growthStep = 8;
 
 /**
  * How many times past the size step a cost may grow and still read as linear.

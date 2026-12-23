@@ -28,7 +28,7 @@ const eventLinesMarkEvery = 500 * time.Millisecond
 // eventLinesBinary is that build.
 func eventLinesBinary(t *testing.T) string {
 	t.Helper()
-	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-intake-receiver-event-lines", Flags: []string{
+	return cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: []string{
 		"-ldflags", "-X main.eventMarkIntervalBuild=" + eventLinesMarkEvery.String(),
 	}})
 }

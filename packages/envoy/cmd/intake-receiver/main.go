@@ -54,8 +54,24 @@ func eventLineOptions() ([]eventline.Option, error) {
 	return []eventline.Option{eventline.MarkEvery(every)}, nil
 }
 
+var (
+	drainLimitBuild      string
+	storeCheckBoundBuild string
+	githubBoundBuild     string
+)
+
+func buildDuration(name, value string, otherwise time.Duration) time.Duration {
+	if value == "" {
+		return otherwise
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		panic(fmt.Sprintf("%s=%q is not a positive duration", name, value))
+	}
+	return d
+}
+
 func main() {
-	// Register before settings, listeners or a NATS connection can hold boot.
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
 	stop()
@@ -64,7 +80,6 @@ func main() {
 
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
-	// Dependencies that still use the standard log package must emit JSON too.
 	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -141,7 +156,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	// and writes as long as eventline.Stop does.
 	signalled := parent.Err() != nil
 	linesBy := time.Now().Add(stopGrace - exitAfterLines)
-	err = serviceboot.Run(ctx, receiver.DrainLimit, server.Stop)
+	err = serviceboot.Run(ctx, buildDuration("drainLimitBuild", drainLimitBuild, receiver.DrainLimit), server.Stop)
 	if err != nil {
 		logger.Error("receiver stop failed", "error", err)
 	}
@@ -157,9 +172,6 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 }
 
 func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
-	// This service stores only to the NATS_URLS its operator supplied. Its closed
-	// table deliberately has no listener opt-in setting: the explicit typed reach
-	// decision is never taken from a webhook request or an unrestricted lookup.
 	conn, err := bus.Dial(name, values.NATSURLs, values.Lookup, bus.WithInboxPrefix(bus.IntakeReceiverInbox), bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground())
 	if err != nil {
 		return err
@@ -179,13 +191,12 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err != nil {
 		return fmt.Errorf("flush NATS connection: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
+	storeCheckBound := buildDuration("storeCheckBoundBuild", storeCheckBoundBuild, 7*time.Second)
+	ctx, cancel := context.WithTimeout(parent, storeCheckBound)
 	defer cancel()
-	// ObjectStore has no context option for the binding lookup. Closing a
-	// failed startup connection also interrupts that lookup.
 	stopClose := context.AfterFunc(ctx, conn.Close)
 	defer stopClose()
-	js, err := conn.JetStream(nats.MaxWait(7 * time.Second))
+	js, err := conn.JetStream(nats.MaxWait(storeCheckBound))
 	if err != nil {
 		return err
 	}
@@ -198,7 +209,8 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err != nil {
 		return err
 	}
-	served, err := receiver.New(receiver.Config{GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret, Store: store, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry})
+	served, err := receiver.New(receiver.Config{GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret, Store: store, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry,
+		GitHubBound: buildDuration("githubBoundBuild", githubBoundBuild, 0)})
 	if err != nil {
 		return err
 	}

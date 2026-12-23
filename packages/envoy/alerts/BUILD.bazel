@@ -1,6 +1,8 @@
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
 
+# gazelle:exclude check
+
 all_files()
 
 # The public renderer's freshness check reads the same source and committed render.

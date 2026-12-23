@@ -105,7 +105,7 @@ func newJobIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool
 func jobKey(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "job", nil, true }
 
 func (j *JobIntake) Run(ctx context.Context) {
-	j.ctx = githubrate.WithCaller(ctx, intakeCaller)
+	j.ctx = githubrate.WithCaller(ctx, IntakeCaller)
 	defer j.stopPending()
 	j.run(ctx)
 }

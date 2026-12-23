@@ -11,18 +11,21 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // clickHouseFilters are the subjects ClickHouse's durable reads (ClickHouseDurable): the subjects
 // each owner publishes its own facts on, not the copies the listener fans out to recipients
 // (notifications.agent.>, the kept lanes): Dispatch's lane, each Legion daemon's state and worker
-// lanes, GitHub's deliveries, and the listener's record of a refused message's end.
+// lanes, GitHub's deliveries, the listener's record of a refused message's end, and each program's
+// GitHub API use (contracts.GithubRateTopicPrefix).
 var clickHouseFilters = []string{
 	DispatchTopicPrefix + ">",
 	NotificationTopicPrefix + "legion.*.state",
 	NotificationTopicPrefix + "legion.*.worker",
 	NotificationTopicPrefix + "github.>",
 	NotificationTopicPrefix + "envoy.refused_message_end.>",
+	contracts.GithubRateTopicPrefix + ">",
 }
 
 // ClickHouseFilters reports every filter subject ClickHouse's durable is declared with
