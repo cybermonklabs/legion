@@ -177,6 +177,174 @@ func sameCounts(got, want map[string]int) bool {
 	return true
 }
 
+func TestCommitChainTrailerKeepsPullRequestAttribution(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"title and branch name the issue", "only the title names the issue", "commit trailer fallback"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			seedProjectRepository(t, m.ctx, m.pool, "INFRA", "Infrastructure", gadgetsRepo)
+			if _, err := m.pool.Exec(m.ctx, `
+				insert into issues (key, project_key, number, title, status, created_by, rank) values
+					('INFRA-6469', 'INFRA', 6469, 'The pull request issue', 'todo', '{"kind":"system","id":"test"}', 'a'),
+					('INFRA-3663', 'INFRA', 3663, 'The commit trailer issue', 'todo', '{"kind":"system","id":"test"}', 'b')
+			`); err != nil {
+				t.Fatalf("seed the pull request and commit trailer issues: %v", err)
+			}
+			m.issues.own, m.issues.bystander = "INFRA-6469", "INFRA-3663"
+			const number = 399
+			pull := firstSourcePull{title: "test: update the merge group", branch: "merge-group/topic"}
+			fallback := name == "commit trailer fallback"
+			if !fallback {
+				pull.title += " (" + m.issues.own + ")"
+				pull.body = "Follows " + m.issues.bystander + " and " + m.issues.other
+			}
+			if name == "title and branch name the issue" {
+				pull.branch = m.issues.own + "/topic"
+			}
+			m.merge(number, &pull)
+			before := m.moves()
+			pull.commits = make([]string, 250)
+			for i := range pull.commits {
+				pull.commits[i] = "Update the merge group"
+			}
+			pull.commits[44] += "\n\nDispatch: " + m.issues.bystander
+			m.refresh(number)
+			if fallback {
+				m.credited(number, "reading only the commit trailer", m.issues.bystander)
+				m.moved("reading only the commit trailer", number, "", m.issues.bystander, sourceCommitMessage,
+					map[string]int{m.issues.bystander: 1})
+				if got := attributionEvents(t, m.ctx, m.pool, m.issues.bystander)[0].Payload.Reason; got != `the trailer "Dispatch: INFRA-3663" of commit 45 of 250` {
+					t.Errorf("the fallback event gives reason %q, want the trailer of commit 45 of 250", got)
+				}
+				return
+			}
+			if got := m.moves(); !sameCounts(got, before) {
+				t.Errorf("refresh appended attribution changes: before %v, after %v", before, got)
+			}
+			m.credited(number, "refreshing with a commit-chain trailer", m.issues.own)
+			storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, &m.issues.own)
+			m.stored()
+			m.credited(number, "judging the stored commit-chain trailer", m.issues.own)
+			if got := m.moves(); !sameCounts(got, before) {
+				t.Fatalf("refresh and stored pass appended attribution changes: before %v, after %v", before, got)
+			}
+		})
+	}
+}
+
+func TestTheIssueInBothTitleAndBranchDoesNotMove(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	seedProjectRepository(t, m.ctx, m.pool, "INFRA", "Infrastructure", gadgetsRepo)
+	if _, err := m.pool.Exec(m.ctx, `
+		insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('INFRA-4521', 'INFRA', 4521, 'The pull request issue', 'todo', '{"kind":"system","id":"test"}', 'a'),
+			('INFRA-4586', 'INFRA', 4586, 'Related work', 'todo', '{"kind":"system","id":"test"}', 'b'),
+			('INFRA-5373', 'INFRA', 5373, 'Other work', 'todo', '{"kind":"system","id":"test"}', 'c')
+	`); err != nil {
+		t.Fatalf("seed incident issues: %v", err)
+	}
+	m.issues = firstSourceIssues{own: "INFRA-4521", bystander: "INFRA-4586", other: "INFRA-5373"}
+	const number = 8295
+	pull := firstSourcePull{
+		title: "test: exercise generated programs (INFRA-4521)", branch: "INFRA-4521/programgen-test-files",
+		body:    "See INFRA-4586 and INFRA-5373.",
+		commits: []string{"Follow INFRA-5373"},
+	}
+	m.merge(number, &pull)
+	m.credited(number, "reading the merge", m.issues.own)
+	m.refresh(number)
+	m.stored()
+	m.credited(number, "refreshing and rejudging the merge", m.issues.own)
+	want := map[string]int{m.issues.own: 1}
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Errorf("attribution events = %v, want only the initial credit to %s", got, m.issues.own)
+	}
+}
+
+func TestRejudgedTitleAttributionDoesNotMoveBackBeforeBackfill(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 398
+	pull := firstSourcePull{
+		title: "Fix the rollout", branch: "merge-group/topic",
+		commits: []string{"Merge work\n\nDispatch: " + m.issues.bystander},
+	}
+	m.merge(number, &pull)
+	pull.title += " (" + m.issues.own + ")"
+	storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, &m.issues.bystander)
+	if err := ForgetAttributionInputs(m.ctx, m.pool, gadgetsRepo, number); err != nil {
+		t.Fatalf("forget inputs as both releases do on edit: %v", err)
+	}
+	if _, err := m.pool.Exec(m.ctx, `
+		update delivery_pull_requests set attribution_inputs_stale = false
+		where repo = 'acme/gadgets' and number = $1
+	`, number); err != nil {
+		t.Fatalf("finish an old release's backfill without writing title-only keys: %v", err)
+	}
+	if _, err := m.pool.Exec(m.ctx, `
+		update pull_request_heads set attribution_rule = 16
+		where repo = 'acme/gadgets' and number = $1
+	`, number); err != nil {
+		t.Fatalf("stamp the previous attribution rule: %v", err)
+	}
+	m.heads()
+	m.credited(number, "refreshing the head under the new rule", m.issues.own)
+	m.moved("refreshing the head under the new rule", number, m.issues.bystander, m.issues.own, sourceTitleBody,
+		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
+	for _, key := range []string{m.issues.own, m.issues.bystander} {
+		events := attributionEvents(t, m.ctx, m.pool, key)
+		if got := events[len(events)-1].Payload.Reason; got != m.issues.own+" mentioned in the title" {
+			t.Errorf("event on %s gives reason %q, want the title and its key", key, got)
+		}
+	}
+	// At rollout, the missing singleton input can be the only fact that leaves the row unread.
+	if _, err := m.pool.Exec(m.ctx, `
+		update delivery_pull_requests set attribution_inputs_stale = false
+		where repo = 'acme/gadgets' and number = $1
+	`, number); err != nil {
+		t.Fatalf("leave only the new attribution input unread: %v", err)
+	}
+	before := m.moves()
+	m.stored()
+	m.credited(number, "judging before the backfill", m.issues.own)
+	unread, err := ListUnreadAttributionPullRequests(m.ctx, m.pool, 1)
+	if err != nil || len(unread) != 1 || unread[0].Number != number || unread[0].Attribution == nil {
+		t.Fatalf("find #%d for backfill: %v, %v", number, unread, err)
+	}
+	pr := unread[0]
+	if err := StoreGoneAttributionInputs(m.ctx, m.pool, pr.Repo, number, pr.UpdatedAt, *pr.Attribution, pr.Sessions); err != nil {
+		t.Fatalf("record GitHub's gone answer: %v", err)
+	}
+	var backedOff bool
+	if err := m.pool.QueryRow(m.ctx, `
+		select attribution_title_only_keys is null and coalesce(attribution_retry_after > now(), false)
+		from delivery_pull_requests where repo = $1 and number = $2
+	`, pr.Repo, number).Scan(&backedOff); err != nil || !backedOff {
+		t.Fatalf("gone answer left the title unread with a delayed retry = %t (%v), want true", backedOff, err)
+	}
+	if _, err := m.pool.Exec(m.ctx, `
+		update delivery_pull_requests set attribution_retry_after = now()
+		where repo = $1 and number = $2
+	`, pr.Repo, number); err != nil {
+		t.Fatalf("move past the retry wait: %v", err)
+	}
+	m.backfill()
+	m.stored()
+	m.credited(number, "judging after the backfill", m.issues.own)
+	var keys []string
+	if err := m.pool.QueryRow(m.ctx, `
+		select attribution_title_only_keys from delivery_pull_requests
+		where repo = 'acme/gadgets' and number = $1
+	`, number).Scan(&keys); err != nil || len(keys) != 1 || keys[0] != m.issues.own {
+		t.Errorf("the backfill stored title keys %v (%v), want [%s]", keys, err, m.issues.own)
+	}
+	if got := m.moves(); !sameCounts(got, before) {
+		t.Errorf("backfilling appended attribution changes: before %v, after %v", before, got)
+	}
+}
+
 // TestALinkToACitedIssueMovesTheMergedPullRequestWithOneEvent: the body cites a GitHub issue no
 // issue links, so its trailer decides. A link of that GitHub issue added to an issue of the pull
 // request's repository credits that issue (source 2), and removing it gives the pull request back

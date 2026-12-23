@@ -40,14 +40,31 @@ import (
 // kubectl to read and nothing dials a model, Dispatch or NATS.
 var burstableLiveStub = []string{"/bin/sh", "-c", "exec sleep infinity", "burstable-stub"}
 
+// kindLivePlacement is where a kind proof's daemon launches: its controller launch and the
+// runtime namespace of its pods.
+type kindLivePlacement struct {
+	controller config.ControllerLaunch
+	namespace  string
+}
+
 // writeBurstableLiveConfig writes the case's legion.yaml, and the token files it names, under
 // dir: the worker stream bound at streamHost, the worker image, the cluster as kubeconfig's
 // kubeContext, and extra appended to its runtime.kubernetes block (a `resources` block here, the
 // share proof's `pod` block in share_volumes_kind_test.go). Its project names no repository in the
 // file, which the loader refuses; the repository the proof launches on is the runtime's cache set
-// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders.
-func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string) string {
+// (burstableLiveRuntime). The hosts no stub dials are documentation placeholders. A placement,
+// when given, sets the `controller:` launch line and the runtime namespace in place of `legion`.
+func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kubeconfig, kubeContext, extra string, placement ...kindLivePlacement) string {
 	t.Helper()
+	namespace, controllerLine := "legion", ""
+	if len(placement) != 0 {
+		if placement[0].namespace != "" {
+			namespace = placement[0].namespace
+		}
+		if placement[0].controller != "" {
+			controllerLine = "controller: " + string(placement[0].controller) + "\n"
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +74,7 @@ func writeBurstableLiveConfig(t *testing.T, dir, project, streamHost, image, kub
 		}
 	}
 	body := fmt.Sprintf(`project: %[1]s
-postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
+%[8]spostgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
 state_dir: %[2]s
 bind: %[3]s
 daemon_url: http://%[3]s:13370
@@ -75,14 +92,14 @@ github_apps:
   review: { app_id: "2", private_key_command: "exit 1" }
 runtime:
   kubernetes:
-    namespace: legion
+    namespace: %[9]s
     image: %[4]s
     storage_class: standard
     kubeconfig: %[5]s
     context: %[6]s
     session_store: postgres
     session_dsn_secret: SESSION_DSN
-%[7]s`, project, filepath.Join(dir, "state"), streamHost, image, kubeconfig, kubeContext, extra)
+%[7]s`, project, filepath.Join(dir, "state"), streamHost, image, kubeconfig, kubeContext, extra, controllerLine, namespace)
 	path := filepath.Join(dir, "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

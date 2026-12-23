@@ -508,7 +508,29 @@ COPY scripts/package.json scripts/package.json
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
-RUN bun install --frozen-lockfile --ignore-scripts
+# Bun ends a registry request that sends nothing only after 300 s of silence and then asks again,
+# so by default a stalled request holds an install 360 s before its retry. Each frozen install here sets
+# BUN_CONFIG_HTTP_IDLE_TIMEOUT, the seconds one of its requests may go without progress before Bun
+# ends it and tries again (five times), so a stalled request is asked again after about 30 s. Bun
+# prints "warn: registry requests failed, retrying" at an install's first retry and, when a tarball
+# fails every try, names it and exits 1. 30 s is more than 60 times the longest a healthy download
+# went without progress on the runner that builds this image (worker-image.yaml's ubuntu-24.04):
+# 0.44 s to its response's headers.
+# Bun gives a tarball up only after its sixth try, so with every request held an install's time
+# grows with its tarballs, past the build job's 30 minutes. So each install also runs under one
+# total bound, with no retry: 1.5 times the slowest install that worker-image.yaml's build job
+# finished without a retry over 2026-12-01..23, rounded up to a whole minute and at least 2 minutes.
+# With every request held, the three end within their 19 minutes. A cut names the install and its
+# bound; any other failure, an outside SIGKILL included, ends the step at once with its own status.
+# This install's bound: 9 minutes, from 354 s.
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 540 ]; }; then \
+        echo "worker image, root workspace install: bun install did not finish within its 540 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
@@ -533,7 +555,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+# This install's bound: 2 minutes, the floor.
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 120s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 120 ]; }; then \
+        echo "worker image, Oh My Pi plugins install: bun install did not finish within its 120 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -547,11 +577,18 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # application source, so a source change to the plugins the plugin stage packs never invalidates
 # its layer. The bundled Node's
 # version goes to /out/codegraph-node-version, for the notices stage to fetch that release's
-# LICENSE.
+# LICENSE. This install's bound: 8 minutes, from 288 s.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+    && start=$(date +%s) \
+    && { BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 480s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 480 ]; }; then \
+        echo "worker image, CodeGraph CLI install: bun install did not finish within its 480 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }; } \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version

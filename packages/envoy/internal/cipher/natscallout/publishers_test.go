@@ -26,13 +26,15 @@ const calloutPublishersFile = "../../../scripts/lib/legacy-subjects-gate-callout
 // reachesNotifications and publishesNotifications are the gate's rule
 // (lib/legacy-subjects-gate-publishers.jq, reaches_notifications and can_publish_notifications): a
 // publish allow entry reaches a notification subject when it is `>` or has two tokens or more, the
-// first notifications or `*`; an allow list that is empty or holds a blank entry allows every
-// subject; and a deny list takes a grant's notification subjects away only through one entry that
-// matches them all.
+// first notifications or `*`, and is not under the github_rate lane,
+// notifications.envoy.github_rate.<…>, which has one form the rename never moved; an allow list
+// that is empty or holds a blank entry allows every subject; and a deny list takes a grant's
+// notification subjects away only through one entry that matches them all.
 func reachesNotifications(pattern string) bool {
 	pattern = strings.TrimSpace(pattern)
 	tokens := strings.Split(pattern, ".")
-	return pattern == ">" || (len(tokens) >= 2 && (tokens[0] == "notifications" || tokens[0] == "*"))
+	return !strings.HasPrefix(pattern, "notifications.envoy.github_rate.") &&
+		(pattern == ">" || (len(tokens) >= 2 && (tokens[0] == "notifications" || tokens[0] == "*")))
 }
 
 func publishesNotifications(grant natsgrant.Permissions) bool {

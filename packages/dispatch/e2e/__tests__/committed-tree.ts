@@ -1,7 +1,4 @@
-/** The small repository a census row builds and commits: `check-programs.test.ts`,
- *  `census-names.test.ts` and `census-structure.test.ts` each write the few files a row's claim
- *  needs and run their census over it. `bun test` collects only files with a `test` or `spec`
- *  token in their names, so this module runs nowhere of its own. */
+/** A temporary fixture repository whose files the census discovers through Git. */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

@@ -10,16 +10,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // This file holds dispatch://INFRA-889's acceptance A1: the listener delivers nothing to a
 // session's serve port, so a registration naming one is refused by name, a registration with no
-// port is accepted and answered port 0 by the session list, and the two environment variables the
-// deleted paths were configured by are warned about once each and ignored.
+// port is accepted and answered port 0 by the session list.
 
 // A registration whose port is above 0 is answered 400, whatever the port, and the refusal names
 // the port field in its expected list, which is how every other refusal of this route names the
@@ -125,36 +121,4 @@ func TestARegistrationWithNoPortIsAcceptedAndListedAtPortZero(t *testing.T) {
 	if !found {
 		t.Fatalf("the session list %s does not hold %s", recorder.Body.String(), sessionID)
 	}
-}
-
-// A listener started with ENVOY_HOST_BRIDGE or ENVOY_SUBSCRIBE_ALL_TOPICS set, to any value,
-// starts and serves: a deployment that still carries either setting is not an outage. Each is
-// warned about exactly once, by name, so the operator reading the log knows what to remove, and
-// neither is read for anything else.
-func TestAListenerStartedWithTheDeletedVariablesWarnsOncePerVariableAndServes(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	machineID := "ignored-env-" + id.New()
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, machineID,
-		"ENVOY_HOST_BRIDGE=anything", "ENVOY_SUBSCRIBE_ALL_TOPICS=anything")
-	listener.waitHealthy(t)
-
-	output := listener.Output.String()
-	for _, name := range []string{"ENVOY_HOST_BRIDGE", "ENVOY_SUBSCRIBE_ALL_TOPICS"} {
-		var warnings int
-		for line := range strings.SplitSeq(output, "\n") {
-			if strings.Contains(line, name+" is set and ignored") {
-				warnings++
-			}
-		}
-		if warnings != 1 {
-			t.Fatalf("the listener logged %d warnings naming %s, want exactly one:\n%s", warnings, name, output)
-		}
-	}
-
-	// The listener serves, and a registration through it is the ordinary one: neither variable
-	// turned anything on that a registration could ask for.
-	sessionID := "ses_ignored_env_" + id.New()
-	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
-	listener.awaitSessionMachine(t, sessionID, machineID)
 }

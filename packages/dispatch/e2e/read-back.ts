@@ -10,12 +10,19 @@ import type { DocumentShape } from "./engine-reading";
 export type { DocumentShape };
 
 /** `markdown` uploaded as a new issue's spec, which the server's reader parses and stores, and
- *  the server's text of that document read back with `options`. */
+ *  the server's text of that document read back with `options`. The create is forced past the
+ *  near-copy gate: a test reads back the spec of an issue it made a moment before, so the two
+ *  issues share the spec's words, and this helper does not test the gate. */
 export async function uploadedDocument(
   markdown: string,
   options?: Parameters<typeof getArtifactText>[1]
 ) {
-  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Read back" });
+  const issue = await createIssue({
+    force: true,
+    project: "CORE",
+    spec: markdown,
+    title: "Read back",
+  });
   return getArtifactText(issue.primary_artifact_id, options);
 }
 

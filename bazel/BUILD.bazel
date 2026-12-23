@@ -68,6 +68,33 @@ harness_test(
     ],
 )
 
+# The reader of tracked_files.bzl's repository, which the source_tree_tracked tool's harness
+# (//bazel/tools:tracked_tree_test) runs to write a scratch checkout's listing.
+exports_files(
+    ["tracked-files.sh"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+# The Gazelle diff's run, which //:gazelle_test runs in its tracked tree.
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+# Job test-arm64: tracked-files.sh, the reader of tracked_files.bzl's repository, over scratch
+# repositories: each path the index tracks once, in its order, with its mode and a link's target
+# and no object id, a file a .gitignore ignores among them and no untracked file; a linked
+# worktree's own index; and a submodule, a directory that is no checkout and an empty index
+# refused.
+harness_test(
+    name = "tracked_files_test",
+    src = "tracked-files.test.sh",
+    data = [
+        "tracked-files.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
 # Job test-arm64: ci-tools-excerpt.sh, ci_tools_excerpt's program, over the real
 # .github/ci-tools.yaml and over fixtures. Each row of the manifest excerpted alone, all of them
 # together, and the registry line with --registry each read under PyYAML (the declared pyyaml tool)

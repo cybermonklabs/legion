@@ -42,8 +42,7 @@ const timestampLayout = "20060102150405"
 // as a timestamp.
 const NarrowerThanATimestamp = 10_000_000_000_000
 
-// closings records, once per runner, the file its numbered series ended at and that file's
-// number. Each runner and each file appears once; TestEachSeriesClosesOnce holds it to that.
+// closings records the last numbered migration for each runner.
 var closings = []struct {
 	series   string
 	file     string

@@ -353,6 +353,73 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
+  test("a reply to a non-root comment names that comment in reply_to", async () => {
+    const [parent] = REMARK.replies ?? [];
+    if (parent === undefined) throw new Error("The captured remark holds no reply.");
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createComment").mockResolvedValue({
+      ...REMARK.comment,
+      answers: parent.id,
+      body: BODY,
+      id: "nested-reply",
+      reply_to: REMARK.comment.id,
+    });
+    const drawn = drawThreads(threadsAt(REMARK.comment.id));
+    try {
+      await waitFor(() => expect(entry(parent.id)).toBeDefined());
+      await user.click(
+        within(entry(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+      );
+      await user.click(replyField(parent.id));
+      await user.paste(BODY);
+      await user.click(
+        within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+      );
+      expect(create.mock.calls.map(([, input]) => input.reply_to)).toEqual([parent.id]);
+    } finally {
+      create.mockRestore();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a reply to a non-root message names that message in in_reply_to", async () => {
+    const parent = FIRST_MESSAGE?.replies?.find(
+      (reply) => reply.in_reply_to !== FIRST_MESSAGE.message.id
+    );
+    if (FIRST_MESSAGE === undefined || parent === undefined) {
+      throw new Error("The captured message holds no reply below its first.");
+    }
+    const window = stubWindow(1440);
+    answerThreads();
+    const user = userEvent.setup();
+    const create = spyOn(api, "createMessage").mockResolvedValue({
+      ...parent,
+      body: BODY,
+      id: "nested-message-reply",
+      in_reply_to: parent.id,
+    });
+    const drawn = drawThreads(threadsAt(FIRST_MESSAGE.message.id));
+    try {
+      await waitFor(() => expect(entry(parent.id)).toBeDefined());
+      await user.click(
+        within(entry(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.reply })
+      );
+      await user.click(replyField(parent.id));
+      await user.paste(BODY);
+      await user.click(
+        within(box(parent.id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.send })
+      );
+      expect(create.mock.calls.map(([, input]) => input.in_reply_to)).toEqual([parent.id]);
+    } finally {
+      create.mockRestore();
+      drawn.done();
+      window.restore();
+    }
+  });
+
   test("the reader leaves a reply box with Escape, and it goes", async () => {
     const window = stubWindow(1440);
     answerThreads();

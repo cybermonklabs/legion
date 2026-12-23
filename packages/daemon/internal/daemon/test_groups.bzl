@@ -1327,7 +1327,6 @@ GROUPS = [
         "TestATransportFailureKeepsTheBackoff",
         "TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController",
         "TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController",
-        "TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep",
         "TestAWaitingStartOfAPlanReviewRoleWaitsForThePodsReviewCommits",
         "TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive",
         "TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits",
@@ -1338,6 +1337,7 @@ GROUPS = [
         "TestAnEndedContextMakesNoQuery",
         "TestAnEventsDefaultBranchReadAfterTheStartStillWaitsTheRetryAfterGitHubNames",
         "TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy",
+        "TestAnOwnerStepRetriedAfterALaterVersionSendsTheTextOfItsFirstPublish",
         "TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent",
         "TestAppLoginsAtBootReturnsTheReviewAppLogin",
         "TestAppOwnersOfAPlanRoleAreItsAppsOwners",
@@ -1643,7 +1643,6 @@ GROUPS = [
         "TestACredentialOrUncodedRefusalIsRiddenOutRatherThanDroppingTheWrite",
         "TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt",
         "TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch",
-        "TestADaemonBootsAndServesForAProjectWithNoRepository",
         "TestADaemonOfAnotherProjectBootsBesideALiveOne",
         "TestADaemonThatBootsAgainWritesNoSecondLineOfACaseStillOpen",
         "TestADaemonThatLosesItsProjectToAnotherExitsAtOnce",
@@ -2863,6 +2862,11 @@ NATS_GRANT_SERVERS = [
 # empty and a developer may set by hand, so only its target keys on that variable.
 KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
+]
+
+# The cross-cluster move has its own serial action over the shared race binary.
+PROJECT_MOVE = [
+    "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
 # The step-models chain, the late-completion proof and the stand-ins' unit tests, all in

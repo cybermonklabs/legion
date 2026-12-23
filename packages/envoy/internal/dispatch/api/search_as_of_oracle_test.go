@@ -1,6 +1,6 @@
 // search_as_of_oracle_test.go holds a search at a past time to main's, the frozen oracle
 // (cutMainMeaningQuery), on newCutReadsCorpus's fixture, whose tied, positive vectors give real
-// responses: TestASearchAtACutKeepsMainsWindowsAndAnswers holds each meaning arm's walk, every
+// responses: the TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold each meaning arm's walk, every
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go), and
 // TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each arm's walk and its reads to
@@ -236,7 +236,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	})
 }
 
-// TestASearchAtACutKeepsMainsWindowsAndAnswers holds a search at a past time to main's, the frozen
+// The TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold a search at a past time to main's, the frozen
 // oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
 // rules 1 to 4 for each meaning arm's walk (cutWalkRules), rule 5 for every stage after it
 // (cutStageProblems) and rule 6 for each arm's reads, no more blocks under the head's statement
@@ -308,21 +308,52 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
 // lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
-func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	t.Parallel()
-	for _, crossing := range []bool{false, true} {
-		t.Run(cutScenarioName(crossing), func(t *testing.T) {
-			t.Parallel()
-			for _, c := range cutReadsCases() {
-				t.Run(c.name(), func(t *testing.T) {
-					holdCutCase(t, crossing, c)
-				})
-			}
-		})
-	}
+	holdCutScenario(t, false, 0)
 }
 
-// cutScenarioName is the name of the scenario of TestASearchAtACutKeepsMainsWindowsAndAnswers that
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, 20)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwoChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, false, 2)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCap(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 0)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwentyChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 20)
+}
+
+func TestASearchAtACutKeepsMainsWindowsAndAnswersWhenAMessageCrossesTheCapAfterOneInTwoChanges(t *testing.T) {
+	t.Parallel()
+	holdCutScenario(t, true, 2)
+}
+
+// Each scenario and change rate has its own top-level test, so the shard that
+// builds its fixture does not also have to run all the other change rates.
+func holdCutScenario(t *testing.T, crossing bool, every int) {
+	t.Helper()
+	t.Run(cutScenarioName(crossing), func(t *testing.T) {
+		// The scenario's cut and embeddings do not change across the database copies.
+		rawByProject := make(map[string]map[string]map[string]int, 2)
+		for _, c := range cutReadsCasesOf(every) {
+			t.Run(c.name(), func(t *testing.T) {
+				holdCutCase(t, crossing, c, rawByProject)
+			})
+		}
+	})
+}
+
+// cutScenarioName is the name of the search-oracle scenario that
 // crossing selects: one_message_crosses_cap, whose one message holds more windows at one vector
 // than the window limit (cutReadsCrossingFixture), where it is set, and original where it is not.
 func cutScenarioName(crossing bool) string {
@@ -332,14 +363,14 @@ func cutScenarioName(crossing bool) string {
 	return "original"
 }
 
-// holdCutCase is case c of TestASearchAtACutKeepsMainsWindowsAndAnswers in the scenario crossing
+// holdCutCase runs case c in the search-oracle scenario that crossing
 // selects (cutScenarioName, cutReadsEachCase), in a copy of the scenario's template of its own
 // (cutScenarioFilled): it reads what the scenario wrote (readCutScenario), builds each search of
 // the case at the scenario's cut from what it reads of the database before any case's write, as
 // the scenario read it once before its first case (cutSearchAt, cutReadsFilters), makes the writes
 // cutReadsEachCase makes before the case (cutReadsCaseChanges), and holds each search to main's
 // as the test says.
-func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
+func holdCutCase(t *testing.T, crossing bool, c cutReadsCase, rawByProject map[string]map[string]map[string]int) {
 	database := storetest.OpenFilled(t, cutScenarioFilled(t, crossing))
 	project := readCutReadsCorpus(t, database).project
 	written := readCutScenario(t, database, crossing)
@@ -370,21 +401,32 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
 	controls := c.every == 0 && !c.few
-	scoped := cutSearchAt(t, database, cut, identity, "",
+	scoped := cutSearchAt(t, database, cut, identity, "", rawByProject,
 		searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+	if controls {
+		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
+			var windows int
+			for _, count := range scoped.raw[kind] {
+				windows += count
+			}
+			if limit := cutWalkLimit(kind); windows <= limit {
+				t.Fatalf("the %s walk has %d input windows, want more than its limit %d", kind, windows, limit)
+			}
+		}
+	}
 	scoped.routes = newRoutes()
 	var others, filtered []cutSearch
 	var beforeFill cutSearch
 	if !crossing {
 		status, since := cutReadsFilters(t, database, project, cut)
-		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since",
+		writtenSince := cutSearchAt(t, database, cut, identity, "updated_since", rawByProject,
 			searchParameters{text: searchAtCutQuery, project: project, since: &since, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
 		filtered = []cutSearch{
-			cutSearchAt(t, database, cut, identity, "status_"+status,
+			cutSearchAt(t, database, cut, identity, "status_"+status, rawByProject,
 				searchParameters{text: searchAtCutQuery, project: project, status: status, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true),
 			writtenSince,
 		}
-		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
+		others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project", rawByProject,
 			searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
 		// The searches of a case run beside each other, so each further search routes its pages
 		// through a server of its own, whose pool records its statements alone and whose meaning
@@ -393,7 +435,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 			others[at].routes = newRoutes()
 		}
 		if controls {
-			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
+			beforeFill = cutSearchAt(t, database, cut, identity, "before_fill", rawByProject,
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 		}
 	}
@@ -457,7 +499,7 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 }
 
 // cutScenarioFilled is the template the cases of a scenario of
-// TestASearchAtACutKeepsMainsWindowsAndAnswers copy, one_message_crosses_cap where crossing is set
+// the historical search oracle copy, one_message_crosses_cap where crossing is set
 // and original where it is not: newCutReadsCorpus's corpus with its tie group
 // (cutReadsCorpusFilled), and on it the scenario's writes through a server of its own that stops
 // before the Fill returns (newStoppableTestServer): in each scenario the ask of no issue
@@ -468,7 +510,13 @@ func holdCutCase(t *testing.T, crossing bool, c cutReadsCase) {
 // back from its copy (readCutScenario). The first case to ask builds it, so the scenario writes
 // once, and t is that case, which fails where the build fails.
 func cutScenarioFilled(t *testing.T, crossing bool) storetest.Filled {
-	corpus := cutReadsCorpusFilled(t, cutReadsCounts, true)
+	counts := cutReadsCounts
+	// Keep every text kind and both busy-project post walks over their window limit.
+	// Only the separate scaling and present-time plan tests need the full issue and document tables.
+	counts.issues, counts.issueWindows = 700, 700
+	counts.documents, counts.issueComments = 400, 600
+	counts.documentWindows, counts.commentWindows = 320, 320
+	corpus := cutReadsCorpusFilled(t, counts, true)
 	return storetest.Filled{Key: fmt.Sprintf("%s, one_message_crosses_cap %t (cutScenarioFilled)", corpus.Key, crossing), From: &corpus,
 		Fill: func(_ context.Context, database *store.Store) error {
 			project := readCutReadsCorpus(t, database).project
@@ -573,7 +621,7 @@ func readCutScenario(t *testing.T, database *store.Store, crossing bool) cutScen
 	return written
 }
 
-// cutSearch is one search of TestASearchAtACutKeepsMainsWindowsAndAnswers at its cut: name, which
+// cutSearch is one search of the historical search oracle at its cut: name, which
 // names its case where it is one of a case's further searches; query, the parameters its routed
 // request sends (cutRoutedPages); routes, the server whose route serves those requests; live, the
 // head's statement the route sends for it, bound to the cut, with the arguments the route binds;
@@ -654,7 +702,8 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 // cutMainMeaningQuery of the same walk, meaningOneProject or meaningEveryProject, reading the posts
 // as the route's does (ranksFirstAtACut), with the same arguments, and raw counts the windows of
 // every project where the walk reads every project's (cutWalkRawCounts, given no project).
-func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string, parameters searchParameters, filled bool) cutSearch {
+func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
+	rawByProject map[string]map[string]map[string]int, parameters searchParameters, filled bool) cutSearch {
 	t.Helper()
 	versions := store.TextVersions{Cut: cut.Time()}
 	parameters.versions = &versions
@@ -683,12 +732,19 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
-	walked := args
+	project := parameters.project
 	if scope == meaningEveryProject {
-		walked = slices.Clone(args)
-		walked[cutArgProject] = ""
+		project = ""
 	}
-	search.raw = cutWalkRawCounts(t, database, cut, explaintest.Statement{SQL: live, Args: walked})
+	if _, found := rawByProject[project]; !found {
+		walked := args
+		if project != parameters.project {
+			walked = slices.Clone(args)
+			walked[cutArgProject] = project
+		}
+		rawByProject[project] = cutWalkRawCounts(t, database, cut, explaintest.Statement{SQL: live, Args: walked})
+	}
+	search.raw = rawByProject[project]
 	return search
 }
 
@@ -845,16 +901,6 @@ type cutReadsCase struct {
 // then a reader who may see few.
 func cutReadsCasesOf(every int) []cutReadsCase {
 	return []cutReadsCase{{every: every}, {every: every, few: true}}
-}
-
-// cutReadsCases is every case of a fixture, in the order cutReadsSchedule runs them
-// (cutReadsChangeEveries, cutReadsCasesOf).
-func cutReadsCases() []cutReadsCase {
-	var cases []cutReadsCase
-	for _, every := range cutReadsChangeEveries {
-		cases = append(cases, cutReadsCasesOf(every)...)
-	}
-	return cases
 }
 
 // reader is c's reader as its subtest and its labels name it: all for every reader, few for a
@@ -1633,17 +1679,35 @@ func cutIdentities(response displaymodel.SearchResponse) []string {
 // (refs.VisibilityArg), may not see.
 func cutHitsVisible(t *testing.T, database *store.Store, results []displaymodel.SearchResult, actor any, label string) {
 	t.Helper()
+	byKind := make(map[string][]string)
 	for _, result := range results {
-		kind, address := result.Kind, "$1"
+		byKind[result.Kind] = append(byKind[result.Kind], result.ID)
+	}
+	for _, resultKind := range slices.Sorted(maps.Keys(byKind)) {
+		kind, address := resultKind, "hit.id"
 		if kind == "document" {
-			kind, address = "artifact", "(select ref_key from public.artifacts where id = $1::uuid)"
+			kind, address = "artifact", "(select ref_key from public.artifacts where id = hit.id::uuid)"
 		}
+		ids := byKind[resultKind]
+		sql := "select hit.id, " + refs.VisibleKind(kind, address, "$2") +
+			" from unnest($1::text[]) with ordinality as hit(id, n) order by hit.n"
+		rows, err := database.Pool.Query(t.Context(), sql, ids, actor)
+		if err != nil {
+			t.Fatalf("read visibility of %s hits: %v", resultKind, err)
+		}
+		var id string
 		var visible bool
-		if err := database.Pool.QueryRow(t.Context(), "select "+refs.VisibleKind(kind, address, "$2"), result.ID, actor).Scan(&visible); err != nil {
-			t.Fatalf("read whether %s %s is visible: %v", result.Kind, result.ID, err)
+		count, err := pgx.ForEachRow(rows, []any{&id, &visible}, func() error {
+			if !visible {
+				t.Errorf("%s: returned the hidden %s %s", label, resultKind, id)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read visibility of %s hits: %v", resultKind, err)
 		}
-		if !visible {
-			t.Errorf("%s: returned the hidden %s %s", label, result.Kind, result.ID)
+		if count.RowsAffected() != int64(len(ids)) {
+			t.Fatalf("read visibility of %d %s hits, want %d", count.RowsAffected(), resultKind, len(ids))
 		}
 	}
 }
