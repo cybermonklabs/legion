@@ -592,8 +592,7 @@ func TestAdmissionRefillsFreedSlotsFromItsDecisionWhenDispatchStopsAnswering(t *
 // Only a root the last decision does not rank waits for Dispatch: a root that arrives once Dispatch
 // has stopped answering has no place in that decision and waits for a read that never comes, while
 // the roots the decision ranks start as slots come free, though the new root ranks above them.
-// Where Dispatch serves no delivery-rank route, the line takes the order before the reader release
-// instead (record.LineBeforeRank) and starts the new root first.
+// Without the delivery-rank route, no first run starts until Dispatch serves a decision again.
 func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 	t.Parallel()
 	for _, noRoute := range []bool{false, true} {
@@ -605,28 +604,38 @@ func TestARootTheDecisionDoesNotCoverWaitsForDispatch(t *testing.T) {
 			for n := 1; n <= 4; n++ {
 				r.arrive(livenessKey(n), fmt.Sprintf("r%02d", n))
 			}
+			if noRoute {
+				// The fill bound applies only once admission has a ranking it can use.
+				r.bound = 0
+				r.arrive(livenessKey(9), "r00")
+				r.runFor(30 * time.Second)
+				state := r.rankState()
+				if holders, waiting := r.holders(), r.waiting(); len(holders) != 0 ||
+					!slices.Equal(waiting, []string{livenessKey(1), livenessKey(2), livenessKey(3), livenessKey(4), livenessKey(9)}) ||
+					state.Decision != nil || state.Unread == nil {
+					r.fail("without the rank route: holders %v, waiters %v, want no starts, all five roots waiting, and the route refusal recorded", holders, waiting)
+				}
+				r.board.mu.Lock()
+				r.board.noRoute = false
+				r.board.mu.Unlock()
+				r.runFor(30 * time.Second)
+				if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(9), livenessKey(1)}) {
+					r.fail("after Dispatch serves a decision: holders %v, want %s and %s in rank order", holders, livenessKey(9), livenessKey(1))
+				}
+				return
+			}
 			r.runFor(30 * time.Second)
 			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(1), livenessKey(2)}) {
 				r.fail("holders after the first reads = %v, want %s and %s", holders, livenessKey(1), livenessKey(2))
 			}
-			if !noRoute {
-				r.board.silence()
-				r.logf("Dispatch stops answering")
-				// The new root waits for a read that never comes, with a slot free once the roots
-				// the decision ranks have started: the rule's bound does not hold here, by design.
-				r.bound = 0
-			}
+			r.board.silence()
+			r.logf("Dispatch stops answering")
+			// Once the ranked roots have started, the new root can wait with a free slot.
+			r.bound = 0
 			r.arrive(livenessKey(9), "r00")
 			r.runFor(10 * time.Second)
 			r.finish(livenessKey(1))
 			r.runFor(time.Minute)
-			if noRoute {
-				if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(9), livenessKey(2)}) {
-					r.fail("holders a minute after %s finished = %v, want %s first in the order before the reader release, and %s",
-						livenessKey(1), holders, livenessKey(9), livenessKey(2))
-				}
-				return
-			}
 			if holders := r.holders(); !slices.Equal(holders, []string{livenessKey(2), livenessKey(3)}) {
 				r.fail("holders a minute after %s finished = %v, want %s and %s, which the decision ranks", livenessKey(1), holders, livenessKey(2), livenessKey(3))
 			}
