@@ -287,7 +287,7 @@ theorem workSettledTail (kind : Case) (fault : Bool) (merge : OpaqueMerge.State)
         first | exact ⟨Or.inl rfl, rfl, rfl⟩ | exact ⟨Or.inr (Or.inl rfl), rfl, rfl⟩ |
           exact ⟨Or.inr (Or.inr (Or.inl rfl)), rfl, rfl⟩ |
           exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))), rfl, rfl⟩ |
-          exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))))), rfl, rfl⟩
+          exact ⟨Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))), rfl, rfl⟩
     exact noNeededNativeWithProfile profile _ frame
       (noSettledLaunchWithNoSlot profile frame.toNoQueuedFleetWork empty)
       (by intro id; cases kind <;> cases fault <;> rfl) need _

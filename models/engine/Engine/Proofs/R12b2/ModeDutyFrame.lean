@@ -74,15 +74,32 @@ theorem emptyWorkerNudgeInstall (fleet : TimedFleet.State) (issue fence epoch : 
 
 #print axioms emptyWorkerNudgeInstall
 
-theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) {limits : NativeTiming.Limits}
-    (configured : s.native.limits = some limits)
-    (pending : s.native.pendingRelease = none)
-    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
-    s.native.captureFleet s.fleet .tick { s.fleet with now := n } = s.native := by
+theorem clockNativeMeter (s : RuleRunner.State) (n : Nat) {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits) (pending : s.native.pendingRelease = none) :
+    s.native.captureFleet s.fleet .tick { s.fleet with now := n } =
+      { s.native with spent := NativeTiming.meters s.fleet s.native.spent n } := by
   let f := { s.fleet with now := n }
   have drain : s.native.drain.afterFleet s.fleet .tick f = s.native.drain := by
     exact NativeDrain.afterFleetUnchanged (fun _ ⟨kind, _⟩ => by cases kind <;> exact ⟨rfl, rfl⟩)
-  have meter : NativeTiming.meters s.fleet s.native.spent f.now = s.native.spent := by
+  change s.native.captureFleet s.fleet .tick f = _
+  unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
+  rw [configured, drain, RuleRunner.NativeState.captureReleasePendingTick,
+    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick]
+  simp only [Option.isSome_some, ite_true, NativeDuties.State.captureFleet,
+    NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false]
+  rw [← configured]
+  let setPending (value : Option (Nat × TimedFleet.ReleaseActor)) : RuleRunner.NativeState :=
+    { s.native with pendingRelease := value, spent := NativeTiming.meters s.fleet s.native.spent n }
+  change setPending _ = setPending s.native.pendingRelease
+  apply congrArg setPending
+  rw [pending]
+  rfl
+
+theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits) (pending : s.native.pendingRelease = none)
+    (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
+    s.native.captureFleet s.fleet .tick { s.fleet with now := n } = s.native := by
+  have meter : NativeTiming.meters s.fleet s.native.spent n = s.native.spent := by
     funext id
     cases h : (world s).daemon.attempts id with
     | none => simp [NativeTiming.meters, show s.fleet.fleet.engine.world.daemon.attempts id = none from h]
@@ -91,19 +108,9 @@ theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) {limits : NativeTiming
       cases role <;> cases phase <;>
         first | exact (noWorker id key h).elim | simp [NativeTiming.meters,
           show s.fleet.fleet.engine.world.daemon.attempts id = some _ from h]
-  change s.native.captureFleet s.fleet .tick f = s.native
-  unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
-  rw [configured, drain, RuleRunner.NativeState.captureReleasePendingTick,
-    RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick]
-  simp only [Option.isSome_some, ite_true, NativeDuties.State.captureFleet,
-    NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false, meter]
-  rw [← configured]
-  let setPending (value : Option (Nat × TimedFleet.ReleaseActor)) : RuleRunner.NativeState :=
-    { s.native with pendingRelease := value }
-  change setPending _ = setPending s.native.pendingRelease
-  apply congrArg setPending
-  rw [pending]
-  rfl
+  rw [clockNativeMeter s n configured pending, meter]
+
+#print axioms clockNativeMeter
 
 #print axioms clockNativeFrame
 #print axioms emptyDutyFence

@@ -465,6 +465,91 @@ noncomputable def retentionSettledPrefix (fault : Bool) (merge : OpaqueMerge.Sta
 
 #print axioms retentionSettledPrefix
 
+private def takeRetainedDuty (s : RuleRunner.State) : RuleRunner.State :=
+  let next := { s.native.duties with reads := put s.native.duties.reads (.work 10, 3) (some key) }
+  { s with native := s.native.captureDutyInput next s.native.finalization (.work 10) 3 s.fleet.now }
+
+private theorem takeAtThree (merge : OpaqueMerge.State) :
+    let s := (retentionCutPrefix merge).state 23
+    RuleRunner.Step Original s .daemon (.dutyInput (.work 10) 3) (takeRetainedDuty s) := by
+  let s := (retentionCutPrefix merge).state 23
+  exact .dutyInput _ (.deliver (.delivery _ _ _ _ _ key ⟨owed, rfl, rfl, rfl⟩ ⟨_, rfl, rfl, Or.inl rfl⟩
+    ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by intro i h; cases h)
+    (s.intakeOfReader (.work 10) 3 key (Or.inl ⟨⟨_, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩))
+
+/-- Both arms consume the exact source and deliver it before the budget
+boundary. The earlier retained decision does not prevent budget exhaustion. -/
+def budgetProbePrefix (merge : OpaqueMerge.State) : Prefix Original 25 :=
+  let p := retentionCutPrefix merge
+  let s := takeRetainedDuty (p.state 23)
+  let next := Contracts.Proofs.R12b2.appendNative p .daemon (.dutyInput (.work 10) 3) s
+    (takeAtThree merge) (Or.inr (Or.inl trivial))
+  Contracts.Proofs.R12b2.appendNative next .daemon (.fleet .tick) (afterTick s)
+    (tick s rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+
+theorem atSpentBudget (merge : OpaqueMerge.State) :
+    let s := (budgetProbePrefix merge).state 25
+    (world s).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+    s.native.spent 7 = 4 ∧ s.native.limits = some limits := ⟨rfl, rfl, rfl⟩
+
+private def budgetExtraTickPrefix (merge : OpaqueMerge.State) : Prefix Original 26 :=
+  let p := budgetProbePrefix merge
+  let s := p.state 25
+  Contracts.Proofs.R12b2.appendNative p .daemon (.fleet .tick) (afterTick s)
+    (tick s rfl rfl rfl rfl) (Or.inr (Or.inl trivial))
+
+def budgetMutantPrefix (merge : OpaqueMerge.State) : Prefix WorkFault.budget.rules 26 :=
+  replaySharedWorkPrefix .budget (budgetExtraTickPrefix merge)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first
+      | exact .fleet _
+      | exact .eligibility _
+      | exact .ingress _
+      | exact .ready _
+      | exact .choice _ _
+      | exact .due _ _
+      | exact .retain _ _
+      | exact .source _
+      | exact .dutyInput _ _
+      | omega)
+
+private def atExhaustion (s : RuleRunner.State) : RuleRunner.State :=
+  { s with fleet := NativeWorker.endAttempt s.fleet 7 key,
+           native := { s.native with workers := s.native.workers.recordExhaustion 7 key } }
+
+def budgetOriginalPrefix (merge : OpaqueMerge.State) : Prefix Original 26 :=
+  let p := budgetProbePrefix merge
+  Contracts.Proofs.R12b2.appendNative p .daemon (.workerClock (.exhaust 7)) (atExhaustion (p.state 25))
+    (.workerClock _ limits rfl (.exhaust _ _ 7 key rfl (Nat.le_refl 4)) (by intro i h; cases h))
+    (Or.inr (Or.inl trivial))
+
+def budgetVariant : Bool → Audit.Variant
+  | false => .original
+  | true => .ignoresSpentWorkerBudget
+
+private def budgetBranch (fault : Bool) (merge : OpaqueMerge.State) : Prefix { fleet := budgetVariant fault } 26 :=
+  match fault with
+  | false => budgetOriginalPrefix merge
+  | true => budgetMutantPrefix merge
+
+def budgetReceiptedPrefix (fault : Bool) (merge : OpaqueMerge.State) :
+    Prefix { fleet := budgetVariant fault } 29 :=
+  WorkStop.appendReceipt (budgetVariant fault) (budgetBranch fault merge) (.grant 3) (.grant (.committed ⟨0, 2⟩))
+    (by intro id h; cases h) (by cases fault <;> intro h <;> cases h) (by cases fault <;> rfl)
+    (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl) (by cases fault <;> rfl)
+
+#print axioms budgetProbePrefix
+#print axioms atSpentBudget
+#print axioms budgetOriginalPrefix
+#print axioms budgetMutantPrefix
+#print axioms budgetReceiptedPrefix
+
 #print axioms retentionMutantSharedPrefix
 #print axioms retentionMutantPrefix
 #print axioms retentionOriginalPrefix
