@@ -45,12 +45,10 @@ type DocumentTotals struct {
 	Unrenderable   int64 `json:"unrenderable"`
 	NotReadingBack int64 `json:"not_reading_back"`
 	PaddingRefused int64 `json:"padding_refused"`
-	// Stored is the blocks holding a stored reading (blockStored.nonEmpty): a misread, a spread
-	// slot or a reading that is not the block as written, and Spreading those among them holding a
-	// spread slot. Unaligned is the written blocks whose bytes read back as other than one node,
-	// Reads the nodes every block reads back as, and Written the written blocks
-	// (Layout.writtenBlock): what the stored verdict's alignment reads.
-	Stored    int64 `json:"stored"`
+	// Spreading is the blocks holding a spread slot (blockStored.spreads), which the stored
+	// verdict's guard compares with the blocks an edit measured. Unaligned is the written blocks
+	// whose bytes read back as other than one node, Reads the nodes every block reads back as, and
+	// Written the written blocks (Layout.writtenBlock): what the stored verdict's alignment reads.
 	Spreading int64 `json:"spreading"`
 	Unaligned int64 `json:"unaligned"`
 	Reads     int64 `json:"reads"`
@@ -96,7 +94,6 @@ func (t *DocumentTotals) add(block measuredBlock, written bool, sign int64) {
 	count(&t.Unrenderable, record.spanless < 0 || record.written < 0)
 	count(&t.NotReadingBack, record.flags&blockReadsBack == 0)
 	count(&t.PaddingRefused, record.flags&blockPaddingRefused != 0)
-	count(&t.Stored, block.stored.nonEmpty())
 	count(&t.Written, written)
 	count(&t.Unaligned, written && record.c != 1)
 	count(&t.Uncreatable, len(block.elements) > 0)
@@ -359,12 +356,17 @@ func (l *Layout) keptTotals(runs []BlockRun) (DocumentTotals, bool) {
 
 // keptTotalsFromBytes is keptTotals for a splice, which may replace a block no edit measured: a
 // room's splice of a browser's commit holds the replaced block's bytes, markdown being l's
-// rendering, and not its node. Where no block of the document holds a stored reading - every
-// block's bytes, read at its place as the whole parse reads them (readRenderingBlock, with the
-// document's footnote labels standing in), read back as the block was written - that reading is
-// the block, so its record is measured from it exactly. Otherwise it is false, as keptTotals is.
+// rendering, and not its node. Where every block's bytes read at its place as the whole parse
+// reads them (measuredBlocks), a block's bytes read alone (readRenderingBlock, with the
+// document's footnote labels standing in) read back as the block was written, but for the
+// spread of a list or list item the block as written does not hold, which its bytes read back
+// holding: its record counts the block as spreading and one measured from those bytes does not,
+// so the render's flag for it (blockUnheldSpread) counts it. The record is then the record of the
+// block as written, over every shape of the corpus with spreads held and unheld
+// (TestTotalsKeptByDeltaEqualAFreshMeasure). A block whose bytes do not read alone as one block
+// is false, as keptTotals is.
 func (l *Layout) keptTotalsFromBytes(runs []BlockRun, markdown string) (DocumentTotals, bool) {
-	exact := l.measuredBlocks && l.partial.totals.Stored == 0 && len(markdown) == int(l.ends[len(l.ends)-1])+len("\n")
+	exact := l.measuredBlocks && len(markdown) == int(l.ends[len(l.ends)-1])+len("\n")
 	keys := l.footnoteKeys()
 	kept := l.partial.totals.clone()
 	old := 0
@@ -383,8 +385,8 @@ func (l *Layout) keptTotalsFromBytes(runs []BlockRun, markdown string) (Document
 						return DocumentTotals{}, false
 					}
 					block = measureOneBlock(index, asWritten(read[0]), own, keys)
-					if block.stored.nonEmpty() {
-						return DocumentTotals{}, false
+					if l.flags[index]&blockUnheldSpread != 0 && len(block.stored.spreads) == 0 {
+						kept.Spreading--
 					}
 				}
 				kept.add(block, l.writtenAt(index), -1)

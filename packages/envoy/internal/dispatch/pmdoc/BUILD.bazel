@@ -196,6 +196,7 @@ go_test(
         "block_indexes_test.go",
         "block_path_test.go",
         "block_readback_stored_test.go",
+        "block_totals_delta_test.go",
         "block_totals_test.go",
         "blocks_test.go",
         "carried_attributes_test.go",

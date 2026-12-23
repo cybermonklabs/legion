@@ -121,7 +121,7 @@ type blockCharge struct {
 }
 
 // blockFlags is what a layout records of one top-level block.
-type blockFlags uint8
+type blockFlags uint16
 
 const (
 	// blockHoldsFootnoteDefinition: the block holds a footnote definition anywhere in it, whose
@@ -144,6 +144,11 @@ const (
 	blockVerbatimText
 	// blockBrowserDrops is a top-level container hidden by an unclosed front-matter opener.
 	blockBrowserDrops
+	// blockUnheldSpread: the block as written holds a list or list item that holds no spread,
+	// which its bytes read back holding (holdsUnheldSpread), so a record measured from its bytes
+	// alone does not count it as spreading where the record of the block as written does
+	// (keptTotalsFromBytes).
+	blockUnheldSpread
 )
 
 // blockMarkerClass is the flags otherListMarkers reads of a block: whether it is an empty
@@ -203,7 +208,29 @@ func renderedFlags(written *Node, other bool) blockFlags {
 	if other {
 		flags |= blockOtherListMarker
 	}
+	if holdsUnheldSpread(written) {
+		flags |= blockUnheldSpread
+	}
 	return flags
+}
+
+// holdsUnheldSpread reports whether node, written as written, holds a list or list item that
+// holds no spread, in the nodes a block's stored spreads read (storedSpreads).
+func holdsUnheldSpread(node *Node) bool {
+	if derivedAttribute(node.Type) == "spread" {
+		if _, held := listSpread(node).Get(); !held {
+			return true
+		}
+	}
+	if isTextblock(node.Type) {
+		return false
+	}
+	for _, child := range writtenChildren(node) {
+		if holdsUnheldSpread(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // appendRendered records one top-level block a renderer has just written, the whole render's

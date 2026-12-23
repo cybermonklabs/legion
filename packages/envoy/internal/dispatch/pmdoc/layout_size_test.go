@@ -10,7 +10,7 @@ import (
 // layoutBlockBytes is what a measured layout holds for one top-level block: its end, its flags,
 // the measure of it (blockRecord) and its since. A count added there without being counted in
 // layoutSize fails the size check of TestIncrementalRenderLayoutRecordsBlocksAndSize.
-const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + 1 + int(unsafe.Sizeof(blockRecord{})) + int(unsafe.Sizeof(int32(0)))
+const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + int(unsafe.Sizeof(blockFlags(0))) + int(unsafe.Sizeof(blockRecord{})) + int(unsafe.Sizeof(int32(0)))
 
 // layoutSize is how many bytes l holds: its own fields, the arrays of its per-block slices -
 // the ends, the flags, the sinces and, where they are measured, the records - and the labels, as
@@ -22,7 +22,7 @@ func layoutSize(l *Layout) int {
 	records := l.recorded()
 	size := int(unsafe.Sizeof(*l)) +
 		cap(l.ends)*int(unsafe.Sizeof(uint32(0))) +
-		cap(l.flags) +
+		cap(l.flags)*int(unsafe.Sizeof(blockFlags(0))) +
 		cap(records.since)*int(unsafe.Sizeof(int32(0))) +
 		cap(l.labels)*int(unsafe.Sizeof(blockLabels{})) +
 		cap(l.sources)*int(unsafe.Sizeof(blockLabels{})) +

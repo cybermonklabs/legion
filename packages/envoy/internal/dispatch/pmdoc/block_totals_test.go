@@ -96,9 +96,9 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 			if !gotHeld || !reflect.DeepEqual(gotTotals, wantTotals) {
 				t.Errorf("%s: the splice's copy holds totals %+v (%t); the measured new layout's are %+v", name, gotTotals, gotHeld, wantTotals)
 			}
-			// A room's splice of a browser's commit measured none of the blocks it replaces: where
-			// no block holds a stored reading it takes their records from their bytes, and holds
-			// the measured new layout's totals; otherwise it holds none.
+			// A room's splice of a browser's commit measured none of the blocks it replaces: it
+			// takes their records from their bytes and the flags their render recorded, and holds
+			// the measured new layout's totals, whether or not a block holds a stored reading.
 			_, _, plain, err := RenderWithLayout(shape.tree)
 			if err != nil {
 				t.Fatalf("%s: render: %v", name, err)
@@ -108,12 +108,10 @@ func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
 			if _, _, bareNext, bareOK, _, _ := bare.AgentSplice(measured.markdown, measured.offsets, change.runs, read); bareOK && bare.HoldsDocumentTotals() {
 				bareTotals, bareHeld := bareNext.DocumentTotals()
 				switch {
-				case (totals.Stored == 0 || !replaces) && (!bareHeld || !reflect.DeepEqual(bareTotals, wantTotals)):
+				case !bareHeld || !reflect.DeepEqual(bareTotals, wantTotals):
 					t.Errorf("%s: the splice that measured no replaced block holds totals %+v (%t); the measured new layout's are %+v", name, bareTotals, bareHeld, wantTotals)
-				case totals.Stored == 0 && replaces:
+				case replaces:
 					bytesSpliced++
-				case totals.Stored > 0 && replaces && bareHeld:
-					t.Errorf("%s: the splice that measured no replaced block of a document holding stored readings holds totals %+v", name, bareTotals)
 				}
 			}
 			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, shape.tree, change.next)
@@ -153,11 +151,11 @@ func fourOf(weight, nodes, padding int, size DocumentSize) [4]any {
 
 // A block the edit could not measure - its node writes other bytes than the rendering holds for
 // it, which MeasureBlock refuses (docs' sparseBatch.fill then leaves it unmeasured) - sends every
-// verdict that needs its record to its whole path: the read-backs decide nothing. In a document
-// holding a stored reading the splice's copy holds no totals, so the version written of it stores
-// none, and the stored verdict names a cause for the whole judgment; in one holding none, the
-// splice takes the block's record from its bytes (keptTotalsFromBytes) and holds the totals a
-// measure of the new document sums to.
+// verdict that needs its record to its whole path: the read-backs decide nothing, and the stored
+// verdict, which has no reading of the old block to excuse a new one by, decides only what the
+// measured layouts' verdict decides. The splice takes the block's record from its bytes
+// (keptTotalsFromBytes) and holds the totals a measure of the new document sums to, whether or
+// not a block holds a stored reading.
 func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 	t.Parallel()
 	other, err := Parse("A paragraph the rendering does not hold.\n")
@@ -171,7 +169,7 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 	shapes := []*Node{plain}
 	for _, shape := range editCostCorpus(t) {
 		if measured := renderingOf(t, shape.tree); len(shape.tree.Children) >= 3 && measured.layout.measuredBlocks {
-			if totals, _ := measured.layout.DocumentTotals(); totals.Stored > 0 {
+			if len(measured.layout.recorded().stored) > 0 {
 				shapes = append(shapes, shape.tree)
 				break
 			}
@@ -183,6 +181,7 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 	for _, tree := range shapes {
 		measured := renderingOf(t, tree)
 		totals, _ := measured.layout.DocumentTotals()
+		stored := len(measured.layout.recorded().stored)
 		markdown, offsets, layout, err := RenderWithLayout(tree)
 		if err != nil {
 			t.Fatalf("render: %v", err)
@@ -201,28 +200,32 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 			t.Fatalf("MeasureBlock of a node writing other bytes = %v, want ErrSchema", err)
 		}
 		if copy.WriteReadsBackFromBlocks(tree, change.next, change.runs) {
-			t.Errorf("stored %d: WriteReadsBackFromBlocks decided with the replaced block unmeasured", totals.Stored)
+			t.Errorf("stored %d: WriteReadsBackFromBlocks decided with the replaced block unmeasured", stored)
 		}
 		if _, decided := copy.ReadsBackFromBlocks(tree, change.next, change.runs); decided {
-			t.Errorf("stored %d: ReadsBackFromBlocks decided with the replaced block unmeasured", totals.Stored)
+			t.Errorf("stored %d: ReadsBackFromBlocks decided with the replaced block unmeasured", stored)
 		}
 		read := func(index int) (*Node, error) { return change.next.Children[index], nil }
 		_, _, next, ok, _, _ := copy.AgentSplice(markdown, offsets, change.runs, read)
 		_, _, measuredNext, measuredOK, _, _ := measured.layout.AgentSplice(measured.markdown, measured.offsets, change.runs, read)
 		if !ok || !measuredOK {
-			t.Fatalf("stored %d: the splice declined the change", totals.Stored)
+			t.Fatalf("stored %d: the splice declined the change", stored)
 		}
 		got, held := next.DocumentTotals()
 		want, _ := measuredNext.DocumentTotals()
-		switch {
-		case totals.Stored > 0 && held:
-			t.Errorf("stored %d: the splice's copy holds totals %+v although the block it replaced was not measured", totals.Stored, got)
-		case totals.Stored > 0:
-			if _, cause := next.StoredVerdictFromBlocks(copy, tree, change.next); cause == "" {
-				t.Errorf("stored %d: the stored verdict decided with the replaced block unmeasured", totals.Stored)
+		if !held || !reflect.DeepEqual(got, want) {
+			t.Errorf("stored %d: the splice's copy holds totals %+v (%t); a measure of the new document sums to %+v", stored, got, held, want)
+		}
+		if verdict, cause := next.StoredVerdictFromBlocks(copy, tree, change.next); cause == "" {
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, tree, change.next)
+			if wantCause != "" {
+				t.Errorf("stored %d: the stored verdict with the replaced block unmeasured decides %+v; the measured layouts' takes the whole judgment for %q", stored, verdict, wantCause)
 			}
-		case !held || !reflect.DeepEqual(got, want):
-			t.Errorf("stored 0: the splice's copy holds totals %+v (%t); a measure of the new document sums to %+v", got, held, want)
+			for _, misread := range verdict.Excused {
+				if !slices.Contains(wantVerdict.Excused, misread) {
+					t.Errorf("stored %d: the stored verdict with the replaced block unmeasured excuses %+v, which the measured layouts' does not", stored, misread)
+				}
+			}
 		}
 		// Control: with the block measured, the same copy decides the read-back and holds totals.
 		decided := layout.WithDocumentTotals(totals)
@@ -230,10 +233,10 @@ func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
 			t.Fatalf("MeasureBlock of the block as written: %v", err)
 		}
 		if _, ok := decided.ReadsBackFromBlocks(tree, change.next, change.runs); !ok {
-			t.Errorf("control, stored %d: ReadsBackFromBlocks decides nothing with the replaced block measured", totals.Stored)
+			t.Errorf("control, stored %d: ReadsBackFromBlocks decides nothing with the replaced block measured", stored)
 		}
 		if _, _, measuredCopy, spliced, _, _ := decided.AgentSplice(markdown, offsets, change.runs, read); !spliced || !measuredCopy.HoldsDocumentTotals() {
-			t.Errorf("control, stored %d: the splice's copy holds no totals with the replaced block measured", totals.Stored)
+			t.Errorf("control, stored %d: the splice's copy holds no totals with the replaced block measured", stored)
 		}
 	}
 }
