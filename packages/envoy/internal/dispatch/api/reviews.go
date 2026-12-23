@@ -126,7 +126,7 @@ const latestReviewsSelect = `
 		select distinct on (artifact_id) ` + docs.ReviewColumns + `
 		from artifact_reviews where artifact_id = any(`
 
-const latestReviewsOrder = `)
+const latestReviewsOrder = `) and ` + docs.CurrentReviewAuthoritySQL + `
 		order by artifact_id, ` + docs.ReviewOrder + `
 	`
 

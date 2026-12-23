@@ -150,16 +150,15 @@ func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, 
 // A project gates Verification when at least one current step requires approval.
 const projectRequiresDesignApproval = `cardinality(array_remove(p.gated_steps, '` + inboxsql.RetiredDecisionsStep + `')) > 0`
 
-// Only the newest person's verdict can approve a version. A later request for changes
-// removes that version from consideration, not the approvals of earlier versions.
+// A later request for changes removes that version from consideration, not the approvals of
+// earlier versions.
 const latestVerificationApprovalSQL = `
 	select version
 	from (
 		select distinct on (version) version, state
 		from artifact_reviews
 		where artifact_id = a.id and ` + projectRequiresDesignApproval + `
-		  and kind = '` + docs.ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
-		  and state in ('approved', 'changes_requested')
+		  and ` + docs.DesignReviewAuthoritySQL + `
 		order by version, ` + docs.ReviewOrder + `
 	) latest
 	where state = 'approved'

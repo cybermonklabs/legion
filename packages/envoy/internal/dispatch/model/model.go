@@ -1627,8 +1627,7 @@ func RoleOfDocumentSlug(slug string) string {
 	return ""
 }
 
-// ArtifactReview is one human review of a document, pinned to the version it was
-// given on: an approval, or a request for changes with a reason. EventSeq is the
+// ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
 // ArtifactApproval.Seq, and the review list does not carry it.
@@ -1637,9 +1636,7 @@ type ArtifactReview struct {
 	ArtifactID string `json:"artifact_id"`
 	Version    int    `json:"version"`
 	State      string `json:"state"`
-	// Kind is who gave the review: "person" for one a person gave, "plan_review" for a plan
-	// review's approval of a plan version. A review Dispatch carried forward to a later version
-	// keeps the kind of the review it carried.
+	// Kind identifies a person, a plan review, or the architect of the issue's parent.
 	Kind string `json:"kind"`
 	// CarriesVersion is the version of the person's approval that Dispatch carried to this one:
 	// the version the person approved, however many carries stand between, so a carry of a
@@ -1651,6 +1648,7 @@ type ArtifactReview struct {
 	// carry from one released before it.
 	CarriesVersion      *int      `json:"carries_version"`
 	Actor               Actor     `json:"actor"`
+	ParentIssueKey      *string   `json:"parent_issue_key,omitempty"`
 	Reason              *string   `json:"reason"`
 	AskID               *string   `json:"ask_id"`
 	CreatedAt           time.Time `json:"created_at"`
@@ -1724,6 +1722,7 @@ type ArtifactReviewEventPayload struct {
 	Kind                string  `json:"kind"`
 	CarriesVersion      *int    `json:"carries_version"`
 	Actor               Actor   `json:"actor"`
+	ParentIssueKey      *string `json:"parent_issue_key,omitempty"`
 	Reason              *string `json:"reason"`
 	AskID               *string `json:"ask_id"`
 	ContentSHA256       *string `json:"content_sha256,omitempty"`

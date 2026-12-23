@@ -186,6 +186,8 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				}
 				return ownWrite{person: "alice", rootID: request.ID}
 			}},
+		{name: "direct parent approval", site: "docs/approval_carry.go#answerApprovalAsk asks.Resolved", route: "POST /api/v2/issues/{key}/parent-approval",
+			reason: "only a proven session can resolve the approval this way. TestParentApprovalSettlesBothSeparateCurrentRequests drives the route and checks that it records no personal dismissal"},
 		{name: "restored ask", site: "docs/ask_blocks.go#restoreRetractedAsk asks.Restored", route: "document settlement after a document edit",
 			reason: "the restoration copies an earlier answer from the event log; it does not accept a new answer from the editor"},
 		{name: "decline", site: "docs/ask_row.go#PlanAskResolution asks.Resolved", route: "POST /api/v1/asks/{id}/decline", dismisses: true, drive: f.decline("v1")},

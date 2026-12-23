@@ -40,11 +40,9 @@ export const DocumentRoleSchema = z.enum(["verification", "plan", "decisions"]);
 
 export type DocumentRole = z.output<typeof DocumentRoleSchema>;
 
-/** Who gave a review: `person` for one a person gave, `plan_review` for a plan review's approval
- *  of a plan version. A review Dispatch carried forward to a later version keeps the kind of the
- *  review it carried, so a plan version restored to its approved text is still `plan_review`.
- *  Absent from a Dispatch older than review kinds, which wrote people's reviews alone. */
-export const ArtifactReviewKindSchema = z.enum(["person", "plan_review"]);
+/** Who gave a review: a person, a plan reviewer, or the architect of the issue's parent.
+ *  Absent from a Dispatch that records only person reviews. */
+export const ArtifactReviewKindSchema = z.enum(["person", "plan_review", "parent_owner"]);
 
 export type ArtifactReviewKind = z.output<typeof ArtifactReviewKindSchema>;
 
@@ -297,6 +295,8 @@ export const artifactReviewEventPayloadFields = {
   ask_id: z.string().nullable(),
   /** Who gave the review; absent from a Dispatch older than review kinds. */
   kind: ArtifactReviewKindSchema.optional(),
+  /** The parent issue that authorized a parent architect's review. */
+  parent_issue_key: z.string().optional(),
   /** The version of the person's approval that Dispatch carried to this one, the version the
    *  carry's reason names however many carries stand between: set on a carry alone, null on
    *  every other review, whatever its `reason` says. Absent from a Dispatch older than the
@@ -325,6 +325,7 @@ export const ArtifactReviewEventPayloadSchema = z.object({
   ask_id: artifactReviewEventPayloadFields.ask_id.optional(),
   content_sha256: artifactReviewEventPayloadFields.content_sha256,
   content_sha256_source: artifactReviewEventPayloadFields.content_sha256_source,
+  parent_issue_key: artifactReviewEventPayloadFields.parent_issue_key,
   /** Absent from the payload of a Dispatch older than the field (see
    *  `artifactReviewEventPayloadFields`). */
   carries_version: artifactReviewEventPayloadFields.carries_version,

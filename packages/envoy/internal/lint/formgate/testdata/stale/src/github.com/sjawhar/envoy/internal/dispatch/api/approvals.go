@@ -15,6 +15,8 @@ func (s *server) requestApproval(exec func(string, ...any)) error {
 	return nil
 }
 
+func (s *server) takeParentApproval() error { return s.refuseSpecForm() }
+
 func (s *server) queueApprovalReviews() error {
 	if err := s.approvalDocuments(); err != nil {
 		return err

@@ -11,6 +11,7 @@
 // of an approval in carryBreaksForm, the gate that writeCarriedReview asks. A new writer of an
 // open ask, a new change that can leave an ask open, a second caller of those calls, or a second
 // setter of the gate could open or answer a person's approval past the form the gate judges.
+// takeParentApproval judges the form before recording a parent review of the named versions.
 //
 // The rule reads every non-test file of the module, the statements as package sqltext folds them,
 // and holds it to four censuses, each reported where it and the code part:
@@ -100,7 +101,7 @@ var ApprovalCallers = map[string][]string{
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
+	"refuseSpecForm":            {"approvalDocuments", "requestApproval", "takeParentApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
@@ -520,24 +521,27 @@ func approvalCallee(call *ast.CallExpr) string {
 	return ""
 }
 
-// personsReview reports whether call, a write of a review (docs.QueueReview), can write a
-// person's review: every write but one whose arguments name ReviewKindPlanReview, the plan
-// review's own kind. A kind passed in a variable, as the carry passes the kind of the review it
-// follows, can be a person's, so it counts.
+// personsReview reports whether a write can record a person's review. A plan or parent kind
+// names a different approver. A variable kind can hold a person's review and still counts.
 func personsReview(call *ast.CallExpr) bool {
-	planReview := false
 	for _, argument := range call.Args {
+		nonPerson := false
 		ast.Inspect(argument, func(node ast.Node) bool {
+			var name string
 			switch named := node.(type) {
 			case *ast.Ident:
-				planReview = planReview || named.Name == "ReviewKindPlanReview"
+				name = named.Name
 			case *ast.SelectorExpr:
-				planReview = planReview || named.Sel.Name == "ReviewKindPlanReview"
+				name = named.Sel.Name
 			}
-			return !planReview
+			nonPerson = nonPerson || name == "ReviewKindPlanReview" || name == "ReviewKindParentOwner"
+			return !nonPerson
 		})
+		if nonPerson {
+			return false
+		}
 	}
-	return !planReview
+	return true
 }
 
 // declarationOf is where a census entry that file no longer answers is reported: the function or

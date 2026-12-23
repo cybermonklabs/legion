@@ -30,15 +30,38 @@ const (
 // document). A review Dispatch carries to a later version keeps the kind of the review it
 // carries (writeCarriedReview), so a restored plan version is still the plan review's approval.
 const (
-	ReviewKindPerson     = "person"
-	ReviewKindPlanReview = "plan_review"
+	ReviewKindPerson      = "person"
+	ReviewKindPlanReview  = "plan_review"
+	ReviewKindParentOwner = "parent_owner"
 )
 
 // ReviewKinds are the kinds that may be recorded on an artifact review.
-var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview}
+var ReviewKinds = []string{ReviewKindPerson, ReviewKindPlanReview, ReviewKindParentOwner}
+
+const recordedParentApprovalSQL = `(kind = '` + ReviewKindParentOwner + `' and actor->>'kind' = 'session' and actor->>'id' <> ''
+	and actor->>'proven' = 'true' and state = 'approved' and carries_version is null and parent_issue_key is not null)`
+
+const currentParentSQL = `parent_issue_key = (select i.parent_key from artifacts a join issues i on i.key = a.issue_key
+	where a.id = artifact_reviews.artifact_id)`
+
+// CurrentReviewAuthoritySQL leaves historical parent reviews in the review list but excludes them
+// from reads of standing approvals after the issue moves to another parent.
+const CurrentReviewAuthoritySQL = `(kind <> '` + ReviewKindParentOwner + `' or (` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `))`
+
+// HistoricalDesignReviewSQL preserves a requirement to run checks once approved, even after the
+// approval can no longer authorize new work.
+const HistoricalDesignReviewSQL = `((kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+	and state = 'approved') or ` + recordedParentApprovalSQL + `)`
+
+// DesignReviewAuthoritySQL selects reviews that can decide a design version.
+const DesignReviewAuthoritySQL = `(
+	(kind = '` + ReviewKindPerson + `' and actor->>'kind' = 'user' and actor->>'id' <> ''
+		and state in ('approved', 'changes_requested')) or
+	(` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `)
+)`
 
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
-const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source`
+const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key`
 
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
@@ -60,7 +83,7 @@ const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_review
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source); err != nil {
+	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -96,14 +119,28 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
+}
+
+// PlanParentReview queues a proven parent decision and makes it visible to the ask settlement
+// in the same transaction.
+func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, artifact model.Artifact, version int, parent string, actor model.Actor, reason string, written func(model.ArtifactReview, model.Event)) error {
+	if err := recordPendingReview(ctx, l.tx, artifact.ID, model.ArtifactReview{
+		ArtifactID: artifact.ID, Version: version, State: "approved", Kind: ReviewKindParentOwner,
+		Actor: actor, ParentIssueKey: &parent,
+	}); err != nil {
+		return err
+	}
+	return l.Queue(func(b *store.WriteBatch) error {
+		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, written)
+	})
 }
 
 // queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
@@ -116,7 +153,7 @@ func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifac
 // (migration 20261130181700) gives such a row its carry by the rule that reads that release's
 // carries. A review of this release is a carry only where its own carry says so, whatever its
 // reason's words, so its insert never takes the default.
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, written func(model.ArtifactReview, model.Event)) error {
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -129,9 +166,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	var review model.ArtifactReview
 	var event model.Event
 	b.Queue("", `
-		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID).QueryRow(func(row pgx.Row) error {
+		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, parent_issue_key)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, parentIssueKey).QueryRow(func(row pgx.Row) error {
 		scanned, err := ScanReview(row)
 		if err != nil {
 			return fmt.Errorf("insert artifact review: %w", err)
@@ -154,6 +191,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			Actor:          actor,
 			Reason:         reason,
 			AskID:          askID,
+			ParentIssueKey: parentIssueKey,
 			// content_sha256 and content_sha256_source are not set here: the insert's trigger
 			// derives them, and the statement after this append writes them into this payload.
 		},
@@ -240,7 +278,7 @@ func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFi
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
-	where artifact_id = $1 and state = 'approved'
+	where artifact_id = $1 and state = 'approved' and ` + CurrentReviewAuthoritySQL + `
 	order by ` + ReviewOrder + `
 	limit 1
 `
@@ -251,7 +289,7 @@ const latestApprovedReviewQuery = `
 const newestReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
-	where artifact_id = $1
+	where artifact_id = $1 and ` + CurrentReviewAuthoritySQL + `
 	order by ` + ReviewOrder + `
 	limit 1
 `

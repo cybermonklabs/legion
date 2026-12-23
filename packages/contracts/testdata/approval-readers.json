@@ -269,7 +269,7 @@
     },
     {
       "id": "G16",
-      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview, and myReviewsRead holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "reads": "the caller's reviews without an approval ask and parent reviews of work assigned to the caller, GET /api/v1/me/reviews. myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview. myReviewsRead holds its rows. readMyReviews uses its own artifact_reviews select and scan.",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
@@ -390,7 +390,7 @@
     },
     {
       "id": "G23",
-      "reads": "the check results' reads of the approved Verification version, with a select of artifact_reviews of its own (latestVerificationApprovalSQL): the newest person's verdict per version, the highest version still approved, only where the project gates a step; resolveCheck, approvedVerificationVersion and indexedCheckBlock read only the version number, so they drop no member",
+      "reads": "check results use the highest Verification version that still has a person's approval or the current parent architect's approval (latestVerificationApprovalSQL). The newest authorized verdict for each version decides whether it still stands, and the reader applies only where the project gates a step. resolveCheck, approvedVerificationVersion and indexedCheckBlock read only the version number.",
       "anchors": [
         [
           "envoy/internal/dispatch/api/results_settled_check.go",
@@ -403,6 +403,38 @@
         [
           "envoy/internal/dispatch/api/check_states_settle_test.go",
           "TestApprovingAVerificationChangeWakesCheckSettlementAtTheSameHead"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestTheFormerParentApprovalDoesNotAuthorizeTheChild"
+        ]
+      ],
+      "later": []
+    },
+    {
+      "id": "G24",
+      "reads": "the parent architect's review route returns the stored reviews in full. It reads standing reviews for scope and the approval history for checks the child must keep. Queued reviews supply the same settlement decision as stored reviews.",
+      "anchors": [
+        ["envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalResponse struct"],
+        ["envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalDocument struct"],
+        ["envoy/internal/dispatch/api/parent_approval.go", "func (s *server) takeParentApproval("],
+        ["envoy/internal/dispatch/api/parent_approval.go", "func readDesignReviewAt("],
+        ["envoy/internal/dispatch/api/parent_approval.go", "func readParentApprovalBasis("],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("]
+      ],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalPinsTheChildVersionsWithoutAnAsk"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalSettlesBothSeparateCurrentRequests"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestAWithdrawnPersonApprovalNeedsALink"
         ]
       ],
       "later": []

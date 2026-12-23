@@ -78,7 +78,7 @@ var GateReviews = GateArtifactsTerms + `
 	cross join lateral (
 		select ` + docs.ReviewColumns + `
 		from artifact_reviews
-		where artifact_id = d.id
+		where artifact_id = d.id and ` + docs.CurrentReviewAuthoritySQL + `
 		order by ` + docs.ReviewOrder + `
 		limit 1
 	) latest

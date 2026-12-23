@@ -359,6 +359,7 @@ const REVIEW_MEMBERS = [
   "kind",
   "carries_version",
   "actor",
+  "parent_issue_key",
   "reason",
   "ask_id",
   "created_at",
@@ -412,6 +413,31 @@ function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unkn
 
 describe("the review routes' answers, as the route table generates them (G15)", () => {
   test("each review route answers the review in both generated documents", () => {
+    for (const status of ["200", "201"]) {
+      expect(
+        valueAt(V2, [
+          "paths",
+          "/api/v2/issues/{key}/parent-approval",
+          "post",
+          "responses",
+          status,
+          "content",
+          "application/json",
+          "schema",
+          "$ref",
+        ])
+      ).toBe("#/components/schemas/ParentApprovalResponse");
+    }
+    expect(
+      valueAt(V2, [
+        "components",
+        "schemas",
+        "ParentApprovalResponse",
+        "properties",
+        "reviews",
+        "items",
+      ])
+    ).toEqual({ $ref: "#/components/schemas/ArtifactReview" });
     expect(reviewRouteProblems({ v1: V1, v2: V2 })).toEqual([]);
     expect(READERS.find((reader) => reader.id === "G15")?.anchors).toEqual([
       ...REVIEW_ROUTES.map(([version, route]) => [DOCUMENT_FILES[version], `"${route}"`] as const),
@@ -467,13 +493,13 @@ describe("the review routes' answers, as the route table generates them (G15)", 
 /** The members a later Dispatch adds to an approval, which no schema here declares. */
 const ADDED_APPROVAL_MEMBERS = ["carried_from_version", "current_sha256", "digest_owed"] as const;
 
-/** The captured review events, a person's own approval, a carried one, a plan review's and a
- *  request for changes. */
+/** The captured review events include direct parent approval and the earlier review kinds. */
 const REVIEW_EVENTS = [
   "own_approved",
   "carried_approved",
   "plan_review_approved",
   "changes_requested",
+  "parent_approved",
 ];
 
 describe("the contract parsers replayed over what Dispatch's routes answered", () => {
@@ -579,17 +605,22 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
     });
   });
 
-  // C4: the written review payload is the producer's exact contract: every captured
-  // artifact.approved and artifact.changes_requested payload, a person's own, a carried one, a plan
-  // review's and a request for changes, is one it declares member for member, and it refuses the
-  // carry's source version, which a later producer adds with its declaration here.
+  // A parent's direct review records its parent issue. Other review events do not have that key.
   test("written review payloads match the producer", () => {
     const schema = contract.WrittenArtifactReviewEventPayloadSchema;
     const declared = Object.keys(contract.artifactReviewEventPayloadFields).sort();
+    const withoutParent = declared.filter((key) => key !== "parent_issue_key");
     for (const scenario of REVIEW_EVENTS) {
       const payload = payloadOf(scenario);
       expect(refused(schema, payload), scenario).toBeUndefined();
-      expect(Object.keys(payload).sort(), scenario).toEqual(declared);
+      const isParentReview = scenario === "parent_approved";
+      expect(Object.keys(payload).sort(), scenario).toEqual(
+        isParentReview ? declared : withoutParent
+      );
+      if (isParentReview) {
+        expect(payload.kind).toBe("parent_owner");
+        expect(payload.parent_issue_key).toBe("BRK-1");
+      }
       for (const provenance of [1, null]) {
         const added = { ...payload, carried_from_version: provenance };
         expect(refused(schema, added), scenario).toEqual(["carried_from_version"]);

@@ -660,7 +660,13 @@ function eventHead(event: DispatchEvent): string | undefined {
       // A Dispatch older than review kinds writes none, and a newer one may write a kind this
       // build does not know: neither names who reviewed.
       const reviewer =
-        kind === "plan_review" ? " by plan review" : kind === "person" ? " by a person" : "";
+        kind === "plan_review"
+          ? " by plan review"
+          : kind === "parent_owner"
+            ? " by the parent architect"
+            : kind === "person"
+              ? " by a person"
+              : "";
       return textHead(`${name} v${version} ${verb}${reviewer}${reason ? `: ${reason}` : ""}`);
     }
     case "artifact.human_edited":

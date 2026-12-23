@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "carries": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "divides": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
+    },
+    "spec_version": {
+      "type": "integer"
+    },
+    "verification_version": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}
