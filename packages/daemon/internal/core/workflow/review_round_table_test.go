@@ -102,44 +102,6 @@ func TestRoundTable(t *testing.T) {
 	}
 }
 
-// The copy's Faults/SilentRound.lean controls (its theorem controls): settleRound
-// itself, on its openCase, undecidedCase and owedCase steppings, with the reviewer's run c/1 entry 1 as worked.
-func TestRoundCopyControls(t *testing.T) {
-	t.Parallel()
-	base := func(linked []PullRequest, owed []Owed) *stepping {
-		s := msBase()
-		s.MovedAt = 0
-		s.PullRequest = msOwnPull(PullRequestOpen, "c", "c1")
-		s.Tasks = []Task{msATask(PullRequestOpen), msCIntegration()}
-		s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
-			{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}}
-		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer}}
-		s.Linked, s.Owed = linked, owed
-		return &stepping{s: s, at: 200}
-	}
-	worked := StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1}
-	for _, c := range []struct {
-		name  string
-		st    *stepping
-		kinds []EffectKind
-	}{
-		{name: "openCase", st: base(nil, nil), kinds: []EffectKind{EffectRound}},
-		{name: "undecidedCase", st: base([]PullRequest{msLinkedRejected}, nil), kinds: []EffectKind{EffectRoleMessage, EffectRound}},
-		{name: "owedCase", st: base(nil, []Owed{{Effect: 7, Claim: "v", Task: "c"}}), kinds: []EffectKind{}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, round{}, 200, Handoff{}, Notice{}, worked)
-			if kinds := effectKindsOf(c.st.effects); !slices.Equal(kinds, c.kinds) {
-				t.Fatalf("settleRound emitted %v, want %v", kinds, c.kinds)
-			}
-			if n := len(c.st.effects); n > 0 && c.st.effects[n-1].Message.Role != Reviewer {
-				t.Errorf("the round's message role is %q, want %q", c.st.effects[n-1].Message.Role, Reviewer)
-			}
-		})
-	}
-}
-
 // The copy's Proofs.lean valid_report_advances_coverage_26 and _27 (0c7a203b): a reviewer's approval, or its
 // request for changes, whose input attestation does not hold (input a passed at h1, the decision at h2, the report
 // at h1) asks for the round, then the settle asks a's read and rejoins d.

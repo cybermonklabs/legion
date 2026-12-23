@@ -162,22 +162,3 @@ func wfStartDropOwe(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEv
 		return f.Part == daemon.PartWorkflow && f.Workflow.Kind == workflow.EffectOweTask
 	})
 }
-
-func TestWorkflowStartWorkPointFaultControls(t *testing.T) {
-	l, start, events := wfStartPointRun(true)
-	for _, tc := range []struct {
-		name string
-		step wfStepFunc
-	}{
-		{"owner before core", wfStartOwnerFirst},
-		{"close without owe", wfStartDropOwe},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := wfCheckStartRun(tc.step, l, start, events, true); err == nil {
-				t.Fatal("the check passed the planted fault")
-			} else {
-				t.Logf("the check failed as planted: %v", err)
-			}
-		})
-	}
-}

@@ -577,18 +577,6 @@
       "refutes": "TestCodecAgreesWithLean"
     },
     {
-      "id": "go-start-owner-before-core",
-      "kind": "go",
-      "test": "TestWorkflowStartWorkPointFaultControls/owner_before_core",
-      "refutes": "TestWorkflowStartWorkPoint"
-    },
-    {
-      "id": "go-start-close-without-owe",
-      "kind": "go",
-      "test": "TestWorkflowStartWorkPointFaultControls/close_without_owe",
-      "refutes": "TestWorkflowStartWorkPoint"
-    },
-    {
       "id": "go-composed-start-owner-before-core",
       "kind": "go",
       "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/owner_before_core",
