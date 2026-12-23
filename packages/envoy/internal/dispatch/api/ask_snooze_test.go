@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +62,90 @@ func askReadSnooze(t *testing.T, handler http.Handler, askID, login string) json
 		t.Fatalf("decode ask mark: %v", err)
 	}
 	return fields["snoozed_until"]
+}
+
+func TestIssueAskThreadsReturnOnlyTheCurrentPersonsSnooze(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "TEST", "Viewer's issue ask threads", "spec")
+	list := "/api/v1/issues/" + issue.Key + "/asks"
+	snoozed := createSnoozeAsk(t, handler, list, "Snoozed question")
+	clear := createSnoozeAsk(t, handler, list, "Unsnoozed question")
+	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
+	saved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze",
+		map[string]string{"snoozed_until": until.Format(time.RFC3339Nano)}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("save snooze: %d %s", saved.Code, saved.Body)
+	}
+
+	cut := url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, tc := range []struct {
+		name, query, login string
+		marked, paged      bool
+	}{
+		{name: "unpaged owner", query: "?thread=1", login: "alice", marked: true},
+		{name: "paged owner", query: "?thread=1&order=activity", login: "alice", marked: true, paged: true},
+		{name: "other reader", query: "?thread=1", login: "bob", marked: true},
+		{name: "session", query: "?thread=1"},
+		{name: "at a cut", query: "?thread=1&as_of=" + cut, login: "alice"},
+		{name: "bare", login: "alice"},
+		{name: "bare page", query: "?order=activity", login: "alice", paged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var response *httptest.ResponseRecorder
+			if tc.login == "" {
+				response = sessionRequest(t, handler, http.MethodGet, list+tc.query, nil)
+			} else {
+				response = dispatchRequest(t, handler, http.MethodGet, list+tc.query, nil, tc.login)
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("read issue asks: %d %s", response.Code, response.Body)
+			}
+			if header := response.Header().Get("Cache-Control"); tc.marked && header != "private, no-store" {
+				t.Errorf("Cache-Control = %q, want private, no-store", header)
+			}
+			var rows []map[string]json.RawMessage
+			if tc.paged {
+				rows = decodeBody[struct {
+					Threads []map[string]json.RawMessage `json:"threads"`
+				}](t, response).Threads
+			} else {
+				rows = decodeBody[[]map[string]json.RawMessage](t, response)
+			}
+			found := make(map[string]bool, len(rows))
+			for _, row := range rows {
+				var id string
+				if err := json.Unmarshal(row["id"], &id); err != nil {
+					t.Fatal(err)
+				}
+				found[id] = true
+				raw, present := row["mark"]
+				if present != tc.marked {
+					t.Errorf("%s: mark = %s, want presence %t", id, raw, tc.marked)
+					continue
+				}
+				if !present {
+					continue
+				}
+				var mark map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &mark); err != nil {
+					t.Fatal(err)
+				}
+				stamp := mark["snoozed_until"]
+				if id == snoozed && tc.login == "alice" {
+					var moment string
+					if err := json.Unmarshal(stamp, &moment); err != nil || !parseTimestamp(t, moment).Equal(until) {
+						t.Errorf("%s: snoozed_until = %s, want %s", id, stamp, until)
+					}
+				} else if string(stamp) != "null" {
+					t.Errorf("%s: snoozed_until = %s, want explicit null", id, stamp)
+				}
+			}
+			if len(rows) != 2 || !found[snoozed] || !found[clear] {
+				t.Fatalf("expected both asks, got %v", found)
+			}
+		})
+	}
 }
 
 // Snoozing is a viewer's own mark on an ask. It moves rather than accumulating, reaches no

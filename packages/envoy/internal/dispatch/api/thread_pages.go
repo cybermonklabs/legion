@@ -440,7 +440,7 @@ func askThreadPageStatement(stateFilter string) string {
 
 // readAskThreadPage selects the asks before loading their details and uses the list's row
 // builder, so thread=1 costs one set of batched reads over the page, not a fetch per ask.
-func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
+func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool, snoozeLogin string) (askThreadPage, error) {
 	var statement string
 	switch state {
 	case "open":
@@ -463,7 +463,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	if err != nil {
 		return askThreadPage{}, err
 	}
-	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees)
+	reads, err := s.shapeIssueAskRows(ctx, who, asks, lastReplies, withThread, trees, snoozeLogin)
 	if err != nil {
 		return askThreadPage{}, err
 	}
@@ -475,7 +475,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 
 // shapeIssueAskRows builds the rows shared by listIssueAsks and readAskThreadPage. One tree
 // reader serves the asks and any requested threads so their texts can be resolved together.
-func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees bool) ([]issueAskRow, error) {
+func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []model.Ask, lastReplies map[string]model.AskLastReply, withThread, trees bool, snoozeLogin string) ([]issueAskRow, error) {
 	reader := s.readDisplayTrees(ctx, trees)
 	rows := make([]issueAskRow, len(asks))
 	for i, ask := range asks {
@@ -486,7 +486,7 @@ func (s *server) shapeIssueAskRows(ctx context.Context, who model.Actor, asks []
 		}
 	}
 	if withThread {
-		if err := s.attachIssueAskThreads(ctx, who, rows, reader); err != nil {
+		if err := s.attachIssueAskThreads(ctx, who, rows, reader, snoozeLogin); err != nil {
 			return nil, err
 		}
 	}

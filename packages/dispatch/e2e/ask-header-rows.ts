@@ -111,7 +111,7 @@ export const ANSWERED_BLOCK: Drawn = {
     answered: "[data-dispatch-ask-answered]",
     asked: "[data-dispatch-ask-asked]",
     asker: "[data-dispatch-ask-asked] > [title]",
-    copy: "[data-copy-ref] button",
+    copy: "[data-ask-more]",
     decision: "strong",
     label: "[data-ask-state-label]",
     time: "[data-dispatch-ask-asked] time",

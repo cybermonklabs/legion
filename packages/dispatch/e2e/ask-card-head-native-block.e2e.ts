@@ -44,7 +44,11 @@ test("triage 26: a native document block copies the asking session @phone", asyn
     await expect(block).toHaveCount(1);
     await expect(block).toBeVisible();
     const header = block.locator(":scope > [data-dispatch-ask-header]");
-    const copyReference = header.getByRole("button", {
+    const more = header.getByRole("button", { name: /^More for / });
+    await expect(more).toHaveCount(1);
+    await more.click();
+    const menu = header.getByRole("menu");
+    const copyReference = menu.getByRole("menuitem", {
       exact: true,
       name: `Copy reference ${reference}`,
     });
@@ -53,8 +57,27 @@ test("triage 26: a native document block copies the asking session @phone", asyn
     await copyReference.click();
     await expect.poll(copied, { message: `Copy reference at ${width}` }).toEqual([reference]);
 
+    const handlesToCopy = [
+      ["session ID", session.id],
+      ["session title", session.title],
+      ["tmux target", session.tmux],
+    ] as const;
+    const expected = [reference];
+    await expect(
+      menu.getByRole("menuitem", { name: /^Copy (session ID|session title|tmux target) / })
+    ).toHaveCount(3);
+    for (const [what, value] of handlesToCopy) {
+      await menu.getByRole("menuitem", { name: `Copy ${what} ${value}`, exact: true }).click();
+      expected.push(value);
+      await expect
+        .poll(copied, { message: `More copies the ${what} at ${width}` })
+        .toEqual(expected);
+    }
+    await more.click();
     const footer = block.locator(":scope > [data-dispatch-ask-footer]");
-    const byline = header.locator(":scope > [data-ask-block-byline] > [data-ask-byline]");
+    const byline = header.locator(
+      ":scope > header[data-ask-header] > [data-ask-block-byline] > [data-ask-byline]"
+    );
     await expect(byline).toHaveCount(1);
     await expect(footer.getByRole("radio", { name: /Shared image/ })).toBeVisible();
     const asker = byline.getByRole("button", { exact: true, name: session.title });
@@ -70,12 +93,7 @@ test("triage 26: a native document block copies the asking session @phone", asyn
       name: /^Copy (session ID|session title|tmux target) /,
     });
     await expect(handles).toHaveCount(3);
-    const expected = [reference];
-    for (const [what, value] of [
-      ["session ID", session.id],
-      ["session title", session.title],
-      ["tmux target", session.tmux],
-    ] as const) {
+    for (const [what, value] of handlesToCopy) {
       const copyHandle = dialog.getByRole("button", { exact: true, name: `Copy ${what} ${value}` });
       await expect(copyHandle).toHaveCount(1);
       await expect(copyHandle).toBeVisible();

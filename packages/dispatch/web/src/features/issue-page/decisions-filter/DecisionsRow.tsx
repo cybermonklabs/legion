@@ -1,18 +1,22 @@
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
-import type { Actor, Artifact } from "../../../api/types";
+import type { Actor, Artifact, IssueDetails } from "../../../api/types";
 import {
   pageFocusedRow,
   pageKindBullet,
   pageKindTag,
   pageOwnWordsRule,
+  pageRowAct,
+  pageRowActs,
   pageWordsText,
 } from "../../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
+import { takesReply } from "../../inbox/AskThread";
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
+import { AskRowCard, useIssueRowAsk } from "../AskRowCard";
 import { DecisionActions, rowActionSelector } from "../DecisionActions";
 import type { ParentLine } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
@@ -32,7 +36,7 @@ import {
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
 import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
-import { useOutlineWriter } from "../outline-writer";
+import { conversationItem, replyItemOf, useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
 import {
   type AuthorKind,
@@ -56,21 +60,9 @@ interface RowPerson {
 }
 
 /**
- * One row of the Decisions filter, drawn as the prototype's `.dcard` is: "outline lines, the
- * same as the conversation's".
- *
- * It is a row of the outline, laid out by the outline's own classes (`NODE_ROW_LAYOUT`) and
- * read by the same marks (`[data-node-row]`, `[data-node-content]`, `[data-node-margin]`): its
- * bullet in its kind's colour, its words first, and its kind as one tag, who made it and when
- * on one line, at the right end of the first line from 761 px up and under the words on a
- * phone, with how it stands under them.
- *
- * An ask draws what its row in the conversation draws, by the same parts: its question, cut at
- * six lines once it is answered, its options, which are the choices of its answer while it is
- * open, and the person's answer as the store holds it, drawn by the row's own reader
- * (`RowText`), a paragraph to each block of its words, with no sentence of the page's beside
- * it. A declined ask says who declined it, and draws their note where they wrote one: a
- * question the person declined, never an answer.
+ * One row of the Decisions filter. A question uses the shared ask card, including the issue,
+ * the whole question, options, answer and thread. Other entries use the outline's row layout
+ * (`NODE_ROW_LAYOUT`) and retain its bullet, margin, state and node marks.
  *
  * A decision draws its words - whole where it waits for the reader's review, cut as an agent's
  * words are anywhere else (ruling 6) - how it stands in the states the page declares
@@ -110,6 +102,7 @@ export function DecisionsRow({
   entry,
   focused,
   isClosed,
+  issue,
   level,
   onFocus,
   onPin,
@@ -132,6 +125,7 @@ export function DecisionsRow({
   focused: boolean;
   /** Whether the issue is closed, which Keep and Change are refused on. */
   isClosed: boolean;
+  issue: IssueDetails;
   /** How deep the row sits: 1, or 2 under the foot's own row (`aria-level`). */
   level: number;
   onFocus: () => void;
@@ -174,18 +168,16 @@ export function DecisionsRow({
   const words = useRef<HTMLDivElement | null>(null);
   // Where the reader writes: an open question's options and Answer set it (R16).
   const writer = useOutlineWriter();
+  const item = entry.kind === "ask" ? conversationItem(node) : undefined;
+  const { data: cardAsk, dataUpdatedAt: askUpdatedAt } = useIssueRowAsk(
+    issue.key,
+    item?.kind === "ask" ? item.id : undefined
+  );
+  const cardOpen = cardAsk !== undefined;
+  const held = writer?.answer?.nodeId === node.id ? writer.answer : undefined;
   const press = useRowOnScreen(row, focused);
-  // An answered question and an agent's decision are cut at six lines, as an agent's words are
-  // on every row; a question that waits on the reader and a decision that waits for their
-  // review are drawn whole, since they are what the reader is asked to read (rulings 1 and 6).
-  // So is the node an address names, which the reader was sent to read: R5 (d) cuts no other
-  // words.
-  const cuttable =
-    entry.kind === "ask"
-      ? standing?.token === "answered" && !node.waiting
-      : entry.kind === "decision"
-        ? !review
-        : false;
+  // Only an agent's decision outside the review list may be cut. Every question stays whole.
+  const cuttable = entry.kind === "decision" && !review;
   const clamp = useClamp(words, cuttable);
   const [opened, setOpened] = useState(false);
   const clamped = clamp !== undefined && !opened && !body;
@@ -211,43 +203,64 @@ export function DecisionsRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
-        <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
-          <i
-            aria-hidden="true"
-            className={`block size-[7px] rounded-full ${pageKindBullet[tone]}`}
-          />
-        </span>
+      <div
+        className={
+          cardOpen
+            ? `relative min-w-0 rounded-md ${focused ? pageFocusedRow : ""}`
+            : `${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`
+        }
+        data-node-card=""
+      >
+        {cardOpen ? null : (
+          <span className={NODE_ROW_LAYOUT.bullet} data-node-bullet="">
+            <i
+              aria-hidden="true"
+              className={`block size-[7px] rounded-full ${pageKindBullet[tone]}`}
+            />
+          </span>
+        )}
         <div className={NODE_ROW_LAYOUT.content} data-node-content="">
           {/* A replaced decision's words are struck through and grey, beside the word that
               says so (the prototype's `.replaced`). */}
-          <div
-            className={`relative text-[15px] leading-6 ${
-              standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
-            } ${clamped ? "overflow-clip" : ""}`}
-            data-node-words=""
-            ref={words}
-            style={clamped ? { maxHeight: clamp.height } : undefined}
-          >
-            {deleted === null ? (
-              <RowText
-                focused={focused}
-                markdown={node.text}
-                source={node.source}
-                tree={node.tree}
-              />
-            ) : (
-              <p className="break-words" {...authorText}>
-                <DeletedLine deleted={deleted} />
-              </p>
-            )}
-            {clamped && !clamp.pictures ? (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
-              />
-            ) : null}
-          </div>
+          {cardAsk === undefined ? (
+            <div
+              className={`relative text-[15px] leading-6 ${
+                standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
+              } ${clamped ? "overflow-clip" : ""}`}
+              data-node-words=""
+              ref={words}
+              style={clamped ? { maxHeight: clamp.height } : undefined}
+            >
+              {deleted === null ? (
+                <RowText
+                  focused={focused}
+                  markdown={node.text}
+                  source={node.source}
+                  tree={node.tree}
+                />
+              ) : (
+                <p className="break-words" {...authorText}>
+                  <DeletedLine deleted={deleted} />
+                </p>
+              )}
+              {clamped && !clamp.pictures ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-[linear-gradient(transparent,var(--color-page-paper))]"
+                />
+              ) : null}
+            </div>
+          ) : (
+            <AskRowCard
+              ask={cardAsk}
+              held={held}
+              issue={issue}
+              onChangeEnd={() => {
+                if (writer?.answer?.nodeId === node.id) writer.clear();
+              }}
+              updatedAt={askUpdatedAt}
+            />
+          )}
           {/* G's control under cut words, the one every view that cuts a node's words draws,
               so it opens and closes the rest as the outline's rows do. The body draws the words
               whole, so it offers nothing to open there. */}
@@ -259,10 +272,10 @@ export function DecisionsRow({
               tabStops={false}
             />
           )}
-          {node.options === undefined ? null : (
+          {node.options === undefined || cardOpen ? null : (
             <NodeOptions body={body} node={node} writer={writer} />
           )}
-          {node.answer === undefined ? null : (
+          {node.answer === undefined || cardOpen ? null : (
             <AskAnswer
               answerer={agentText.author(node.answer.by)}
               focused={focused}
@@ -270,7 +283,7 @@ export function DecisionsRow({
               own={ownAnswer}
             />
           )}
-          {entry.kind !== "ask" || entry.declined === undefined ? null : (
+          {entry.kind !== "ask" || entry.declined === undefined || cardOpen ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />
           )}
           {entry.kind !== "decision" || entry.change === undefined ? null : (
@@ -363,11 +376,28 @@ export function DecisionsRow({
               data-node-body=""
               data-pinned={pinned ? "" : undefined}
             >
-              <BodyAuthor author={author} />
+              {cardOpen ? null : <BodyAuthor author={author} />}
               <KeepOpen onPin={onPin} pinned={pinned} tabStops={false} />
             </div>
           ) : null}
-          {focused && writer !== undefined ? (
+          {focused && writer !== undefined && cardAsk !== undefined && !takesReply(cardAsk) ? (
+            <p className={pageRowActs} data-row-acts="">
+              <button
+                className={`dispatch-inline-link ${pageRowAct}`}
+                data-row-act="reply"
+                onClick={() => {
+                  const reply = replyItemOf(node);
+                  if (reply !== undefined) writer.replyTo(reply);
+                }}
+                onMouseDown={(event) => event.preventDefault()}
+                tabIndex={-1}
+                type="button"
+                {...pageChrome}
+              >
+                {CONTROL_LABELS.reply}
+              </button>
+            </p>
+          ) : focused && writer !== undefined && !cardOpen ? (
             <RowActs node={node} ownAnswer={ownAnswer} writer={writer} />
           ) : null}
           {report === undefined ? null : (
@@ -390,18 +420,20 @@ export function DecisionsRow({
             conversation says. The node an address names stands in no state here and is drawn
             for its context: in its grey, with no reader's ink on its author, and a child issue
             by its key, as the outline's row draws one. */}
-        <RowMargin
-          author={author}
-          context={tone === "context"}
-          node={{
-            ...node,
-            keptBy: entry.kind === "decision" ? entry.keptBy : undefined,
-            state: standing?.token,
-            waiting: entry.kind === "decision" ? review : node.waiting,
-          }}
-          tabStops={false}
-          tone={tone}
-        />
+        {cardOpen ? null : (
+          <RowMargin
+            author={author}
+            context={tone === "context"}
+            node={{
+              ...node,
+              keptBy: entry.kind === "decision" ? entry.keptBy : undefined,
+              state: standing?.token,
+              waiting: entry.kind === "decision" ? review : node.waiting,
+            }}
+            tabStops={false}
+            tone={tone}
+          />
+        )}
         {threadRead === undefined ? null : <ThreadReadMark mark={threadRead} />}
       </div>
     </div>

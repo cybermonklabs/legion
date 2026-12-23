@@ -9,7 +9,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -108,6 +112,68 @@ func TestAskListsCarryBatchedBacklinkCounts(t *testing.T) {
 		t.Fatalf("list document asks: status=%d body=%s", artifactAsks.Code, artifactAsks.Body.String())
 	}
 	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, artifactAsks)), documentAsk.ID, 1)
+}
+
+func TestIssueAskListCountsAnOwnersPrivateCommandBarReference(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "RUNREF", "An Ask cited by a private run", "The spec.")
+	list := "/api/v1/issues/" + issue.Key + "/asks"
+	opened := dispatchRequest(t, handler, http.MethodPost, list,
+		map[string]any{"question": "Which way does the issue go?"}, "alice")
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("open the Ask: status=%d body=%s", opened.Code, opened.Body.String())
+	}
+	ask := decodeBody[writtenRecord](t, opened).ID
+
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the private run fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	run := uuid.NewString()
+	nodes, tuples := graphstore.AgentInteractionFacts(graphstore.AgentInteraction{
+		ID: run, Conversation: run, Author: graphstore.AgentRunAuthor("alice"), At: time.Now().UTC(),
+	})
+	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+		t.Fatalf("record the private run: %v", err)
+	}
+	// No product writer emits this edge yet; seed it to exercise the same
+	// stored reference through the single-Ask and list readers.
+	if _, err := tx.Exec(ctx, `
+		insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('interaction', $1, 'mentions', 'ask', $2)
+	`, run, ask); err != nil {
+		t.Fatalf("attach the run's reference to the Ask: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the private run fixture: %v", err)
+	}
+
+	single := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
+	if single.Code != http.StatusOK {
+		t.Fatalf("read the Ask: status=%d body=%s", single.Code, single.Body.String())
+	}
+	read := decodeBody[struct {
+		Ask askBacklinkCount `json:"ask"`
+	}](t, single)
+	requireAskBacklinkCount(t, map[string]*int{read.Ask.ID: read.Ask.ReferencedByCount}, ask, 1)
+
+	for _, reader := range []struct {
+		login string
+		count int
+	}{{"bob", 0}, {"alice", 1}} {
+		t.Run(reader.login, func(t *testing.T) {
+			got := dispatchRequest(t, handler, http.MethodGet, list+"?state=all&thread=1", nil, reader.login)
+			if got.Code != http.StatusOK {
+				t.Fatalf("list the issue's Asks: status=%d body=%s", got.Code, got.Body.String())
+			}
+			count := countsByAskID(decodeBody[[]askBacklinkCount](t, got))[ask]
+			if count == nil || *count != reader.count {
+				t.Fatalf("want %d visible Ask references; list response: %s", reader.count, got.Body.String())
+			}
+		})
+	}
 }
 
 // TestAV2AskWriteCountsItsBacklinksAsItsCaller: a /api/v2 write of an ask answers the ask's

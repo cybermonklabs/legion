@@ -113,8 +113,8 @@ export function childrenTile(issue: Pick<IssueDetails, "children">): ChildrenTil
   };
 }
 
-/** The open asks whose turn is not the reader's, of all the issue's open asks (`asks?state=open`,
- *  approval requests among them). An ask's turn is the reader's by the rule what waits on the
+/** The open asks whose turn is not the reader's, selected from the issue's shared ask list
+ *  (including approval requests). An ask's turn is the reader's by the rule what waits on the
  *  reader reads (`readersTurn`), so no ask counts on both. */
 export function questionsTile(
   asks: readonly IssueAskRow[] | undefined,
