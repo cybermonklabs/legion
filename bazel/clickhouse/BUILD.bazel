@@ -96,6 +96,10 @@ itest_service(
             "CLICKHOUSE_PEER_HOST": "ip6-localhost" if host == "::1" else host,
             "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(":" + name, "raft"),
             "LEGION_REPLICA": replica,
+            # The container's small memory limit made ClickHouse disable dirty-page retention.
+            # Apply that setting here, where it sees the whole worker's memory, and keep
+            # two allocator arenas rather than one per worker CPU.
+            "MALLOC_CONF": "dirty_decay_ms:0,percpu_arena:disabled,narenas:2",
         },
         exe = ":run_clickhouse",
         health_check_timeout = "90s",
