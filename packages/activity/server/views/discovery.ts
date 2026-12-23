@@ -4,7 +4,8 @@ import { RequestError, type Route } from "../routes";
 
 function localDiscovery() {
   const path = process.env.ACTIVITY_DISCOVERY_DB;
-  if (!path) throw new RequestError(503, "Discovery is not configured on this box.", "configuration");
+  if (!path)
+    throw new RequestError(503, "Discovery is not configured on this box.", "configuration");
   return openDiscovery(path);
 }
 

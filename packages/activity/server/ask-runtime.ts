@@ -11,6 +11,7 @@ export function askDependencies(store: Store): AskDependencies {
   const query: AskDependencies["query"] = (sql, limit, signal, parameters) =>
     store.query<Row>(sql === schemaSql ? "ask.schema" : "activity.select", sql, parameters, {
       limit,
+      utcDates: sql !== schemaSql,
       signal,
     });
   let catalog: { names: string[]; expires: number } | undefined;

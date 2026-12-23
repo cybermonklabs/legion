@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defaultRoot } from "../../shared/types";
+import { ApiValidationError, readApiBody } from "../api-input";
 import {
   AskFailure,
   type AskReceipt,
@@ -35,32 +36,20 @@ function selectedTree(url: URL, question: string) {
   return params;
 }
 
-const requestBody = z
-  .object({
-    question: z.string().trim().min(1).max(2_000),
-    from: z.iso.datetime().optional(),
-    to: z.iso.datetime().optional(),
-  })
-  .refine(
-    ({ from, to }) =>
-      (!from && !to) || (Boolean(from && to) && Date.parse(from ?? "") < Date.parse(to ?? ""))
-  );
-
 export const askRoute: Route = {
   method: "POST",
   path: "/api/ask",
   async handle({ request, url, store, tree }) {
-    if (!request.headers.get("content-type")?.startsWith("application/json"))
-      return problem(415, "request", "Send a JSON question.");
-    const body = await request.json().catch(() => null);
-    const fields = requestBody.safeParse(body);
-    if (!fields.success)
-      return problem(
-        400,
-        "request",
-        "Send a question (up to 2,000 characters) and, optionally, an ordered UTC time window."
-      );
-    const { question, from, to } = fields.data;
+    const { question, from, to } = await readApiBody("ask", request);
+    if (from && Date.parse(from) >= (to ? Date.parse(to) : Date.now())) {
+      throw new ApiValidationError([
+        {
+          field: "from",
+          received: from,
+          message: `from must be before to (which defaults to now); got ${JSON.stringify(from)}.`,
+        },
+      ]);
+    }
     const query = selectedTree(url, question);
     const scoped = query.has("root") || query.has("related");
     const roots = scoped

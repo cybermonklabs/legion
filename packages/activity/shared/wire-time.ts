@@ -65,6 +65,7 @@ export function wireInstants(path: string) {
     return parts.join(".");
   });
   if (path === "/api/timeline") named.push("window.from", "window.to", "readAt");
+  if (path === "/api/ask") named.push("receipt.window.from", "receipt.window.to");
   if (path === "/api/discovery")
     named.push(
       "lastRun.from",

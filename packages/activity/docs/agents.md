@@ -2,13 +2,21 @@
 
 Use `POST /api/ask` to ask a question, or use `tq sql` to run a known read without a model.
 
+Set `ACTIVITY_URL` to the running explorer’s origin.
+Open `$ACTIVITY_URL/api` for examples you can run, or fetch `$ACTIVITY_URL/api/openapi.json` for parameter schemas and defaults.
+Absolute times in responses are UTC ISO 8601 strings; durations with an `Ms` suffix are milliseconds.
+
 ## Direct API reads
 
 Use `GET` for recorded activity that does not need a model. Pass `root` and an optional comma-separated `related` list to select one or more issue trees.
 
+- **Timeline:** `GET /api/timeline?root=VLX-5003`. The default is the last 24 hours. `from` and `to` accept ISO 8601 offsets; both event markers and session spans return UTC times. Read `/api/timeline/transcript` for a session and `/api/timeline/leads` for text mentions.
 - **Status since:** `GET /api/status-since?root=VLX-5003&related=VLX-5011&since=2026-12-23T03:44:00Z`. `changes` is a list of `{issue, from, to, time, link}` objects, newest first. `from` and `to` in each object are Dispatch states, and `time` is in UTC. The link opens the source issue. If `since` is absent, the service uses the configured reader’s last recorded comment in the selected trees when one exists.
 - **Rounds:** `GET /api/rounds?root=VLX-5003&related=VLX-5011&pull=owner/repo/2`. Replace `owner/repo/2` with the `repo` and `number` from an entry in `pulls`, joined by `/`. `selected` holds that pull request’s rounds and gaps. Omit `pull` to use the default selection. An invalid selector returns `400`; a pull request without recorded credit in the selected trees returns `404`. Use ISO `from` and `to` to select a window or `allTime=1` to read all recorded rounds for the selected pull up to `to`.
 - **When done:** `GET /api/when-done?root=VLX-5003&related=VLX-5011`. Read `dependencies.waiting` for each open issue’s recorded blockers and `dependencies.parentEdges` for the issue hierarchy. A blocker with `status: null` has no known state and does not add to `blockedCount`. `longestChain` lists issues from a waiting issue to its final known open prerequisite; `cycle` lists a recorded loop if there is no longest chain. Throughput estimates do not model dependency order.
+- **Fleet:** `GET /api/fleet?hours=24&quiet=60`. `hours` is the lookback in hours, and `quiet` is the activity-gap threshold in minutes. `rows[].lastCall.count` counts the exact tool and stored arguments in the selected window, not just consecutive calls. Historical `at` can show surviving pods but not a full past fleet census.
+
+Use `/api/when-done` for forecasts; there is no `/api/forecast` endpoint.
 
 ## Ask endpoint
 

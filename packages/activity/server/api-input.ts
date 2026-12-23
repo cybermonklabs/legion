@@ -54,7 +54,16 @@ const ask = z.strictObject({
     description: "Question, 1 to 2,000 characters.",
     example: "How many issues are in the selected tree?",
   }),
-  ...windowFields,
+  from: moment.optional().meta({
+    description:
+      "Explicit start, ISO 8601 with an offset. Default: 24 hours before the end for ordinary reads or 90 days for historical comparisons. A time span in the question takes precedence.",
+    example: "2026-12-22T06:47:11.605Z",
+  }),
+  to: moment.optional().meta({
+    description:
+      "Explicit end, ISO 8601 with an offset. Default: now. Also anchors relative time wording in the question.",
+    example: dateExample,
+  }),
 });
 const decision = z.strictObject({
   id: z
@@ -247,7 +256,9 @@ export function bindQuery(contract: ApiContract, url: URL) {
   }
 }
 
-export async function readApiBody<Kind extends "ask" | "decision">(kind: Kind, request: Request) {
+export function readApiBody(kind: "ask", request: Request): Promise<z.output<typeof ask>>;
+export function readApiBody(kind: "decision", request: Request): Promise<z.output<typeof decision>>;
+export async function readApiBody(kind: "ask" | "decision", request: Request) {
   if (
     request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
     "application/json"
@@ -255,10 +266,7 @@ export async function readApiBody<Kind extends "ask" | "decision">(kind: Kind, r
     throw new RequestError(415, "Send an application/json body.", "validation");
   }
   const body: unknown = await request.json().catch(() => undefined);
-  return checked(
-    (kind === "ask" ? ask : decision) as Kind extends "ask" ? typeof ask : typeof decision,
-    body
-  );
+  return kind === "ask" ? checked(ask, body) : checked(decision, body);
 }
 
 export function resolveWindow(

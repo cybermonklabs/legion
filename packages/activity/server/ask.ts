@@ -334,7 +334,7 @@ export async function runAsk(
   });
   const read = (sql: string, limit: number, markers = false) =>
     deps.query(
-      `${prefix.trimEnd()}${markers ? `,\nactivity_markers AS (\n${timelineMarkers}\n)` : ""}\nSELECT * FROM (\n${sql}\n) LIMIT ${limit}`,
+      `${prefix.trimEnd()}${markers ? `,\nactivity_markers AS (\nSELECT * REPLACE(fromUnixTimestamp64Milli(toInt64(at),'UTC') AS at) FROM (\n${timelineMarkers}\n)\n)` : ""}\nSELECT * FROM (\n${sql}\n) LIMIT ${limit}`,
       limit,
       signal,
       parameters()
@@ -342,7 +342,8 @@ export async function runAsk(
   const system = `${evidenceGuide}\n${sqlGuide}\nThe bound aliases activity_from and activity_to are UTC. Always use both for activity in a period. If and only if the question specifies a different time range that the supplied window did not recognize, return it as window: {"from":"UTC ISO","to":"UTC ISO"} alongside sql and still use the aliases. For a historical baseline choose and disclose the supplied history window; do not infer an exact finish date from unrelated issues. ${input.scope ? scopedGuide : ""}
 For host comparisons use the exact store spelling from this catalog, not a capitalized label: ${JSON.stringify(hosts)}.
 An agent's name may be recorded in role even when title is null; match a named agent against both fields. For repeated waits use exact recorded tool/call identities and state an observed pattern, not a conclusion that the agent is stuck. Return times, tool names, session IDs or links, not raw file paths or raw command payloads.
-${input.scope ? "For recorded tree events use activity_markers, the Timeline's exact linked marker query. Columns: id, issueKey, at (UTC epoch milliseconds), source, kind, detail, ref, repository, number. Dispatch comments have source='dispatch' and kind='comment.created'. GitHub review markers have source='github' and startsWith(kind,'review '); checks have kind IN ('check','checks'). Document reviews are not GitHub PR reviews. The marker relation already respects the selected roots and window. Use fromUnixTimestamp64Milli(toInt64(at),'UTC') for timestamps." : ""}
+${input.scope ? "For recorded tree events use activity_markers, the Timeline's exact linked marker query. Columns: id, issueKey, at (native UTC DateTime64), source, kind, detail, ref, repository, number. Dispatch comments have source='dispatch' and kind='comment.created'. GitHub review markers have source='github' and startsWith(kind,'review '); checks have kind IN ('check','checks'). Document reviews are not GitHub PR reviews. The marker relation already respects the selected roots and window." : ""}
+Return native datetime columns in UTC, not epoch numbers. For elapsed time use a named duration with a unit, for example dateDiff('millisecond', started_at, ended_at) AS duration_ms.
 In the raw events.github_deliveries_public view, kind uses 'pr', 'review', 'checks', 'workflow', and 'job', not webhook type names such as 'pull_request_review'. In raw Dispatch events, comments have type='comment.created'.
 Return JSON {"sql":"…"}. Include window only for an explicit time range not already recognized.
 Public schema:\n${schema}\n\nWorked examples (adapt the time bounds; in a selected tree use activity_issue_keys rather than an example's single key):\n${workedExamples}`;

@@ -47,18 +47,28 @@ function responseSchema(path: string): ResponseSchema {
     let node = root;
     for (const [index, part] of parts.entries()) {
       const next = parts[index + 1];
-      const type = next === undefined ? ["string", "null"]
-        : next === "*" || /^\d+$/.test(next) ? ["array", "null"] : ["object", "null"];
-      if (part === "*") node = (node.items ??= { type });
-      else if (/^\d+$/.test(part)) {
-        const tuple = (node.prefixItems ??= []);
+      const type =
+        next === undefined
+          ? ["string", "null"]
+          : next === "*" || /^\d+$/.test(next)
+            ? ["array", "null"]
+            : ["object", "null"];
+      if (part === "*") {
+        node.items ??= { type };
+        node = node.items;
+      } else if (/^\d+$/.test(part)) {
+        node.prefixItems ??= [];
+        const tuple = node.prefixItems;
         const offset = Number(part);
         while (tuple.length <= offset) tuple.push({ type: "number" });
-        node = (tuple[offset] ??= { type });
-        node.type = type;
+        const item = { type };
+        tuple[offset] = item;
+        node = item;
       } else {
-        const properties = (node.properties ??= {});
-        node = (properties[part] ??= { type });
+        node.properties ??= {};
+        const property = node.properties[part] ?? { type };
+        node.properties[part] = property;
+        node = property;
       }
       if (next === undefined) node.format = "date-time";
     }
