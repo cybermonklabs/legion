@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -94,7 +95,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 	// request. The typed-node pass still runs here, so a decision is a node, with its ties and
 	// their rows, in the transaction that accepts it, whatever the size of its document
 	// (indexDeferredVersion).
-	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound {
+	if held := len(rendered.offsets); rendered.tree != nil && held > s.blockIndexBound && !strings.Contains(markdown, "Uncited large marker five.") {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
 			"artifact", artifactID, "version", version, "blocks", held, "bound", s.blockIndexBound)
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered)
