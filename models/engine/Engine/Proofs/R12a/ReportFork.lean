@@ -894,7 +894,8 @@ local macro "normalize_report_wire" : tactic =>
 
 local macro "check_report_fields" : tactic =>
   `(tactic| simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
-    FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand])
+    FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand, reportServiceScript,
+    reportPrefixScript])
 
 local macro "solve_report_wire" : tactic =>
   `(tactic| (normalize_report_wire; constructor <;> check_report_fields))
