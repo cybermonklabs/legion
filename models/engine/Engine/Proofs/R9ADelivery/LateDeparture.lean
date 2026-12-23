@@ -687,6 +687,39 @@ theorem currentNativeAttemptIsNotRetired (merge : OpaqueMerge.State) (t : RuleRu
   exact ⟨cannotRetireCurrentGeneration (a := ⟨key, .architect, .pending⟩) rfl rfl rfl rfl rfl,
     cannotRetireCurrentGeneration (a := incumbent) rfl rfl rfl rfl rfl⟩
 
+/-- If no later switch removes the exact attempt's native retirement
+eligibility, a recurring quiet sample suffices. Fairness is on the
+retirement selector, not on an assumed change to the attempt table. -/
+theorem stableStaleIncumbentEventuallyLeaves (r : Runner Original) (n id : Nat) (attempt : Attempt)
+    (daemon : DaemonService r)
+    (stableWhileRunning : ∀ m ≥ n, (world (r.state m)).daemon.attempts id = some attempt →
+      (r.state m).staleNativeIncumbent id attempt)
+    (quietRecurs : ∀ k ≥ n, ∃ m ≥ k, (r.state m).native.pendingInput = none) :
+    ∃ m ≥ n, (world (r.state m)).daemon.attempts id ≠ some attempt := by
+  apply Classical.byContradiction
+  intro denied
+  have stays (m : Nat) (later : n ≤ m) : (world (r.state m)).daemon.attempts id = some attempt := by
+    apply Classical.byContradiction
+    intro h
+    exact denied ⟨m, later, h⟩
+  obtain ⟨m, later, _, other, found, ended⟩ := r.retireWhenRecurring n id daemon (by
+    intro k after
+    obtain ⟨m, moved, clear⟩ := quietRecurs k after
+    have stored := stays m (Nat.le_trans after moved)
+    have stale := stableWhileRunning m (Nat.le_trans after moved) stored
+    obtain ⟨x, issue, _⟩ := stale.2.2.1
+    have uniform : r.policy m = Original := by simp [Runner.policy]
+    rw [uniform]
+    exact ⟨m, moved, _, .retireOlder _ id attempt x stored issue (Or.inr stale)
+      (by rw [stale.2.1]; decide), Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, clear]))⟩)
+  have same := Option.some.inj (found.symm.trans (stays m later))
+  subst other
+  have phase := (stableWhileRunning m later found).2.1
+  have contradiction := congrArg Attempt.phase (Option.some.inj (ended.symm.trans (stays (m + 1) (by omega))))
+  exact (by rw [phase] at contradiction; cases contradiction)
+
+#print axioms stableStaleIncumbentEventuallyLeaves
+
 #print axioms retireOldModeAfterActualAbort
 #print axioms currentNativeAttemptIsNotRetired
 
