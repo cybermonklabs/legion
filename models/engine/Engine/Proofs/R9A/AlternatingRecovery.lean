@@ -1296,6 +1296,143 @@ theorem alternatingArchitectService (merge : OpaqueMerge.State) (key : Escalatio
       simp [put, exact] at found
   exact (noTrackedStartInCycle merge m key id onlyRoot next action).elim
 
+private theorem noStepWithoutDrain {s t : RuleRunner.State} {i epoch : Nat} {event : RuleRunner.Event}
+    (active : ∃ owner, (s.native.drain.ledger s.fleet i).phase = .active owner)
+    (label : (∃ target, event = .drain (.finishSwitch i epoch target)) ∨ event = .drain (.abortSwitch i epoch))
+    (move : RuleRunner.Step Original s .dispatch event t) : False := by
+  obtain ⟨owner, ownerAt⟩ := active
+  rcases label with ⟨_, rfl⟩ | rfl <;>
+    cases move <;> cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
+    (have conflict := ownerAt.symm.trans (show (s.native.drain.ledger s.fleet i).phase = .draining _ _ from by assumption)
+     cases conflict)
+
+theorem alternatingScopedServices (merge : OpaqueMerge.State) {selects}
+    (need : FairContinuation.ScopedNeed selects) : ServicesAt (alternatingSettledTail merge) .dispatch selects := by
+  intro n recurring
+  obtain ⟨m, _, event, next, selected, move, _⟩ := recurring n (Nat.le_refl _)
+  let r := alternatingSettledTail merge
+  let s := r.state m
+  have facts := alternatingCutFacts merge m
+  have policy : r.policy m = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exfalso
+  cases need with
+  | conclusion i ep =>
+    change (∃ target, event = .drain (.finishSwitch i ep target)) ∨ event = .drain (.abortSwitch i ep) ∨
+      (s.modeIssue = some i ∧ _) at selected
+    rcases selected with ⟨target, exact⟩ | exact | ⟨attached, _⟩
+    · exact noStepWithoutDrain (facts.noDraining i) (Or.inl ⟨target, exact⟩) move
+    · exact noStepWithoutDrain (facts.noDraining i) (Or.inr exact) move
+    · cases facts.noAttached.symm.trans attached
+  | nativeDisposition i ep addr source =>
+    obtain ⟨⟨_, _, draining⟩, _⟩ := selected
+    obtain ⟨_, active⟩ := facts.noDraining i
+    cases active.symm.trans draining
+  | attachedDisposition i ep source =>
+    cases facts.noAttached.symm.trans selected.1
+
+theorem alternatingReleaseOperator (merge : OpaqueMerge.State) :
+    ReleaseOperatorService (alternatingSettledTail merge) := by
+  intro n ep active _
+  have ready := (alternatingTailFacts merge).1 n
+  have conflict : Fleet.Release.ready 1 = .active ep := ready.2.2.symm.trans active
+  cases conflict
+
+private def pendingTicket : StartClock := ⟨root, .architect, 1⟩
+private def oldGrantCursor (merge : OpaqueMerge.State) : GapControls.Cursor := { baseCursor merge with published := 3 }
+private def grantCursor (merge : OpaqueMerge.State) : GapControls.Cursor :=
+  ((oldGrantCursor merge).withFleet (atGrant merge).fleet).reconcile.cursor
+private def pendingBeforePause (merge : OpaqueMerge.State) : RuleRunner.State :=
+  tracked (grantLaunchState merge 5) (grantCursor merge)
+
+private def pendingPaused (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := pendingBeforePause merge
+  let f := { s.fleet with fleet := { s.fleet.fleet with release := .active 1 }, releaseActor := some (.operator 0) }
+  trackedFleet s (grantCursor merge) (.beginRelease 1) f
+
+private def pendingGotEnd (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := pendingPaused merge
+  { s with native := s.native.recordReleaseEnd s.fleet.fleet.release 1 }
+
+private def pendingReleased (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := pendingGotEnd merge
+  let f := { s.fleet with fleet := { s.fleet.fleet with release := .ready 1 }, releaseActor := none }
+  trackedFleet s (grantCursor merge) (.finishRelease 1) f
+
+private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) := by
+  have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
+      (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
+    .gap (atGrant merge) rfl (.reconnect _ (Or.inr (show 1 < 3 by decide)))
+      (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ impossible; cases impossible)) trivial trivial trivial
+  have readCurrent : ((grantCursor merge).withFleet (atGrant merge).fleet).actGuard (.start root 3) := by
+    refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+    rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+    have same : 0 = epoch :=
+      congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+    subst epoch
+    exact (Nat.not_lt_zero _) past
+  have write := addTracking (grantLaunchStep merge 4 (by decide)) (grantCursor merge) rfl
+    readCurrent rfl (by intro _ observed; cases observed)
+  let s := pendingBeforePause merge
+  let t := pendingPaused merge
+  have begins : TimedFleet.Step s.fleet .daemon (.beginRelease 1) t.fleet :=
+    .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+  have on : RuleRunner.Step Original s .daemon (.gap (.fleet (.beginRelease 1))) t :=
+    trackedDaemon rfl rfl rfl rfl begins trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+      (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
+  have offer : RuleRunner.Step Original t .daemon (.releaseEndInput 1) (pendingGotEnd merge) :=
+    .releaseEndInput _ _
+  have concludes : TimedFleet.Step (pendingGotEnd merge).fleet .daemon (.finishRelease 1) (pendingReleased merge).fleet :=
+    .finishRelease _ _ (.operator 0) _ rfl (.releaseFinished _ _ rfl)
+  have off : RuleRunner.Step Original (pendingGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (pendingReleased merge) :=
+    trackedDaemon rfl rfl rfl rfl concludes trivial ⟨trivial, rfl⟩
+      (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
+  exact .next (.next (.next (.next (.next (trackedGrantPrefix merge) caughtUp) write) on) offer) off
+
+private def pendingOffline (merge : OpaqueMerge.State) : OfflineWindow where
+  state := disconnected (pendingReleased merge) (grantCursor merge)
+  cursor := { grantCursor merge with connected := false }
+  tracks := rfl
+  down := rfl
+  unattached := rfl
+  configured := rfl
+  quiet := rfl
+  live := by exact (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
+  active := rfl
+  epoch := rfl
+  others := fun _ _ => rfl
+
+/-- The exact rooted pending ticket can reach an ordered release gap without
+being sent. Each phase of the alternating recovery denies its send. -/
+theorem pendingReleaseSendNeedsJointRecovery (merge : OpaqueMerge.State) :
+    let w := pendingOffline merge
+    RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) w.state ∧
+    (∀ phase, PendingStart (phaseState w phase) 3 pendingTicket ∧
+      (fleet (phaseState w phase)).release = .ready 1) ∧
+    ∀ phase t, ¬ RuleRunner.Step Original (phaseState w phase) .daemon (.gap (.fleet (.send 3))) t := by
+  let w := pendingOffline merge
+  have split : RuleRunner.Step Original (pendingReleased merge) .daemon (.gap .disconnect) w.state :=
+    disconnectEdge (s := pendingReleased merge) (c := grantCursor merge) rfl rfl rfl
+  refine ⟨.next (pendingReleasePrefix merge) split, ?_, ?_⟩
+  · intro phase
+    rcases phase with _ | _ | _ | _ | others <;> exact ⟨⟨rfl, rfl, rfl, rfl⟩, rfl⟩
+  · intro phase t action
+    obtain ⟨cursor, tracks⟩ := phaseGap w phase
+    have stored : (phaseState w phase).fleet.starts 3 = some pendingTicket := by
+      rcases phase with _ | _ | _ | _ | others <;> rfl
+    have cfg : (phaseState w phase).native.limits = some ({} : Limits) := by
+      rcases phase with _ | _ | _ | _ | others <;> rfl
+    obtain ⟨online, live⟩ := trackedSendUsesJointWindow tracks cfg stored action
+    refine phaseNoOverlap w phase ⟨?_, live⟩
+    intro observed present
+    have same := Option.some.inj (tracks.symm.trans present)
+    subst observed
+    exact online
+
+#print axioms pendingReleaseSendNeedsJointRecovery
+#print axioms alternatingScopedServices
+#print axioms alternatingReleaseOperator
 #print axioms alternatingArchitectService
 #print axioms alternatingCutFacts
 #print axioms alternatingSenderServices
