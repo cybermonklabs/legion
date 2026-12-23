@@ -13,7 +13,7 @@ You are its one judge.
 
 ## Step 2: Find the work that needs the role
 
-The case's fact names the deployment's role, its type, and the part of the issue that the role checks.
+The case's fact names the repository role, its type, and the part of the issue that the role checks.
 Read that fact first.
 Then find, in each plan, the task that does that part of the issue.
 Use each task's text and the case's records to identify that task.

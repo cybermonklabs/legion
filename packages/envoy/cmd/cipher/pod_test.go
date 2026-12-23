@@ -63,9 +63,9 @@ func TestEnrollPodProvesTheKeyItKeeps(t *testing.T) {
 // broker answers the token login 503 ISSUER_UNAVAILABLE with Retry-After: 5, the spacing of its
 // reads of a key set that failed, and the command waits it out: its next login leaves no sooner
 // than 5 s after the broker answered the first, so it reaches the broker no sooner than 5 s after
-// the first did. The set is served again 6 s after it failed, and the command completes: the
-// broker holds the enrollment it printed, and no refusal is left in enrollment.error. It runs on
-// the wall clock, which the broker's spacing of its reads of the set runs on too.
+// the first did. Restore the key set as soon as the broker has sent that refusal, so the next
+// legitimate retry can succeed. The broker holds the enrollment the command printed, and no
+// refusal is left in enrollment.error.
 func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv), and it replaces http.DefaultTransport, which the command's broker client sends through (newClient leaves its Transport unset).
 	rig := ciphertest.NewRig(t)
@@ -73,8 +73,6 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	out := filepath.Join(t.TempDir(), "keys")
 	tokenFile := writePodToken(t, rig.MintAccountPodToken(t, ciphertest.DaemonAccount, uuid.NewString(), time.Hour))
 
-	// Each token login the command sends: when it left, when its answer came back, and the
-	// answer's status.
 	type login struct {
 		sent, answered time.Time
 		status         int
@@ -93,15 +91,17 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 			each.status = resp.StatusCode
 		}
 		mu.Lock()
+		first := len(logins) == 0
 		logins = append(logins, each)
 		mu.Unlock()
+		if first && each.status == http.StatusServiceUnavailable {
+			rig.FailPodKeys(0)
+		}
 		return resp, err
 	})
 	t.Cleanup(func() { http.DefaultTransport = base })
 
 	rig.FailPodKeys(http.StatusServiceUnavailable)
-	restore := time.AfterFunc(6*time.Second, func() { rig.FailPodKeys(0) })
-	t.Cleanup(func() { restore.Stop() })
 	var stdout, stderr strings.Builder
 	if code := cmdEnrollPod("legion-daemon", tokenFile, out, podProjects{}, &stdout, &stderr); code != 0 {
 		t.Fatalf("enroll --pod through an unreadable key set = exit %d, stderr %q; want it to wait the outage out and enrol", code, stderr.String())

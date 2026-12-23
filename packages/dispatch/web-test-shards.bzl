@@ -16,7 +16,7 @@ _WEB_SHARDS = {
 }
 
 
-def web_test_shards(name, files, data, before):
+def web_test_shards(name, files, data):
     """Each web test file belongs to exactly one target in the public suite."""
     groups = {group: [] for group in _WEB_SHARDS}
     groups["other"] = []
@@ -38,7 +38,6 @@ def web_test_shards(name, files, data, before):
             name = target,
             size = "medium",
             srcs = srcs,
-            before = before,
             bun_args = ["web/src"],
             data = data,
             overlay = API_GENERATED,

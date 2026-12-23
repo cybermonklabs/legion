@@ -70,36 +70,19 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// itemRowTables are the rows an item's owner lock serialises: a comment, a message and an ask,
-// and the block-state row each of them owns, whose owed_at and windows_owed_at say what the
-// index still owes that item. They are the rows main's `select ... for no key update of t` held
-// and the advisory lock at refs.LockItemOwner does not.
 var itemRowTables = []string{
 	"comments", "messages", "asks",
 	"comment_block_state", "message_block_state", "ask_block_state",
 }
 
-// The writes the rule reads, their words apart by \s+ so this source folds to no write of its
-// own; on a folded statement, whose whitespace is one space, \s+ reads that one space.
 var (
-	// itemRowWrite matches a statement that writes an item row by name, wherever in the
-	// statement it sits.
 	itemRowWrite = regexp.MustCompile(
 		`\b(?:insert\s+into|update|delete\s+from)\s+(?:` + strings.Join(itemRowTables, "|") + `)\b`)
-	// formattedTableWrite matches a write whose table is a format verb (`update %s as target`,
-	// docs/anchor_refresh.go): the statement writes a table the rule cannot read, which may be an
-	// item row. The verb must be a string's, and an update must reach its `set` with no second
-	// verb in between, so that an error message counting a document's updates ("the room took
-	// the update %s ago", docs/append_gate.go) is not read as one.
 	formattedTableWrite = regexp.MustCompile(
 		`\b(?:insert\s+into|delete\s+from)\s+%[sq]\b|\bupdate\s+%[sq]\b[^%]*\bset\b`)
-	// writeKeywordTail matches the left half of a concatenation whose next operand is the table:
-	// `update ` + tables.state + ` set ...` (refs/item_blocks.go).
 	writeKeywordTail = regexp.MustCompile(`\b(?:insert\s+into|update|delete\s+from)\s+$`)
 )
 
-// itemOwnerLockRule is what an unlisted writer is told: the rule it broke, and where the rule is
-// proved, since this census proves only that the writer was named.
 const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one of their block-state rows takes that item's " +
 	"owner lock first - its issue's, or the document a comment or an ask on a document hangs on " +
 	"(store.LockOwner, through refs.LockItemOwner, api's lockedComment and lockCommentOwner, docs' " +
@@ -122,16 +105,16 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's five loaders
-// share one, the migration runners' four writers of their version tables share another and the
-// broker's hold store's five writers share a third - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
-// them still takes or holds it is read off no entry here.
+// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders
+// share one, going/eval's three writers share another, the migration runners' five writers of
+// their version tables share a third, the broker's hold store's five writers share a fourth,
+// the baseline cut's two writers share a fifth, and the relay's two claims share a sixth.
+// Everything else on the list holds the item's owner, which is what makes the advisory lock at
+// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
+// table, which proves it by holding it (item_row_owner_lock_test.go). Those that write inside
+// a transaction their caller opened rest on the lock that caller took, which no test here or
+// there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go) names each with why.
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
@@ -209,6 +192,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueDeletedPostSettlement": "the post's owner lock, which both deletes hold; its tables " +
 			"are comment_deliveries and message_deliveries, no item row",
 	},
+	"internal/dispatch/api/relay_intent.go": {
+		"intentClaimMirrorSQL": relayClaimException,
+	},
 	"internal/dispatch/api/reviews.go": {
 		"handBackApprovalAsk": "the document's owner lock (requireOpenOwner)",
 		"openApprovalAsk":     "the document's owner lock (requireOpenOwner)",
@@ -250,6 +236,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
 	},
+	"internal/dispatch/outbox/intents_adoption.go": {
+		"adoptAttempt": relayClaimException,
+	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
 			"reads the rows (LockCommentOwners): the backfill's comment batch (graphcensus's " +
@@ -286,12 +275,19 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    baselineCutException,
+		"recomputeVarying": baselineCutException,
+	},
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": versionTableException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -303,32 +299,11 @@ var ItemRowWriters = map[string]map[string]string{
 	},
 }
 
-// seedLoaderException is why the seed's five loaders are on the census with no lock, written so
-// that a reader of the allowlist can weigh the exception without leaving the file. An owner lock
-// serialises writers of one owner against each other, and cmd/dispatch-seed is a command a person
-// runs from a shell against an empty, migrated database, filling it before any server is started
-// on it (cmd/dispatch-seed/main.go): while it writes there is no second writer for a lock to
-// serialise it against. Run instead against a database a server serves, these five would write
-// comment, ask and message rows beside the routes, and each would need the owner lock every
-// serving writer takes; that is the line this exception sits on.
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
 	"shell, filling an empty database before any server is started on it, so while it writes " +
 	"there is no other writer for a lock to serialise it against; pointed at a database a " +
 	"server serves it would take the owner lock like every serving writer"
 
-// cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
-// no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
-// the fill names at run time (CursorFill.table), which is the shape the rule cannot read (a table
-// a runtime value fills), and that table is one CursorFillTables declares, priority_members_fill,
-// priority_members_fields_fill, priority_members_order_fill or issue_resolved_fill, no item row
-// (the rule holds every fill to the list). The batch's other writes are the fill's own statements
-// over its issues: the recompute (priority_members_recompute, issue_resolved_recompute), the
-// fields fill's update of priority_members' rows and, in its last batch, its delete of the rows
-// whose issue is gone, or the order fill's update of priority_members' rows, which write
-// priority_members or issue_resolved, no item row either, so there is no owner lock for the batch
-// to take. The locks it takes are priority_members_lock held exclusive, the advisory lock the
-// projections' triggers take shared or exclusive, and its progress row's, for the length of the
-// batch.
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
 	"(priority_members_fill, priority_members_fields_fill, priority_members_order_fill or " +
 	"issue_resolved_fill), no item row, and the batch's other writes are the fill's own statements " +
@@ -348,34 +323,27 @@ const cursorFillException = "none, and none to take: its table is a boot fill's 
 // statements write shown to be no item row and no projected table.
 var CursorFillTables = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
 
-// cursorFillPackage is the one package CursorFill is declared in, so the one a fill on it can be
-// declared in.
 const cursorFillPackage = report.ModulePath + "/internal/dispatch/store"
 
-// versionTableException is why the migration runners' writers of their version tables are on the
-// census with no lock. The table is the one each store's runner names at run time, Dispatch's
-// schema_migrations or the broker's broker_schema_migrations, which the rule cannot read (a table
-// a runtime value fills), and it is never an item row. internal/pgmigrate writes it under the
-// store's migration lock, and internal/pgmigrate/pgmigratetest writes it in a test's own
-// database, as an earlier runner would have, before the runner under test boots there.
 const versionTableException = "none, and none to take: the table is a migration runner's " +
 	"version table, which the store's runner names at run time (schema_migrations, " +
 	"broker_schema_migrations), never an item row; the runner writes it under the store's " +
 	"migration lock, and the test helpers in a test's own database"
 
-// holdTableException is why the broker's hold store's writers are on the census with no lock. Its
-// tables are the NATS writer hold's (nats_hold, nats_hold_log, nats_hold_records,
-// nats_hold_record_deletes and nats_cutover, migration 0044 of the broker's store), which
-// natshold.Store names at run time with its schema (Store.table), so the rule cannot read them (a
-// table a runtime value fills). None is an item row, and they live in the broker's database, which
-// no item's owner lock reaches.
 const holdTableException = "none, and none to take: the tables are the broker's NATS writer " +
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
-// located is one write the rule finds in a function: where it is, the function by its own name,
-// and the statement as the rule reads it.
+const relayClaimException = "none, and none to take: these build a claim statement from the " +
+	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +
+	"delivery_intents, never an item row; the publisher hold and the attempt row's own lock " +
+	"are what serialise them (dispatch://INFRA-7343, Decision 1)"
+
+const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
+	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +
+	"never an item row, and no server runs it"
+
 type located struct {
 	at        token.Pos
 	function  string
@@ -405,7 +373,6 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		writes = append(writes, unspelledTableWrites(folded, file.Syntax)...)
 		for _, write := range writes {
-			// A statement outside any function is a declaration, not a writer.
 			if write.function == "" {
 				continue
 			}
@@ -443,15 +410,11 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// cursorFillRule is what a CursorFill the rule does not admit is told.
 const cursorFillRule = "CursorFill.batch updates its fill's progress row by a table it names at run time, which no rule reads, " +
 	"so itemwriters and projectionwrites admit it for the fills itemwriters.CursorFillTables declares alone. Name the table " +
 	"there once its progress row and the tables its recompute and last statements write are shown to be no item row " +
 	"(cursorFillException) and no projected table (projectionwrites.RuntimeTableSites)"
 
-// reportCursorFills reports each CursorFill literal of files, the package's non-test files,
-// whose table is no string literal or a table CursorFillTables does not name, and each table of
-// the list that no such literal names.
 func reportCursorFills(pass *analysis.Pass, files []*ast.File) {
 	declared := map[string]bool{}
 	for _, file := range files {
@@ -481,10 +444,6 @@ func reportCursorFills(pass *analysis.Pass, files []*ast.File) {
 	}
 }
 
-// cursorFillLiterals are the CursorFill literals of literal, whose type is typ: literal itself
-// where typ is CursorFill or *CursorFill, and each literal with its type left out among its
-// elements, keys and values, read the same way at the array, slice or map type that gives it its
-// type. A literal that spells its own type is no element read here: the walk reaches it itself.
 func cursorFillLiterals(literal *ast.CompositeLit, typ ast.Expr) []*ast.CompositeLit {
 	if namesCursorFill(typ) {
 		return []*ast.CompositeLit{literal}
@@ -513,7 +472,6 @@ func cursorFillLiterals(literal *ast.CompositeLit, typ ast.Expr) []*ast.Composit
 	return fills
 }
 
-// namesCursorFill reports whether typ is CursorFill or *CursorFill.
 func namesCursorFill(typ ast.Expr) bool {
 	if pointer, ok := typ.(*ast.StarExpr); ok {
 		typ = pointer.X
@@ -522,8 +480,6 @@ func namesCursorFill(typ ast.Expr) bool {
 	return ok && name.Name == "CursorFill"
 }
 
-// cursorFillTable is the table a CursorFill literal names in its table field, and false where the
-// field is missing or no string literal.
 func cursorFillTable(literal *ast.CompositeLit) (string, bool) {
 	for _, element := range literal.Elts {
 		field, ok := element.(*ast.KeyValueExpr)
@@ -543,21 +499,14 @@ func cursorFillTable(literal *ast.CompositeLit) (string, bool) {
 	return "", false
 }
 
-// ownName is a function's own name, as the census keys it, from the name sqltext gives it: a
-// method's "Recv.Name" is its Name.
 func ownName(function string) string {
 	return function[strings.LastIndex(function, ".")+1:]
 }
 
-// writesAnItemRow reports whether one folded statement writes an item row by name, or writes a
-// table the rule cannot read, which may be one.
 func writesAnItemRow(statement string) bool {
 	return itemRowWrite.MatchString(statement) || formattedTableWrite.MatchString(statement)
 }
 
-// censusEntry is the file key of ItemRowWriters whose entry names function, declared in the file
-// at path within the module. The census is keyed by the path within the module, so a file is
-// matched by its suffix, as ownerlocks matches an entry of ownerlocks.OwnerRowLockSites.
 func censusEntry(path, function string) (string, bool) {
 	for file, functions := range ItemRowWriters {
 		if !strings.HasSuffix("/"+path, "/"+file) {
@@ -570,14 +519,6 @@ func censusEntry(path, function string) (string, bool) {
 	return "", false
 }
 
-// unspelledTableWrites is every write in a function of file whose table a runtime value fills: a
-// + chain whose left side ends in an insert, an update or a delete's keywords and whose next
-// operand is one the fold cannot read. The folded statement holds no table word for such a write -
-// the operand's literals fill its gap - so the shape is read off the expression, and the text
-// reported is the left side that names the keyword. Unlike the statements of the fold this walks
-// into a statement it has found: a write of this shape is a + chain inside the statement's own
-// chain. A write outside any function is a declaration, which run drops, so only functions are
-// walked.
 func unspelledTableWrites(folded *sqltext.Result, file *ast.File) []located {
 	var writes []located
 	for _, declared := range file.Decls {
@@ -591,8 +532,6 @@ func unspelledTableWrites(folded *sqltext.Result, file *ast.File) []located {
 			if !ok || chain.Op != token.ADD {
 				return true
 			}
-			// The three tests must all hold; the right side's comes first, so a chain it rules out
-			// costs no fold of the left side.
 			if _, ok := folded.Text(chain.Y); ok {
 				return true
 			}
@@ -600,7 +539,6 @@ func unspelledTableWrites(folded *sqltext.Result, file *ast.File) []located {
 			if !ok {
 				return true
 			}
-			// The left side, folded as a statement's text is.
 			left := sqltext.Collapse(text)
 			if !writeKeywordTail.MatchString(left) {
 				return true

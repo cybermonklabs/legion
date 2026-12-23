@@ -23,9 +23,6 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
 
 - Lint misses a namespace import (`import * as`) that shows an agent outside `features/refs/AgentName.tsx` (`ARCHITECTURE.md`), so review for it.
 
-- `bun run lint` checks the editor-stack imports described in `ARCHITECTURE.md`.
-  It refuses them under `web/src` except in `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
-
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
 
 - In a unit test, silence `console.error` only with `quietConsoleError()` (`__tests__/act-warnings.ts` says why): a row's own spy or replacement turns the act rule off.
