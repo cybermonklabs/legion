@@ -67,11 +67,19 @@ function wordsOf(text: string): string[] {
 }
 
 /** The words the full form shows for `markdown`: Dispatch's renderer with a turn's text props
- *  (`MarkdownText`), once it has drawn `figures` Mermaid figures. Without `cache` its references
- *  are unread (`resolveReferences: false`), so a reference reads as its written words, as it does
- *  in the held text with no lookup; with `cache` they resolve against what it holds, as a settled
- *  turn's do. */
-async function fullWords(markdown: string, cache?: QueryClient, figures = 0): Promise<string[]> {
+ *  (`MarkdownText`), once it has drawn `figures` Mermaid figures, formatted, or as its own
+ *  characters where `source` says its parse refuses it. Without `cache` its references are unread
+ *  (`resolveReferences: false`), so a reference reads as its written words, as it does in the
+ *  held text with no lookup; with `cache` they resolve against what it holds, as a settled turn's
+ *  do. */
+async function fullWords(
+  markdown: string,
+  {
+    cache,
+    figures = 0,
+    source = false,
+  }: { cache?: QueryClient; figures?: number; source?: boolean } = {}
+): Promise<string[]> {
   const view = renderWithQueries(
     createElement(MarkdownBody, {
       markdown,
@@ -98,7 +106,7 @@ async function fullWords(markdown: string, cache?: QueryClient, figures = 0): Pr
       expect(body.hasAttribute("data-markdown-pending")).toBe(false);
       expect(body.querySelectorAll("figure.dispatch-mermaid")).toHaveLength(figures);
     });
-    expect(body.hasAttribute("data-markdown-source")).toBe(false);
+    expect(body.hasAttribute("data-markdown-source")).toBe(source);
     return wordsOf(drawnText(body));
   } finally {
     view.unmount();
@@ -379,6 +387,26 @@ for (const [name, markdown] of CASES) {
   });
 }
 
+/** Texts the renderer's parse refuses whole, which the full form draws as their own characters:
+ *  each leaves a reading, whose type names its parents, at the text's top. */
+const REFUSED_TEXT: readonly (readonly [string, string])[] = [
+  [
+    "a decision whose content breaks its rule leaves the reading it holds at the text's top",
+    "::::decision{#d-1}\nThe **decision**.\n\n:::reading{#r-1}\nThe reading.\n:::\n\nAfter.\n::::",
+  ],
+  [
+    "a reading breaks the rule of a block whose type it does not name, which leaves it at the top",
+    "::::check\nRan **now**.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::\n\nTail.",
+  ],
+  ["a reading stands at the text's top", ":::reading{#r-1}\nThe **reading**.\n:::\n\nTail."],
+];
+
+for (const [name, markdown] of REFUSED_TEXT) {
+  test(`held text shows the words of the full form, as its own characters where the renderer refuses it: ${name}`, async () => {
+    expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown, { source: true }));
+  });
+}
+
 /** Typed blocks whose content breaks their type's content rule, which the full form draws as
  *  text, and the held text they draw: their fence lines as written around their words. */
 const REFUSED_CONTENT: readonly (readonly [string, string, string])[] = [
@@ -469,7 +497,7 @@ for (const [name, markdown, figures] of MERMAID) {
     globalThis.Worker = DrawingWorker as unknown as typeof Worker;
     resetMermaidDiagrams();
     try {
-      expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown, undefined, figures));
+      expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown, { figures }));
     } finally {
       resetMermaidDiagrams();
       globalThis.Worker = pageWorker;
@@ -778,7 +806,7 @@ for (const [name, markdown] of [...REFERENCED, ...UNNAMED]) {
     try {
       const cache = seededCache();
       expect(wordsOf(heldWords(markdown, cachedReferenceNames(cache)))).toEqual(
-        await fullWords(markdown, cache)
+        await fullWords(markdown, { cache })
       );
     } finally {
       for (const spy of spies) spy.mockRestore();
