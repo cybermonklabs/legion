@@ -59,9 +59,12 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 	return 0
 }
 
-// migrateRelease runs release work without starting any part of the serving process.
+// migrateRelease runs release work without starting any part of the serving process. Its store
+// carries the transaction watch (store.OpenServer), as the server's does: the release passes it runs
+// share the database with serving pods, and the migration runner's own transactions stay outside
+// the watch as they do at a boot.
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := store.OpenServer(ctx, boot.DatabaseURL)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
