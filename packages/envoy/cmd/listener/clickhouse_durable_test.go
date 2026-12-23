@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedCreates is a clickHouseDurableCreator that counts the creates asked of it.
 type countedCreates struct{ asked int }
 
 func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
@@ -23,9 +22,6 @@ func (c *countedCreates) EnsureClickHouseDurable(context.Context) error {
 	return nil
 }
 
-// An edge or host listener makes no ClickHouse durable, and a shared listener does. A grant read
-// that gets no answer is logged at WARN rather than treated as a refusal, since nothing asks again
-// until the next start.
 func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	errUnanswered := errors.New("read the session consumers' grant: nats: timeout")
@@ -64,10 +60,6 @@ func TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable(t *test
 	}
 }
 
-// On a server that refuses the session consumers' calls to Dispatch's user (grantHub), the start
-// of the listener beside envoy-dispatch, its consumer-grant answer read through its own session
-// delivery as main.go reads it, sends no request for ClickHouse's durable: the server logs none,
-// and no durable is made. The same start as the listener's user makes it, with its five filters.
 func TestTheListenerBesideDispatchSendsNoRequestForClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)

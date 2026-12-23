@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
+    size = "small",
     srcs = [
         "agent_available_bound_test.go",
         "approval_after_rejoin_table_test.go",

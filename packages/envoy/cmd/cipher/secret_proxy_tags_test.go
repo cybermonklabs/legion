@@ -128,10 +128,8 @@ func TestTheProxyFlagsRefuseEveryOtherForm(t *testing.T) {
 			narrowedRetag  = "--proxy-narrowed is " + policy.ProxyNarrowedTrue + " or " + tagNone + " " + valueNotPrinted
 		)
 		for _, c := range []struct {
-			args []string
-			want string
-			// value is the refused value, which the refusal must not print, or "" where the
-			// refusal is of no value of the user's.
+			args  []string
+			want  string
 			value string
 		}{
 			{create("--proxy", "GitHub"), proxyForm, "GitHub"},
@@ -233,8 +231,6 @@ func TestSecretShowAndJSONPrintTheProxyTags(t *testing.T) {
 	})
 }
 
-// checkProxyFields fails t unless view carries the proxy and proxy_narrowed fields, each the
-// string want names, "" included: a missing field and a null are not the empty string.
 func checkProxyFields(t *testing.T, what string, view map[string]any, want [2]string) {
 	t.Helper()
 	for i, field := range []string{"proxy", "proxy_narrowed"} {

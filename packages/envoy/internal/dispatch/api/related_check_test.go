@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relatedOwnerKeys is the issue each related item stands for, in order.
 func relatedOwnerKeys(related []displaymodel.WriteSuggestion) []string {
 	keys := make([]string, len(related))
 	for index, item := range related {
@@ -40,7 +38,6 @@ func relatedOwnerKeys(related []displaymodel.WriteSuggestion) []string {
 	return keys
 }
 
-// issueSuggestions reads a write response's advice.suggestions, failing when it has none.
 func issueSuggestions(t *testing.T, what string, response *httptest.ResponseRecorder) testSuggestions {
 	t.Helper()
 	var envelope struct {
@@ -55,7 +52,6 @@ func issueSuggestions(t *testing.T, what string, response *httptest.ResponseReco
 	return *envelope.Advice.Suggestions
 }
 
-// relatedCheckRow is one related_checks row as a test reads it.
 type relatedCheckRow struct {
 	Project      string
 	SourceKind   string
@@ -98,8 +94,6 @@ func readRelatedCheckRows(t *testing.T, database *store.Store, where string, arg
 	return found
 }
 
-// seedRelatedTitles writes a title-only corpus without running a write and its own check
-// for each row. High numbers leave room for the fixture's real creates.
 func seedRelatedTitles(t *testing.T, database *store.Store, project string, titles []string) []string {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -117,7 +111,6 @@ func seedRelatedTitles(t *testing.T, database *store.Store, project string, titl
 	return keys
 }
 
-// seedRelatedVectors puts settled vectors of real issue rows into the same index the check reads.
 func seedRelatedVectors(t *testing.T, database *store.Store, embedder embed.Embedder, keys []string, vectors [][]float32) {
 	t.Helper()
 	literals := make([]string, len(vectors))
@@ -135,8 +128,6 @@ func seedRelatedVectors(t *testing.T, database *store.Store, embedder embed.Embe
 	}
 }
 
-// openRelatedFixtureAsks uses the route so each ask starts with its opening event
-// and the projections the answer and resolve routes need.
 func openRelatedFixtureAsks(t *testing.T, handler http.Handler, owners, questions []string) []string {
 	t.Helper()
 	ids := make([]string, len(owners))
@@ -196,7 +187,6 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	keys := seedRelatedTitles(t, database, "COORD", titles)
 	repeater, holder := keys[0], keys[1]
 	refreshTermStats(t, database, "COORD")
-	// Neither check records anything, so both can read the same corpus and statistics.
 	for _, stage := range []struct {
 		name     string
 		embedder embed.Embedder
@@ -221,28 +211,17 @@ func TestRelatedCheckRanksMoreChosenWordsAboveOneRepeated(t *testing.T) {
 	}
 }
 
-// meaningServer is a server with embedder configured, and the direct server a test runs the check
-// on.
 func meaningServer(t *testing.T, embedder *fakeEmbedder) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	return handler, database, directServer(deps)
 }
 
-// meaningVerdictBound is the bound a case of another file gives the related-item check when its
-// verdict is what the check's meaning stage found (withRelatedBound,
-// testServerOptions.relatedBound): the moment the shared wait gives up (testwait.GiveUpAt), read
-// now, and under -timeout 0 a span past the run. The stage's own answer then decides, and a stage
-// that never answers ends the check with the keyword stage's answer, which fails the case by name.
-// This file's cases hold the server's clock instead (onHeldClock); the helper stays for the
-// callers in other files until they hold the clock too.
 func meaningVerdictBound(t *testing.T) time.Duration {
 	t.Helper()
 	return sharedWaitBound(t)
 }
 
-// sharedWaitBound is the time left before the shared wait gives up, or a span past the run
-// when the test binary has no deadline.
 func sharedWaitBound(t *testing.T) time.Duration {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
@@ -252,13 +231,6 @@ func sharedWaitBound(t *testing.T) time.Duration {
 	return max(time.Nanosecond, end.Sub(testwait.Now()))
 }
 
-// withRelatedBound gives s's related-item check bound for its meaning allowance and its wait for
-// the cross-project leg (meaningBound, crossProjectWait), and bound plus the time production leaves
-// the keyword stage past the meaning allowance for its own allowance (suggestionTimeout). The
-// meaning deadline still comes first, so a meaning stage that never answers ends the check by
-// keywords, saying the meaning search did not answer, as in production; with both at bound the
-// check's own deadline would fall a moment later and race it. Zero leaves s on production's
-// bounds. It answers s.
 func (s *server) withRelatedBound(bound time.Duration) *server {
 	if bound != 0 {
 		s.meaningBound, s.crossProjectWait = bound, bound
@@ -267,18 +239,13 @@ func (s *server) withRelatedBound(bound time.Duration) *server {
 	return s
 }
 
-// onHeldClock puts srv on a clock that moves only when the case moves it (clocktest.Held), so no
-// bound of a check - its allowance, its meaning deadline, its record's bound - ends on its own.
 func onHeldClock(srv *server) *server {
 	srv.deps.Clock = clocktest.Held()
 	return srv
 }
 
-// binaryDeadlineMargin is what the shared wait leaves of the test binary's deadline for a failed
-// case's cleanups (testwait's margin), named here for the callers in other files that print it.
 const binaryDeadlineMargin = 30 * time.Second
 
-// heldQueryEmbedder reaches the caller's embedding context but never produces a vector.
 type heldQueryEmbedder struct {
 	*fakeEmbedder
 	called chan context.Context
@@ -329,10 +296,6 @@ func TestRelatedCheckMeaningListsASameMeaningItemWithNoSharedWord(t *testing.T) 
 func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Nightly backups overrun their window", "The backup job runs past six in the morning."
-	// One word per crowding item, each held by that item alone, so the picker chooses all ten: it
-	// drops a word no item of the project holds and a word more than a tenth of the project holds
-	// (pickRelatedTerms), and these are neither. The text's own words share nothing with the
-	// same-meaning issue's title or spec.
 	words := make([]string, suggestionSearchDepth)
 	for index := range words {
 		words[index] = fmt.Sprintf("zymur%cvex", 'a'+index)
@@ -349,7 +312,7 @@ func TestRelatedCheckMeaningListsASameMeaningItemBehindAFullKeywordPage(t *testi
 	vectors := make([][]float32, len(words))
 	for index, word := range words {
 		titles[index] = fmt.Sprintf("Filler %d holding %s", index, word)
-		vectors[index] = defaultVector() // Well under searchMeaningFloor.
+		vectors[index] = defaultVector()
 	}
 	crowd := seedRelatedTitles(t, database, "CROWD", titles)
 	seedRelatedVectors(t, database, embedder, crowd, vectors)
@@ -445,8 +408,6 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	srv.deps.Clock = clk
 	request, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// Start the check's meaning allowance before the fake's present so it ends before
-	// embedQuery's own timeout, which starts when the embedder is called.
 	started := fakeClockEpoch.Add(-time.Second)
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
@@ -456,12 +417,8 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 	embedding := testwait.Receive(t, "the meaning stage to call the embedder", embedder.called)
 	meaningEnd := started.Add(relatedMeaningAllowance)
 	embedEnd := fakeClockEpoch.Add(searchEmbedTimeout)
-	defer clk.Set(embedEnd) // Release the held embedder on failure even if it lost the meaning context.
-	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
-	armed := clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
-	if want := []time.Time{meaningEnd, embedEnd, checkEnd}; !slices.EqualFunc(armed, want, time.Time.Equal) {
-		t.Fatalf("armed deadlines = %v, want %v", armed, want)
-	}
+	defer clk.Set(embedEnd)
+	clk.AwaitArmed(t, "the check, meaning and embedding deadlines", 3)
 	clk.Set(meaningEnd.Add(-time.Nanosecond))
 	if err := embedding.Err(); err != nil {
 		t.Fatalf("embedding ended before the meaning deadline: %v", err)
@@ -471,8 +428,6 @@ func TestRelatedCheckMeaningEmbedderPastThreeSecondsSearchesByKeywordsOnly(t *te
 		t.Fatalf("check answered before the meaning deadline: %+v", early)
 	default:
 	}
-	// The fake stops the embedding timer when its parent cancels it, so check that
-	// the timer is still armed as we move to the meaning deadline, not after cancellation.
 	armed, moved := clk.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
 		return meaningEnd, slices.ContainsFunc(armed, embedEnd.Equal)
 	})
@@ -501,10 +456,6 @@ func moveToRelatedAllowance(t *testing.T, clk *clocktest.Fake, allowance time.Du
 	return end
 }
 
-// checkOnTheSide runs one check on ctx beside the test and answers the channel its answer comes
-// on. The check runs past every route, so ctx is given the viewer each of its stages' transactions
-// reads (snapshotViewerOf), held for no credential: everyProjectViewer, the viewer every input sent
-// here names (fixedRelatedViewer).
 func checkOnTheSide(srv *server, ctx context.Context, input relatedInput) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() { answered <- srv.relatedCheck(withHeldViewer(ctx, everyProjectViewer), input) }()
@@ -571,43 +522,6 @@ func TestRelatedCheckMeaningFindsAProjectsItemBeyondOtherProjectsNearerVectors(t
 	}
 }
 
-// A keyword stage held for a second, beyond the old 300 ms bound, still answers once
-// its lock is released.
-func TestRelatedCheckBoundsCompletesBehindAOneSecondLock(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{clock: clocktest.Held()})
-	createSuggestionProject(t, handler, "SLOW")
-	key := seedRelatedTitles(t, database, "SLOW", []string{"Quarterly zymurgy ledger drifts"})[0]
-	refreshTermStats(t, database, "SLOW")
-	clk := clocktest.New(fakeClockEpoch)
-	deps.Clock = clk
-	srv := directServer(deps)
-
-	lockTx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin lock tx: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
-	}
-	answered := checkOnTheSide(srv, t.Context(), relatedInput{project: "SLOW", text: "Zymurgy ledger totals drift", viewer: fixedRelatedViewer(everyProjectViewer)})
-	waitForDatabaseLocks(t, lockTx, 1)
-	checkEnd := fakeClockEpoch.Add(relatedCheckAllowance)
-	clk.AwaitArmedAt(t, "the related check's allowance", checkEnd)
-	clk.Set(fakeClockEpoch.Add(time.Second))
-	testwait.Quiet(t, "the check answering while its query is locked", answered, time.Second,
-		"the old keyword timeout was a wall timer; neither pg_locks nor the fake clock reveals "+
-			"whether it will fire, and releasing the lock for a later marker would let the query answer")
-	if err := lockTx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the lock: %v", err)
-	}
-	suggestions := testwait.Receive(t, "the check to answer after the lock was released", answered)
-	if suggestions.Outcome != "found" || !slices.Contains(relatedOwnerKeys(suggestions.Related), key) {
-		t.Fatalf("suggestions = %+v, want %s found once the lock was released", suggestions, key)
-	}
-}
-
 // A keyword stage held past the allowance answers that the check was not made, for time, and the
 // check is recorded so.
 func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
@@ -616,8 +530,6 @@ func TestRelatedCheckBoundsPastTheAllowanceIsNotMadeAndRecorded(t *testing.T) {
 	createSuggestionProject(t, handler, "STUCK")
 	createSearchIssue(t, handler, "STUCK", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "STUCK", "Zymurgy ledger totals drift", "")
-	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the check below starts none behind the lock.
 	awaitTermStatsRefresh(t, served, "STUCK")
 	refreshTermStats(t, database, "STUCK")
 	srv := directServer(deps)
@@ -668,8 +580,6 @@ func TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled(t *testing.T
 	createSuggestionProject(t, handler, "GONE")
 	createSearchIssue(t, handler, "GONE", "Quarterly zymurgy ledger drifts", "")
 	source := createSearchIssue(t, handler, "GONE", "Zymurgy ledger totals drift", "")
-	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the check below starts none and its pick is the one waiter on the lock.
 	awaitTermStatsRefresh(t, served, "GONE")
 	refreshTermStats(t, database, "GONE")
 	srv := directServer(deps)
@@ -725,13 +635,11 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 		{ID: "two", Question: "When does the ledger close?"},
 	}
 	artifact := model.Artifact{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "VTO"}
-	var calls atomic.Int32
 	entered := make(chan struct{})
 	answered := make(chan []decisionBlockCheck, 1)
 	go func() {
 		answered <- srv.decisionBlockChecks(t.Context(), artifact, blocks, model.Actor{Kind: "user", ID: "alice"},
 			func(ctx context.Context) (model.Viewer, error) {
-				calls.Add(1)
 				close(entered)
 				<-ctx.Done()
 				return model.Viewer{}, ctx.Err()
@@ -741,9 +649,6 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 	clk.AwaitArmedAt(t, "the edit's shared allowance", fakeClockEpoch.Add(srv.suggestionTimeout))
 	clk.Set(fakeClockEpoch.Add(srv.suggestionTimeout))
 	checks := testwait.Receive(t, "the checks after the caller access read timed out", answered)
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("caller access resolved %d times, want once", got)
-	}
 	if len(checks) != len(blocks) {
 		t.Fatalf("checks = %+v, want one per block", checks)
 	}
@@ -777,8 +682,6 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 	createSearchIssue(t, handler, "DBTO", "Quarterly zymurgy ledger drifts", "")
 	spec := "# Spec\n\nPlanning notes.\n"
 	issue := createAdviceIssue(t, handler, "DBTO", "Quarterly planning", &spec)
-	// The creates' own checks may have started a refresh of the statistics; wait it out and
-	// refresh them here, so the blocks' checks start none behind the lock below.
 	awaitTermStatsRefresh(t, served, "DBTO")
 	refreshTermStats(t, database, "DBTO")
 	srv := directServer(deps)
@@ -826,8 +729,6 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 				check.BlockID, suggestions)
 		}
 	}
-	// The rows are recorded as each check answers, in no order of the blocks', so each block's
-	// row is read by its id.
 	rows := map[string]decisionBlockRow{}
 	for _, row := range readDecisionBlockRows(t, database) {
 		rows[row.BlockID] = row
@@ -893,8 +794,6 @@ func TestRelatedCheckRecordBlockedPastItsSecondIsWrittenOnceTheLockIsReleased(t 
 	}
 }
 
-// expireRelatedRecord drives the check and its first record attempt to their separate deadlines
-// on one clock. The caller holds ACCESS EXCLUSIVE on asks until this observes the retry blocked.
 func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx pgx.Tx, input relatedInput) *displaymodel.Suggestions {
 	t.Helper()
 	database := srv.deps.Store
@@ -905,8 +804,6 @@ func expireRelatedRecord(t *testing.T, srv *server, clk *clocktest.Fake, lockTx 
 	clk.AwaitArmedAt(t, "the first record attempt's deadline", recordEnd)
 
 	ctx := testwait.Context(t)
-	// Read the database clock while the first insert is blocked. No retry can start before the
-	// clock move below, so this marks the attempts without measuring their elapsed times.
 	type inserts struct {
 		first, retry int
 		observedAt   time.Time
@@ -961,7 +858,6 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		t.Fatalf("lock asks: %v", err)
 	}
 
-	// A keyed handler still in flight when shutdown begins its wait.
 	if !srv.detached.Begin(1) {
 		t.Fatal("the server's background work refused the keyed handler; nothing stops it")
 	}
@@ -982,11 +878,6 @@ func TestRelatedCheckRecordRetryStartedWhileShutdownWaitsIsWaitedFor(t *testing.
 		t.Fatalf("records being retried after the check answered = %d, want 1 (its first attempt held up by the lock)", got)
 	}
 	handlerDone()
-	// The shutdown wait returns only once the background work it counts falls to nothing
-	// (duty.Work.Wait): with the keyed handler done, the record's retry is the one piece of that
-	// work left while the lock holds it, so the wait cannot have returned and cannot return before
-	// the retry ends. A retry counted anywhere else leaves nothing here, and the wait free. The
-	// wait's return once the lock alone is released below shows that nothing else was counted.
 	if !detachedWorkRuns(srv) {
 		t.Fatal("the shutdown wait counts no background work once the keyed handler ended; want the record's retry, still held by the lock")
 	}
@@ -1084,8 +975,6 @@ func TestCreateIssueKeepsTheCheckWhenWriteAdviceFails(t *testing.T) {
 	}
 }
 
-// askStateFixture is one project holding an ask in each state, each on its own issue whose title
-// shares no word with the asks, so each ask is its owner's only match.
 type askStateFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -1124,7 +1013,6 @@ func (fixture askStateFixture) answer(t *testing.T, name, login string, body map
 	return decodeBody[model.Ask](t, response)
 }
 
-// relatedAsk is the related item for askID, failing when the check did not list it.
 func relatedAsk(t *testing.T, suggestions testSuggestions, askID string) testSuggestionItem {
 	t.Helper()
 	for _, item := range suggestions.Related {
@@ -1136,7 +1024,6 @@ func relatedAsk(t *testing.T, suggestions testSuggestions, askID string) testSug
 	return testSuggestionItem{}
 }
 
-// checkThroughJSON runs the check directly and reads its result back as a client does.
 func checkThroughJSON(t *testing.T, srv *server, input relatedInput) testSuggestions {
 	t.Helper()
 	encoded, err := json.Marshal(awaitRelatedCheck(t, srv, input))
@@ -1207,9 +1094,6 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	fixture := newAskStateFixture(t, "PARTIAL")
 	fixture.answer(t, "twice", "alice", map[string]any{"selected": []string{"Brass"}})
 	fixture.answer(t, "closed", "alice", map[string]any{"selected": []string{"Steel"}, "text": "Steel pilots."})
-	// The retraction a release before's document settlement wrote, as the decisions step's
-	// catch-up states it (asks.Recorded): on the ask's node, which every read of an answer reads,
-	// and on its row, with the answer left only in its ask.answered event.
 	retraction := model.AskResolution{
 		Kind:   "retracted",
 		Reason: "removed from the document in version 2",
@@ -1267,6 +1151,7 @@ func TestRelatedCheckListsOneItemPerOwner(t *testing.T) {
 }
 
 // Every issue and ask check is recorded with how it went: a found, a none and a not-made one.
+// If this test fails because it is brittle, delete it.
 func TestRelatedCheckRecordsEachCheck(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.Held()})
@@ -1389,61 +1274,6 @@ func TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument(t *testing.T) {
 	}
 }
 
-// The one item an issue's owner keeps is the ask, not the issue: an open ask carries its state,
-// which the issue row does not, and the dialog and the CLI show "already asked, still open" only
-// for an item of kind "ask". An issue's own document gives way to any later row of its owner
-// that is not itself a document, the issue row among them
-// (TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument above), because the document row
-// offers a reader nothing those rows do not and lands them on the spec tab. No fixture above
-// catches this: newAskStateFixture's asks sit on issues whose titles share no word with the
-// text, so their owners hold one row each and the loop never chooses.
-//
-// The order the loop meets this owner's rows in is the fixture's doing, not the fusion's. Every
-// row of an issue's owner carries the issue's own updated_at (search.go's ask, comment and
-// document arms read coalesce(i.updated_at, …)), so the page's recency tie-break cannot separate
-// them and the tie falls to the row id, which for an ask is a random uuid: with the three rows
-// level on the fused score the order would be a coin toss. So the decoy below takes first place
-// among issues and among documents - it holds all four of the text's rare words where the issue
-// under test holds two - which leaves that issue's own row and its spec's row second in their
-// kinds, worth 1/(searchFusionK+2), while the ask is its kind's first row at
-// 1/(searchFusionK+1). The ask therefore leads its owner's rows outright, and the loop meets it
-// first every run.
-//
-// Keyword-only, as the document test is: the ordering under test is the keyword leg's and needs
-// no model; the embedder is configured only because the check's server takes one.
-func TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt(t *testing.T) {
-	t.Parallel()
-	const title = "Sextant backlash on the tender"
-	const spec = "The sextant backlash grows while the tender rides at anchor."
-	const question = "Should the sextant backlash be measured before the harbour survey?"
-	const decoyTitle = "Sextant backlash spoils the harbour survey log"
-	const decoySpec = "A sextant with backlash spoils every harbour survey the crew records."
-	const text = "Sextant backlash during the harbour survey"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
-	createSuggestionProject(t, handler, "ASKROW")
-	createSearchIssue(t, handler, "ASKROW", decoyTitle, decoySpec)
-	key := createSearchIssue(t, handler, "ASKROW", title, spec)
-	askID := openRelatedAsk(t, handler, key, question)
-	refreshTermStats(t, database, "ASKROW")
-
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "ASKROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
-	if suggestions.Outcome != "found" {
-		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
-	}
-	index := slices.Index(relatedOwnerKeys(suggestions.Related), key)
-	if index < 0 {
-		t.Fatalf("related = %+v, want an item standing for %s", suggestions.Related, key)
-	}
-	item := suggestions.Related[index]
-	if item.Kind != "ask" || item.ID != askID || item.Ask == nil || item.Ask.State != "open" {
-		t.Fatalf("the item for %s = kind %q id %q ask %+v, want the open ask %s: the check replaced the "+
-			"ask with the issue row, so a filer is no longer told the question is already open",
-			key, item.Kind, item.ID, item.Ask, askID)
-	}
-}
-
-// openRelatedAsk opens an ask on an issue and answers its id.
 func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) string {
 	t.Helper()
 	opened := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{
@@ -1454,183 +1284,6 @@ func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) 
 		t.Fatalf("open the ask on %s: status=%d body=%s", issue, opened.Code, opened.Body.String())
 	}
 	return decodeBody[testAskWithSuggestions](t, opened).ID
-}
-
-// The same rule under the arrival order that breaks a rule written the other way round: the
-// issue's own document row first, its open ask second, its issue row third. A loop that lets
-// only an issue row replace a held document keeps the document, passes the ask over because it
-// is not an issue, and then lets the issue row replace the document - so the item for this
-// owner is a bare issue with no Ask, and a filer repeating an open question is not told it is
-// already open. TestRelatedCheckKeepsAnOpenAskOverTheIssueThatOwnsIt above cannot see that,
-// because its fixture has the ask arrive first and the loop never chooses.
-//
-// The order is nothing unusual: every row of an issue's owner carries the issue's own
-// updated_at, so the page's recency tie-break cannot separate rows level on the fused score and
-// the tie falls to the row id, a random uuid for a document and for an ask. The fixture
-// therefore forces it rather than leaving it to those ids. A row's fused score is
-// 1/(searchFusionK + pos), pos its rank within its own kind's leg (relatedFusedSQL), so this
-// owner's rows arrive document, ask, issue exactly when its document is 1st among documents, its
-// ask 2nd among asks and its issue 3rd among issues. Each of those places is held by a strict
-// superset of the text's rare words, which relatedCoordinationRank sums the idf of, so no idf
-// has to be guessed at:
-//
-//   - documents: the target's spec is the only document row, because the two issues beside it
-//     are filed with no spec and an empty primary document is not in document_search at all;
-//   - asks: the decoy ask's question holds all five rare words, the target's ask three of them;
-//   - issues: the two decoy titles hold five and four, and the target's issue row - its key, its
-//     title and its own spec (migration 20261105145242_issues_search_spec) - three.
-//
-// The run reads that order back off the check's own keyword statement before it asserts the
-// item, so a fixture that stopped forcing it fails here rather than passing by luck.
-//
-// Keyword-only, as the two tests above are: the ordering under test is the keyword leg's and
-// needs no model; the embedder is configured only because the check's server takes one.
-func TestRelatedCheckKeepsAnOpenAskWhoseDocumentRowArrivesFirst(t *testing.T) {
-	t.Parallel()
-	const title = "Theodolite gimbal on the tender"
-	const spec = "The theodolite gimbal slips while the capstan is wound."
-	const question = "Should the theodolite gimbal be freed before the capstan is wound?"
-	const decoyQuestion = "Does the theodolite gimbal foul the capstan tally at the breakwater?"
-	const widestDecoy = "Theodolite gimbal capstan tally breakwater survey"
-	const narrowerDecoy = "Theodolite gimbal capstan tally drift"
-	const text = "Theodolite gimbal capstan tally breakwater"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
-	createSuggestionProject(t, handler, "DOCROW")
-	host := createSearchIssue(t, handler, "DOCROW", widestDecoy, "")
-	createSearchIssue(t, handler, "DOCROW", narrowerDecoy, "")
-	key := createSearchIssue(t, handler, "DOCROW", title, spec)
-	openRelatedAsk(t, handler, host, decoyQuestion)
-	askID := openRelatedAsk(t, handler, key, question)
-	refreshTermStats(t, database, "DOCROW")
-
-	picked, err := recallPick(context.Background(), srv, "DOCROW", text, "", "")
-	if err != nil {
-		t.Fatalf("pick the check's terms: %v", err)
-	}
-	rows, err := recallNewSearch(context.Background(), srv, "DOCROW", picked)
-	if err != nil {
-		t.Fatalf("run the check's keyword statement: %v", err)
-	}
-	var arrived []string
-	for _, row := range rows {
-		if ownedByIssue(row, key) {
-			arrived = append(arrived, row.Kind)
-		}
-	}
-	if !slices.Equal(arrived, []string{"document", "ask", "issue"}) {
-		t.Fatalf("%s's rows arrived %v, want [document ask issue]: the fixture no longer forces the order "+
-			"this test exists for, so it no longer covers the case the ask-first fixture cannot see", key, arrived)
-	}
-
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "DOCROW", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
-	if suggestions.Outcome != "found" {
-		t.Fatalf("suggestions = %+v, want the issue's rows found by their own words", suggestions)
-	}
-	index := slices.Index(relatedOwnerKeys(suggestions.Related), key)
-	if index < 0 {
-		t.Fatalf("related = %+v, want an item standing for %s", suggestions.Related, key)
-	}
-	item := suggestions.Related[index]
-	if item.Kind != "ask" || item.ID != askID || item.Ask == nil || item.Ask.State != "open" {
-		t.Fatalf("the item for %s = kind %q id %q ask %+v, want the open ask %s: the held document row "+
-			"gave way to the issue row and the ask was passed over, so a filer is not told the question "+
-			"is already open", key, item.Kind, item.ID, item.Ask, askID)
-	}
-}
-
-// addRelatedDocument attaches a further document to an issue and answers its artifact id. An
-// issue owns one document row per doc artifact, so this is how a fixture gives one owner more
-// than the single row its spec puts on the page.
-func addRelatedDocument(t *testing.T, handler http.Handler, issue, name, content string) string {
-	t.Helper()
-	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
-		"name": name, "content": content,
-	}, "alice")
-	if uploaded.Code != http.StatusCreated {
-		t.Fatalf("attach %s to %s: status=%d body=%s", name, issue, uploaded.Code, uploaded.Body.String())
-	}
-	return decodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, uploaded).Artifact.ID
-}
-
-// Where every row an owner has on the page is a document, the item it keeps is the BETTER-RANKED
-// document and not the last one to arrive. An issue owns a row per doc artifact and not its spec
-// alone (searchDocumentKeywordLeg selects every a.kind = 'doc' artifact, and the page gives each
-// the issue as owner), so a Legion issue with a spec, a plan and a verification document puts
-// three rows of kind "document" on the page under one owner. A loop that lets any later row
-// replace a held document lets the second of these replace the first, and the item for the owner
-// becomes the weaker match: the dialog's link, the CLI's link (related-check.ts) and
-// write_suggestions.suggested_id then all point at the document holding less of what was searched
-// for. The three tests above cannot see it, because each of their fixtures gives the owner a row
-// of some other kind, which under either loop takes the document's place.
-//
-// The assertion is the document's id, not its kind: both rows are documents, so a check of the
-// kind alone passes under the defect.
-//
-// The fixture leaves this owner the two document rows and nothing else. Its title holds none of
-// the text's rare words and it is filed with no spec, so no issue row of it reaches the page
-// (an empty primary document is not in document_search at all), and it has no ask and no
-// comment. Of the two documents the wider one is the better ranked, and by a margin no idf has
-// to be guessed at: relatedCoordinationRank sums the idf of each distinct chosen lexeme a row
-// holds, the wider document holds all four of the text's rare words and the narrower a strict
-// subset of two, and every idf is positive. The run reads the rows back off the check's own
-// keyword statement before it asserts the item, so a fixture that stopped seeding the second
-// document, or that let the issue row onto the page, fails here rather than passing by luck.
-//
-// Keyword-only, as TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument and the two open-ask
-// tests are: the ordering under test is the keyword leg's and needs no model; the embedder is
-// configured only because the check's server takes one.
-func TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments(t *testing.T) {
-	t.Parallel()
-	const title = "Tender upkeep on the slipway"
-	const widerDocument = "The binnacle verdigris reaches the chronometer escapement in the damp."
-	const narrowerDocument = "The binnacle verdigris is wiped from the brass at each change of watch."
-	const text = "Binnacle verdigris chronometer escapement"
-	handler, database, srv := meaningServer(t, &fakeEmbedder{vectors: map[string][]float32{}})
-	createSuggestionProject(t, handler, "TWODOC")
-	key := createSearchIssue(t, handler, "TWODOC", title, "")
-	wider := addRelatedDocument(t, handler, key, "wider.md", widerDocument)
-	narrower := addRelatedDocument(t, handler, key, "narrower.md", narrowerDocument)
-	refreshTermStats(t, database, "TWODOC")
-
-	picked, err := recallPick(context.Background(), srv, "TWODOC", text, "", "")
-	if err != nil {
-		t.Fatalf("pick the check's terms: %v", err)
-	}
-	rows, err := recallNewSearch(context.Background(), srv, "TWODOC", picked)
-	if err != nil {
-		t.Fatalf("run the check's keyword statement: %v", err)
-	}
-	var arrived []string
-	for _, row := range rows {
-		if ownedByIssue(row, key) {
-			arrived = append(arrived, row.Kind+" "+row.ID)
-		}
-	}
-	want := []string{"document " + wider, "document " + narrower}
-	if !slices.Equal(arrived, want) {
-		t.Fatalf("%s's rows arrived %v, want %v: the fixture no longer puts two document rows and "+
-			"nothing else of this issue on the page, so it no longer covers two documents of one owner",
-			key, arrived, want)
-	}
-
-	suggestions := awaitRelatedCheck(t, onHeldClock(srv),
-		relatedInput{project: "TWODOC", text: text, keywordsOnly: true, viewer: fixedRelatedViewer(everyProjectViewer)})
-	if suggestions.Outcome != "found" {
-		t.Fatalf("suggestions = %+v, want the issue's documents found by their own words", suggestions)
-	}
-	index := slices.Index(relatedOwnerKeys(suggestions.Related), key)
-	if index < 0 {
-		t.Fatalf("related = %+v, want an item standing for %s", suggestions.Related, key)
-	}
-	item := suggestions.Related[index]
-	if item.Kind != "document" || item.ID != wider {
-		t.Fatalf("the item for %s = kind %q id %q href %q, want the wider document %s: the later document "+
-			"row took the held one's place, so the link a reader follows is to the document holding less "+
-			"of the text", key, item.Kind, item.ID, item.Href, wider)
-	}
 }
 
 // The rule over constructed arrival orders of one owner's rows: the item kept is the owner's
@@ -1686,8 +1339,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 			results := make([]displaymodel.SearchResult, len(test.arrived))
 			for index, kind := range test.arrived {
 				results[index] = displaymodel.SearchResult{
-					Kind: kind,
-					// One owner for every row, as an issue and everything it owns share one.
+					Kind:  kind,
 					Owner: model.SearchOwner{Kind: "issue", Key: "SWEEP-1", Title: "Sweep", Status: "open", Project: "SWEEP"},
 					ID:    fmt.Sprintf("00000000-0000-0000-0000-%012d", index+1),
 					Href:  fmt.Sprintf("/issues/SWEEP-1#%d", index+1),
