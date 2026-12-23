@@ -52,19 +52,6 @@ type factOfB struct {
 	place   record.TaskPlace
 }
 
-// Every kind of fact that names a task - through the claim of its step's agent, through the
-// pull request on its branch, or through its owner's call that names it - moves that task alone. In
-// each row tasks a and b run, the fact is addressed to b, and a's place, state, counts and entry
-// stand after it as they stood before it, while b stands where the fact leaves it. Each pull request
-// fact names b's pull request #45 by its number or its branch. The rows are each kind of
-// Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
-// sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, the end
-// of a join, each fact of a pull request, and a stop.
-//
-// The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
-// rather than the task its fact names (its control: the review's handler reads the task that stands
-// where the issue stands, a, so the review row's request for changes on b's pull request returns a
-// to its implementer).
 func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	running := func(id string, steps []string, agents []claim.Agent, at int) planTask {
@@ -250,9 +237,6 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 	}
 }
 
-// An owner's retry that names a task of an issue whose run has no plan rows, an issue at
-// admitted, is refused 409 TASK_NOT_AT_PHASE (intake.TaskOfNoPlan) and changes nothing: such a run
-// holds no task (heldScope).
 func TestARetryNamingATaskOfARunWithNoPlanRowsIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

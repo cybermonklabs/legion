@@ -96,21 +96,6 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 	}
 }
 
-// The round the rig opens at its start, over the pod the issue's Sandbox still holds, with every
-// member's process gone from it. Where nothing holds the pod, the sweep replaces it by issue: once
-// before the bound, where every member answered or the round passes it over, or where the only
-// member the ask reached that has not answered was suspended by the daemon after the ask; and once
-// past the bound, whatever the members answered. Each replacement ends the round on every member,
-// is logged as the round's own, and writes one message on the issue that names each member that
-// had not answered and says that no process could read the workspace.
-//
-// The pod is kept, and no replacement by issue is asked for, where something holds it: an
-// operator's suspension of a member, before and past the bound, which past the bound is told to
-// the controller once; before the bound, a member the round waits for that holds an ask it has
-// not answered, since its process went while it held the ask; a project pause's hold on the pod,
-// past the bound too; and, before the bound, a member a project's pause stopped that the round
-// never asked, while the pause still keeps the pod after its hold ended: before its held start
-// runs, and while the wake pacing parks its launch.
 func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
 	var (
@@ -259,16 +244,6 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	})
 }
 
-// The sweep's replacement by issue keeps the pod while a claim of the issue is in a decision
-// (issuePodKept). A launch into the pod lets the pod's launch turn go before it writes its
-// locator, so for that moment no claim records a process in the pod although one is starting
-// there, and a replacement made then would cut that process's first turn. The claim the daemon
-// suspended before the round's ask reached it is resumed, and its launch is held inside the
-// runtime (fake's HoldResume): the sweep then replaces nothing, and says why. Once the launch
-// runs, it reads the round itself (roundPodEndsAtLaunch): nothing holds the pod, so the launch
-// replaces it as the round's own replacement and comes up in the pod in its place
-// (dispatch://INFRA-4109 R7), the sweep ends the round as that replacement, and still nothing
-// replaces the pod by issue.
 func TestTheByIssueReplacementWaitsForAMachineInADecision(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
@@ -556,28 +531,6 @@ func (r *podUpdateRig) launchAtOnce(first, second claim.Role) {
 	let()
 }
 
-// A claim launched under a round with no process in its pod, which the round's ask never reached
-// and where no member holds an ask it has not answered, is launched once, into a pod no round
-// covers (dispatch://INFRA-4109 R7). On 2026-11-19 INFRA's daemon resumed INFRA-4455's tester for a
-// production check look, the wake pacing ran its launch past the round's bound into the round's
-// pod, and the round replaced that pod 18 s into the tester's first turn, so the tester was
-// launched a second time. The round is read when the launch runs: where nothing holds the pod, the
-// launch replaces it as the round's own replacement before it starts the role (the Sandbox
-// runtime's RoundPodEnds hook, roundPodEndsAtLaunch), or the sweep has already replaced it by
-// issue, and the launch builds a new pod.
-//
-// Each case is a row of the state table of the plan: resumed and launched before the bound;
-// resumed and launched past it; resumed before the bound and launched by the wake pacing after it,
-// with the sweep between them; the same, where a member's ask keeps the pod before the bound and
-// no sweep runs between the bound and the launch, so the launch alone reads the bound; two
-// launches at once, where the first replaces the pod and the second finds the new pod and keeps
-// it; and two launches at once of members that had answered before the daemon suspended them
-// (row 8b). In row 8b, one launch waits for the pod's launch turn in its decision while the other
-// launch reads the round. The reading launch reads the waiting one unmasked, as a member that
-// answered, so it replaces the pod, and the waiting launch finds the new pod. In each case, every
-// launch is one launch into a pod other than the round's, no replacement after it ends its first
-// turn, and every claim records no round at the end. The issue is written one message, naming the
-// members that had not answered, or nothing where every member had answered.
 func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 	t.Parallel()
 	const launching = claim.RoleTester
@@ -780,30 +733,6 @@ func (r *podUpdateRig) launchedAgain(role claim.Role) {
 	}
 }
 
-// The pod of a round with no process in it is kept, and a launch goes into it, where the round
-// keeps it for a reason dispatch://INFRA-4109 R7 names. Before the bound, a member the round waits
-// for holds the round's ask and has not answered it: its process went while it held the ask, so
-// its unpushed work may be on the disk. Before the bound too, a project's pause keeps the pod for a
-// member it stopped, after the pause's hold has ended, while the wake pacing parks that member's
-// held launch until its let-out. At any time, an operator's suspension holds the round
-// (dispatch://INFRA-2981 R5), and a project's pause holds the pod (dispatch://INFRA-3759's
-// decision 12). This guards against a launch that always replaces the pod first, which would
-// delete that work; at the base, where every launch keeps a live issue pod, it may pass.
-//
-// Each case is a row of the state table of the plan. The launching member holds the ask itself:
-// it is launched into the round's pod and asked nothing a second time. Another member holds the
-// ask: the launching claim is launched into the round's pod and asked once it is ready. The member
-// that holds the ask got a fresh session, which never saw the ask and never answers it, and its
-// mark stays, so it is asked nothing a second time and the round keeps the pod until its bound. An
-// operator's suspension holds a member, before the bound and past it, and the launching claim is
-// asked. A project's pause holds the pod past the bound. A project's pause keeps the pod before
-// the bound for a member it stopped and the round never asked: its hold ended, at the resume or at
-// a role's ready, and the wake pacing parks that member's held launch until its let-out, which is
-// still ahead. The member's own launch at that let-out keeps the pod too. In each, nothing
-// replaces the pod before what the round waits for: the answers and the turns, the operator's
-// resume, the bound for the fresh session, or, for the pause, the end of its hold or the let-out.
-// Each claim launched into the kept pod is then launched a second time, which is what keeping the
-// pod costs.
 func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *testing.T) {
 	t.Parallel()
 	t.Run("the launching member holds the ask", func(t *testing.T) {

@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// HeldBefore reads eight words before dispatch_blocker, in the ladder's order, and no other:
-// dispatch_blocker itself, the words after it and a word the ladder does not name — the zero
-// row's empty word among them — stand before it nowhere. A reorder of HeldReasons moves that
-// answer, so it fails here rather than passing silently. What `why` does with those eight is
-// stated by its sentence table (the projection's heldSentences), whose own test holds the table
-// to this answer. root_merge_read stands first, before tree_closed; awaiting_children stands
-// between root_awaiting_person and design_gate, the seventh of the eight.
 func TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks(t *testing.T) {
 	var before []HeldReason
 	for _, word := range HeldReasons {

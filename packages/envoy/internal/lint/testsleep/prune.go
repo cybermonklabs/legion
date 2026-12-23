@@ -11,17 +11,6 @@ import (
 	"strings"
 )
 
-// Prune rewrites each list of the tree at root, each go_sleeps.txt beside a BUILD file, to the
-// tree's census by lowering and deleting lines alone: the lines of a file that holds no real-clock
-// sleep, or that the tree no longer holds, go; a file that holds fewer sleeps than its lines allow
-// has them lowered, its Pending line first, then its Convertible, TimingSubject and OutsideProcess
-// lines; and a list left with no line is deleted.
-// It adds no line, raises no count and keeps each line's category and reason, so a sleep past its
-// file's allowance stays a finding of Check, and it follows no map: a file a map moves keeps its
-// line only as its author moves it. It answers what it changed, one line each, and says of each file
-// of several lines that it lowered which lines it took the sleeps from, so that its author moves the
-// decrement where the sleep that went was another line's. A list it cannot parse is an error, and
-// it then changes no list.
 func Prune(root string) ([]string, error) {
 	tree, err := ReadScope(root)
 	if err != nil {

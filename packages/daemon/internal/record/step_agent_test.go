@@ -8,10 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The record names a claim the claim of a run on an issue while a start of a place of the issue
-// wrote that claim and the run is not ended: open, or uncounted after the roll forward of a
-// rollback. An ended run, another claim's run, another issue's run and an issue no start counted
-// name it nowhere. RunsAStep asks the same over every issue.
 func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 	st := migratedStore(t)
 	const tester, architect = "legion-legion-legion-1-tester", "legion-legion-legion-2-architect"
@@ -54,11 +50,6 @@ func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 	})
 }
 
-// RunsAStep asks over every issue, on every completion of an implementer and every adoption, of a
-// table whose rows are never deleted, so the read is served by an index of the claims of the runs
-// that are not ended rather than by a scan of every row ever written. The plan is read with
-// sequential scans priced out, so the test asks whether an index can serve the read at all, which
-// the planner of a small table would not otherwise show.
 func TestRunsAStepIsServedByAnIndexOfTheRunsNotEnded(t *testing.T) {
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {

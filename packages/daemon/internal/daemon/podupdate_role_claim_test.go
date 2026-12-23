@@ -72,14 +72,6 @@ func (r *podUpdateRig) wantCheckerAwaitsUncharged(what string) {
 	}
 }
 
-// A resume of the checker into a pod built before the issue's plan named it is refused with a wait
-// that names the pod: the machine charges nothing, tries again every minute, still charging
-// nothing, and keeps the pod on the claim, and the sweep opens the pod's round through that claim
-// over the reason the runtime reads of the pod for the checker, of runtime.DriftRoles and with no
-// mark of a drift that breaks. So it does where the checker is the issue's only claim: the claim
-// in its retries records the pod, so the round finds it. The control is the refusal as it stood, a
-// plain runtime.ErrAwaitsPodUpdate (runtime.AwaitsPodUpdate reverted), which the machine charges
-// as a launch failure and fails the claim on, recording no pod.
 func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -169,16 +161,6 @@ func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 	}
 }
 
-// A decline of the pod whose read came before a start or a claim of the checker began to wait on
-// it holds no round back: nothing asked the roles to push for that wait, so the round opens at the
-// first sweep, whichever writer's row stands. A decline read after the wait began holds the round
-// back for as long as it stands, and the walk tells the controller once, over two sweeps, of the
-// checker that waits, a start as a claim, naming the pod and the work the read found. A start's
-// wait is dated by its row's awaits_pod_since (startWaits), not by its row's created_at. The
-// controls are the walk as it stood: it held the round back on any decline that stood, so no round
-// opened; it dated a start's wait by its row's created_at, so the decline read after the start
-// began to wait opened the round; and it left a start's wait to the start's own fence, so the walk
-// told nothing of it.
 func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T) {
 	t.Parallel()
 	waits := []struct {
@@ -221,8 +203,6 @@ func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T
 	}
 }
 
-// A role waiting behind a no-reader decline gets the no-reader recovery guide, not an instruction
-// to push work the daemon never found. Known work still takes priority over that procedure.
 func TestAWaitingRoleBehindANoReaderDeclineGetsTheRecoveryGuide(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -312,25 +292,6 @@ func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role c
 	return row, err
 }
 
-// A project's pause stops the checker's claim while its launch waits on the pod, a pod built
-// before the issue's plan named the checker: the stop transaction lets the wait go, holds the pod,
-// owes the checker a launch and queues it as the pause's wake start, since the issue has a record.
-// The project resumes. The resume ends no hold of a pod in which no role is live
-// (store.Store.EndLivePausePodHold), so the hold stands. Where the checker is the one launch the
-// pause owes in the pod, the store names it as the one role that still needs the pod
-// (store.PausePodHold.RolesOnly), and the pod lacks it, so the walk and the start's fence read the
-// hold as unused (podHolds.lacked): it holds nothing, the round and the idle release each read
-// every head of the disk before they take the pod, and over the two sweeps after the resume, with
-// the start waiting at its fence, nobody is told of a hold. Where the pause also owes a launch to
-// the implementer, a role the pod has, the hold holds the pod until that role is ready in it, and
-// the walk tells the controller once, over the two sweeps, that the checker waits on the pod the
-// hold keeps, though no claim records the pod: it reads the pod by the issue (IssuePod). So it
-// does where the start's fence would tell of the wait too, under no idle release or with a decline
-// of the pod standing: the hold makes the pod the walk's (walkOwnsPod), so the fence tells nothing,
-// and the one notice is the walk's. The controls are the walk as it stood, which told nothing of a
-// pod no claim records, and the fence as it stood, which read the walk's ownership from groupPod
-// alone and told the wait as one nothing but an operator ends, or as the decline's, beside the
-// walk's notice.
 func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTheResume(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -414,17 +375,6 @@ func TestAPauseHoldOfAPodWhoseOnlyOwedLaunchesAreRolesItLacksHoldsNothingAfterTh
 	}
 }
 
-// A start of the checker waits on a pod that an ended pause's hold keeps, on an issue whose claims
-// are all retired: podUpdateGroups leaves retired claims out, so the issue has no group. The pause
-// held the start, which is still queued (outbox.held_by_pause), so the pod is still needed (the
-// store's unusedPausePod) and the hold still holds it (podHolds.held), for the walk and for the
-// start's fence alike: walkOwnsPod answers walkOwnsHeldPod and the start's fence tells nothing
-// (podlessWaitNotice); and the walk visits the issue too so tellPodlessPauseHeldWait tells the
-// controller once, over two sweeps, though no live claim stands on the issue. The controls are the
-// walk visiting only the issues that have a group of claims, and the walk reading every standing
-// hold as unused (roundClock.held answering false); each tells that wait nothing.
-// TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence is the same issue with
-// nothing that needs the pod.
 func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateRetired})
@@ -458,20 +408,6 @@ func checkerRoleWaits() []podWaiter {
 	return []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
 }
 
-// A start of the checker waits on a pod whose hold an ended pause left standing, on an issue whose
-// claims are all retired, and nothing needs the pod any more: no pause stands, no claim may run, no
-// row a pause held is queued and no pause owes a launch (the store's unusedPausePod). The hold
-// holds nothing (podHolds.held), for the walk and for the start's fence alike, so the walk owns no
-// pod (walkOwnsNoPod): it does not visit the issue and tells nothing, and the fence's own rules
-// tell the wait, once over two tries and two sweeps. Under no idle release the fence tells that
-// the start waits until an operator acts (podWaitWithNoReleaseWords); with the release on and a
-// decline of the pod standing it tells what the decline found (podWaitDeclinedWords); with the
-// release on and no decline it tells nothing, since the release of a pod no claim holds ends the
-// wait. This rig runs no idle release: the release is the fence's setting at each try
-// (outbox.idleReleases, fenceTry), so each case sets it, and the walk reads none of it. The control
-// is the fence reading every standing hold as held (podlessWaitNotice passing stands to
-// walkOwnsPod, the code before this fix), which tells nobody under no idle release or behind the
-// decline.
 func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -533,11 +469,6 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 	}
 }
 
-// A round that only a claim's wait opened, open at a restart: the restarted daemon forgets the pod
-// the claim waits on (supervise.Claim.AwaitsPod is memory only), so its first sweep reads drift
-// that only drains and ends the round with no replacement. The claim's next launch, the boot's
-// launch of an unfinished claim with no start row, is refused for the pod again and records the
-// pod, and the sweeps after it open the round again.
 func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
@@ -562,14 +493,6 @@ func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 	}
 }
 
-// The fence of a start of the checker leaves a wait on a pod a claim of the issue records to the
-// walk: here the checker's own claim, resumed by the operator with no start row, waits on the
-// pod (supervise.Claim.AwaitsPod) while no claim records a process in it, under a deployment with
-// no idle release. The walk opens the pod's round through that claim, so the fence tells the
-// controller nothing over two tries, not that the start waits until an operator acts, and marks
-// no notice on the row. The control is the fence as it stood, which read a claim's process alone,
-// not the pod its launch waits on, and told that the start waits until an operator acts while the
-// walk opened the round.
 func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, suspendedChecker())
@@ -589,11 +512,6 @@ func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {
 	rig.wantPodWaitToldNothing("the sweep that opened the round")
 }
 
-// A limit of the project on its update rounds holds back the round a start of the checker waits
-// on: pod_update_max_open_rounds lets one round open, and another issue, which sorts first, holds
-// it. The walk tells the controller once, over two sweeps, that the checker waits on the pod and
-// which limit holds the round back; once the limit lets it, the round opens. The control is the
-// walk as it stood, which only logged the issues the limits held back.
 func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
@@ -610,16 +528,6 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 }
 
-// A limit of the project on its update rounds holds back the round a claim of the checker waits
-// on: the operator's resume of the checker, a launch with no start row, is refused with a wait
-// that names the pod built before the issue's plan named it (supervise.Claim.AwaitsPod), while
-// pod_update_max_open_rounds lets one round open and another issue, which sorts first, holds it.
-// The walk tells the controller once, over two sweeps and the sweeps after them, that the checker
-// waits on the pod and which limit holds the round back, as it tells of a start that waits
-// (TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce); once the limit lets it, the round
-// opens through that claim over the reason the runtime reads of the pod for the checker. The
-// control is the telling of the waiting starts alone (tellLimitHeldWait passing over the claims
-// that wait), which told nothing of the claim.
 func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
@@ -638,20 +546,6 @@ func TestALimitThatHoldsBackTheRoundAClaimWaitsOnIsToldOnce(t *testing.T) {
 	}
 }
 
-// A limit of the project on its update rounds holds back the round over a pod that a claim of
-// the implementer, a role the pod was built with, waits on for another cause: under
-// dispatch_token_broker with no transition file, its relaunch into a pod built before the exchange
-// identity is refused (runtime.AwaitingPodRound), so it records no process and its launch waits on
-// the pod (supervise.Claim.AwaitsPod), while pod_update_max_open_rounds lets one round open and
-// another issue, which sorts first, holds it. Every pod-wait-held notice says what the pod was made
-// without or before of each wait it names (podMadeList), and the runtime reads the pod as built with
-// the implementer (startPodLack), so over the sweeps the walk names the implementer in no notice
-// (waitingRoles): alone it tells nothing, and beside the operator's resume of the checker, a role
-// the pod was built without, whose claim waits on the same pod, it tells once of the checker
-// alone, which shows the walk still tells over that limit. The sweeps whose asks noRoundOver
-// counts come after the other issue's claim records its round, so the ask of that round is queued
-// before them. The control is waitingRoles taking every role of a claim that waits on the pod
-// (awaitingPodClaims with no startPodLack), which names the implementer in a notice in both rows.
 func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const otherIssue, otherPod = "LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47"
@@ -697,15 +591,6 @@ func TestALimitHeldClaimThatWaitsOnThePodForAnotherCauseIsToldNothingOfIt(t *tes
 	}
 }
 
-// The mark of a limit's telling is dated by the telling, and a later wait held back by the same
-// limit on the same pod is told again once the mark is older than that wait: the mark stands for
-// a wait by the rule a decline holds a wait's round back by, only where the oldest wait on the pod
-// began at or before it (pods.IdleDecline.CheckedSince). pod_update_max_open_rounds holds back
-// the round the checker's start waits on, and the controller is told once over two sweeps. The
-// start's next try fails for another cause, which ends the wait, and a sweep reads it so. A minute
-// on, the start waits on the pod again, under the same limit: two sweeps tell the controller of
-// that wait once more, and of the same role. The control is the mark as it stood, with no date,
-// which told the later wait nothing, since the mark already named the checker.
 func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
@@ -732,13 +617,6 @@ func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	}
 }
 
-// Under a round limit, a start of a second role waits on the pod first and is told at t1; later a
-// claim of the checker begins waiting on the same pod and is told under the same mark, which dates
-// the mark again at that telling (tellWaitOnce). When the start's wait ends, the next sweep's
-// since is the checker's beginning (waitBegan), which is at or before the mark's new date, so the
-// mark still stands and the checker is not told a second time. The control is the mark keeping the
-// date of its first telling when it adds a later role, so the sweep after the start's wait ends
-// tells the checker a second time.
 func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	t.Parallel()
 	const criticRole = claim.Role("critic")
@@ -776,11 +654,6 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	}
 }
 
-// The walk marks the roles of a pod-wait-held notice told only once the store has written it:
-// where the workflow's enqueue writes nothing, as it writes nothing for an issue of another
-// project, the next sweep tells again, and once the notice is written, no later sweep tells it a
-// second time. The control is the mark as it stood, made whether or not the notice was written,
-// so the wait was never told.
 func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
@@ -802,16 +675,6 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
 }
 
-// A pod-wait-held notice says what the pod was made without of each wait it names (podMadeList),
-// as the fence of one start says it (podMade): a start of a second agent of the implementer waits
-// on its slot, `implementer-2`, which the pod was built without, though the pod has the
-// implementer, the role of the start's step; a start of the checker waits on a role the issue's
-// plan named after the pod was built; and the two wait together. Behind a standing decline
-// (tellWaitHeld), the hold of an ended pause (tellPauseHeldWait) and pod_update_max_open_rounds
-// (tellLimitHeldWait) alike, the walk tells the controller once, over two sweeps, that the pod was
-// made without the slot, before the issue's plan named the role, or both. The control is the
-// notice as it stood, which said of every wait that the pod was made before the issue's plan named
-// its role, the implementer too.
 func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
@@ -891,14 +754,6 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	}
 }
 
-// The claims of the issue record two pods (groupPod answers split): the checker's launch waits on
-// the pod built before the issue's plan named it, while the implementer runs in the pod a
-// replacement in flight built. The walk decides nothing of such an issue (reconcileIssuePodUpdate
-// logs the split and returns) and the start's fence tells nothing (podlessWaitNotice), since
-// neither can say which pod the issue keeps: over two sweeps and a try of the checker's start, no
-// round opens and nobody is told. The replacement landing ends the wait: the checker's next try,
-// a minute on (startWaitsForPodRound), reads the pod the issue runs now, which runs every role,
-// and launches there, charged nothing, so the claims record one pod again.
 func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
 	t.Parallel()
 	implementer := readyWorker(claim.RoleImplementer)
@@ -934,12 +789,6 @@ func (r *replacedPodRuntime) PodLacks(_ string, _ claim.Agent, role claim.Role) 
 	return podUpdateReplacementPod, runtime.PodLack{}
 }
 
-// The walk names a claim whose launch waits on the pod (waitingRoles) with what the pod lacked of
-// it at the one read that took the claim (awaitingPodClaims): where the pod is replaced after that
-// read, as a launch can replace it mid-sweep, the checker's claim is still named by the role the
-// pod was built without, and the notice's words say so, never naming no cause. The control is
-// waitingRoles reading what the pod lacks of the claim a second time, which the replaced pod
-// answers with nothing: the claim is named with no lack, and the pod is read of it twice.
 func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 	t.Parallel()
 	rt := &replacedPodRuntime{Runtime: fake.NewRuntime()}
@@ -958,16 +807,6 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 	}
 }
 
-// A wait in a slot of another name than its role that a reading of the plan judged without asking
-// about that role (the zero podPlanRoles: awaitingPodClaims for a claim, unownedPodWaiters for a
-// start the idle release names) is judged by the role of its step, so a role of the plan, prober,
-// whose keyed agent runs in the implementer's slot, is a role the pod was built without. Its notice
-// says the pod was made without a slot or a role the start needs, never that it was
-// made before the issue's plan named prober, which its reading never asked; the wait is still
-// taken, with the lack that took it. The controls keep their words: the checker's claim and the
-// checker's start in the checker's own slot, which every reading judges by its role, and a start
-// of the checker in the implementer's slot that the walk's reading asked the plan about and found
-// no role of it, each say the pod was made before the issue's plan named the checker.
 func TestAPodWaitNoticeSaysNoPlanNamedARoleItsReadingDidNotAsk(t *testing.T) {
 	t.Parallel()
 	const prober claim.Role = "prober"
