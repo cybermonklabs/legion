@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # The package's `test` script is two `bun run`s, and each is a lane of this file: `test:main`
 # (bun_test) and `test:jj` (bun_test_jj_attribution). Each lane's `before` holds the script to
@@ -107,6 +108,8 @@ exports_files(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+workspace_sources(name = "tree")
 
 # The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
 # architecture.

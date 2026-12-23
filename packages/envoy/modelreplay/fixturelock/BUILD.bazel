@@ -1,6 +1,9 @@
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "fixturelock",

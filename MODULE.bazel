@@ -1174,3 +1174,6 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
+workspace_packages_repository(name = "legion_workspace_packages")

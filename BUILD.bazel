@@ -1,6 +1,7 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
 # runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
@@ -180,6 +181,8 @@ filegroup(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+workspace_sources(name = "tree")
 
 # docs/testing.md and its per-rule guides under docs/testing, for the targets that read them all.
 filegroup(

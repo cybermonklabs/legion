@@ -20,11 +20,9 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
-all_files() declares the aggregates of every package, and every package calls it: through
-these rules, or by hand where no rule of this file declares its targets (a package without Go).
-Each aggregate holds its package's own files and the aggregate of each subpackage directly below
-it, so no file lists the packages of a directory: a package added below one is in its aggregates
-through its own all_files().
+Every package calls all_files(), through these rules or in its BUILD file. A consumer
+that reads a directory tree declares workspace_sources() at that tree's root; it
+joins the package filegroups directly without a target on each intermediate package.
 
 Each also declares its package's `test_files`, once: every file of the package but its BUILD file
 and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
@@ -217,11 +215,8 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files():
-    """The package's filegroups and their recursive aggregates, once.
-
-    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope.
-    """
+def all_files(include_sleep_rule = True):
+    """Declare a package's local filegroups and source checks."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -254,61 +249,13 @@ def all_files():
             srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
-    if not native.existing_rule("tree"):
-        _aggregates()
-    if not native.existing_rule("sleep_rule"):
+        _go_tree_srcs(
+            name = "go_tree_srcs",
+            visibility = ["//visibility:public"],
+        )
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
-    if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
-        envoy_source_checks()
-
-def _aggregates():
-    """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
-    same name of each subpackage directly below it (native.subpackages: a package under this one
-    with no package between them), which holds those of its own subpackages in turn."""
-    package = native.package_name()
-    prefix = "//" + package + "/" if package else "//"
-    below = native.subpackages(include = ["**"], allow_empty = True)
-    native.filegroup(
-        name = "tree",
-        srcs = [":all_files"] + [prefix + sub + ":tree" for sub in below],
-        visibility = ["//visibility:public"],
-    )
-    native.filegroup(
-        name = "context_tree",
-        srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
-        visibility = ["//visibility:public"],
-    )
-    native.filegroup(
-        name = "go_import_tree",
-        srcs = [":go_import_files"] + [prefix + sub + ":go_import_tree" for sub in below],
-        visibility = ["//visibility:public"],
-    )
-
-    # A go.mod of this package below its own directory starts a Go module of its own, whose
-    # packages are none of this go_tree's; a subpackage that holds a go.mod gives nothing through
-    # its go_subtree.
-    modules = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
-    native.filegroup(
-        name = "go_tree",
-        srcs = [":go_files", ":go_tree_srcs"] + [
-            prefix + sub + ":go_subtree"
-            for sub in below
-            if not [module for module in modules if sub.startswith(module)]
-        ],
-        visibility = ["//visibility:public"],
-    )
-
-    # What this package gives the go_tree of the package above it: its go_tree, or nothing where
-    # it is the root of a Go module of its own.
-    native.filegroup(
-        name = "go_subtree",
-        srcs = [] if native.glob(["go.mod"], allow_empty = True) else [":go_tree"],
-        visibility = ["//visibility:public"],
-    )
-    _go_tree_srcs(
-        name = "go_tree_srcs",
-        visibility = ["//visibility:public"],
-    )
+    envoy_source_checks()
 
 def _go_tree_srcs_impl(name, visibility):
     rules = native.existing_rules().values()
@@ -389,39 +336,11 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shards = shards,
     )
 
-# The paths of the files of the Envoy module, packages/envoy, each the same empty file
-# (bazel/tree_names.bzl): the data of a go_analysis_test's census part.
-_MODULE_NAMES = "//packages/envoy:go_tree_names"
-
-def go_analysis_test(name, tools = [], census = [], **kwargs):
-    """The go_test of a package of code-rule analyzers (packages/envoy/internal/lint), the kind
-    Gazelle writes there (that directory's `# gazelle:map_kind`), so a new analyzer's test needs no
-    hand edit. analysistest loads a test's testdata packages with go list, so a test whose package
-    has a testdata directory runs the declared go (the tool go, bazel/tools/defs.bzl); the
-    inventory test of internal/lint itself, which has none, runs no go and declares none.
-
-    census names the tests that stat each file or package directory of the module the analyzer's
-    data names, and read none of them (linttest.RequireFiles, RequirePackages). They run in
-    `<name less _test>_census_test`, a go_test_part (shared) on this test's binary whose data is
-    the module's paths alone (_MODULE_NAMES), and this test skips them and holds no file of the
-    module. So an edit to a file of the module changes the key of neither, and Bazel answers the
-    census part from its cache; a file added, moved or deleted changes the census part's key alone."""
+def go_analysis_test(name, tools = [], **kwargs):
+    """Use the declared Go SDK for analyzer tests with fixture packages."""
     if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
         tools = tools + ["go"]
-    if not census:
-        go_test(name = name, tools = tools, **kwargs)
-        return
-    if "args" in kwargs or "shared_inner" in kwargs:
-        fail("%s: census gives this test its args (-test.skip of the census) and shared_inner, so it takes neither" % name)
-    go_test(name = name, tools = tools, args = ["-test.skip", anchored(census)], shared_inner = True, **kwargs)
-    go_test_part(
-        name = (name[:-len("_test")] if name.endswith("_test") else name) + "_census_test",
-        of = name,
-        args = ["-test.run", anchored(census)],
-        data = [_MODULE_NAMES],
-        deadline = 300,
-        shared = True,
-    )
+    go_test(name = name, tools = tools, **kwargs)
 
 # A wrapper's run attributes belong to its public test. Keep the user's env on the inner too so
 # a part can inherit it without inheriting the generated tool env of the public test. Visibility

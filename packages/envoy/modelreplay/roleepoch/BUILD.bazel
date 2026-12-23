@@ -1,5 +1,8 @@
 load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+workspace_sources(name = "tree")
 
 go_test(
     name = "roleepoch_test",
