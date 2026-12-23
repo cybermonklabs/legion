@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -521,12 +522,16 @@ func (r *schedulingRig) action(token claim.Token, verb string) {
 		r.t.Fatalf("%s %s: %d %s", verb, token, status, body)
 	}
 }
+
+// suspendBy suspends token's claim as by. A claim whose agent is in a turn, such as the phase task
+// a relaunched worker is given at its registration, holds the suspension until that turn ends
+// (supervise.ErrSuspendHeld), so the claim is waited for either way.
 func (r *schedulingRig) suspendBy(token claim.Token, by supervise.SuspendSource) {
 	machine, ok := r.sup.Machine(token)
 	if !ok {
 		r.t.Fatalf("no machine %s", token)
 	}
-	if err := machine.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: by, Reason: "fixture suspension"}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSuspend{Claim: token, By: by, Reason: "fixture suspension"}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
 		r.t.Fatal(err)
 	}
 	if !r.until(time.Now().Add(2*time.Minute), func() bool { return r.stored(token).State == supervise.StateSuspended }) {

@@ -161,10 +161,14 @@ The no-process case turns the idle release off (`idle_minutes: 0`).
 Both of its roles stay suspended with no process past the ten-minute idle period, and the release would otherwise delete the pod the case holds readable, ending the round as a gone pod.
 
 A pause stop owes a launch only for a claim that holds a task no turn has taken.
-B holds the round's ask, sent inside its open turn, and the case gives C an operator's task inside an open turn of its own, so the pause holds two launches.
+The round's ask rides each role's Envoy topic and is no task, so the case gives B and C each an operator's task inside an open turn of its own, so the pause holds two launches.
+B can already hold its phase task untaken, given at its relaunch on the rebuilt profile during its open turn, and is then given none.
 The resume lets them out one a minute: the first ends the hold, and the second, let out after it, carries the pause clock past the hold's end, which the case requires as its paced let-out.
 The case requires the pause's `launch_owed` lines to name B and C alone, and each of them ready again after the resume; A, owed no launch, stays stopped.
 A let-out is written apart from its launch, so the case reads the final effective bound only once two reads agree on the latest let-out.
+
+A fixture suspension that reaches a claim during a turn waits for that turn to end (`supervise.ErrSuspendHeld`), such as the phase task a relaunched worker runs as it registers.
+The fixture waits for the claim to be suspended either way.
 
 ## Driver controls
 
