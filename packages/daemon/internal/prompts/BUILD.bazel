@@ -59,7 +59,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all_any_md",
@@ -69,8 +68,6 @@ filegroup(
     ],
 )
 
-# Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
-# (the skills' guards of pi-envoy and pi-legion).
 # keep
 filegroup(
     name = "markdown",

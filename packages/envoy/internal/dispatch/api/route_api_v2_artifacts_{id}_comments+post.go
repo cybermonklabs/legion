@@ -8,8 +8,8 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Comment on a project document or one of its quotes" +
-			", a bearer naming its session in actor: a reply names the " +
+		Description: "Comment on a project document or one of its quotes, " +
+			"a bearer naming its session in actor. " + limitedCommentMentionDescription + "A reply names the " +
 			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers " +
 			"201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat " +
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +

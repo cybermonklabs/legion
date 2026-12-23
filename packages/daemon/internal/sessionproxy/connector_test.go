@@ -27,62 +27,35 @@ import (
 	sqladmin "google.golang.org/api/sqladmin/v1beta4"
 )
 
-// The tokens the rig's fakes mint. Each names the credential that minted it, so the token a
-// request carries shows which source signed it.
 const (
-	// podToken is the token of the pod's own credentials: the token endpoint of the test's
-	// credential file answers every request with it.
-	podToken = "pod-token"
-	// impersonatedAPIToken and impersonatedLoginToken are the IAM Credentials fake's tokens for
-	// the account: one for the Admin API's scopes and one for the login scope.
+	podToken               = "pod-token"
 	impersonatedAPIToken   = "impersonated-api-token"
 	impersonatedLoginToken = "impersonated-login-token"
-	// federatedToken is the security token service fake's token: the federated token it gives
-	// for the writer token.
-	federatedToken = "federated-token"
+	federatedToken         = "federated-token"
 )
 
-// The scopes each source asks IAM Credentials for, as cloudsqlconn.WithIAMAuthNTokenSources names
-// them. The test writes them out and does not use the package's constants, so a wrong constant
-// fails it.
 var (
 	apiScopes   = []string{"https://www.googleapis.com/auth/sqlservice.admin", "https://www.googleapis.com/auth/cloud-platform"}
 	loginScopes = []string{"https://www.googleapis.com/auth/sqlservice.login"}
 )
 
-// impersonatedSources are the two impersonated sources, each with the scopes it asks for.
 var impersonatedSources = []struct {
 	name   string
 	scopes []string
 }{{"the API source", apiScopes}, {"the login source", loginScopes}}
 
-// The paths of the two Admin API calls the connector makes for testInstance.
 const (
 	connectSettingsPath       = "/sql/v1beta4/projects/example-project/instances/example-instance/connectSettings"
 	generateEphemeralCertPath = "/sql/v1beta4/projects/example-project/instances/example-instance:generateEphemeralCert"
 )
 
-// The connector signs in as the account the proxy impersonates. One impersonated source signs the
-// Admin API calls, and the other gives the login token in the ephemeral-certificate exchange. With
-// no account, both are the pod's own credentials. The real connector and the real
-// impersonation library run against fakes of the pod's credentials, of the IAM Service Account
-// Credentials API and of the Cloud SQL Admin API, so the test sees which token reaches which Admin
-// API call. connectorOptions gives the impersonation library a client over the test's own IAM
-// Credentials transport, which the library uses as it is, so the credential that the
-// generateAccessToken call itself carries is not under test: the fake pod credentials sign only
-// the calls of the row with no account. The instance has no private address, so each dial ends
-// with the connector's refusal, which shows that the private-IP option still applies. Every
-// request stays on loopback or in an in-process transport. The test sets an environment variable,
-// so it is not parallel.
 func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 	usePodCredentials(t)
 	const noPrivateIP = `instance does not have IP of type "PRIVATE"`
 
 	for _, tc := range []struct {
-		name    string
-		account string
-		// apiToken is the bearer token every Admin API call carries, and loginToken is the
-		// access_token of generateEphemeralCert.
+		name                 string
+		account              string
 		apiToken, loginToken string
 	}{
 		{
@@ -107,8 +80,6 @@ func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 				checkEachSourceMintedOnce(t, asked, tc.account)
 			}
 
-			// Every Admin API call must carry the expected tokens, so when the proxy impersonates,
-			// no call carries the pod's own.
 			checkAdminCalls(t, admin, tc.apiToken, tc.loginToken, "")
 
 			if err == nil || !strings.Contains(err.Error(), noPrivateIP) {
@@ -118,19 +89,9 @@ func TestTheConnectorSignsInAsTheServiceAccountItImpersonates(t *testing.T) {
 	}
 }
 
-// A proxy serves its generation for as long as the generation runs, which is days, and each
-// impersonated token lasts an hour. So each source must mint its token again through IAM
-// Credentials once the one it holds has expired: a source that keeps its first token (a static
-// one, or one given a fixed Lifetime, which the library never refreshes) hands the connector an
-// expired token at its first refresh after that hour, and every connection the generation opens
-// after it is refused. The fake's tokens are expired once minted, so each dial after the first one
-// finds both tokens expired; every Admin API call must still carry the impersonated tokens, never
-// the pod's own.
 func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	usePodCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
-	// The library takes a token as expired ten seconds before its expiry (oauth2's expiryDelta), so
-	// a token that lasts one second is expired once minted.
 	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account}, googleEndpoints{iam: handlerTransport{iam}}, nil)
@@ -170,14 +131,6 @@ func TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire(t *testing.T) {
 	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after its token expired")
 }
 
-// With a writer token, the connector impersonates the account with the federated token that the
-// security token service gives for the token file's contents, and never with the pod's own
-// credentials: nothing asks the pod's credential file or the metadata server. The real connector,
-// the real impersonation library and the real exchange run against fakes of the security token
-// service, of IAM Credentials and of the Cloud SQL Admin API. The IAM Credentials fake is the base
-// transport under the proxy's own client, so it sees the Authorization that the client puts on
-// each generateAccessToken call. One exchange serves both impersonated sources. The test sets
-// environment variables, so it is not parallel.
 func TestTheConnectorImpersonatesWithTheWriterTokenAndNeverThePodsCredentials(t *testing.T) {
 	neverAskThePodsCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
@@ -202,22 +155,12 @@ func TestTheConnectorImpersonatesWithTheWriterTokenAndNeverThePodsCredentials(t 
 	}
 }
 
-// The kubelet rewrites the writer token before it expires, and a proxy serves its generation for
-// days, so each exchange reads the token file again: a source that kept what it read first would
-// send an expired token once that one ran out, and every connection after it would be refused.
-// Here the federated token and the impersonated ones are each expired once minted, so each dial
-// exchanges again. Once the file is rewritten, the exchanges send its new contents,
-// and none sends the old contents again.
 func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	neverAskThePodsCredentials(t)
 	const account = "legion-sessions@example-project.iam.gserviceaccount.com"
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWriterToken(t, tokenFile, "writer-token-1")
-	// The proxy exchanges again writerTokenEarlyRefresh before the federated token's expiry, so a
-	// token that lasts one second is expired once given.
 	sts := newSTSFake(t, 1)
-	// As in TestTheImpersonatedTokensAreMintedAgainOnceTheyExpire, each impersonated token is
-	// expired once minted.
 	iam := &iamCredentialsFake{t: t, lifetime: time.Second}
 	admin := newAdminAPIFake(t)
 	opts, err := connectorOptions(context.Background(), Signer{Account: account, WriterAudience: testWriterAudience, WriterTokenFile: tokenFile},
@@ -254,8 +197,6 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 		dial()
 	}
 
-	// The exchanges are serialized and the file is replaced whole, so every exchange before the
-	// first one with the new contents sent the old ones, and every exchange after it the new ones.
 	subjects := sts.exchanged()
 	rewritten := slices.Index(subjects, "writer-token-2")
 	for i, subject := range subjects {
@@ -271,9 +212,6 @@ func TestTheWriterTokenFileIsReadAgainAtEachExchange(t *testing.T) {
 	checkAdminCalls(t, admin, impersonatedAPIToken, impersonatedLoginToken, " after the writer token was rewritten")
 }
 
-// checkEachSourceMintedOnce fails the test unless asked, the generateAccessToken requests that
-// the IAM Credentials fake saw, are one for each impersonated source: as account, with the
-// source's scopes.
 func checkEachSourceMintedOnce(t *testing.T, asked []tokenRequest, account string) {
 	t.Helper()
 	for _, s := range impersonatedSources {
@@ -292,8 +230,6 @@ func checkEachSourceMintedOnce(t *testing.T, asked []tokenRequest, account strin
 	}
 }
 
-// checkSignedWithTheFederatedToken fails the test unless every generateAccessToken request in
-// asked carries the federated token, which the proxy's IAM Credentials client puts on each call.
 func checkSignedWithTheFederatedToken(t *testing.T, asked []tokenRequest) {
 	t.Helper()
 	if len(asked) == 0 {
@@ -306,12 +242,6 @@ func checkSignedWithTheFederatedToken(t *testing.T, asked []tokenRequest) {
 	}
 }
 
-// checkAdminCalls fails the test unless admin saw at least one complete connectSettings call and
-// one complete generateEphemeralCert call, every call carries the bearer token apiToken, and every
-// complete generateEphemeralCert call has the access_token loginToken. It checks the Authorization
-// of an incomplete call too, but not its access_token: the connector abandoned that call before
-// its body ended. when goes after the token in each token message, for example " after its token
-// expired".
 func checkAdminCalls(t *testing.T, admin *adminAPIFake, apiToken, loginToken, when string) {
 	t.Helper()
 	calls := admin.requests()
@@ -330,9 +260,6 @@ func checkAdminCalls(t *testing.T, admin *adminAPIFake, apiToken, loginToken, wh
 	}
 }
 
-// usePodCredentials makes a credential file of the test's own the pod's credentials
-// (podCredentialsServedBy), whose token server answers every token request with podToken. Any
-// use of the pod's own credentials then shows as podToken, and no read reaches a metadata server.
 func usePodCredentials(t *testing.T) {
 	t.Helper()
 	podCredentialsServedBy(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -340,10 +267,6 @@ func usePodCredentials(t *testing.T) {
 	})
 }
 
-// neverAskThePodsCredentials makes the pod's credentials fail the test on any use: the credential
-// file (GOOGLE_APPLICATION_CREDENTIALS) names a token server that fails the test on any request,
-// and the metadata server (GCE_METADATA_HOST) is a server that does the same. A test of the
-// writer token then shows that nothing asks either of them.
 func neverAskThePodsCredentials(t *testing.T) {
 	t.Helper()
 	podCredentialsServedBy(t, refuseEveryRequest(t, "the token server of the pod's credential file"))
@@ -352,8 +275,6 @@ func neverAskThePodsCredentials(t *testing.T) {
 	t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(metadata.URL, "http://"))
 }
 
-// refuseEveryRequest is a handler that fails the test on every request it gets. who names the
-// server it stands for in the failure.
 func refuseEveryRequest(t *testing.T, who string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("%s was asked %s %s, and nothing may ask it", who, r.Method, r.URL)
@@ -361,9 +282,6 @@ func refuseEveryRequest(t *testing.T, who string) http.HandlerFunc {
 	}
 }
 
-// podCredentialsServedBy makes a credential file of the test's own the pod's credentials
-// (GOOGLE_APPLICATION_CREDENTIALS). The file names a service account with a key the test generates
-// and a token_uri at a server of the test's own, which tokens answers.
 func podCredentialsServedBy(t *testing.T, tokens http.HandlerFunc) {
 	t.Helper()
 	server := httptest.NewServer(tokens)
@@ -395,19 +313,12 @@ func podCredentialsServedBy(t *testing.T, tokens http.HandlerFunc) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", file)
 }
 
-// tokenRequest is one generateAccessToken request: the account it impersonates, the scopes it
-// asks for and the Authorization header it carries.
 type tokenRequest struct {
 	account       string
 	scopes        []string
 	authorization string
 }
 
-// iamCredentialsFake is the IAM Service Account Credentials API, served in process through
-// handlerTransport. It answers generateAccessToken for any account with the token for the scopes
-// the request asks for, records each request, and fails the test on any other request. Each token
-// expires lifetime after it is minted, or one hour after when lifetime is zero, which is what IAM
-// Credentials gives a request that names no lifetime.
 type iamCredentialsFake struct {
 	t        *testing.T
 	lifetime time.Duration
@@ -462,11 +373,6 @@ func (f *iamCredentialsFake) requests() []tokenRequest {
 	return slices.Clone(f.asked)
 }
 
-// stsFake is Google's security token service, on loopback. It answers the writer token's exchange
-// and fails the test on any other request. Each exchange must use the token-exchange grant and ask
-// for an access token, for testWriterAudience and the cloud-platform scope, with a JWT subject
-// token. The fake records the subject token of each exchange and answers federatedToken, which
-// expires expiresIn seconds later.
 type stsFake struct {
 	t         *testing.T
 	url       string
@@ -516,16 +422,12 @@ func (f *stsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// exchanged is the subject token of every exchange the fake answered, in order.
 func (f *stsFake) exchanged() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.subjects)
 }
 
-// writeWriterToken makes token the contents of the writer token file at path. It replaces the
-// file whole, by a rename, as the kubelet replaces a projected token, so no exchange reads it half
-// written.
 func writeWriterToken(t *testing.T, path, token string) {
 	t.Helper()
 	if err := os.WriteFile(path+".new", []byte(token), 0o600); err != nil {
@@ -536,8 +438,6 @@ func writeWriterToken(t *testing.T, path, token string) {
 	}
 }
 
-// handlerTransport serves every request with its handler in process, so a client that uses it
-// sends nothing out of the test.
 type handlerTransport struct {
 	handler http.Handler
 }
@@ -551,23 +451,6 @@ func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return w.Result(), nil
 }
 
-// stopServing stops the loopback server of a fake whose handler reads each request and fails the
-// test on what it cannot read, as a cleanup at the end of its test (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP
-// server whose client gives up on requests").
-//
-// httptest.Server.Close alone closes each connection that is new or idle: the idle ones through
-// net/http's closeIdleConns, the new ones in a loop of its own. net/http marks a connection active
-// only after it has read a request's headers, so a connection on which it has read them but not
-// yet started the request's handler can still be new or idle. The handler then runs on the
-// closed connection and reads its body as "use of closed network connection", which fails the
-// test for no defect of the code under test.
-// Shutdown first marks the server as shutting down, and net/http checks that mark after it marks
-// a connection active and before it starts the handler, so no handler starts on a connection the
-// stop closes. Its context has already ended, so Shutdown closes the idle connections and
-// returns. Close then closes the new and idle connections left and waits for the active handlers,
-// whose connections it leaves open: their clients must finish or cancel those requests for the
-// cleanup to return. A server whose handler fails the test on every request (refuseEveryRequest)
-// keeps Close alone, so a request whose headers the server has read by then still fails the test.
 func stopServing(server *httptest.Server) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -575,21 +458,11 @@ func stopServing(server *httptest.Server) {
 	server.Close()
 }
 
-// adminCall is one Admin API request: its path, its Authorization header and, for
-// generateEphemeralCert, the access_token of its body. complete says that the fake read the whole
-// request. A generateEphemeralCert call is incomplete when its body ended early, because the
-// connector abandoned it; it then has no access_token. A connectSettings call, which has no body,
-// is complete. A call the fake does not answer is not.
 type adminCall struct {
 	path, authorization, accessToken string
 	complete                         bool
 }
 
-// adminAPIFake is the Cloud SQL Admin API for testInstance, on loopback. The instance has a public
-// address and no private one, and a server CA of the fake's own, which signs the ephemeral
-// certificates. The fake records each request when its headers arrive, before it reads the body,
-// so a request the connector abandons stays recorded. It fails the test on a call it does not
-// answer.
 type adminAPIFake struct {
 	t     *testing.T
 	url   string
@@ -642,22 +515,13 @@ func (f *adminAPIFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Region:          "us-central1",
 			DatabaseVersion: "POSTGRES_16",
 			BackendType:     "SECOND_GEN",
-			// A public address only. It is loopback, so even a dial that took it would stay on
-			// the test's machine.
-			IpAddresses:  []*sqladmin.IpMapping{{Type: "PRIMARY", IpAddress: "127.0.0.1"}},
-			ServerCaCert: &sqladmin.SslCert{Cert: f.caPEM},
+			IpAddresses:     []*sqladmin.IpMapping{{Type: "PRIMARY", IpAddress: "127.0.0.1"}},
+			ServerCaCert:    &sqladmin.SslCert{Cert: f.caPEM},
 		})
 	case r.Method == http.MethodPost && r.URL.Path == generateEphemeralCertPath:
-		// The fake records the request before it reads the body. So the test checks the
-		// request's Authorization whether or not the connector abandons the request.
 		i := f.record(call)
 		var body sqladmin.GenerateEphemeralCertRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			// A body that ends early is a request the connector abandoned: it cancels a refresh
-			// it no longer needs, such as one in flight when a failed dial drops the instance
-			// from its cache, and the cancel can land between the headers and the body. That is
-			// no defect of the code under test. The recorded call stays incomplete, so the test
-			// does not check its empty access_token, and the fake answers nothing.
 			if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
 				return
 			}
@@ -680,8 +544,6 @@ func (f *adminAPIFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// issue signs a client certificate for the connector's public key with the server CA, as the
-// Admin API does, valid for the hour an ephemeral certificate lasts.
 func (f *adminAPIFake) issue(publicKeyPEM string) (string, error) {
 	block, _ := pem.Decode([]byte(publicKeyPEM))
 	if block == nil {
@@ -706,8 +568,6 @@ func (f *adminAPIFake) issue(publicKeyPEM string) (string, error) {
 	return certificatePEM(der), nil
 }
 
-// record adds call to the calls the fake saw and returns its index, with which completeCall
-// finds it again.
 func (f *adminAPIFake) record(call adminCall) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -715,8 +575,6 @@ func (f *adminAPIFake) record(call adminCall) int {
 	return len(f.calls) - 1
 }
 
-// completeCall gives the recorded call at index i the access_token of its body and marks the call
-// complete: the fake read its whole body.
 func (f *adminAPIFake) completeCall(i int, accessToken string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -730,9 +588,6 @@ func (f *adminAPIFake) requests() []adminCall {
 	return slices.Clone(f.calls)
 }
 
-// dialThroughConnector builds a real connector with connectorOptions for signer, which reaches
-// the token services at google, and its Admin API at admin. It dials testInstance once within
-// 10 s, closes the connector and returns the dial's error.
 func dialThroughConnector(t *testing.T, signer Signer, google googleEndpoints, admin string) error {
 	t.Helper()
 	opts, err := connectorOptions(context.Background(), signer, google, nil)

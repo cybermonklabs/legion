@@ -45,7 +45,7 @@ const (
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
 	verdictRowLife        = 7 * 24 * time.Hour
-	verdictRules          = 21
+	verdictRules          = 22
 )
 
 const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)

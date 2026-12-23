@@ -258,6 +258,7 @@ type AppContextOptions struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
+	SessionMoveConsumers     []api.ServiceSubject
 	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
@@ -443,6 +444,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:         opts.IssueCreateScope,
 		OutageIssueProjects:      opts.OutageIssueProjects,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
+		SessionMoveConsumers:     opts.SessionMoveConsumers,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
@@ -690,7 +692,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 }
 
 // ───── auth ─────────────────────────────────────────────────────────────────
-
 // authStart sends the browser to the issuer to sign in, to come back to the callback of the origin
 // it started at among the canonical origin and the served addresses (hostOrigins.callbackURL). The
 // sign-in in flight (its state, nonce, the page it returns to and when it lapses) travels in the
@@ -1006,7 +1007,6 @@ func signInUnconfigured(w http.ResponseWriter) {
 }
 
 // ───── static ───────────────────────────────────────────────────────────────
-
 // serverRoots are the path roots the server itself answers: an unmatched path under one of them
 // is a real JSON 404, decided before any dashboard lookup, never the SPA shell. "/v1" is
 // reserved because it is the API path typed without its "/api" prefix — an API client's mistake
@@ -1504,7 +1504,6 @@ func contentType(path string) string {
 }
 
 // ───── helpers ──────────────────────────────────────────────────────────────
-
 // writeNoRoute answers the 404 a path under serverRoots that no route serves answers. A path under
 // /api/v2 answers that version's no-route code and points at its own index; every other root
 // answers as /api/v1 always has, and one under /api/v1 carries that version's Deprecation and Link

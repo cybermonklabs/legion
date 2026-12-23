@@ -122,7 +122,6 @@ var stagingSetupSteps = [...]string{
 	"Run ./.github/actions/install-elan",
 	"Run ./.github/actions/install-helm",
 	"Run ./.github/actions/install-jj",
-	"Run ./.github/actions/install-model-tools",
 	"Run ./.github/actions/install-pulumi",
 	"Run ./.github/actions/install-tmux",
 	"Run ./.github/actions/install-uv",

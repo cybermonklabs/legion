@@ -141,12 +141,6 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
-// testing only when its join ends. Even a verified head and A's own approved review leave A
-// passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -281,17 +275,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	}
 }
 
-// A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step, with its own pull request, and task b at its
-// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
-// its implementer and writes the issue in implementing with the status in_progress, over the
-// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
-// issue in implementing, where b now stands, writing no needs_review.
-//
-// The fault it catches is the issue that takes one task's phase as its own (its control:
-// Engine.arrive writing the issue at the moving task's own standing, TaskScope.standing, in place
-// of where its tasks put it, tasksStanding, at its putScopeAt call, under which the issue reads
-// reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -331,15 +314,6 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	}
 }
 
-// A move of the one task of a plan of one writes the issue in the phase its task puts it in, with
-// that phase's Dispatch status, as a move of one task of several does: with task a, `implementer
-// reviewer`, at its review with the issue's pull request #42, a's review that requests changes
-// takes a back to its implementer and writes the issue in implementing with the status in_progress,
-// over the needs_review it showed, in one row; and a's implementation that passes takes a to its
-// review and writes the issue in reviewing with needs_review, in one row more.
-//
-// It is the twin of TestAWriteOfAViewWritesTheIssuesDerivedPhase on a plan of one task: the same
-// move, the same derived phase and one status row for each move.
 func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -371,10 +345,6 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	}
 }
 
-// A conflict of task b is classified at b's testing step, including a hold from that step, even
-// while task a keeps the aggregate issue in implementing. The daemon's head-check read uses that
-// same standing. No task-view issue copy is needed for either decision.
-// Tasks a and b run independently; task c needs both and waits to merge their work.
 func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
