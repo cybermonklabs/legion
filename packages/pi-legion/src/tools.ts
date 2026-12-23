@@ -1263,15 +1263,15 @@ export function createLegionTool(deps: {
         "and your notice of that failure names the head GitHub answers. An assign_review the daemon records also retries " +
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +
-        "again once the daemon is back. A later assign_review of the issue replaces it, and a next change of the issue " +
-        "drops it. An issue can record or link the assigned pull request without changing the assignment. " +
-        "The daemon refuses, recording nothing, among others an issue whose own pull request is open " +
-        "(OWN_PULL_REQUEST_OPEN: its reviewer reviews that one), a pull request GitHub does not know " +
-        "(PULL_REQUEST_NOT_FOUND), one from a fork (PULL_REQUEST_FROM_FORK) " +
-        "or that GitHub answers at another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository " +
-        "(REVIEW_REPOSITORY_MISMATCH), an issue outside your tree (ISSUE_OUTSIDE_TREE), a GitHub read that fails " +
-        "(GITHUB_UNREAD: assign it again), and an issue that started another generation, or whose tree was re-admitted, " +
-        "during that read (REVIEW_ASSIGNMENT_STALE: assign it again). " +
+        "again once the daemon is back. Each new assignment replaces the previous assignment for the issue. " +
+        "Starting the issue's next change clears the assignment. " +
+        "You can assign a pull request that an issue already records or links. Recording or linking it later leaves the assignment in place. " +
+        "The daemon records no assignment for these refusals. It refuses if the named issue has an open pull request of its own (OWN_PULL_REQUEST_OPEN). " +
+        "It refuses a pull request GitHub cannot find (PULL_REQUEST_NOT_FOUND) or one whose head is in a fork (PULL_REQUEST_FROM_FORK). " +
+        "If GitHub reports a different head, the HEAD_NOT_CURRENT reply names that head. Use that head in a new assignment. " +
+        "It refuses a repository other than the named issue's repository (REVIEW_REPOSITORY_MISMATCH) or a named issue outside the architect's tree (ISSUE_OUTSIDE_TREE). " +
+        "If the GitHub read fails (GITHUB_UNREAD), try the assignment again. " +
+        "If the named issue starts a new run or the daemon admits its tree again during the read (REVIEW_ASSIGNMENT_STALE), call assign_review again. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
