@@ -27,6 +27,134 @@ MEMORY_PARTS = [
 # keep
 MEMORY_TESTS = [test for _, test, _, _ in MEMORY_PARTS]
 
+# Run the extension cases separately from the inherited harness suite. The refusal
+# and in-flight cases have two independent subtest groups each.
+# keep
+EXTENSION_PARTS = [
+    (
+        "hook_refusal",
+        ["TestHookBlocks"],
+        "/" + anchored([
+            "run",
+            "split",
+        ]) + "/" + anchored([
+            "deny-path",
+            "crash",
+            "badjson",
+        ]),
+    ),
+    (
+        "hook_fail_open",
+        ["TestHookBlocks"],
+        "/" + anchored([
+            "run",
+            "split",
+        ]) + "/" + anchored([
+            "json-exit1",
+            "sleep",
+            "missing",
+        ]),
+    ),
+    (
+        "hook_context",
+        [
+            "TestHookAddsText",
+            "TestStopContinuesOnce",
+            "TestSessionStartContext",
+        ],
+        "",
+    ),
+    (
+        "hook_trust",
+        [
+            "TestHookPlacement",
+            "TestHookWorkspaceBinding",
+            "TestHookSources",
+            "TestHookInputCannotForgeInheritance",
+        ],
+        "",
+    ),
+    (
+        "hook_recovery",
+        [
+            "TestHookFactBeforeAct",
+            "TestChildKeepsParentHooks",
+        ],
+        "",
+    ),
+    (
+        "bash_interceptor",
+        ["TestBashInterceptorInSession"],
+        "",
+    ),
+    (
+        "mcp_request",
+        [
+            "TestMCPToolsInSession",
+            "TestMCPPlacement",
+            "TestMCPDefinitionEndsTurn",
+            "TestMCPMeta",
+            "TestMCPLargeResult",
+        ],
+        "",
+    ),
+    (
+        "mcp_client",
+        [
+            "TestACPClientServers",
+            "TestACPClientMCPConnectionErrorKeepsURLPrivate",
+            "TestMCPConnectionsBySettings",
+        ],
+        "",
+    ),
+    (
+        "mcp_children",
+        [
+            "TestChildMCPNarrowing",
+            "TestChildMCPServerSettings",
+            "TestChildMCPServerPrefix",
+        ],
+        "",
+    ),
+    (
+        "mcp_driver_recovery",
+        ["TestMCPCallMayHaveRun"],
+        "/" + anchored(["driver_side"]),
+    ),
+    (
+        "mcp_executor_recovery",
+        ["TestMCPCallMayHaveRun"],
+        "/" + anchored(["executor_side"]),
+    ),
+    (
+        "definition_reload",
+        [
+            "TestMCPToolListAtWindowBoundary",
+            "TestDefinitionReloadPublishesItsOwnAuthority",
+        ],
+        "",
+    ),
+    (
+        "definition_reload_recovery",
+        [
+            "TestDefinitionReloadRecoveryKeepsHookHistory",
+            "TestBusyLegacyWindowDoesNotRecordDefinition",
+        ],
+        "",
+    ),
+    (
+        "definition_trust",
+        [
+            "TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority",
+            "TestFailedDefinitionReloadStopsDiscovery",
+        ],
+        "",
+    ),
+]
+
+# keep
+EXTENSION_TESTS = sorted({test: True for _, tests, _ in EXTENSION_PARTS for test in tests}.keys())
+
 # keep
 TOOLUSER_TESTS = [
     "TestCredentialFilesUnreadableOnOneHost",
@@ -89,7 +217,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+        anchored(STEP_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + EXTENSION_TESTS),
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = E2E_DATA,  # keep
@@ -97,6 +225,7 @@ go_test(
     env = E2E_ENV,  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = [
         "//bazel/controltest:__pkg__",
@@ -155,6 +284,22 @@ go_test(
     ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
+
+# keep
+[
+    go_test_part(
+        name = "e2e_extension_" + part + "_test",
+        size = "small",
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            anchored(tests) + suffix,
+        ],
+        deadline = 59,
+        shared = True,
+    )
+    for part, tests, suffix in EXTENSION_PARTS
+]
 
 # Each mode runs alone: 1,050 bash steps, 100 read steps and a 200 MiB history fixture.
 # keep

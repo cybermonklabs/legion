@@ -17,6 +17,23 @@ MODEL_TESTS = [
 ]
 
 # keep
+EXTENSION_CASES = [
+    "driver_ok",
+    "driver_recovery",
+    "hook_refusal",
+    "hook_recovery",
+    "executor_cancel",
+    "executor_restart",
+    "executor_lost_response",
+]
+
+# keep
+REPLAY_MODEL_DATA = [
+    "//tests/models:agentsession/agentsession.qnt",
+    "//tests/models:agentsession/protocol.qnt",
+]
+
+# keep
 SWEEP_TESTS = ["sweep"]
 
 # keep
@@ -108,7 +125,7 @@ go_test(
     for part in range(count)
 ]
 
-# Replay of 200 generated traces and seven live extension schedules: 279 s combined on the pod.
+# Replay the 200 generated core traces; the live extension schedules run separately.
 # keep
 go_test_part(
     name = "sim_model_replay_test",
@@ -116,16 +133,32 @@ go_test_part(
     of = "sim_test",
     args = [
         "-test.run",
-        SIM_RUN + anchored(MODEL_TESTS),
+        SIM_RUN + anchored(["quint"]),
     ],
-    data = [
-        "//tests/models:agentsession/agentsession.qnt",
-        "//tests/models:agentsession/protocol.qnt",
-    ],
+    data = REPLAY_MODEL_DATA,
     deadline = 295,
     shared = True,
     tools = ["quint"],
 )
+
+# Each live extension builds a fixture from one fixed model example and replays it.
+# keep
+[
+    go_test_part(
+        name = "sim_extension_" + case + "_test",
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            SIM_RUN + anchored(["extensions"]) + "/" + anchored([case]),
+        ],
+        data = REPLAY_MODEL_DATA,
+        deadline = 59,
+        shared = True,
+        tools = ["quint"],
+    )
+    for case in EXTENSION_CASES
+]
 
 # The fault sweep starts a fresh run before and after each fenced write.
 # keep
