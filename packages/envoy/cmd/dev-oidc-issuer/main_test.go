@@ -677,6 +677,7 @@ func askActions(t *testing.T, requestURL, audience, bearer string) (int, string,
 // With no audience the token is for https://github.com/<owner>, as GitHub's is. With another
 // bearer, or none, the answer is GitHub's 401 shape, with this issuer as its source, and holds no
 // token.
+// If this test fails because it is brittle, delete it.
 func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 	ctx := testwait.Context(t)
 	fake := clocktest.New(testStart)
