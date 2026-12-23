@@ -114,7 +114,7 @@ func TestBothGuardsAreTakenOutOfTheRequesters(t *testing.T) {
 	))
 	loader.Configuration.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.KindsFile())
-	set, err := loader.Load(context.Background())
+	set, err := loader.Load(t.Context())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
