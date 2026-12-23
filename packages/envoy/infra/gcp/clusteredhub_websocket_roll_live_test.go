@@ -174,8 +174,6 @@ type rollMeasurements struct {
 	received      map[string]map[uint64]int
 	done          map[string]map[uint64]int
 	times         map[string][]time.Time
-	attempts      int
-	failed        int
 	replyFailures int
 	dupeAcks      int
 	bad           []string
@@ -220,14 +218,9 @@ func (m *rollMeasurements) recordDone(session string, seq uint64) {
 	m.times[session] = append(m.times[session], time.Now())
 }
 
-func (m *rollMeasurements) recordPublish(session string, ack *natsgo.PubAck, err error) {
+func (m *rollMeasurements) recordPublish(session string, ack *natsgo.PubAck) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.attempts++
-	if err != nil {
-		m.failed++
-		return
-	}
 	if ack == nil || ack.Stream != bus.Stream || ack.Sequence == 0 {
 		m.bad = append(m.bad, fmt.Sprintf("invalid publish acknowledgement for %s: %+v", session, ack))
 		return
@@ -241,44 +234,6 @@ func (m *rollMeasurements) recordPublish(session string, ack *natsgo.PubAck, err
 	if ack.Duplicate {
 		m.dupeAcks++
 	}
-}
-
-func (m *rollMeasurements) pending(session string) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.byClient[session] - len(m.done[session])
-}
-
-func (m *rollMeasurements) clientCounts(sessions []*rollSession) map[string]int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	counts := make(map[string]int, len(sessions))
-	for _, session := range sessions {
-		counts[session.id] = m.byClient[session.id]
-	}
-	return counts
-}
-
-func (m *rollMeasurements) allAdvanced(before map[string]int) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for id, count := range before {
-		if m.byClient[id] <= count {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *rollMeasurements) everySessionCompleted(sessions []*rollSession) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, session := range sessions {
-		if len(m.done[session.id]) == 0 {
-			return false
-		}
-	}
-	return true
 }
 
 func (m *rollMeasurements) firstAfter(sessions []*rollSession, after time.Time) (map[string]time.Time, bool) {
@@ -510,69 +465,71 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		return
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, time.Minute, 2*testwait.CleanupShare))
+	defer cancel()
+	end, _ := ctx.Deadline()
+	await := func(what string, condition func() bool) {
+		t.Helper()
+		require.True(t, testwait.Holds(time.Until(end), testwait.Poll, condition), "did not observe %s before the roll's cleanup reserve", what)
+	}
+	publishNumber := 0
+	publish := func(session *rollSession, phase string) uint64 {
+		t.Helper()
+		item, data := rollEnvelope(session.id, publishNumber)
+		publishNumber++
+		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(item.EventID), natsgo.Context(ctx))
+		require.NoError(t, err, "publish for %s %s", session.id, phase)
+		require.NotNil(t, ack, "publish for %s %s", session.id, phase)
+		measurements.recordPublish(session.id, ack)
+		return ack.Sequence
+	}
+	publishRound := func(phase string) {
+		t.Helper()
+		for _, session := range sessions {
+			publish(session, phase)
+		}
+	}
+	readHeld := func(session *rollSession, seq uint64) *natsgo.Msg {
+		t.Helper()
+		for {
+			select {
+			case msg := <-session.held:
+				if msg.Header.Get("Envoy-Stream-Seq") == strconv.FormatUint(seq, 10) {
+					return msg
+				}
+			case <-ctx.Done():
+				t.Fatalf("the acknowledged frame %d did not reach WSS session %s", seq, session.id)
+			}
+		}
+	}
+	awaitDelivered := func(phase string) {
+		t.Helper()
+		await("every acknowledged message to complete delivery "+phase, func() bool {
+			_, complete := measurements.allAcknowledgedDelivered()
+			return complete
+		})
+	}
 	control := sessions[0]
 	control.holdNext.Store(true)
-	item, data := rollEnvelope(control.id, 0)
-	ack, err := js.Publish(item.Topic, data, natsgo.MsgId(item.EventID))
-	require.NoError(t, err)
-	measurements.recordPublish(control.id, ack, nil)
-	ctx := testwait.Context(t)
-	var held *natsgo.Msg
-	select {
-	case held = <-control.held:
-	case <-ctx.Done():
-		t.Fatal("the control PubAck did not reach the WSS session")
-	}
+	controlSeq := publish(control, "before the control")
+	held := readHeld(control, controlSeq)
 	name, ok := bus.SessionConsumerName(control.id)
 	require.True(t, ok)
-	testwait.Eventually(t, "the durable to hold the control message unacknowledged", func() bool {
+	await("the durable to hold the control message unacknowledged", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
-		return err == nil && info.Delivered.Stream >= ack.Sequence && info.NumAckPending > 0 && info.AckFloor.Stream < ack.Sequence
+		return err == nil && info.Delivered.Stream >= controlSeq && info.NumAckPending > 0 && info.AckFloor.Stream < controlSeq
 	})
 	control.holdNext.Store(false)
 	require.NoError(t, held.Respond([]byte("done")))
-	require.NoError(t, control.conn.FlushTimeout(10*time.Second))
-	measurements.recordDone(control.id, ack.Sequence)
-	testwait.Eventually(t, "the durable to acknowledge after done", func() bool {
+	require.NoError(t, control.conn.FlushWithContext(ctx))
+	measurements.recordDone(control.id, controlSeq)
+	await("the durable to acknowledge after done", func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
-		return err == nil && info.AckFloor.Stream >= ack.Sequence
+		return err == nil && info.AckFloor.Stream >= controlSeq
 	})
 
-	publishCtx, stopPublishing := context.WithCancel(ctx)
-	publisherStopped := make(chan struct{})
-	go func() {
-		const maxPendingPerSession = 8
-		defer close(publisherStopped)
-		ticks := time.NewTicker(20 * time.Millisecond)
-		defer ticks.Stop()
-		number := 1
-		for publishCtx.Err() == nil {
-			for _, session := range sessions {
-				select {
-				case <-publishCtx.Done():
-					return
-				case <-ticks.C:
-				}
-				if measurements.pending(session.id) >= maxPendingPerSession {
-					continue
-				}
-				item, data := rollEnvelope(session.id, number)
-				number++
-				ctx, cancel := context.WithTimeout(publishCtx, 10*time.Second)
-				ack, err := js.Publish(item.Topic, data, natsgo.MsgId(item.EventID), natsgo.Context(ctx))
-				cancel()
-				measurements.recordPublish(session.id, ack, err)
-			}
-		}
-	}()
-	t.Cleanup(func() { stopPublishing(); <-publisherStopped })
-	initial := measurements.clientCounts(sessions)
-	testwait.Eventually(t, "each session to have an acknowledged publish before the roll", func() bool {
-		return measurements.allAdvanced(initial)
-	})
-	testwait.Eventually(t, "each session to finish a relay frame before the roll", func() bool {
-		return measurements.everySessionCompleted(sessions)
-	})
+	publishRound("before the roll")
+	awaitDelivered("before the roll")
 	var worstGap time.Duration
 	var firstRestart time.Time
 	for i, server := range cluster.Servers {
@@ -588,12 +545,17 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		for _, session := range victims {
 			beforeReconnects[session.id] = session.reconnects.Load()
 		}
+		pending := victims[0]
+		pending.holdNext.Store(true)
+		pendingSeq := publish(pending, fmt.Sprintf("just before stopping member %d", i))
+		readHeld(pending, pendingSeq)
+		pending.holdNext.Store(false)
 		route.set(i, "")
 		server.Stop(t)
 		if t.Failed() {
 			return
 		}
-		testwait.Eventually(t, fmt.Sprintf("the sessions on member %d to reconnect", i), func() bool {
+		await(fmt.Sprintf("the sessions on member %d to reconnect", i), func() bool {
 			for _, session := range victims {
 				if session.reconnects.Load() <= beforeReconnects[session.id] || !session.conn.IsConnected() {
 					return false
@@ -602,12 +564,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			return true
 		})
 		testnats.AwaitStreamLeader(t, js, bus.Stream, server.Name())
-		for _, session := range sessions {
-			item, data := rollEnvelope(session.id, -1-i)
-			ack, err := js.Publish(item.Topic, data, natsgo.MsgId(item.EventID), natsgo.Context(ctx))
-			require.NoError(t, err, "publish for %s while member %d is stopped", session.id, i)
-			measurements.recordPublish(session.id, ack, nil)
-		}
+		publishRound(fmt.Sprintf("while member %d is stopped", i))
 		restartedAt := time.Now()
 		if firstRestart.IsZero() {
 			firstRestart = restartedAt
@@ -631,8 +588,10 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		}) {
 			return
 		}
+		publishRound(fmt.Sprintf("after restarting member %d", i))
+		awaitDelivered(fmt.Sprintf("after restarting member %d", i))
 		var first map[string]time.Time
-		testwait.Eventually(t, fmt.Sprintf("every session to finish a frame after member %d restarted", i), func() bool {
+		await(fmt.Sprintf("every session to finish a frame after member %d restarted", i), func() bool {
 			var complete bool
 			first, complete = measurements.firstAfter(sessions, restartedAt)
 			return complete
@@ -645,21 +604,14 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			t.Logf("member=%d session=%s first_done_after_restart=%s reconnects=%d", i, session.id, gap, session.reconnects.Load())
 		}
 	}
-	stopPublishing()
-	<-publisherStopped
-	var missing int
-	testwait.Eventually(t, "each acknowledged publish to complete its relay", func() bool {
-		var complete bool
-		missing, complete = measurements.allAcknowledgedDelivered()
-		return complete
-	})
+	missing, _ := measurements.allAcknowledgedDelivered()
 	require.Zero(t, missing)
 	for _, session := range sessions {
 		floor := measurements.lastAcknowledged(session.id)
 		require.Positive(t, floor)
 		name, ok := bus.SessionConsumerName(session.id)
 		require.True(t, ok)
-		testwait.Eventually(t, fmt.Sprintf("session %s's durable to acknowledge through %d", session.id, floor), func() bool {
+		await(fmt.Sprintf("session %s's durable to acknowledge through %d", session.id, floor), func() bool {
 			info, err := js.ConsumerInfo(bus.Stream, name, natsgo.Context(ctx))
 			return err == nil && info.AckFloor.Stream >= floor && info.NumAckPending == 0 && info.NumPending == 0
 		})
@@ -703,7 +655,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("attempts=%d pubacks=%d failed_or_unacknowledged=%d duplicates=%d ambiguous_arrivals=%d reply_failures=%d publisher_reconnects=%d WSS_reconnect_distribution=%v max_reconnects=%d servers=%d longest_disconnected=%s longest_restart_to_done=%s longest_post_restart_inter_done_gap=%s",
-		measurements.attempts, len(measurements.acked), measurements.failed, duplicates, ambiguous,
+	t.Logf("pubacks=%d duplicates=%d ambiguous_arrivals=%d reply_failures=%d publisher_reconnects=%d WSS_reconnect_distribution=%v max_reconnects=%d servers=%d longest_disconnected=%s longest_restart_to_done=%s longest_post_restart_inter_done_gap=%s",
+		len(measurements.acked), duplicates, ambiguous,
 		measurements.replyFailures, publisherReconnects.Load(), distribution, maxReconnects, len(cluster.Servers), longestDown, worstGap, longestPostRestartInterDoneGap)
 }
