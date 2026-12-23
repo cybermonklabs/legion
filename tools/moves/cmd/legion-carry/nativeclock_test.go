@@ -54,6 +54,12 @@ const (
 // nativeClockShardOf is the shard that builds importer package pkg: each package is in exactly one,
 // so the shards together build every importer the scenario derives.
 func nativeClockShardOf(pkg string) string {
+	if rest, under := strings.CutPrefix(pkg, "packages/envoy/internal/dispatch/"); under {
+		if rest < "g" {
+			return "dispatch-a-f"
+		}
+		return "dispatch-g-z"
+	}
 	for _, shard := range []struct{ name, dir string }{
 		{"cipher", "packages/envoy/internal/cipher"},
 		{"dispatch", "packages/envoy/internal/dispatch"},
