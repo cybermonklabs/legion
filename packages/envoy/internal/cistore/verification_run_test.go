@@ -541,11 +541,13 @@ func TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour(t *testing.T) {
 
 func TestAnUndatedFailureReplacesAnUnmarkedVerificationPass(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		apps []string
+		name   string
+		apps   []string
+		legacy bool
 	}{
-		{"unset", nil},
-		{"restored", []string{windowApp}},
+		{"unset", nil, false},
+		{"restored", []string{windowApp}, false},
+		{"restored_legacy", []string{windowApp}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -557,6 +559,16 @@ func TestAnUndatedFailureReplacesAnUnmarkedVerificationPass(t *testing.T) {
 			ordinary.CheckRunID = 4
 			for _, observation := range []contracts.CIObservation{run, ordinary} {
 				if err := store.Record(t.Context(), observation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.legacy {
+				if _, err := store.update(t.Context(), run.Owner, run.Repo, run.Number, run.SHA, "", func(st *State) bool {
+					check := st.Checks[verificationName]
+					check.VerificationUpdatedAt = 0
+					st.Checks[verificationName] = check
+					return true
+				}); err != nil {
 					t.Fatal(err)
 				}
 			}

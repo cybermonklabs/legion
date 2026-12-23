@@ -2094,10 +2094,12 @@ func (s *Store) applyAttributedCheckRun(st *State, observation contracts.CIObser
 	changed := s.applyNamedRun(st, observation, false)
 	if !owned {
 		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
+		replace := appRunMayReplace
 		if name == checknames.DispatchVerificationCheck {
 			run.VerificationUpdatedAt = s.verificationUpdateTime(run, st.ChecksByApp[name][observation.AppID])
+			replace = verificationRunMayReplace
 		}
-		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
+		runs = foldAppRun(runs, observation.AppID, run, replace)
 	}
 	if !keepAppRuns(st, name, runs) {
 		return changed
@@ -2126,7 +2128,7 @@ func (s *Store) applyVerificationRun(st *State, observation contracts.CIObservat
 		next := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion,
 			ObservedAt: observation.ObservedAt, Verification: marked}
 		next.VerificationUpdatedAt = s.verificationUpdateTime(next, previous)
-		runs = foldAppRun(runs, app, next, appRunMayReplace)
+		runs = foldAppRun(runs, app, next, verificationRunMayReplace)
 	}
 	if !keepAppRuns(st, name, runs) {
 		return changed
@@ -2204,7 +2206,11 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation, ve
 			next = current
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
-			if !appRunMayReplace(next.appRun(), current.appRun()) {
+			replace := appRunMayReplace
+			if key == checknames.DispatchVerificationCheck {
+				replace = verificationRunMayReplace
+			}
+			if !replace(next.appRun(), current.appRun()) {
 				return false
 			}
 			next.Concluded = current.Concluded
@@ -2303,16 +2309,18 @@ func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(ru
 	return runs
 }
 
-// appRunMayReplace is whether run, a new observation, may take the place of held, the same run
-// the record keeps. A completed marked non-pass with no GitHub time must be able to
-// block a dated pass of the same run; ordinary CI keeps the usual observation order.
+// appRunMayReplace reports whether an observation may replace the same run in the record.
 func appRunMayReplace(run, held AppRun) bool {
-	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status) ||
-		undatedVerificationBlocksPass(run, held)
+	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
 }
 
+func verificationRunMayReplace(run, held AppRun) bool {
+	return appRunMayReplace(run, held) || undatedVerificationBlocksPass(run, held)
+}
+
+// The exception applies only to Dispatch verification, even during rollback.
 func undatedVerificationBlocksPass(run, held AppRun) bool {
-	return run.Verification && held.Verification && run.CheckRunID == held.CheckRunID &&
+	return run.CheckRunID != 0 && run.CheckRunID == held.CheckRunID &&
 		run.Status == "completed" && verificationMayPass(held.Conclusion) && !verificationMayPass(run.Conclusion) &&
 		cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassNotCompleted &&
 		verificationResultTime(run.ObservedAt).IsZero()
@@ -2477,7 +2485,8 @@ func verificationResultChanged(next, previous AppRun) bool {
 func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
 	// Restoring the setting must not drop ordering data already written for this run.
 	alreadyTracked := next.CheckRunID == previous.CheckRunID && previous.VerificationUpdatedAt > 0
-	if !next.Verification && (next.Status != "completed" || (len(s.verificationApps) != 0 && !alreadyTracked)) {
+	if !next.Verification && (next.Status != "completed" ||
+		(len(s.verificationApps) != 0 && !alreadyTracked && !undatedVerificationBlocksPass(next, previous))) {
 		return 0
 	}
 	// An exact replay of an unstamped legacy run must not re-arm its settled CI.
