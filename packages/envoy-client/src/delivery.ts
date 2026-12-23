@@ -52,7 +52,6 @@ import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: Readonly<Record<string, unknown>> = EnvelopeSchema.shape.source.enum;
 const FOREIGN_SESSION_ID = /\b01a0[0-9a-f]{4}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b/g;
-// These work facts stay in the owner log but do not need notification cards.
 const QUIET_WORK_FACTS: Readonly<Record<string, true>> = {
   "issue.close_basis": true,
   "pull_request.finalized": true,

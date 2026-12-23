@@ -415,15 +415,12 @@ export type ActivityItem =
 
 export interface ActivityInput {
   events: DispatchEvent[];
-  /** The reader's watermark from `user_issue_state.last_read_seq`. */
   lastReadSeq: number;
   /** Local YYYY-MM-DD. */
   today: string;
 }
 
 /**
- * The issue's ordinary history, newest first. Descriptions are made in sequence
- * order so `issue.updated` can say which status it reopened from.
  */
 export function buildActivityItems({ events, lastReadSeq, today }: ActivityInput): ActivityItem[] {
   const lines: Extract<ActivityItem, { kind: "event" }>[] = [];

@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:    routeShape{Status: http.StatusOK, Response: protectedBasesResponse{}},
 		Resource: "protected-bases", Kind: kindSingleton,
 		OAuthScopes: v2PersonScope,
-		Scope:       scopeProjectInBody, // The handler checks repository configuration against the caller's project.
+		Scope:       scopeProjectInBody,
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal},
 	}
 })

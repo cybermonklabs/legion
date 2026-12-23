@@ -49,12 +49,10 @@ function holding(id: string, held: OpenApiDocument): Version {
   return { id, document: held, ajv };
 }
 
-/** The /api/v1 document, used where the route or schema does not name another version. */
 const V1 = holding("dispatch", document);
 
 let v2: Version | undefined;
 
-/** The OpenAPI document for the route. Load /api/v2 only when a test asks for it. */
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   if (!path.startsWith("/api/v2/")) return V1;

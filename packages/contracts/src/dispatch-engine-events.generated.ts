@@ -19,8 +19,10 @@ type EngineMode = ("a1" | "a2");
 
 type EngineCloseCondition = {
   readonly "condition": ("check" | "after_merge" | "delivery_set" | "delivery" | "defect" | "request" | "open_child");
-  readonly "ref": RecordKey;
+  readonly "ref": CloseConditionRef;
 };
+
+type CloseConditionRef = string;
 
 type SessionKey = string;
 

@@ -98,7 +98,6 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 			return err
 		}
 		if len(a.Layers) > 1 {
-			// A webhook locks its pull request before its issue; a stack may share that issue.
 			numbers := make([]int, len(a.Layers))
 			for i, layer := range a.Layers {
 				numbers[i] = layer.Number

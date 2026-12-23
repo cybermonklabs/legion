@@ -18,6 +18,8 @@ import (
 // neighbour) before it answers 409 RANK_CONTENDED. A wait for a held rank key spends none of them.
 const rankMoveAttempts = 3
 
+var errIssueStatusBoundaryMoved = errors.New("issue moved across the closed status boundary before owner lock")
+
 // writeIssue is the PATCH's write core (writeIssueAttempt), run again where a move must start
 // over: a move between equal neighbours after a rank key it tried was held, once the attempt has
 // rolled back and the key has been waited for alone (boardrank.WaitKey), and any move after its
@@ -68,6 +70,10 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 
 func (s *server) writeStandaloneIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	written, err := s.writeIssueAttempt(ctx, call, s.settleIssueBeforeClose)
+	if errors.Is(err, errIssueStatusBoundaryMoved) {
+		call.forceStatusBoundary = true
+		written, err = s.writeIssueAttempt(ctx, call, s.settleIssueBeforeClose)
+	}
 	if err == nil && written.closed && (call.step == nil || !call.step.sweepsLater) {
 		s.sweepClosedIssueAsks(call.outliving, call.key, written.withdrawn, call.writer.actor)
 	}

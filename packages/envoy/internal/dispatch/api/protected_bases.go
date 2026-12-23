@@ -91,7 +91,6 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// A replay reports the first write's event recipients without publishing it again.
 		if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
 			for _, id := range result.EventIDs {
 				capture.observe(id)

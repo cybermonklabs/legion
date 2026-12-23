@@ -291,7 +291,15 @@ test("an architect's close refusal lists the unmet conditions", async () => {
     reason: "close_basis_unmet",
     result: null,
   };
-  const detailed = { ...refused, result: { unmet: [{ condition: "delivery", ref: "TEST-1" }] } };
+  const detailed = {
+    ...refused,
+    result: {
+      unmet: [
+        { condition: "delivery", ref: "acme/widgets#31" },
+        { condition: "check", ref: "dispatch://TEST-1/artifact/verification#b-k1%2Estep" },
+      ],
+    },
+  };
   expect(validate(detailed), ajv.errorsText(validate.errors)).toBe(true);
   expect(validate(refused)).toBe(false);
   expect(validate({ ...refused, request_kind: "close_request" })).toBe(true);

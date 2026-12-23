@@ -63,8 +63,6 @@ func lockRepositoryProtection(ctx context.Context, tx pgx.Tx, repo string) error
 	return err
 }
 
-// Finalization locks the issue before the repository. A merge committed while we
-// took those locks may bring in another issue, so retry the lock set under a savepoint.
 func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases []string) error {
 	const query = `with bound as (
 		select b.number,b.issue_key,b.carrier_issue from work_pr_bindings b
@@ -126,8 +124,6 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 	}
 }
 
-// Reevaluate bindings and receipts before publishing protection changes. Every
-// terminal receipt owner and possible replacement was locked before the repository.
 func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `select number from work_pr_finalized f where repo=$1
 		and exists (select from work_pr_bindings b where b.repo=f.repo and b.number=f.number) order by number`, repo)

@@ -1298,7 +1298,6 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		err = read(ctx, l.tx)
 	}
 	if err != nil {
-		// On cancellation pgx closes the connection, which rolls back the transaction.
 		_ = l.tx.Rollback(ctx)
 		l.Discard()
 		return err
@@ -1339,8 +1338,6 @@ func commitLedgers(ctx context.Context, tx pgx.Tx, ledgers ...*Ledger) error {
 	captures := make([]roomCapture, 0, size)
 	for _, ledger := range ledgers {
 		captures = ledger.appendCommitCaptures(captures)
-		// Advance under the document's advisory lock; a writer taking it after commit
-		// must see the new cursor. A failed commit invalidates the affected rooms.
 		ledger.takeRoomCursors()
 	}
 	err := ledgers[0].service.commitConsuming(ctx, tx, captures, func(error) {
@@ -1370,7 +1367,6 @@ func (l *Ledger) appendCommitCaptures(captures []roomCapture) []roomCapture {
 	for _, flush := range l.flushes {
 		captures = append(captures, flushCapture(flush))
 	}
-	// Check the fork before another writer can take the document's advisory lock.
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if l.service.checkRendering != nil && !write.finished {

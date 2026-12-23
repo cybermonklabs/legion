@@ -412,6 +412,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	var parentProject string
 	var basisParents map[string]string
+	var basisOwners []store.Owner
 	var parentAssignee *string
 	boardParent := ""
 	if parentKey != "" {
@@ -431,16 +432,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 			basisParents = make(map[string]string)
-			owners := make([]store.Owner, 0, len(chain))
+			basisOwners = make([]store.Owner, 0, len(chain))
 			for _, row := range chain {
 				if rule.holds(row.project) {
 					basisParents[row.key] = row.project
-					owners = append(owners, store.IssueOwner(row.key))
+					basisOwners = append(basisOwners, store.IssueOwner(row.key))
 				}
-			}
-			if err := store.LockOwners(r.Context(), tx, owners...); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
 			}
 		}
 	}
@@ -451,6 +448,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := store.LockOwners(r.Context(), tx, basisOwners...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

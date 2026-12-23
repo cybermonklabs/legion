@@ -147,8 +147,9 @@ type issueWriteCall struct {
 	key string
 	// fields are the fields the write writes, as the PATCH's body decodes them. writeIssue
 	// parses and checks them as the PATCH does.
-	fields updateIssueInput
-	gates  []issueDesignGate
+	fields              updateIssueInput
+	gates               []issueDesignGate
+	forceStatusBoundary bool
 	// outliving is a context that does not end when the client goes away (outlivingTheClient):
 	// the close's settlement before the transaction, and its ask sweep after the commit, run on
 	// it.
@@ -177,8 +178,7 @@ type issueWriteCall struct {
 	// the neighbours it names (boardrank.PlanMove): writeIssue resolves it once, for a move that
 	// names one.
 	rankVisibility []byte
-	// Engine requests have already authorized the close and locked the event owners.
-	heldClose *issueCloseCoreAttempt
+	heldClose      *issueCloseCoreAttempt
 }
 
 // issueWriteCallStep is what the write of one step of a status change (POST
@@ -466,7 +466,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	var tx pgx.Tx
 	if held == nil {
-		// Controller rechecks in the write phase need a fresh snapshot.
 		pool, err := s.readyPool()
 		if err != nil {
 			return issueWriteResult{}, err
@@ -524,17 +523,21 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	// the other and each keeps the change of the other.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
+	planParentBasis := s.deps.ParentStatusRule.On() && (parentProvided || held != nil)
 	var checkStatusRights bool
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
 	var project string
 	if dependencyWrite || ruleStatus || input.Rank != nil {
-		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
+		var wasClosed bool
+		if err := tx.QueryRow(ctx, `select project_key, status = 'done' from issues where key = $1`, key).Scan(&project, &wasClosed); err != nil {
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
-		dependencyWrite = dependencyWrite || ruleStatus
+		statusBoundary := ruleStatus && (wasClosed != closes || call.forceStatusBoundary)
+		dependencyWrite = dependencyWrite || statusBoundary
+		planParentBasis = planParentBasis || statusBoundary
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -600,7 +603,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	// issues above its new parent is a plain read under the dependency lock taken above.
 	named := make([]string, 0, 3+len(inheriting))
 	var basisParents map[string]string
-	if s.deps.ParentStatusRule.On() && (input.Status != nil || parentProvided) {
+	if planParentBasis {
 		basisParents, err = s.closeBasisParents(ctx, tx, key, parent)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -670,6 +673,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		}
 	} else {
 		before = held.before
+	}
+	if ruleStatus && !planParentBasis && (before.Status == "done") != closes {
+		return issueWriteResult{}, errIssueStatusBoundaryMoved
 	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
@@ -981,7 +987,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	// id, and it is read for the issue as the patch leaves it: its status, its labels
 	// and its parent (writeAdviceBefore), and the open asks the close withdraws or the reopen
 	// restores, whose rows the patch writes afterwards (adviceAsks). Nothing else the patch writes
-	// changes what it reads. Engine requests return a durable decision, not PATCH advice.
 	var advice *writeAdvice
 	if held == nil {
 		afterRow := adviceIssueRow{project: before.Project, parent: afterParent, labels: before.Labels}
@@ -1106,7 +1111,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
 	}
 	if held == nil {
-		// Collect every event owner in the lock order shared by issue writes.
 		owners := []model.Event{issueOwner(key).event("", actor, nil)}
 		ownerKeys := map[string]bool{key: true}
 		addOwner := func(parentKey *string) {
@@ -1470,7 +1474,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 	}
-	if statusChanged || parentChanged {
+	if (before.Status == "done") != (after.Status == "done") || parentChanged {
 		if err := s.queueParentCloseBases(ctx, tx, ledger, basisParents, actor, &appended); err != nil {
 			return issueWriteResult{}, err
 		}

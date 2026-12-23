@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The delivery hook receives a transaction, not the broker that started it.
-// Scope its callback to that database so independent servers in one process do not share readers.
 type closeBasisDatabase struct {
 	host, name string
 	port       uint16
@@ -95,8 +93,6 @@ func (s *server) refreshEngineCloseBasis(ctx context.Context, tx pgx.Tx, key str
 	return s.persistEngineCloseBasis(ctx, tx, issue, actor, basis, false)
 }
 
-// closeBasisParents reads both old and proposed ancestor chains under the deployment
-// dependency lock. Callers add these owners to their existing sorted lock set.
 func (s *server) closeBasisParents(ctx context.Context, tx pgx.Tx, issue string, proposed *string) (map[string]string, error) {
 	chain, err := readRuleChain(ctx, tx, issue)
 	if err != nil {

@@ -72,8 +72,6 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 		if err != nil {
 			return zero, err
 		}
-		// A durable basis belongs to the issue's architect. A reply can further restrict
-		// that audience and cancellation needs only the open-descendant conditions.
 		var unmet []engineevent.EngineCloseCondition
 		if result == "verified" {
 			for _, item := range basis.Unmet {

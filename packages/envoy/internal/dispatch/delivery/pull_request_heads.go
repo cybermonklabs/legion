@@ -560,8 +560,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	var finalization finalizationRead
 	if broker != nil && head.State != "open" {
-		// Take the issue and repository locks before appending an attribution
-		// event takes the project's sequence lock.
 		finalization, err = lockHeadFinalization(ctx, tx, head.Repo, head.Number, left, head.IssueKey)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)

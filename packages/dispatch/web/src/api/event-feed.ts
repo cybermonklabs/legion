@@ -277,7 +277,6 @@ export function useEventFeed({
           queueRefresh(unknownEventTargets(raw));
           return;
         }
-        // The cursor still advances, but no dashboard read or activity entry uses these facts.
         if (isQuietWorkFact(type)) return;
         // The socket hands the event over as the JSON Dispatch sent, whose type is now known.
         // `DispatchEvent`, not the route table's `Event`: the log this page keeps and every
