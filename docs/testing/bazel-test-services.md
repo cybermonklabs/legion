@@ -41,6 +41,11 @@ Its report names each call it converts, pins or refuses, and why.
 
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
+Dispatch Go targets that clone the current `storetest.Open` database select `postgres_dispatch`.
+The `PostgresSnapshot` action builds the template from the embedded migrations and the test's PostgreSQL distribution, then archives the stopped cluster.
+Every shard unpacks the same archive into its own writable directory, and `storetest` refuses an absent or stale template instead of migrating a replacement.
+The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
+Tests of an empty cluster and native Go runs do not require the archive; a test that clones `template1` still gets an empty database.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.

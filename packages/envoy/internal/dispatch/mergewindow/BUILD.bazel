@@ -119,7 +119,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
     shards = 4,  # keep
     tools = ["git"],

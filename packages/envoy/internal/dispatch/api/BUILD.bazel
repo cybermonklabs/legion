@@ -230,7 +230,7 @@ go_test(
     ],
     env = _API_ENV,  # keep
     race = "on",  # keep
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     shards = 8,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -500,7 +500,7 @@ go_test_part(
     services = [
         "clickhouse",
         "nats_event_store",
-        "postgres",
+        "postgres_dispatch",
     ],
     shared = True,
     tags = [

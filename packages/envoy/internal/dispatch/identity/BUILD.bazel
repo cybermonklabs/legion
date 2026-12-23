@@ -44,7 +44,7 @@ go_test(
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":identity"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

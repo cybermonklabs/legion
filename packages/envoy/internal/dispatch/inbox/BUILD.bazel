@@ -42,8 +42,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":inbox"],
     race = "on",  # keep
-    # Its tests open their databases on a Postgres of their own (bazel/postgres:server).
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/api",

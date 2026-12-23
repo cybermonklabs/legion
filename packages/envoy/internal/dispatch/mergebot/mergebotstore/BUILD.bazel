@@ -86,7 +86,7 @@ go_test(
     embed = [":mergebotstore"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL); without
     # one storetest.Open skips them, which only the deleted native job's server used to prevent.
-    services = ["postgres"],  # keep
+    services = ["postgres_dispatch"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",

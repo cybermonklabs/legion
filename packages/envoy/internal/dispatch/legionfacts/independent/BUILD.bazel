@@ -23,7 +23,7 @@ go_test(
         "plan_line_test.go",
     ],
     embed = [":independent"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legion/metrics",

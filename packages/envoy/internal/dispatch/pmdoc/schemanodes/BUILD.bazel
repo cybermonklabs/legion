@@ -29,7 +29,7 @@ go_test(
         "typed_attributes_test.go",
     ],
     embed = [":schemanodes"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/graphstore",

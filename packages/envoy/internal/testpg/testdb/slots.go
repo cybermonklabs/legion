@@ -3,6 +3,7 @@ package testdb
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -93,7 +94,8 @@ var heldSlots []*os.File
 //
 // Test binaries sharing one Postgres server and one slot directory share one budget: the slot
 // count, the server's connections over SlotConnections (serverSlots) or SlotsEnv's value, as slot
-// files in <slot directory>/<system_identifier>, each held by a flock of the binary that took it.
+// files under <slot directory>/<system_identifier>, each held by a flock of the binary that took it.
+// Servers restored from the same Bazel snapshot also key by their private data directory.
 // SlotsDirEnv sets the slot directory, defaulting to os.TempDir()/dispatch-test-slots. Both levels
 // of that directory are mode 1777, as /tmp is, and its gate and slot files 0666, set so after they
 // are made whatever the umask, so every account sharing that slot directory can share the budget;
@@ -342,13 +344,14 @@ func serverSlots(server url.URL) (int, string, error) {
 	}
 	defer conn.Close(context.Background())
 	const read = `select current_setting('max_connections')::int, current_setting('superuser_reserved_connections')::int,
-		coalesce(current_setting('reserved_connections', true), '0')::int, system_identifier::text from pg_control_system()`
+		coalesce(current_setting('reserved_connections', true), '0')::int, system_identifier::text,
+		coalesce(current_setting('legion_test.snapshot_data_directory', true), '') from pg_control_system()`
 	var connections, superuser, reserved int
-	var id string
-	if err := conn.QueryRow(ctx, read).Scan(&connections, &superuser, &reserved, &id); err != nil {
-		return 0, "", fmt.Errorf("testdb: read the connection settings and system identifier of %s: %w", server.Host, err)
+	var id, snapshotDir string
+	if err := conn.QueryRow(ctx, read).Scan(&connections, &superuser, &reserved, &id, &snapshotDir); err != nil {
+		return 0, "", fmt.Errorf("testdb: read the connection budget identity of %s: %w", server.Host, err)
 	}
-	name, err := slotDirName(id)
+	name, err := slotDirName(id, snapshotDir)
 	if err != nil {
 		return 0, "", fmt.Errorf("testdb: the Postgres server at %s answered a %w", server.Host, err)
 	}
@@ -400,10 +403,13 @@ func refusedOrUnroutedDial(attempt error) *net.OpError {
 	return dial
 }
 
-func slotDirName(systemIdentifier string) (string, error) {
+func slotDirName(systemIdentifier, snapshotDir string) (string, error) {
 	n, err := strconv.ParseInt(systemIdentifier, 10, 64)
 	if err != nil {
 		return "", fmt.Errorf("system_identifier %q that is no 64-bit integer, so it names no slot directory", systemIdentifier)
+	}
+	if snapshotDir != "" {
+		return fmt.Sprintf("%d-%x", n, sha256.Sum256([]byte(snapshotDir))), nil
 	}
 	return strconv.FormatInt(n, 10), nil
 }
@@ -457,7 +463,8 @@ func takeSlotsInFD(dirFD int, dir, server string, count int, n need, w io.Writer
 		tests = max(1, n.tests*(k-1)/(n.slots()-1))
 		processes = min(n.processes, max(n.fewest, n.processes*(k-1)/(n.slots()-1)))
 	}
-	line := fmt.Sprintf("testdb: took %d of %d test connection slots on %s after %s", k, count, server, time.Since(started).Round(time.Millisecond))
+	line := fmt.Sprintf("testdb: took %d of %d test connection slots on %s after %s; slot key %s",
+		k, count, server, time.Since(started).Round(time.Millisecond), filepath.Base(dir))
 	if tests < n.tests {
 		if err := flag.Set("test.parallel", strconv.Itoa(tests)); err != nil {
 			return Slots{}, take.giveUp(fmt.Errorf("testdb: set -test.parallel to %d: %w", tests, err), false)

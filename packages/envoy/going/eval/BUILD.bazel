@@ -46,7 +46,7 @@ go_test(
         "write_test.go",
     ],
     embed = [":eval"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/going/chips",
         "//packages/envoy/internal/dispatch/auth",

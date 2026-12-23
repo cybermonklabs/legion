@@ -27,7 +27,7 @@ go_test(
         "plan_test.go",
     ],
     embed = [":boardrank"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/model",

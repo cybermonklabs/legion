@@ -29,7 +29,7 @@ go_test(
         "texttreefill_test.go",
     ],
     embed = [":texttreefill"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

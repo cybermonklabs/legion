@@ -31,7 +31,7 @@ go_test(
         "specresults_test.go",
     ],
     embed = [":specresults"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",

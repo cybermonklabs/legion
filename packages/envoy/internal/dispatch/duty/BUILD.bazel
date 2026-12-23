@@ -53,7 +53,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":duty"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

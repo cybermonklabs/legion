@@ -44,7 +44,7 @@ go_test(
         "stream_test.go",
     ],
     embed = [":events"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/model",

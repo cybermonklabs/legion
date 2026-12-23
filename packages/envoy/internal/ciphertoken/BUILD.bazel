@@ -57,7 +57,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":ciphertoken"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",

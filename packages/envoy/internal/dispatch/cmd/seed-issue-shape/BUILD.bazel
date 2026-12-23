@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_test")
 go_test(
     name = "seed-issue-shape_test",
     srcs = ["seed_test.go"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
