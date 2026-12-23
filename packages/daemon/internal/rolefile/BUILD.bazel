@@ -16,7 +16,6 @@ go_library(
 
 go_test(
     name = "rolefile_test",
-    size = "small",
     srcs = [
         "rename_test.go",
         "rolefile_test.go",

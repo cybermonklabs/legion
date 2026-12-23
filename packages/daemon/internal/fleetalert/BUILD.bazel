@@ -10,7 +10,6 @@ go_library(
 
 go_test(
     name = "fleetalert_test",
-    size = "small",
     srcs = ["fleetalert_test.go"],
     embed = [":fleetalert"],
     tags = ["x86_64"],

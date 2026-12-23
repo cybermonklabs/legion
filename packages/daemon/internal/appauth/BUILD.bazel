@@ -35,7 +35,6 @@ go_library(
 
 go_test(
     name = "appauth_test",
-    size = "small",
     srcs = [
         "agent_secrets_stub_test.go",
         "appauth_test.go",

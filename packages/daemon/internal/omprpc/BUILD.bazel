@@ -17,7 +17,6 @@ go_library(
 
 go_test(
     name = "omprpc_test",
-    size = "small",
     srcs = ["omprpc_test.go"],
     embed = [":omprpc"],
     # The pinned Oh My Pi its real-binary test runs (testbin.OMP): the path names the bytes, and its

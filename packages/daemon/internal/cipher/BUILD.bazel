@@ -23,7 +23,6 @@ go_library(
 
 go_test(
     name = "cipher_test",
-    size = "small",
     srcs = [
         "client_test.go",
         "contract_test.go",

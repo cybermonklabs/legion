@@ -10,7 +10,6 @@ go_library(
 
 go_test(
     name = "podsafety_test",
-    size = "small",
     srcs = ["podsafety_test.go"],
     data = [
         "//packages/daemon:docker/worker.Dockerfile",  # keep

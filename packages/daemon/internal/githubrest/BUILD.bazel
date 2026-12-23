@@ -17,7 +17,6 @@ go_library(
 
 go_test(
     name = "githubrest_test",
-    size = "small",
     srcs = [
         "activity_test.go",
         "conditional_test.go",

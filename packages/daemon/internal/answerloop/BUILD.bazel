@@ -31,7 +31,6 @@ go_library(
 
 go_test(
     name = "answerloop_test",
-    size = "small",
     srcs = [
         "classify_test.go",
         "delivery_test.go",

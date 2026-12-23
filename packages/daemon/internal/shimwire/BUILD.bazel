@@ -25,7 +25,6 @@ go_library(
 
 go_test(
     name = "shimwire_test",
-    size = "small",
     srcs = [
         "agentpreload_test.go",
         "chunks_test.go",

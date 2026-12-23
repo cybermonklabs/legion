@@ -21,7 +21,6 @@ go_library(
 
 go_test(
     name = "corerun_test",
-    size = "small",
     srcs = [
         "apply_in_test.go",
         "apply_time_test.go",

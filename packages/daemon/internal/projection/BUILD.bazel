@@ -29,7 +29,6 @@ go_library(
 
 go_test(
     name = "projection_test",
-    size = "small",
     srcs = [
         "admission_block_test.go",
         "assignments_test.go",

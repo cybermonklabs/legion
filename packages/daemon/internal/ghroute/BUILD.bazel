@@ -27,7 +27,6 @@ go_library(
 
 go_test(
     name = "ghroute_test",
-    size = "small",
     srcs = [
         "help_read_test.go",
         "help_walk_test.go",

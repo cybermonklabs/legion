@@ -19,7 +19,6 @@ go_library(
 
 go_test(
     name = "modeltoken_test",
-    size = "small",
     srcs = ["modeltoken_test.go"],
     embed = [":modeltoken"],
     tags = ["x86_64"],

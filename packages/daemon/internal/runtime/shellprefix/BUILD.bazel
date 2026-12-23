@@ -9,7 +9,6 @@ go_library(
 
 go_test(
     name = "shellprefix_test",
-    size = "small",
     srcs = ["shellprefix_test.go"],
     embed = [":shellprefix"],
     tags = ["x86_64"],

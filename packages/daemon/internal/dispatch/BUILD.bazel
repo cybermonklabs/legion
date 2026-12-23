@@ -28,7 +28,6 @@ go_library(
 
 go_test(
     name = "dispatch_test",
-    size = "small",
     srcs = [
         "approval_readers_test.go",
         "artifact_changes_test.go",

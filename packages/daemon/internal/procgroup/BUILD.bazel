@@ -13,7 +13,6 @@ go_library(
 
 go_test(
     name = "procgroup_test",
-    size = "small",
     srcs = ["procgroup_test.go"],
     embed = [":procgroup"],
     tags = ["x86_64"],

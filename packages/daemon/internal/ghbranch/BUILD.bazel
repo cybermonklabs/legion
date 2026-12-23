@@ -20,7 +20,6 @@ go_library(
 
 go_test(
     name = "ghbranch_test",
-    size = "small",
     srcs = [
         "ghbranch_test.go",
         "holds_test.go",

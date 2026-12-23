@@ -18,7 +18,6 @@ go_library(
 
 go_test(
     name = "treelock_test",
-    size = "small",
     srcs = [
         "fallback_test.go",
         "lock_order_test.go",

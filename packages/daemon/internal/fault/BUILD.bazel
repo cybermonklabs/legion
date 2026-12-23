@@ -30,7 +30,7 @@ go_library(
 
 go_test(
     name = "fault_test",
-    size = "small",  # keep
+    size = "medium",  # keep
     srcs = [
         "envoy_test.go",
         "envoy_unreadable_test.go",

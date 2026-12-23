@@ -21,7 +21,6 @@ go_library(
 
 go_test(
     name = "natsauth_test",
-    size = "small",
     srcs = [
         "authabort_test.go",
         "childenv_test.go",

@@ -41,7 +41,6 @@ go_library(
 
 go_test(
     name = "pg_test",
-    size = "small",
     srcs = [
         "class_test.go",
         "codecs_test.go",

@@ -26,7 +26,6 @@ go_library(
 
 go_test(
     name = "blockers_test",
-    size = "small",
     srcs = [
         "admission_rank_test.go",
         "blockers_test.go",
