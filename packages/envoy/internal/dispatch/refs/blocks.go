@@ -754,9 +754,12 @@ func blockBoundCounts(nodes versionNodes) (long, longest, unaddressable int) {
 // through a permutation of the blocks by id (blockIDOrder) rather than through a set of every id,
 // so a version whose ids are distinct - almost every one - keeps nothing at all. A plan over a
 // derived index takes what that read's merge found instead of ordering the blocks again
-// (BlockIndex.repeatedBlocks).
+// (BlockIndex.repeatedBlocks). The permutation is written into the passes' shared buffer
+// (takeBlockPositions).
 func repeatedBlockIDs(blocks []model.ArtifactBlock) map[string]int {
-	_, repeated := blockIDOrder(blocks, make([]int32, 0, len(blocks)))
+	buffer := takeBlockPositions(len(blocks))
+	defer putBlockPositions(buffer)
+	_, repeated := blockIDOrder(blocks, buffer[:0])
 	return repeated
 }
 

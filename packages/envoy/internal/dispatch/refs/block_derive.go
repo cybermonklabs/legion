@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -296,13 +297,14 @@ func (i BlockIndex) repeatedBlocks(blocks []model.ArtifactBlock) map[string]int 
 // mismatches for the parent planner. Other passes join nothing to the block rows.
 // Rows whose text or node differs are read whole afterwards (storedBlocksOf).
 //
-// Each pass allocates its own buffer of 8 bytes a block: the permutation of the version's blocks
-// by id, which the plan after it reads for the ids more than one block holds
+// The buffer it takes is the passes' shared one (blockPositions): the permutation of the
+// version's blocks by id, which the plan after it reads for the ids more than one block holds
 // (BlockIndex.repeatedBlocks) rather than ordering the same blocks again, and beside it the block
 // each of the version's blocks sits in (blockHolders), which the merge compares each row's parent
-// against.
+// against. A pass that finds no buffer to take builds 8 bytes a block once and no more.
 func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifactID, markdown string, blocks []model.ArtifactBlock, queued BlockIndex) error {
-	buffer := make([]int32, 2*len(blocks))
+	buffer := takeBlockPositions(2 * len(blocks))
+	defer putBlockPositions(buffer)
 	order, repeated := blockIDOrder(blocks, buffer[:0:len(blocks)])
 	holders := blockHolders(blocks, repeated, buffer[len(blocks):])
 	i.derived.repeated = repeated
@@ -373,6 +375,44 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 	}
 	i.deriveQueued(markdown, blocks, order, queued, &sums)
 	return nil
+}
+
+// blockPositions holds the buffer of block positions the passes share: the one buffer no pass is
+// reading, the largest a pass has handed back. A pass takes it where it is big enough, builds one
+// of its own where it is not, and hands back the bigger of the two once it has read it
+// (deriveBlocks, repeatedBlockIDs); nothing outlives that read, and a pass running beside another
+// takes none, builds its own and hands that back.
+//
+// It is held here rather than in a sync.Pool because the collector empties a pool, and a pass that
+// finds it empty pays 8 bytes a block, 80 KB over a document of 10,000 blocks: the cost this
+// buffer exists to spare, which TestAnEditsIndexAllocatesInProportion would read as the
+// document's own.
+var blockPositions struct {
+	sync.Mutex
+	held []int32
+}
+
+// takeBlockPositions is a buffer of positions positions long: the shared one where it is big
+// enough, which no other pass then takes until it is handed back, and a new one otherwise.
+func takeBlockPositions(positions int) []int32 {
+	blockPositions.Lock()
+	if held := blockPositions.held; cap(held) >= positions {
+		blockPositions.held = nil
+		blockPositions.Unlock()
+		return held[:positions]
+	}
+	blockPositions.Unlock()
+	return make([]int32, positions)
+}
+
+// putBlockPositions hands buffer back once its pass has read it, kept where it is bigger than the
+// buffer held.
+func putBlockPositions(buffer []int32) {
+	blockPositions.Lock()
+	if cap(buffer) > cap(blockPositions.held) {
+		blockPositions.held = buffer
+	}
+	blockPositions.Unlock()
 }
 
 // readDerivedRows reads the rows the index holds of the blocks the comparison named, and of no
