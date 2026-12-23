@@ -1,7 +1,7 @@
--- 20261219001904_ci_check_maps_entries_workflows.up.sql
+-- 20261223064553_ci_check_maps_entries_workflows.up.sql
 --
 -- The renames and the workflows of each version of a repository's .dispatch/ci-checks.yaml, beside
--- the columns 20261216090339_ci_check_maps gives ci_check_maps:
+-- the columns 20261223064545_ci_check_maps gives ci_check_maps:
 --
 --     entries      a JSON object of each old check-run name to the check-run names that prove it
 --                  now, in the file's order ({} where the file names none).
