@@ -198,12 +198,17 @@ def route(root, steps, rules, command, race):
             continue
         pkg = name.removeprefix("//").split(":", 1)[0]
         tests = pg_stat.setdefault(pkg, set())
-        for entry in attribute(name, attrs, "env", "stringDictValue"):
-            if entry["key"] != "DISPATCH_TEST_DATABASE_URL_FROM":
-                continue
-            if entry["value"] != "DISPATCH_PG_STAT_DATABASE_URL":
-                sys.exit(f"{name}: unsupported DISPATCH_TEST_DATABASE_URL_FROM={entry['value']!r}")
-            tests.update(selected_tests(name, attribute(name, attrs, "args", "stringListValue")))
+        env = {entry["key"]: entry["value"]
+               for entry in attribute(name, attrs, "env", "stringDictValue")}
+        services = attribute(name, attrs, "services", "stringListValue")
+        if "DISPATCH_TEST_DATABASE_URL_FROM" not in env:
+            if SERVER in services or "postgres_pg_stat" in services:
+                sys.exit(f"{name}: pg_stat service has no DISPATCH_TEST_DATABASE_URL_FROM")
+            continue
+        override = env["DISPATCH_TEST_DATABASE_URL_FROM"]
+        if override != "DISPATCH_PG_STAT_DATABASE_URL":
+            sys.exit(f"{name}: unsupported DISPATCH_TEST_DATABASE_URL_FROM={override!r}")
+        tests.update(selected_tests(name, attribute(name, attrs, "args", "stringListValue")))
     if overrides is None:
         sys.exit(f"Bazel returned no rule for {SERVER}")
     program, *args = command.split()
@@ -222,6 +227,14 @@ def route(root, steps, rules, command, race):
             if not metadata.get("probe_without_build"):
                 sys.exit(f"Bazel returned no test rules for Go package {metadata['spec']!r} (//{pkg}:*)")
             ordinary_without_bazel.add(metadata["path"])
+        if step.get("whole_package"):
+            pkg, metadata = next(iter(packages.items()))
+            result = dict(dir=step["dir"], packages=[metadata["path"]], tests=[],
+                          whole_package=True, pg_stat_tests=sorted(pg_stat.get(pkg, ())))
+            if ordinary_without_bazel:
+                result["ordinary_without_bazel"] = [metadata["path"]]
+            routed.append(result)
+            continue
         # One package needs no census: the Go Job already detects missing names there. For
         # several packages a test absent from one is not missing if another owns it.
         ownership = (test_census(root / step["dir"], packages, race, cache)

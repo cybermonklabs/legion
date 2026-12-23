@@ -2,7 +2,7 @@
 
 - `owner-steps.sh`
 
-  the plan the owner of an issue gives picks which of today's steps run and in which order, and one call finishes a step, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with seven issues of one project:
+  the plan the owner of an issue gives picks which of today's steps run and in which order, and one call finishes a step, driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, with eight issues of one project:
   the owner writes `plan.md` with one task `a` whose steps are `implementer reviewer` through the real `dispatch artifact` command and gives it with `register_plan` before the gate opens, and the issue walks implementing, reviewing, retro and merging with no planner and no tester launched, and GitHub's merge takes it to `verifying`, where its close waits for its checks, or on through it to `done` once they pass;
   `dispatch steps --issue <KEY>`, run as a person, prints task `a`'s two steps, then the retro and the merge;
   an issue given no plan walks the project's default steps and holds their rows;
@@ -14,6 +14,7 @@
   a sixth issue's implementer finishes its step with one `handoff_complete` carrying its report, which the daemon writes as the Dispatch handoff record under its session and the tester's task carries;
   that tester declares a wait on the pull request's checks, which gives the issue's admission slot back until the fake GitHub settles them;
   the controls of those two are a completion with no report, the same completion sent again and sent again with another report, the issue before the wait, and a seventh issue whose CI never settles.
+  The eighth issue's pull request moves during acceptance, and the architect returns the task to testing after sign-off leaves it waiting for attestation.
   No GitHub, no cluster
 
 ```sh
@@ -38,7 +39,7 @@ before them the script refuses a host with no `bun` or no `node_modules`, and ex
 
 Nothing of the plan's path is stood in for.
 Dispatch is the real server this checkout builds, the daemon is the whole daemon with `dispatch_url` at it, and `register_plan` reads the plan's version from Dispatch with the daemon's own client.
-The rig is the package's rig of an owner's plan (`ownerStepsRig`, `internal/daemon/owner_steps_rig_test.go`), over seven issues of one project of the run's own (`OS<6 hex>`), each created with a spec and seeded at admitted with no design gate and no pull request, so nothing of an issue starts before a person approves its spec and its architect registers it.
+The rig is the package's rig of an owner's plan (`ownerStepsRig`, `internal/daemon/owner_steps_rig_test.go`), over eight issues of one project of the run's own (`OS<6 hex>`), each created with a spec and seeded at admitted with no design gate and no pull request, so nothing of an issue starts before a person approves its spec and its architect registers it.
 Its walk takes the plan the owner gives and the answer of each step's agent (`walkSteps`), so a later check walks another plan or a failed step with the same rig.
 Each fact of GitHub reaches the daemon through its own reads and its own intake, never through a write to its store: the fake GitHub API lists the issue's pull request from the implementer's completion on, so the completion's own read of the branch applies the opened; a review is a person's on the run's broker; the merge is GitHub's envelope there.
 The owner writes with the real `dispatch` CLI under bun in the architect's session, and the reader of the steps is the same CLI as the person who set the project up, with their personal token.
@@ -62,6 +63,7 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | `declared-wait-gives-slot` | the tester's declaration through `POST /legion/v1/claims/wait` on the pull request's checks, with a wake time two hours out | `200` with the declaration; `admission.active` names the issue no more, and the state's record of it names that wait | a declared wait keeps the issue's admission slot, or the state says nothing of it |
 | `ci-settles-the-wait` | the fake GitHub's settlement of the pull request's checks on the run's broker | the daemon tells the tester's role topic of that pull request; the session's news report answers `{"ended":true}`; the issue takes its admission slot back, with no wait standing, and the clock is still before the wake time | CI's settlement reaches no waiting worker, or the wait ends only at its time |
 | `control-ci-unsettled-keeps-the-wait` | the seventh issue walked the same way, its tester's wait declared and no settlement published | for three seconds the tester is told nothing, its wait stands, the issue holds no slot, and its wake time is still ahead | the wait ends with no settlement, or a worker is woken before its wake time with nothing to read |
+| `acceptance-wait-returns-to-testing` | the fake GitHub moves the eighth issue's pull request during acceptance; the architect signs off, then calls `request_backward_move` on the waiting task | no merge run on the old evidence; the same task, plan and branch return to testing; Dispatch records the tester, reviewer, fresh acceptance and merger at the new head | an acceptance waiting for attestation cannot return to testing, the new runs read the old head, or the old evidence starts a merger |
 
 The default-row control runs `walkDefault` to the merge before it deletes any rows.
 The unchanged `defaultRowsHold` must pass on that issue first.
