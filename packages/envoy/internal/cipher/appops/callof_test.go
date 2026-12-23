@@ -41,6 +41,7 @@ func TestAppOperationsRefuseACallThatLosesItsRepository(t *testing.T) {
 // must mark it namesRepository, and its call must carry acme/widgets, so the route holds an account
 // to it. Any other must be unmarked. Named revert: drop getRepositoryInstallation's mark, and it
 // is reported as naming a repository the table does not mark.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsMarkEveryOperationThatNamesARepository(t *testing.T) {
 	t.Parallel()
 	for name, op := range operations {
