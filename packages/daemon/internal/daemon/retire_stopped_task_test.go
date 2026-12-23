@@ -2,12 +2,14 @@ package daemon
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -283,5 +285,88 @@ func TestAWaitingParentsImplementerIsRetiredAtItsDeathAndTheReturnLaunchesIt(t *
 	if gotSpawns, gotResumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); gotSpawns != spawns || gotResumes != resumes+1 {
 		t.Fatalf("the runtime's Spawn and Resume calls after the return's start are %d and %d, want %d and %d: one Resume of the kept session",
 			gotSpawns, gotResumes, spawns, resumes+1)
+	}
+}
+
+// waitOnAnOpenChild records parent, which seedWorkflowTree recorded at the phase it stands in, as
+// waiting on its open children at awaiting_children, holding the start of that phase, with child
+// filed under it in Dispatch and never released: the open child every admission pass reads
+// (record.LineFacts.StartedParentWaits), so no pass takes the parent back from the wait.
+func waitOnAnOpenChild(t *testing.T, pool *store.Pool, parent record.Issue, child string) {
+	t.Helper()
+	records := record.NewStore()
+	waiting := parent
+	waiting.Phase = phase.AwaitingChildren
+	waiting.ChildrenWait = &record.ChildrenWait{Start: parent.Phase, Task: "Continue " + parent.Key + ".", Reason: "a child is open", Since: time.Now()}
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, waiting, waiting.Phase); err != nil {
+			return err
+		}
+		return records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: child, Project: parent.Project, Seq: 1,
+			Status: record.Carry("backlog"), Parent: record.Carry(parent.Key), Blockers: record.Carry[[]string](nil)})
+	}); err != nil {
+		t.Fatalf("put %s in awaiting_children on its open child %s: %v", parent.Key, child, err)
+	}
+}
+
+// The daemon booted through run retires a waiting parent's implementer whose process ends, and
+// relaunches the same implementer of a parent that does not wait: run wires the workflow's reading
+// of the wait into every machine it builds (plan.waitsOnChildren, supervise.Deps.WaitsOnChildren),
+// and only a daemon run with the workflow open reads both wiring lines. The implementer is idle on
+// the process it records when the daemon boots, holding no task, and the fake runtime's sweep then
+// reports that process gone.
+func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		waiting bool
+	}{
+		{"the parent waits on an open child: the implementer is retired and nothing is launched", true},
+		{"the control: the parent does not wait, and the implementer is relaunched", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, cfg, o, rt := startedAgainDaemon(t)
+			project, err := claim.ProjectToken(cfg.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, child := cfg.Project+"-1", cfg.Project+"-2"
+			implementer, err := claim.NewToken(project, root, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := startedAgainIssue(cfg, root, root, phase.Implementing)
+			worker := supervise.Claim{Token: implementer, Project: project, Tree: root, Issue: root, Role: claim.RoleImplementer, Generation: 1,
+				State: supervise.StateIdle, Session: "ses_implementer", SessionFile: filepath.Join(cfg.StateDir, "implementer.jsonl"),
+				PluginContract: api.DaemonAPIVersion(), Locator: workingPane(implementer)}
+			seedWorkflowTree(t, cfg.PostgresDSN, project, parent, worker)
+			if tc.waiting {
+				waitOnAnOpenChild(t, pool, parent, child)
+			}
+			writePrompt(t, cfg, implementer)
+			d := startDaemon(t, cfg, o)
+
+			rt.Emit(runtime.Observation{Locator: *worker.Locator, Kind: runtime.Gone})
+
+			testwait.Eventually(t, "the end of "+string(implementer)+"'s process to retire it or launch it again", func() bool {
+				return d.claim(implementer).State == string(supervise.StateRetired) || len(launchesOf(rt, implementer)) > 0
+			})
+			launches, resumes := launchesOf(rt, implementer), resumesOf(rt, implementer)
+			if !tc.waiting {
+				if len(launches) != 1 || len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != worker.SessionFile {
+					t.Fatalf("after its process ended the runtime launched %s %d times, %d of them resumes (%+v), want one resume of %q: a parent that does not wait has its implementer relaunched",
+						implementer, len(launches), len(resumes), resumes, worker.SessionFile)
+				}
+				return
+			}
+			if state := d.claim(implementer).State; state != string(supervise.StateRetired) || len(launches) != 0 {
+				t.Fatalf("after its process ended %s reads %s and the runtime launched it %d times, want it %s and no Spawn or Resume of it: a waiting parent's implementer is retired",
+					implementer, state, len(launches), supervise.StateRetired)
+			}
+			if stored := storedClaim(t, cfg, implementer); stored.State != supervise.StateRetired || stored.Session != worker.Session || stored.Locator != nil {
+				t.Fatalf("the store holds %s as %s over the session %q, recording %+v; want it retired over %q with no process",
+					implementer, stored.State, stored.Session, stored.Locator, worker.Session)
+			}
+		})
 	}
 }
