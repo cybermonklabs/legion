@@ -167,7 +167,7 @@ private theorem firstStored {α : Type} (row : Nat → Option α)
     | some prior =>
       obtain rfl := Option.some.inj ((retained n prior before).symm.trans found)
       obtain ⟨k, earlier, missing, entered⟩ := ih before
-      exact ⟨k, Nat.lt.step earlier, missing, entered⟩
+      exact ⟨k, Nat.lt_succ_of_lt earlier, missing, entered⟩
 
 theorem outcomeHistory (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (n : Nat) (key : DeliveryKey) (result : NativeFinalization.Result)
@@ -180,7 +180,7 @@ theorem outcomeHistory (r : Runner Original) (input : InputTrace) (boot : Boots 
     rcases finalizationFrame r k with same | ⟨_, _, _, edge⟩
     · rw [same]; exact had
     · exact edge.outcomePreserved had
-  have initial : (r.state 0).native.finalization.outcomes key = none := by rw [boot.2.2.2.2.2]; rfl
+  have initial : (r.state 0).native.finalization.outcomes key = none := by rw [boot.2.2.2.2.2]
   obtain ⟨k, earlier, absent, present⟩ :=
     firstStored (fun i => (r.state i).native.finalization.outcomes key) initial writes n result known
   change (r.state k).native.finalization.outcomes key = none at absent
@@ -207,7 +207,7 @@ theorem finalizationHistory (r : Runner Original) (input : InputTrace) (boot : B
     rcases finalizationFrame r k with same | ⟨_, _, _, edge⟩
     · rw [same]; exact had
     · exact edge.recordedPreserved had
-  have initial : (r.state 0).native.finalization.recorded key = none := by rw [boot.2.2.2.2.2]; rfl
+  have initial : (r.state 0).native.finalization.recorded key = none := by rw [boot.2.2.2.2.2]
   obtain ⟨m, earlier, absent, present⟩ :=
     firstStored (fun i => (r.state i).native.finalization.recorded key) initial writes n result known
   change (r.state m).native.finalization.recorded key = none at absent
@@ -225,7 +225,8 @@ theorem finalizationHistory (r : Runner Original) (input : InputTrace) (boot : B
     refine ⟨m, earlier, (projectedFinalizationRecord r input m key _).mpr ⟨owed, ?_, ?_⟩,
       outcomeHistory r input boot m key result edge.recordEffects.2.1⟩
     · rw [resultRoundTrip]; exact taken
-    · rw [resultRoundTrip]; exact effect
+    · rw [resultRoundTrip]
+      exact ⟨_, edge.recordEffects.1 ▸ edge⟩
 
 #print axioms outcomeHistory
 #print axioms finalizationHistory
