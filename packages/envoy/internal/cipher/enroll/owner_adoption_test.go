@@ -451,6 +451,9 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		launcher := r.login(t, launcherAccount, "pod-uid-daemon")
 		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
 		request := insertPendingRequest(t, r.svc, first.ID)
+		if _, err := r.svc.Store.Pool.Exec(ctx, `update requests set session_id='planner-session-1' where id=$1`, request); err != nil {
+			t.Fatal(err)
+		}
 		grant := insertLiveGrant(t, r.svc, first.ID)
 		other := claimPod(t, r, launcher, implementerClaim, "implementer-session-1", "pod-uid-c")
 		next := claimPod(t, r, launcher, plannerClaim, "planner-session-2", "pod-uid-b")
@@ -463,6 +466,9 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		}
 		if holder := requestHolder(t, r.svc, request); holder != next.ID {
 			t.Fatalf("request %s hangs off %s after pod A ended, want pod B's %s", request, holder, next.ID)
+		}
+		if session := requestSessionOf(t, r.svc, request); session != "planner-session-2" {
+			t.Fatalf("request %s names session %q after handover, want the successor's valid session", request, session)
 		}
 		if holder := grantHolder(t, r.svc, grant); holder != next.ID {
 			t.Fatalf("grant %s hangs off %s after pod A ended, want pod B's %s", grant, holder, next.ID)
@@ -479,6 +485,28 @@ func TestAPodOfTheClaimUpBeforeTheLastOneEndedTakesWhatItLeft(t *testing.T) {
 		var handedTo string
 		if err := r.svc.Store.Pool.QueryRow(ctx, `select coalesce(detail->>'handed_to','') from audit where kind='enrollment.revoked' and enrollment_id=$1`, first.ID).Scan(&handedTo); err != nil || handedTo != next.ID.String() {
 			t.Fatalf("pod A's enrollment.revoked row hands to %q (%v), want pod B's %s", handedTo, err, next.ID)
+		}
+	})
+	t.Run("a live successor with an unusable legacy name", func(t *testing.T) {
+		r := newPodRig(t)
+		launcher := r.login(t, launcherAccount, "pod-uid-daemon")
+		first := claimPod(t, r, launcher, plannerClaim, "planner-session-1", "pod-uid-a")
+		next := claimPod(t, r, launcher, plannerClaim, "planner-session-2", "pod-uid-b")
+		request := insertPendingRequest(t, r.svc, first.ID)
+		if _, err := r.svc.Store.Pool.Exec(ctx, `update requests set session_id='planner-session-1' where id=$1`, request); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.svc.Store.Pool.Exec(ctx, `update enrollments set session_id=$1 where id=$2`, "planner\u202e-session-2", next.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.svc.Revoke(ctx, launcher, first.ID.String(), "launcher"); err != nil {
+			t.Fatal(err)
+		}
+		if holder := requestHolder(t, r.svc, request); holder != next.ID {
+			t.Fatalf("request %s did not move to pod %s; holder is %s", request, next.ID, holder)
+		}
+		if session := requestSessionOf(t, r.svc, request); session != "" {
+			t.Fatalf("handover copied an unusable session name %q", session)
 		}
 	})
 	t.Run("the revoke never lands, an approval grants onto the lapsed row and the sweep ends it", func(t *testing.T) {

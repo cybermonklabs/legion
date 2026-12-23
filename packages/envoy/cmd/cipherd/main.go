@@ -410,6 +410,7 @@ func main() {
 	// reads are counted with every read after them; broker_unservable_secrets, which reads the
 	// live policy, is registered on it once that first load has answered (LoadPolicy).
 	registry := metrics.New()
+	logUnusableStoredSessions(ctx, st.Pool, registry, slog.Default())
 	// The broker's client of the Dispatch at BROKER_PROJECT_ACCESS_URL, nil when it is unset.
 	// Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves

@@ -335,6 +335,24 @@ func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	}
 }
 
+// TestAnEnrolmentStatingAnUnusableSessionNameIsRefused: an enrolment refuses, ErrSessionInvalid,
+// a session name the token exchange refuses (exchange.ValidSession): one holding U+202E, a format
+// character that writes nothing visible, one holding whitespace and one holding a wildcard. The
+// control: the same box states a usable name and enrols.
+func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
+	r := newPodPersonRig(t)
+	ctx := context.Background()
+	box := mintCredential(t, r.svc, str(adaPerson), nil, "devbox")
+	for _, name := range []string{"session\u202eb", "ada devbox", "ada-*"} {
+		if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str(name)}); !errors.Is(err, ErrSessionInvalid) {
+			t.Errorf("Create(ada's box, stating %q) = %v, want ErrSessionInvalid", name, err)
+		}
+	}
+	if _, err := r.svc.Create(ctx, box, Enrollment{Kind: "session", RuntimeID: "box-1", Thumbprint: "tp-box-1", SessionID: str("ada-devbox")}); err != nil {
+		t.Fatalf("Create(ada's box, stating ada-devbox) = %v, want it enrolled", err)
+	}
+}
+
 // TestPeoplesPodsOfOneAccountAreSessionsOfTheirUIDs: every person's pod of the namespace runs as
 // one account, and anyone who may run a pod there may give it any name. ada's pod shared-0 enrols,
 // and grace's pod shared-0 enrols beside it under a session of its own UID, as grace's: no name

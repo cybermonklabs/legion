@@ -97,6 +97,13 @@ var (
 	// for that pod's UID (Create), so a caller that learned a pod's UID could otherwise bind the
 	// name first and refuse that pod's enrolment (exchange.PersonPodNamed). Nothing is written.
 	ErrSessionReserved = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
+	// ErrSessionInvalid refuses an enrolment that states a session name the token exchange
+	// refuses (exchange.ValidSession): one that is not printable, carries whitespace, '*' or '>',
+	// or is longer than exchange.MaxSessionBytes. A name such as one holding U+202E writes nothing
+	// visible and can change how a terminal or log viewer shows what is around it, and every
+	// answer and log line that names the session would carry it. A pod-session registration and a
+	// trade refuse the same names. Nothing is written.
+	ErrSessionInvalid = errors.New("an enrolment's session name must be usable as a session: " + exchange.SessionRule)
 	// ErrPodNotLaunched refuses a pod enrollment under a token login that neither belongs to that
 	// pod nor launches the pods of the account its token proves: BROKER_SERVICES binds that
 	// account neither to the login's service nor to a service BROKER_SERVICE_ENROLLERS lists for
@@ -949,6 +956,9 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	}
 	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
 		return Enrollment{}, ErrSessionReserved
+	}
+	if in.SessionID != nil && *in.SessionID != "" && !exchange.ValidSession(*in.SessionID) {
+		return Enrollment{}, ErrSessionInvalid
 	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
 		return Enrollment{}, ErrOperatorMismatch
@@ -1965,6 +1975,11 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	from, err := uuid.Parse(id)
 	if err != nil {
 		return endedEnrollment{}, err
+	}
+	// A pod enrolled before enrolment refused a name exchange.ValidStoredSession refuses can still
+	// hold one; it is not copied onto the requests that move, which keep no session instead.
+	if session != nil && !exchange.ValidStoredSession(*session) {
+		session = nil
 	}
 	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)
 	if err != nil {

@@ -449,6 +449,8 @@ func TestRegistrationRefusesWhatNeedsNoRegistration(t *testing.T) {
 			want: exchange.ErrSessionFixed, names: readerAccount},
 		{name: "a session carrying whitespace", account: workerAccount, uid: podUID, session: "implementer g1",
 			want: exchange.ErrSessionInvalid, names: workerAccount},
+		{name: "a session holding U+202E, a format character that writes nothing visible", account: workerAccount, uid: podUID, session: "implementer\u202eg1",
+			want: exchange.ErrSessionInvalid, names: workerAccount},
 		{name: "no session at all", account: workerAccount, uid: podUID, session: "",
 			want: exchange.ErrSessionInvalid, names: workerAccount},
 		// A Legion daemon's session is only its own entry's fixed one (exchange.DaemonNamed), so a

@@ -391,6 +391,14 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 		"too long":          strings.Repeat("a", maxSessionIDLength+1),
 		"whitespace":        "sess with space",
 		"control character": "sess\twith\ttab",
+		// Format characters write nothing visible: a right-to-left override and a zero-width
+		// space can each change how a log viewer shows the name.
+		"right-to-left override": "sess\u202ewith-override",
+		"zero-width space":       "sess\u200bwith-zwsp",
+		// The token exchange's rule (exchange.ValidSession) holds here too: a wildcard and the
+		// broker's person-pod prefix are refused as they are at an enrolment and a trade.
+		"wildcard":          "sess-*",
+		"person-pod prefix": "pod/sess",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
@@ -400,6 +408,49 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	}
 	if _, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), strings.Repeat("a", maxSessionIDLength)); err != nil {
 		t.Fatalf("Create(session_id at the exact limit) = %v, want no error", err)
+	}
+}
+
+// A cancel and a revoke must match IDs stored under the old rule, even if a new request could
+// not write them. The earlier rule allowed wildcard and format characters, the pod/ prefix,
+// and printable IDs longer than 200 bytes where the rune count stayed within the cap.
+// A different caller's session must still be refused.
+func TestACancelAndARevokeStillMatchALegacySavedSessionID(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	ctx := context.Background()
+	saveAs := func(t *testing.T, requestID, sessionID string) {
+		t.Helper()
+		if _, err := m.Store.Pool.Exec(ctx, `update requests set session_id = $1 where id = $2`, sessionID, requestID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := "another-session"
+	for _, legacy := range []string{"legacy*", "pod/legacy", strings.Repeat("é", 110), "legacy\u200b"} {
+		t.Run(legacy, func(t *testing.T) {
+			pending, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
+			if err != nil || pending.State != "pending" {
+				t.Fatalf("Create(DEEL_API_KEY) = %+v, %v; want pending", pending, err)
+			}
+			saveAs(t, pending.ID, legacy)
+			if err := m.Cancel(ctx, pending.ID, enr, &other); !errors.Is(err, ErrNotYours) {
+				t.Fatalf("Cancel naming %q of a request saved as %q = %v, want ErrNotYours", other, legacy, err)
+			}
+			if err := m.Cancel(ctx, pending.ID, enr, &legacy); err != nil {
+				t.Fatalf("Cancel naming the saved %q = %v, want it cancelled", legacy, err)
+			}
+			granted, err := m.Create(ctx, enr, signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")
+			if err != nil || granted.GrantID == nil {
+				t.Fatalf("Create(AUTO_TOKEN) = %+v, %v; want granted", granted, err)
+			}
+			saveAs(t, granted.ID, legacy)
+			if err := m.RevokeGrant(ctx, *granted.GrantID, enr, &other); !errors.Is(err, ErrNotYours) {
+				t.Fatalf("RevokeGrant naming %q of a grant saved as %q = %v, want ErrNotYours", other, legacy, err)
+			}
+			if err := m.RevokeGrant(ctx, *granted.GrantID, enr, &legacy); err != nil {
+				t.Fatalf("RevokeGrant naming the saved %q = %v, want it revoked", legacy, err)
+			}
+		})
 	}
 }
 
