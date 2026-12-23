@@ -15,6 +15,11 @@ private theorem unchangedReports {s t : World}
   rw [same, absent] at recorded
   cases recorded
 
+private theorem workerRedecisionReports (f : TimedFleet.State) (source : NativeDrain.CommittedWorker)
+    (successor : Option Nat) :
+    CurrentReportEdge (NativeDrain.world f) (NativeDrain.world (NativeDrain.writeWorkerRedecision f source successor)) := by
+  cases successor <;> exact unchangedReports rfl
+
 private theorem worldReport {s t : World} {p e} (move : Move s p e t) : CurrentReportEdge s t := by
   cases move <;> try exact unchangedReports rfl
   case recordReport rid now deadline report issue authored found epoch fresh owed allowed =>
@@ -118,6 +123,7 @@ private theorem originalReportStep {s t : RuleRunner.State} {p e}
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact unchangedReports rfl
     | exact timedReport (by assumption)
+    | exact workerRedecisionReports _ _ _
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
     | exact unchangedReports rfl
