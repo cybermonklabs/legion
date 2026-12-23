@@ -29,10 +29,8 @@ var _ = declareRoute(routeDecl{
 		"ASSIGNEE_NOT_ALLOWED too, with the one message a login nobody has signed in with gets, which names nobody.",
 		contracts.ProjectNameMax,
 	),
-	Handler:   (*server).createProject,
-	Successor: successorIs(http.MethodPost, "/projects"),
-	// Creating a project belongs to the deployment: a credential scoped to one project may not
-	// create another.
+	Handler:    (*server).createProject,
+	Successor:  successorIs(http.MethodPost, "/projects"),
 	WriteClass: scopeDeployment,
 	Shape:      routeShape{Status: http.StatusCreated, Response: createdProject{}, Request: createProjectInput{}},
 })

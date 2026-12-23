@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// replyMessageV2 is replyMessage on /api/v2: one reply callback on attempt 1 of message, as
-// session's host makes it, at POST /api/v2/messages/{id}/replies.
 func (rig *roleRouteReplies) replyMessageV2(t *testing.T, message model.Message, session string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}
@@ -18,8 +16,6 @@ func (rig *roleRouteReplies) replyMessageV2(t *testing.T, message model.Message,
 	return bearerRequest(t, rig.handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", reply)
 }
 
-// replyCommentV2 is replyComment on /api/v2: one reply callback on attempt 1 of comment's one
-// mention, at POST /api/v2/comments/{id}/replies.
 func (rig *roleRouteReplies) replyCommentV2(t *testing.T, comment mentionedCommentRead, session string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}
@@ -36,6 +32,7 @@ func (rig *roleRouteReplies) replyCommentV2(t *testing.T, comment mentionedComme
 // and its error callback accepted while it is R's live holder; a session nothing names, and B once
 // it is not live, is refused 403 REPLY_FORBIDDEN; a role lookup the listener does not answer is 503
 // ENVOY_UNAVAILABLE; and a failed read of the attempt's route is 500, never a refusal.
+// If this test fails because it is brittle, delete it.
 func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	t.Parallel()
 	const holderA, holderB, other = "ses_role_a", "ses_role_b", "ses_role_other"

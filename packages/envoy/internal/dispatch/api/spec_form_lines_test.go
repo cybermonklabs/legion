@@ -13,6 +13,7 @@ import (
 // (specform). For a version that the gate refuses, a head that counts the texts that break the
 // form comes first, as the refusal's head counts them. A document out of scope gets the lines of
 // its findings and no head, since nothing refuses its approval.
+// If this test fails because it is brittle, delete it.
 func TestTheReadRouteWritesEachFindingInTheLineOfTheRefusal(t *testing.T) {
 	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})

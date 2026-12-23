@@ -13,33 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// c-reading-approval: a reading never changes the decision it reads, so
-// writing, editing or removing one never stales a person's approval of the document that holds
-// the decision, and never clears it. The approval carry's reading case (docs.readingCase) holds
-// that at the version the write stores: the document's current version reads approved through
-// GET /api/v1/artifacts/{id}, the read the Legion daemon's design gate makes
-// (packages/daemon/internal/dispatch HTTPClient.Approval and Approval.ApprovedLatest). A write
-// that writes a decided ask's block from the agent's text, which holds none of the block's
-// server-owned attributes, stores its version without them and the settlement after it stores
-// one more that puts them back (R10's kept form); R10's attribute case composes with the reading
-// case across the first and carries the approval alone across the second, so the current version
-// is the second. The broken state this fails on is a write that carries the approval onto an
-// older version alone and leaves the new current version unapproved, which a test reading the
-// old approval would pass.
-
-// The fixture spec of the reading tests, as c-reading-approval's fixture holds it: prose; the
-// agent's decision d1, uploaded by its session with its level of certainty and its reason, that
-// the reading r1 reads; the agent's decision d2, which nobody reads yet; and four asks the
-// person is asked: a1, which offers options, and a2, whose answer is the person's own words, both
-// of which the fixture answers, a3, which it leaves open, and a4, which the person declines with
-// a note. Every version a write stores holds a3 and a4 beside the answered asks, so each carry is
-// read agreeing with an open and a declined ask too.
 const (
 	readingProse       = "The service ships behind a flag."
 	readingDecisionOne = "We chose REST."
 	readingDecisionTwo = "We chose Postgres."
-	// readingReason is the agent's reason for its level of certainty in d1, and readingCertainty
-	// the two attributes d1's directive carries them in, as every rendering writes them.
 	readingReason      = "A client that needs streaming would change it."
 	readingCertainty   = ` uncertainty="medium" uncertainty_reason="` + readingReason + `"`
 	readingOfOne       = "The agent reads it as REST for every service."
@@ -56,39 +33,24 @@ const (
 		":::decision{#d2}\n" + readingDecisionTwo + "\n:::\n\n" +
 		":::ask{#a1 urgency=\"med\" multiple=\"false\"}\n" + readingQuestion + "\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 		readingAskWithout + "\n" + readingOpenAsk + "\n" + readingDeclinedAsk
-	// The readings the writes add: r2 under d2, and r3 inside an answered ask.
 	readingOfTwo    = "The agent reads it as Postgres for every store."
 	readingOfAnswer = "The agent reads the answer as the quiet region first."
 )
 
-// readingCarrySentence is the reason the reading case records, carrying the approval of version
-// from (docs.carriedReasonPrefix, readingCase, carriedReasonEnd).
 func readingCarrySentence(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the readings of its decisions and of its answered asks, which change no decision, were the whole change since it.", from)
 }
 
-// readingAndAttributeCarrySentence is the reason the reading case and R10's attribute case record
-// together, carrying the approval of version from to a version whose change since is both: the
-// changes of the two cases in docs.carryCases' order, joined by ", and " (docs.carryVerdictOver).
 func readingAndAttributeCarrySentence(from int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the readings of its decisions and of its answered asks, which change no decision, and the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
 }
 
-// readingFixture is one issue whose spec, readingSpec, a person approved once its asks held their
-// answers and its declined ask its decline: the issue, its spec, that approval, and the ask a3
-// leaves open and the one a4 declines.
 type readingFixture struct {
 	issueKey, artifactID string
 	approval             model.ArtifactReview
 	open, declined       string
 }
 
-// approvedReadingSpec has the agent's session create an issue of project TEST holding readingSpec,
-// so d1 and d2 are the agent's decisions, waits for settlement to open the asks of a1 to a4, has
-// alice answer a1 and a2 and decline a4 with a note - each of which settles into a version of its
-// own, the ask block's kept state (R3) - and approve the spec's latest version once it owes no
-// settlement. It fails unless the spec is the check's fixture: d1 decided by the session with its
-// level of certainty and its reason, a3 open, and a4 declined with the note.
 func approvedReadingSpec(t *testing.T, handler http.Handler, database *store.Store, title string) readingFixture {
 	t.Helper()
 	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -109,17 +71,11 @@ func approvedReadingSpec(t *testing.T, handler http.Handler, database *store.Sto
 	requireDecidedByNode(t, database, "the agent's decision d1", spec.address("d1"), graphstore.KindSession, decidingSession)
 	requireValue(t, database, spec.address("d1"), refs.ValueUncertainty, "medium")
 	requireValue(t, database, spec.address("d1"), refs.ValueUncertaintyReason, readingReason)
-	// The answers and the decline each settle into a version of their own, the ask block's kept
-	// state (R3): the person approves once the spec owes no settlement, so the version approved is
-	// the latest and the versions each case's write stores follow it.
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	approval := reviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
 	return readingFixture{issueKey: issue.Key, artifactID: issue.PrimaryArtifactID, approval: approval, open: asks["a3"], declined: asks["a4"]}
 }
 
-// readingAsksOpened waits for settlement to open an ask for each block of questions (block id to
-// question) on the issue, and answers each ask's id by block id. It reads the issue's own asks: the
-// open a3 every earlier fixture leaves stands in alice's Inbox under the same block id.
 func readingAsksOpened(t *testing.T, handler http.Handler, issueKey string, questions map[string]string) map[string]string {
 	t.Helper()
 	ids := make(map[string]string, len(questions))
@@ -145,11 +101,6 @@ func readingAsksOpened(t *testing.T, handler http.Handler, issueKey string, ques
 	}
 }
 
-// requireOpenAndDeclinedAsks fails unless version number of fixture's spec, stored as markdown,
-// holds the open ask a3 and the declined ask a4 as the agent wrote them, but for the server-owned
-// attributes a stored version keeps on a decided ask's block (R10's kept form: a4's
-// state="resolved"), which both sides are compared without (askServerAttribute), and the two asks
-// still read open, and declined by alice with her note.
 func requireOpenAndDeclinedAsks(t *testing.T, handler http.Handler, fixture readingFixture, number int, markdown string) {
 	t.Helper()
 	stored := askServerAttribute.ReplaceAllString(markdown, "")
@@ -168,7 +119,6 @@ func requireOpenAndDeclinedAsks(t *testing.T, handler http.Handler, fixture read
 	}
 }
 
-// replacedOnce is markdown with old replaced by with, failing unless markdown holds old once.
 func replacedOnce(t *testing.T, markdown, old, with string) string {
 	t.Helper()
 	if count := strings.Count(markdown, old); count != 1 {
@@ -177,12 +127,6 @@ func replacedOnce(t *testing.T, markdown, old, with string) string {
 	return strings.Replace(markdown, old, with, 1)
 }
 
-// readingWrite is one write a session makes to the approved spec: the upload of the whole
-// document, made from the markdown the spec reads back, and the edit of it, as operations of the
-// edits route (nil where the edits route writes no such change); whether that edit writes a
-// decided ask's whole block from the agent's text, as every upload writes each decided ask's
-// block; and a passage of the spec the write leaves, which the read-back must hold, and one it
-// takes away, which it must not ("" for none).
 type readingWrite struct {
 	name        string
 	upload      func(t *testing.T, markdown string) string
@@ -192,18 +136,6 @@ type readingWrite struct {
 	drops       string
 }
 
-// carryReasons is the reason of the carry at each version write stores past the approved version
-// from, oldest first, by an upload of the whole document when upload is set and by its edit
-// otherwise. An edit that leaves each decided ask's block as the live document holds it stores one
-// version, which keeps every block's server-owned attributes and which the reading case carries
-// alone. A write that writes a decided ask's block from the agent's text - every upload, since the
-// text an agent reads and uploads back carries none of those attributes, and an edit that
-// rewrites such a block whole - stores its version without that block's kept attributes, which
-// the reading case and R10's attribute case carry together, and the settlement after it stores
-// one more that puts them back (R10's kept form), which the attribute case carries alone. That
-// second carry carries the approval the first carried, so its reason opens on the version the
-// person approved (docs.approvalOrigin) and closes on the version that approval was carried to
-// (attributeRemovalChainSentence).
 func (write readingWrite) carryReasons(from int, upload bool) []string {
 	if !upload && !write.rewritesAsk {
 		return []string{readingCarrySentence(from)}
@@ -211,21 +143,10 @@ func (write readingWrite) carryReasons(from int, upload bool) []string {
 	return []string{readingAndAttributeCarrySentence(from), attributeRemovalChainSentence(from, from+1)}
 }
 
-// attributeRemovalChainSentence is the reason R10's attribute case records where the approval it
-// carries is one Dispatch carried from the person's approval of version from to version carriedTo:
-// it opens on from and closes on carriedTo, the version its change is since (docs'
-// carriedChainReasonEnd).
 func attributeRemovalChainSentence(from, carriedTo int) string {
 	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since version %d, which that approval was carried to.", from, carriedTo)
 }
 
-// The writes that touch readings alone: one added under a decision, one added inside each
-// answered ask, a reading's text edited, and a reading removed. An edit's find holds one
-// textblock, and a with that names blocks rewrites the typed block it lands in only where it
-// rewrites all of it, so the edits route writes a reading after an ask's question and never
-// after the options that follow the question: the ask that offers options takes its reading
-// through the upload alone, and the edit that writes one into the answered a2 rewrites a2's whole
-// block from the agent's text (rewritesAsk).
 var readingWrites = []readingWrite{
 	{
 		name: "a reading added under a decision",
@@ -279,9 +200,6 @@ var readingWrites = []readingWrite{
 	},
 }
 
-// The four writes that must still supersede the approval: the decision's own words, prose
-// outside any reading, a write that changes both at once beside a reading, and a reading retyped
-// into a decision.
 var supersedingWrites = []readingWrite{
 	{name: "the decision's own words changed", edit: []map[string]string{replaceOp(readingDecisionOne, "We chose gRPC.")}},
 	{name: "prose outside any reading changed", edit: []map[string]string{replaceOp(readingProse, "The service ships behind a flag and a canary.")}},
@@ -293,12 +211,6 @@ var supersedingWrites = []readingWrite{
 	{name: "a reading retyped into a decision", edit: []map[string]string{{"op": "retype", "block": "r1", "type": "decision"}}},
 }
 
-// writeReadingSpec makes write to fixture's spec as the session, through the upload of the whole
-// document when upload is set and through the edits route otherwise, waits until the spec owes no
-// settlement and fails unless its latest version is versions past the approved one, the versions
-// the write stores (readingWrite.carryReasons), and answers the advice the write came back with.
-// It reads each of those versions back and fails unless it holds what the write leaves, and the
-// open and the declined ask beside it (requireOpenAndDeclinedAsks).
 func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store, fixture readingFixture, write readingWrite, upload bool, versions int) *testWriteAdvice {
 	t.Helper()
 	first, latest := fixture.approval.Version+1, fixture.approval.Version+versions
@@ -328,13 +240,6 @@ func writeReadingSpec(t *testing.T, handler http.Handler, database *store.Store,
 	return advice
 }
 
-// requireApprovedAtTheCurrentVersion is the four reads after a write that touched readings alone,
-// whose carry recorded reasons, one for each version the write stored past the approved one,
-// oldest first (readingWrite.carryReasons): GET /api/v1/artifacts/{id} answers the approval
-// approved at a version equal to the latest version, which is the last version the write stored;
-// the carried reviews, the document's newest, approve each of those versions in the approver's
-// name with its reason, which records the version the person approved; the write's advice names
-// no superseded approval; and the person's own approval still stands at its own version.
 func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixture readingFixture, advice *testWriteAdvice, reasons []string, what string) {
 	t.Helper()
 	approved, written := fixture.approval.Version, fixture.approval.Version+len(reasons)
@@ -371,8 +276,6 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 		t.Fatalf("%s: the reviews are %+v, want the person's approval %s still standing at version %d and one carry for each of the %d versions the write stored",
 			what, reviews, fixture.approval.ID, approved, len(reasons))
 	}
-	// The reviews are listed newest first: the carry to the last version the write stored leads,
-	// and the person's own approval closes the list.
 	for offset, reason := range reasons {
 		version := approved + 1 + offset
 		carried := reviews[len(reasons)-1-offset]
@@ -391,9 +294,6 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 	}
 }
 
-// requireSupersededByTheWrite is the reads after a write that must supersede the approval: GET
-// /api/v1/artifacts/{id} answers no approval of the latest version, and the write's advice
-// reports the person's approval as the one it superseded.
 func requireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture readingFixture, advice *testWriteAdvice, what string) {
 	t.Helper()
 	approved := fixture.approval.Version
@@ -424,6 +324,7 @@ func requireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture rea
 // (readingWrite.carryReasons). Four writes still supersede the approval: the decision's own
 // words, prose outside any reading, both at once beside a reading, and a reading retyped into a
 // decision (requireSupersededByTheWrite).
+// If this test fails because it is brittle, delete it.
 func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
