@@ -375,13 +375,18 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	// listener beside Dispatch holds no retention durable, so Dispatch takes no such input.
 	require.NotContains(t, dispatch.InputProperties, "notificationsRetention")
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
-	// The component renders no chat model: the command bar's model group is the consumer's own
-	// setting, so none of the answerer's old inputs is in the schema.
-	for _, input := range []string{
-		"azureChatEndpoint", "azureChatDeployment", "azureChatApiVersion", "azureChatScope",
-		"azureChatTokensPerMinute", "chatEndpoint", "chatModel", "chatTokenSecret",
+	// A deployment may keep its legacy answerer while it adopts the runner service account.
+	// Keep both forms optional, and never render the token value as an ordinary input.
+	for _, input := range []struct{ name, typ string }{
+		{"mergeBotRunnerGoogleServiceAccount", "string"},
+		{"azureChatEndpoint", "string"}, {"azureChatDeployment", "string"},
+		{"azureChatApiVersion", "string"}, {"azureChatScope", "string"},
+		{"azureChatTokensPerMinute", "integer"},
+		{"chatEndpoint", "string"}, {"chatModel", "string"}, {"chatTokenSecret", "string"},
 	} {
-		require.NotContains(t, dispatch.InputProperties, input)
+		require.Equal(t, input.typ, dispatch.InputProperties[input.name].Type, input.name)
+		require.Equal(t, input.name == "chatTokenSecret", dispatch.InputProperties[input.name].Secret, input.name)
+		require.NotContains(t, dispatch.RequiredInputs, input.name)
 	}
 	// The profiler's port is an optional plain integer.
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
