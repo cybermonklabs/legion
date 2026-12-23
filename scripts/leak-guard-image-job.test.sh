@@ -84,13 +84,9 @@ cat > "$stand_in" << 'STAND_IN'
 # keeps it. Each call first brings every pod to now, so that a call after the end sees the end. A
 # wait whose fact does not hold answers at once that it timed out, as kubectl would at its
 # --timeout. A manager refuses every read of pods, as a real one refuses the pod's account, which
-# may read no pod there. The scenario can also name another controller as the Job's managedBy; have
-# the watch write each line's text and its newline a second apart, as kubectl's printer writes them
-# apart, with the follow that ends the container ending between the two writes of the line that
-# says so; or have the first follow of a running container return with no error, having printed
-# only the start of the log. Every call is recorded in calls, as its cluster (its context, where no
-# context of KUBECONFIG has that name), its verb and the kinds it reads, and every refused one in
-# refused as well.
+# may read no pod there. A scenario can name another controller as the Job's managedBy, make a
+# terminal watch event withhold its newline until the log follow exits, or end the first
+# log follow before the container stops. Each call records its context, verb, and resource.
 import json
 import os
 import random
@@ -102,7 +98,6 @@ import time
 import uuid
 
 RUN_SECONDS = 30
-SPLIT_SECONDS = 1
 STATE = os.environ["LEAK_GUARD_TEST_STATE"]
 with open(os.path.join(STATE, "scenario.json")) as handle:
     SCENARIO = json.load(handle)
@@ -443,6 +438,9 @@ def create(cluster, namespace, opts, flags, words):
             "containerID": "containerd://" + uuid.uuid4().hex, "ready": True, "started": True,
             "state": {"running": {"startedAt": stamp()}}}]}})
     os.mkfifo(run_path(pod_name, ".changed"))
+    if SCENARIO.get("split_lines"):
+        os.mkfifo(run_path(pod_name, ".watch-half"))
+        os.mkfifo(run_path(pod_name, ".follow-pid"))
     write_json(run_path(pod_name, ".run.json"), {
         "pod": pod_name, "cluster": runs_on, "job": name, "job_cluster": cluster, "arm": arm,
         "kept": not placement, "ends": time.time() + RUN_SECONDS})
@@ -486,6 +484,26 @@ def wait(cluster, namespace, opts, flags, words):
             say("%s/%s condition met\n" % (NAMES[kind], obj["metadata"]["name"]))
 
 
+def read_fixture_signal(fd, description):
+    ready, _, _ = select.select([fd], [], [], 30)
+    if not ready or not (value := os.read(fd, 32)):
+        refuse(f"stand-in kubectl: no acknowledgement of {description}")
+    return value
+
+
+def wait_for_follow_exit(pid):
+    try:
+        owner = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return  # It exited after telling the fixture its PID.
+    try:
+        done, _, _ = select.select([owner], [], [], 30)
+        if not done:
+            refuse("stand-in kubectl: the log follow did not finish")
+    finally:
+        os.close(owner)
+
+
 def watch(cluster, name, opts, flags):
     note("watch-pids", str(os.getpid()))
     output = opts.get("output", "")
@@ -493,17 +511,20 @@ def watch(cluster, name, opts, flags):
         refuse("stand-in kubectl: it watches one pod, by its name, with a jsonpath")
     text = output[len("jsonpath="):]
 
-    def emit(kind, pod, half=None):
+    def emit(kind, pod, *, terminal=False):
         line = render(text, {"type": kind, "object": pod} if "--output-watch-events" in flags else pod)
-        if not SCENARIO.get("split_lines"):
+        if not (terminal and SCENARIO.get("split_lines")):
             say(line)
             return
-        # The text, then the newline, a second apart; half, where it is given, marks the moment
-        # between them.
-        say(line[:-1])
-        if half is not None:
-            os.close(os.open(half, os.O_CREAT | os.O_WRONLY))
-        time.sleep(SPLIT_SECONDS)
+        half = os.open(run_path(name, ".watch-half"), os.O_RDWR)
+        follower = os.open(run_path(name, ".follow-pid"), os.O_RDWR)
+        try:
+            say(line[:-1])
+            os.write(half, b"x")
+            wait_for_follow_exit(int(read_fixture_signal(follower, "the log follow's process")))
+        finally:
+            os.close(follower)
+            os.close(half)
         say(line[-1:])
 
     run = read_json(run_path(name, ".run.json"))
@@ -523,7 +544,7 @@ def watch(cluster, name, opts, flags):
         final = read_json(run_path(name, ".final.json"))
         if final is not None:
             if "terminated" in final["status"]["containerStatuses"][0]["state"]:
-                emit("MODIFIED", final, half=run_path(name, ".half"))
+                emit("MODIFIED", final, terminal=True)
             if find(cluster, "pods", name) is None:
                 emit("DELETED", final)
     while True:
@@ -619,12 +640,18 @@ def logs(cluster, namespace, opts, flags, words):
             if os.path.exists(run_path(name, ".ended")):
                 break
             time.sleep(0.05)
-        # Where the watch writes each line in two, this follow ends between the two writes of the
-        # line that says the container ended.
+        # Only let the terminal watch record finish once the follow has reported its result.
         if SCENARIO.get("split_lines"):
-            limit = time.time() + 10
-            while not os.path.exists(run_path(name, ".half")) and time.time() < limit:
-                time.sleep(0.05)
+            half = os.open(run_path(name, ".watch-half"), os.O_RDWR)
+            try:
+                read_fixture_signal(half, "the partial terminal watch event")
+            finally:
+                os.close(half)
+            follower = os.open(run_path(name, ".follow-pid"), os.O_RDWR)
+            try:
+                os.write(follower, str(os.getppid()).encode())
+            finally:
+                os.close(follower)
 
 
 def delete(cluster, namespace, opts, flags, words):
