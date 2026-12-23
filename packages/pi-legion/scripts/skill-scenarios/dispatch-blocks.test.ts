@@ -346,14 +346,14 @@ function versionBlocksProbeModule(
     markdown: [
       `import "${DISPATCH}/model"`,
       "",
-      `${VERSION_BLOCKS_DECLARED} {`,
+      "func VersionBlocks(stored string) (string, []model.ArtifactBlock, error) {",
       '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
       "}",
     ],
     stored: [
       `import (\n\t"${DISPATCH}/model"\n\t"${DISPATCH}/versions"\n)`,
       "",
-      `${VERSION_BLOCKS_STORED} {`,
+      "func VersionBlocks(stored versions.Stored) (string, []model.ArtifactBlock, error) {",
       '\treturn "rendered " + stored.Text, []model.ArtifactBlock{{ID: stored.Text}}, nil',
       "}",
     ],

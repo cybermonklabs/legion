@@ -238,7 +238,10 @@ bun_test(
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
-    data = _PLUGIN_DATA,
+    data = _PLUGIN_DATA + [
+        "scripts/skill-scenarios/production-dispatch.ts",
+        "//packages/daemon/internal/prompts:markdown",
+    ],
     deadline = 1800,
     git_index = "objects",
     output_files = ["test-timings.json"],
