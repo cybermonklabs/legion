@@ -14,6 +14,11 @@ Every job declares its own permissions; nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job
 added later with no block of its own.
 
+The intake accepts only a passing `legion/full-suite` status from the configured publisher for
+the receiving main commit or an identical Git tree the merge bot tested.
+A status event only wakes the workflow; it does not supply release source or artifacts.
+The intake pins the receiving main commit and skips it if all publishers have already finished on that commit.
+
 Each package is built by a build job of its own and published by the one publish job. A build job
 versions, installs, packs, builds and tests: it runs the dependencies' code and every third-party
 module it links, so it holds no write scope and no secret, uploads what it made as an artifact,
@@ -33,12 +38,13 @@ pinned actions its steps use (actions/checkout, actions/setup-node, actions/down
 of the steps that push. release-push.sh handed checks what each build job handed over before
 anything acts on it.
 
-So a release waits for a runner five times: for the four build jobs together; for three names
-jobs; for publish beside worker_image's build; for worker_image_attest's attestation; and for
-worker_image_release. Each stage holds what the one before it may not: publish cannot run in a
-job that built what it publishes, a names job holds the term list no build job may, the image
-build needs the plugin pair legion_build decides, and the attestation, which holds id-token and
-attestations: write, cannot run in the job that ran the Dockerfile.
+So a release waits for a runner first for intake, then for the four build jobs together,
+for three names jobs, for publish beside worker_image's build, for worker_image_attest's
+attestation, and for worker_image_release.
+Each stage holds what the one before it may not: dependency code cannot run where the publish job holds
+credentials, and the names jobs hold the term list no build job may read.
+The image build needs the plugin pair legion_build decides.
+The attestation holds id-token and attestations: write, so it cannot run where the Dockerfile ran.
 
 worker_image_release waits for worker_image_attest, then verifies the digest's attestation
 before naming the image ("What names the worker image on the legion release", below).

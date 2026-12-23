@@ -1,7 +1,6 @@
 package release_test
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -26,11 +25,13 @@ const (
 	ciFile        = "ci.yaml"
 	finalSHA      = "901d96f93991b9c6999a43aac54a545979cc5ac3"
 	prefixSHA     = "9f00e1a60a43dae12583577fecc17d0097f1a106"
-	sharedTree    = "5eee376cb0fa84d84687399324bc0577fe115120"
-	prefixTree    = "f56c7135290000429f7729d1154994766821ec6f"
-	bypassHead    = "3d2dda5d5e46435948b86f1d7bd45387dc77d8b1"
 	overlapHead   = "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798"
-	nativeCISuite = 137151360790
+)
+
+const (
+	fullSuiteContext       = "legion/full-suite"
+	fullSuiteStatusActorID = 900000001 // Synthetic GitHub user ID for the offline replay.
+	fullSuiteStatusVar     = "LEGION_FULL_SUITE_STATUS_ACTOR_ID"
 )
 
 type recordedRun struct {
@@ -39,14 +40,9 @@ type recordedRun struct {
 }
 
 var (
-	stage             = recordedRun{50696953315, "CI", ciFile, "push", "automation/merge-bot/01a295dc-8c4d-7359-b509-c2aeb15ede91/1", "dacabb8296f857c183aafec4dcb95e7b98f9a263", "success"}
 	nativeCI          = recordedRun{50760582330, "CI", ciFile, "merge_group", "gh-readonly-queue/main/pr-11249-b1ddce75e431fa459907f78c64122907951dd86b", "7ef78f498e5a8d54cc1781f989a7070c3aafc387", "success"}
-	abortedStage      = recordedRun{50733703160, "CI", ciFile, "push", "automation/merge-bot/01a29705-c8a5-714c-9b74-512a2256cc60/1", "fe13b72b765bcacb83722449f60ef6e6ae6a9c68", "success"}
 	abortedTip        = recordedRun{-5, "Release Packages", packagesFile, "push", "main", "d6168247bbf28acfb397a4d880d337e87add1879", "success"}
 	prefixPush        = recordedRun{50700736581, "Release Envoy Listener", listenerFile, "push", "main", prefixSHA, "success"}
-	bypassPush        = recordedRun{50568622432, "CI (main bypass check)", "main-bypass-check.yaml", "push", "main", bypassHead, "success"}
-	bypassCI          = recordedRun{50568649894, "CI", ciFile, "workflow_dispatch", "main", bypassHead, "success"}
-	bypassCancelled   = recordedRun{50568654781, "CI", ciFile, "workflow_dispatch", "main", bypassHead, "cancelled"}
 	candidateBuild    = recordedRun{50752719042, "Release Envoy Listener · 6b2d01490e963327", listenerFile, "workflow_dispatch", "legion/INFRA-7159.reach", "6428ea7f0a32da1d56f36b5bf06ce59cab7d1da0", "success"}
 	candidateReceiver = recordedRun{50753867730, "Image Candidate", candidateFile, "workflow_run", "main", "b1ddce75e431fa459907f78c64122907951dd86b", "success"}
 	overlapPush       = recordedRun{50458772296, prefixPush.name, listenerFile, "push", "main", overlapHead, "success"}
@@ -118,7 +114,7 @@ type workflow struct {
 }
 
 type workflowJob struct {
-	Uses                         string
+	Name, Uses                   string
 	If, Concurrency, Permissions any
 	Needs                        stringList
 	With, Env, Outputs           object
@@ -191,15 +187,23 @@ func (w workflows) doc(t *testing.T, file string) workflow {
 
 func (w workflows) context(t *testing.T, run recordedRun, file string, source *recordedRun) object {
 	t.Helper()
-	event := object{"repository": object{"default_branch": "main"}, "action": "", "workflow_run": (recordedRun{}).payload()}
+	event := object{
+		"repository": object{"default_branch": "main"}, "action": "", "workflow_run": (recordedRun{}).payload(),
+		"sha": "", "context": "", "state": "", "sender": object{"id": nil},
+	}
 	sourceName := ""
 	if source != nil {
 		event["workflow_run"], event["action"] = source.payload(), "completed"
 		sourceName = w.doc(t, source.file).Name
 	}
-	return object{"github": object{"workflow": w.doc(t, file).Name, "event_name": run.event, "ref": "refs/heads/" + run.branch,
+	ctx := object{"github": object{"workflow": w.doc(t, file).Name, "event_name": run.event, "ref": "refs/heads/" + run.branch,
 		"ref_name": run.branch, "sha": run.sha, "run_id": strconv.FormatInt(run.id, 10), "repository": repository, "event": event,
-		"token": "", "actor": "github-actions[bot]"}, "inputs": object{}, "needs": object{}, "source_name": sourceName}
+		"token": "", "actor": "github-actions[bot]"}, "inputs": object{}, "needs": object{}, "source_name": sourceName,
+		"vars": object{fullSuiteStatusVar: strconv.Itoa(fullSuiteStatusActorID)}}
+	if file == packagesFile {
+		ctx["inputs"] = workflowInputs(t, w.docs[file].On["workflow_dispatch"].Inputs, nil, ctx)
+	}
+	return ctx
 }
 
 func branchMatches(t *testing.T, branch, pattern string) bool {
@@ -295,15 +299,30 @@ func workflowInputs(t *testing.T, declared map[string]inputSpec, given, ctx obje
 	return out
 }
 
-func (w workflows) productionSlot(t *testing.T, run recordedRun, source *recordedRun, inputs object) (slot, object) {
+func (w workflows) productionSlot(t *testing.T, run recordedRun, source *recordedRun) (slot, object) {
+	t.Helper()
+	ctx := w.context(t, run, packagesFile, source)
+	return w.releaseSlot(t, ctx), ctx
+}
+
+func (w workflows) statusSlot(t *testing.T, run recordedRun, sha string) (slot, object) {
+	t.Helper()
+	ctx := w.context(t, run, packagesFile, nil)
+	event := ctx["github"].(object)["event"].(object)
+	event["sha"] = sha
+	event["context"] = fullSuiteContext
+	event["state"] = "success"
+	event["sender"] = object{"id": fullSuiteStatusActorID}
+	return w.releaseSlot(t, ctx), ctx
+}
+
+func (w workflows) releaseSlot(t *testing.T, ctx object) slot {
 	t.Helper()
 	doc := w.docs[packagesFile]
-	ctx := w.context(t, run, packagesFile, source)
-	ctx["inputs"] = workflowInputs(t, doc.On["workflow_dispatch"].Inputs, inputs, ctx)
 	if !receives(t, doc, ctx) {
-		return slot{}, ctx
+		return slot{}
 	}
-	return readSlot(t, doc.Concurrency, ctx), ctx
+	return readSlot(t, doc.Concurrency, ctx)
 }
 
 type slot struct {
@@ -435,16 +454,16 @@ type names = map[string]bool
 
 func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
-func (w workflows) releaseJobs(t *testing.T) (gates, native names, calls map[string]string) {
+func (w workflows) releaseJobs(t *testing.T) (gates, packageBuilds names, calls map[string]string) {
 	t.Helper()
-	gates, native, calls = names{}, names{}, map[string]string{}
+	gates, packageBuilds, calls = names{}, names{}, map[string]string{}
 	for name, job := range w.docs[packagesFile].Jobs {
 		if w.looksLikeGate(t, job) {
 			gates[name] = true
 		}
 		for _, step := range job.Steps {
 			if step.ID == "version" {
-				native[name] = true
+				packageBuilds[name] = true
 			}
 		}
 		if child := called(job); child == listenerFile || child == infraFile {
@@ -682,5 +701,3 @@ func wantPromoted(t *testing.T, q *queue, s slot, expected int64) {
 		t.Fatalf("promoted run: got %d (present: %v), want %d", id, ok, expected)
 	}
 }
-
-func (r recordedRun) input() object { return object{"ci_run_id": fmt.Sprint(r.id)} }

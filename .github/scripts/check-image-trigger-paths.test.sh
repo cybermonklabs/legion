@@ -526,7 +526,7 @@ name: Release tree check
 on: workflow_call
 jobs: {}
 YAML
-sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, checks: read, contents: read}\n  worker_image_attest:\n    needs: [tree_tested, worker_image]\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != '' \\&\\& needs.worker_image.outputs.digest != ''|" \
+sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, contents: read, statuses: read}\n  worker_image_attest:\n    needs: [tree_tested, worker_image]\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != '' \\&\\& needs.worker_image.outputs.digest != ''|" \
   "$root/.github/workflows/release.yaml"
 cat >> "$root/.github/workflows/release.yaml" <<'YAML'
   worker_image:
@@ -544,7 +544,7 @@ sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/releas
 run_check "$root"
 check "the pin does not excuse missing inputs" "$(is "$status" 1)"
 check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest) does not cover')"
-sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|checks: read|checks: write|' \
+sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|statuses: read|statuses: write|' \
   "$root/.github/workflows/release.yaml"
 run_check "$root"
 check "a similarly named write-capable gate is not a trusted release intake" "$(is "$status" 1)"
