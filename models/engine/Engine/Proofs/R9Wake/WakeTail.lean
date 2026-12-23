@@ -37,8 +37,11 @@ noncomputable def tail (merge : OpaqueMerge.State) : Runner Original where
   event n := event (round merge (n / 6)) (n % 6)
   sender _ := WakeFirstDrain.initialMail merge
   senderEvent _ := none
-  valid n := ⟨samplesStep merge n, rfl, Or.inr (Or.inl
-    (by simp [RuleRunner.Rules.allowsNormal, (sampleFrame (round merge (n / 6)) (n % 6)).quiet]))⟩
+  originalUntil := 0
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    refine ⟨samplesStep merge n, rfl, Or.inr (Or.inl ?_)⟩
+    simp [RuleRunner.Rules.allowsNormal, (sampleFrame (round merge (n / 6)) (n % 6)).quiet]
 
 theorem tailTracked (merge : OpaqueMerge.State) (n : Nat) :
     ∃ cursor, ((tail merge).state n).gap = some cursor :=
@@ -73,8 +76,9 @@ theorem tailClock (merge : OpaqueMerge.State) : ClockRuns (tail merge) := by
   have now : ((tail merge).state m).fleet.now = n + deadline := by
     rw [f]
     change m / 6 + (if m % 6 < 3 then 0 else 1) = n + deadline
-    dsimp [m]
-    omega
+    have division : m / 6 = n + deadline := by dsimp [m]; omega
+    have remainder : m % 6 = 0 := by dsimp [m]; omega
+    rw [division, remainder] <;> rfl
   exact ⟨m, by dsimp [m]; omega, by change deadline ≤ ((tail merge).state m).fleet.now; omega⟩
 
 theorem tailEpochs (merge : OpaqueMerge.State) (i epoch : Nat) :
