@@ -1,0 +1,34 @@
+# nats-topology-rows-unchecked: TopologyInputsOf passes a context-source stream row with no subject and a fan-out reader whose durable is no one subject token, so only Declared refuses them, and Render names accountLayout for a fault of topology's own rows.
+# package: ./natslayout/
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/stream-no-subject
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/presence-durable-dotted
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/positions-durable-dotted
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-wildcard
+# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-empty
+# package: ./infra/core/
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/stream-no-subject/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/stream-no-subject/containment
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/reader-durable-dotted/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/reader-durable-dotted/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -927,9 +927,6 @@
+ 	}
+ 	for _, row := range rows.Streams {
+ 		source := ContextStream{Subject: row.Subject}
+-		if err := checkContextStream(source); err != nil {
+-			return Inputs{}, err
+-		}
+ 		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
+ 	}
+ 	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+@@ -939,9 +936,6 @@
+ 		}
+ 		for _, consumer := range s.Consumers {
+ 			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
+-			if err := checkReader(reader); err != nil {
+-				return Inputs{}, err
+-			}
+ 			in.FanoutReaders = append(in.FanoutReaders, reader)
+ 		}
+ 	}

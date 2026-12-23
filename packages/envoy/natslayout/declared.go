@@ -730,7 +730,8 @@ func CheckEdgeMachines(ids []string) error {
 // checkInputs refuses an input a declaration cannot take, naming it: an edge machine id
 // CheckEdgeMachines refuses; a malformed context-source row; a reader that is no provisioned
 // reader of the presence or position bucket named by one durable token; an empty live subject; and
-// catch-up's storage calls and stream subjects checkCatchupStorage refuses.
+// catch-up's storage calls and stream subjects checkCatchupStorage refuses. It checks again the
+// rows TopologyInputsOf checks, since Declared also takes inputs a caller builds itself.
 func checkInputs(in Inputs) error {
 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
 		return err
@@ -741,17 +742,13 @@ func checkInputs(in Inputs) error {
 		}
 	}
 	for _, source := range in.ContextSourceStreams {
-		if source.Subject == "" {
-			return errors.New("natslayout: a context-source stream row names no subject")
+		if err := checkContextStream(source); err != nil {
+			return err
 		}
 	}
-	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
 	for _, reader := range in.FanoutReaders {
-		if !slices.Contains(readable, reader.Stream) {
-			return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", reader.Durable, reader.Stream)
-		}
-		if !natsgrant.SessionToken(reader.Durable) {
-			return fmt.Errorf("natslayout: fan-out's reader of %s names the durable %q, which is no one subject token", reader.Stream, reader.Durable)
+		if err := checkReader(reader); err != nil {
+			return err
 		}
 	}
 	for _, live := range in.CatchupLiveSubjects {
@@ -772,6 +769,27 @@ func checkContextService(s ContextService) error {
 		return fmt.Errorf("natslayout: the context-source service row %s names no local subject", s.Subject)
 	case s.Response.Type != topology.ResponseSingleton && s.Response.Type != topology.ResponseStream:
 		return fmt.Errorf("natslayout: the context-source service row %s names no response type", s.Subject)
+	}
+	return nil
+}
+
+// checkContextStream refuses a context-source stream row with no subject.
+func checkContextStream(s ContextStream) error {
+	if s.Subject == "" {
+		return errors.New("natslayout: a context-source stream row names no subject")
+	}
+	return nil
+}
+
+// checkReader refuses a fan-out reader of a stream that is neither the presence nor the position
+// bucket's, or whose durable is no one subject token, naming it.
+func checkReader(r Reader) error {
+	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
+	if !slices.Contains(readable, r.Stream) {
+		return fmt.Errorf("natslayout: fan-out's reader %q reads %q, which is neither the presence nor the position bucket's stream", r.Durable, r.Stream)
+	}
+	if !natsgrant.SessionToken(r.Durable) {
+		return fmt.Errorf("natslayout: fan-out's reader of %s names the durable %q, which is no one subject token", r.Stream, r.Durable)
 	}
 	return nil
 }
@@ -886,18 +904,21 @@ func validate(l Layout) error {
 	return nil
 }
 
-// TopologyInputs are the declaration's inputs from topology's table and its context-source rows,
-// for the edge machines edgeMachines: the one converter of those rows, which the render and the
-// held command both take.
+// TopologyInputs are the declaration's inputs from topology's own table and context-source rows,
+// for the edge machines edgeMachines (TopologyInputsOf): the one converter of those rows, which the
+// render and the held command both take.
 func TopologyInputs(edgeMachines []string) (Inputs, error) {
-	return topologyInputs(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
+	return TopologyInputsOf(topology.Declared(), topology.ContextSourceCrossing(), edgeMachines)
 }
 
-// topologyInputs turns each context-source service row into a ContextService with its local
-// subject and response, refusing one with no response type or no local subject, naming its
-// subject; each stream row into a ContextStream; and each consumer the table declares on the
-// presence or position bucket into one of fan-out's readers, by its stream and durable.
-func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+// TopologyInputsOf converts the topology table stores and the context-source rows rows into the
+// declaration's inputs for the edge machines edgeMachines: each service row into a ContextService
+// with its local subject and response, each stream row into a ContextStream, and each consumer the
+// table declares on the presence or position bucket into one of fan-out's readers, by its stream
+// and durable. It refuses a row the declaration cannot take, naming it, so a caller tells a fault
+// of the rows from one Declared finds in the inputs it is handed. TopologyInputs applies it to
+// topology's own table; it is exported so a caller can convert another.
+func TopologyInputsOf(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 	for _, row := range rows.Services {
 		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
@@ -907,7 +928,11 @@ func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, ed
 		in.ContextSourceServices = append(in.ContextSourceServices, service)
 	}
 	for _, row := range rows.Streams {
-		in.ContextSourceStreams = append(in.ContextSourceStreams, ContextStream{Subject: row.Subject})
+		source := ContextStream{Subject: row.Subject}
+		if err := checkContextStream(source); err != nil {
+			return Inputs{}, err
+		}
+		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
 	}
 	readable := []string{kvStream + native.PresenceBucket, kvStream + native.PositionsBucket}
 	for _, s := range stores {
@@ -915,7 +940,11 @@ func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, ed
 			continue
 		}
 		for _, consumer := range s.Consumers {
-			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: s.Name(), Durable: consumer.Config.Durable})
+			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
+			if err := checkReader(reader); err != nil {
+				return Inputs{}, err
+			}
+			in.FanoutReaders = append(in.FanoutReaders, reader)
 		}
 	}
 	return in, nil

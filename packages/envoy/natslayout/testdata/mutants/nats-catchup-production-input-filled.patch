@@ -3,10 +3,10 @@
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -782,7 +782,7 @@
- // subject; each stream row into a ContextStream; and each consumer the table declares on the
- // presence or position bucket into one of fan-out's readers, by its stream and durable.
- func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
+@@ -917,7 +917,7 @@
+ // of the rows from one Declared finds in the inputs it is handed. TopologyInputs applies it to
+ // topology's own table; it is exported so a caller can convert another.
+ func TopologyInputsOf(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 -	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 +	in := Inputs{EdgeMachines: slices.Clone(edgeMachines), CatchupStorageCalls: []CatchupStorageCall{{Call: jsAPI + "STREAM.INFO." + native.MailboxStream, Target: native.MailboxStream, Response: topology.ResponseSingleton}}}
  	for _, row := range rows.Services {

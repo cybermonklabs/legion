@@ -174,7 +174,7 @@ func TestCaptureReadSitsInCLIENTSAtBothSteps(t *testing.T) {
 // caller places every user as it does without a layout, whatever inputs it passes.
 func TestNoLayoutPlacesNothing(t *testing.T) {
 	t.Parallel()
-	in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	in, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
 	require.NoError(t, err)
 	in.FanoutReaders = fixtureReaders
 	in.CatchupLiveSubjects = []string{"envoy.live.session.>"}
@@ -587,7 +587,7 @@ func TestAThresholdNeedsAResponseType(t *testing.T) {
 func TestEveryExportHasExplicitDestinations(t *testing.T) {
 	t.Parallel()
 	for _, step := range declaredSteps {
-		in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+		in, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
 		require.NoError(t, err)
 		in.CatchupLiveSubjects = []string{"envoy.live.session.>"}
 		l := declared(t, step, in)
@@ -616,7 +616,7 @@ func TestTopologyInputsRefusesAZeroResponseType(t *testing.T) {
 	t.Parallel()
 	rows := topology.ContextSourceRows{Services: slices.Clone(fixtureContextRows.Services)}
 	rows.Services[1].Response = 0
-	_, err := topologyInputs(nil, rows, nil)
+	_, err := TopologyInputsOf(nil, rows, nil)
 	require.ErrorContains(t, err, rows.Services[1].Subject)
 }
 
@@ -625,7 +625,7 @@ func TestTopologyInputsRefusesAnEmptyLocal(t *testing.T) {
 	t.Parallel()
 	rows := topology.ContextSourceRows{Services: slices.Clone(fixtureContextRows.Services)}
 	rows.Services[0].Local = ""
-	_, err := topologyInputs(nil, rows, nil)
+	_, err := TopologyInputsOf(nil, rows, nil)
 	require.ErrorContains(t, err, rows.Services[0].Subject)
 }
 
@@ -644,11 +644,11 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 		{Stream: &nats.StreamConfig{Name: "ENVOY_CI_EVENTS"}, Consumers: []topology.Consumer{consumer("clickhouse-ci")}},
 		{Bucket: &nats.KeyValueConfig{Bucket: "envoy_interests"}, Consumers: []topology.Consumer{consumer("unrelated")}},
 	}
-	in, err := topologyInputs(stores, topology.ContextSourceRows{}, nil)
+	in, err := TopologyInputsOf(stores, topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Equal(t, fixtureReaders, in.FanoutReaders)
 
-	none, err := topologyInputs(stores[2:], topology.ContextSourceRows{}, nil)
+	none, err := TopologyInputsOf(stores[2:], topology.ContextSourceRows{}, nil)
 	require.NoError(t, err)
 	require.Empty(t, none.FanoutReaders)
 
@@ -680,6 +680,80 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_positions.fanout-positions-0",
 		}, consumerCalls(declared(t, step, in)), step)
 		require.Empty(t, consumerCalls(declared(t, step, none)), step)
+	}
+}
+
+// A context-source stream row with no subject, and a consumer on the presence or position bucket
+// whose durable is no one subject token, are refused where TopologyInputsOf converts the rows, so
+// a fault of topology's own rows never reaches a declaration. Each row's sound twin, the same
+// table with the subject or durable a fixture names, converts.
+func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
+	t.Parallel()
+	stream := func(subject string) ([]topology.Store, topology.ContextSourceRows) {
+		return nil, topology.ContextSourceRows{Services: fixtureContextRows.Services, Streams: []topology.StreamCrossingRow{{Subject: subject}}}
+	}
+	reader := func(bucket string) func(string) ([]topology.Store, topology.ContextSourceRows) {
+		return func(durable string) ([]topology.Store, topology.ContextSourceRows) {
+			consumers := []topology.Consumer{{Config: nats.ConsumerConfig{Durable: durable}}}
+			return []topology.Store{{Bucket: &nats.KeyValueConfig{Bucket: bucket}, Consumers: consumers}}, fixtureContextRows
+		}
+	}
+	for _, row := range []struct {
+		name         string
+		table        func(value string) ([]topology.Store, topology.ContextSourceRows)
+		sound, fault string
+	}{
+		{"stream-no-subject", stream, "envoyctx.deliver.>", ""},
+		{"presence-durable-dotted", reader("envoy_presence"), "fanout-presence-0", "a.b"},
+		{"positions-durable-dotted", reader("envoy_session_positions"), "fanout-positions-0", "fanout.positions"},
+		{"durable-wildcard", reader("envoy_presence"), "fanout-presence-0", "fanout-*"},
+		{"durable-empty", reader("envoy_presence"), "fanout-presence-0", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stores, rows := row.table(row.sound)
+			_, err := TopologyInputsOf(stores, rows, nil)
+			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
+			stores, rows = row.table(row.fault)
+			in, err := TopologyInputsOf(stores, rows, nil)
+			require.Error(t, err)
+			require.Equal(t, Inputs{}, in)
+		})
+	}
+}
+
+// Declared refuses, at each step, a context-source stream row with no subject, a fan-out reader of
+// a stream that is neither the presence nor the position bucket's, and a reader whose durable is no
+// one subject token, when a caller hands them to it directly rather than through TopologyInputsOf.
+func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		fault func(in *Inputs)
+	}{
+		{"stream-no-subject", func(in *Inputs) { in.ContextSourceStreams = append(in.ContextSourceStreams, ContextStream{}) }},
+		{"reader-other-stream", func(in *Inputs) {
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_interests", Durable: "fanout-interests-0"})
+		}},
+		{"reader-durable-dotted", func(in *Inputs) {
+			in.FanoutReaders = append(in.FanoutReaders, Reader{Stream: "KV_envoy_presence", Durable: "a.b"})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, step := range declaredSteps {
+				t.Run(string(step), func(t *testing.T) {
+					t.Parallel()
+					in, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
+					require.NoError(t, err)
+					in.FanoutReaders = slices.Clone(fixtureReaders)
+					declared(t, step, in)
+					row.fault(&in)
+					_, err = Declared(step, in)
+					require.Error(t, err)
+				})
+			}
+		})
 	}
 }
 
@@ -825,7 +899,7 @@ func TestTheDefaultInboxCrossesFromDispatchsWatchedAccountsAlone(t *testing.T) {
 // bucket sits beside the notification stream, crosses none of them.
 func TestTheContextSourceRowsCrossIntoNotificationsAlone(t *testing.T) {
 	t.Parallel()
-	in, err := topologyInputs(nil, fixtureContextRows, nil)
+	in, err := TopologyInputsOf(nil, fixtureContextRows, nil)
 	require.NoError(t, err)
 	l := declared(t, StepContainment, in)
 	require.Equal(t, in.ContextSourceServices, l.ContextSourceServices)
@@ -977,7 +1051,7 @@ var writerFamilyRows = []struct {
 // fixture input leaves the crossings as the bare declaration has them.
 func TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone(t *testing.T) {
 	t.Parallel()
-	fixtures, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+	fixtures, err := TopologyInputsOf(nil, fixtureContextRows, []string{"m1"})
 	require.NoError(t, err)
 	catchup := fixtureCatchupInputs()
 	fixtures.FanoutReaders, fixtures.CatchupLiveSubjects = fixtureReaders, []string{"envoy.live.session.>"}

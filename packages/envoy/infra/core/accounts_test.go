@@ -12,10 +12,12 @@ import (
 
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
@@ -670,9 +672,10 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 // step natslayout does not declare names accountLayout. declaration/containment: a declaration
 // input the layout refuses fails the containment cut's render naming accountLayout, on the
 // declaration's own refusal and not the verifier's, which refuses the same import there.
-// topology-rows: a fault of the source of the declaration's inputs, which only topology's own rows
-// can cause, names no input at either step: the refusal wraps core.ErrTopologyRows and the fault,
-// and is no core.InputError.
+// topology-rows: a fault of topology's own rows, which only the code writes, planted in topology's
+// table and context-source rows (a service row with no local subject, a stream row with no
+// subject, a consumer on the presence bucket whose durable is no one subject token), names no input
+// at either step: the refusal wraps core.ErrTopologyRows and is no core.InputError.
 func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 	t.Parallel()
 	private := func(_ *testing.T, step natslayout.Step) core.Authorization {
@@ -757,21 +760,41 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 
 	t.Run("topology-rows", func(t *testing.T) {
 		t.Parallel()
-		fault := errors.New("natslayout: the context-source service row example.subject names no local subject")
-		faulty := func([]string) (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
-		for _, step := range layoutSteps {
-			t.Run(string(step), func(t *testing.T) {
+		for _, row := range []struct {
+			name  string
+			fault func(stores *[]topology.Store, rows *topology.ContextSourceRows)
+		}{
+			{"service-no-local", func(_ *[]topology.Store, rows *topology.ContextSourceRows) {
+				rows.Services = append(rows.Services, topology.ServiceCrossingRow{Subject: "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1", Response: topology.ResponseSingleton})
+			}},
+			{"stream-no-subject", func(_ *[]topology.Store, rows *topology.ContextSourceRows) {
+				rows.Streams = append(rows.Streams, topology.StreamCrossingRow{})
+			}},
+			{"reader-durable-dotted", func(stores *[]topology.Store, _ *topology.ContextSourceRows) {
+				consumers := []topology.Consumer{{Config: nats.ConsumerConfig{Durable: "a.b"}}}
+				*stores = append(*stores, topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.PresenceBucket}, Consumers: consumers})
+			}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				a := stepRenderInput(t, step)
-				_, err := core.RenderFrom(a, hubHeader, natslayout.TopologyInputs)
-				require.NoError(t, err, "the base must render from topology's rows for the row's refusal to mean anything")
-				text, err := core.RenderFrom(a, hubHeader, faulty)
-				require.Empty(t, text, "a refused render wrote a text")
-				require.ErrorIs(t, err, core.ErrTopologyRows)
-				require.ErrorIs(t, err, fault)
-				var named *core.InputError
-				if errors.As(err, &named) {
-					t.Fatalf("%v names the input %q, which no input caused", err, named.Input)
+				for _, step := range layoutSteps {
+					t.Run(string(step), func(t *testing.T) {
+						t.Parallel()
+						a := stepRenderInput(t, step)
+						_, err := core.RenderFrom(a, hubHeader, natslayout.TopologyInputs)
+						require.NoError(t, err, "the base must render from topology's rows for the row's refusal to mean anything")
+						stores, rows := topology.Declared(), topology.ContextSourceCrossing()
+						row.fault(&stores, &rows)
+						text, err := core.RenderFrom(a, hubHeader, func(edgeMachines []string) (natslayout.Inputs, error) {
+							return natslayout.TopologyInputsOf(stores, rows, edgeMachines)
+						})
+						require.Empty(t, text, "a refused render wrote a text")
+						var named *core.InputError
+						if errors.As(err, &named) {
+							t.Fatalf("%v names the input %q, which no input caused", err, named.Input)
+						}
+						require.ErrorIs(t, err, core.ErrTopologyRows)
+					})
 				}
 			})
 		}
