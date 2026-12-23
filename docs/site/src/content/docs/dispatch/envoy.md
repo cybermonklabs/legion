@@ -329,7 +329,7 @@ So a reader learns each run's plan, when each run of a step started and ended, i
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
 At an edge listener a session receives the records of the projects its token lists and no other, as it receives an issue's events.
-A shared listener withholds no project's records from a session that subscribes to them.
+A shared listener serves a session that subscribes to them every project's records but a private project's that the session's broker token does not name: it refuses a topic of such a project, or a wildcard that reaches one.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
 A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves every row of the log whatever owns it, with `issue_key` null and the issue in `payload.issue`.
@@ -663,11 +663,11 @@ hand-off's publish confirms that, the listener sends nothing and answers the `50
 hand-off costs the sender nothing. Nothing is stored, so nothing is handed off later by itself.
 Once the stream captures the subject again, the same message sent again is handed off: a send
 that finds the subject missing from the listener's last read of the stream's subjects reads them
-again before it refuses. No Legion daemon writes an answering
-record yet, so until one does the listener hands nothing off. A role is handed off to its newest
-session whether its issue has left the workflow or not. A message handed off raises no wake
-report, and costs its sender
-what its publish stored, as a send's own publish does. For a role the registry holds no entry
+again before it refuses. No Legion daemon writes an answering record
+(`PUT /v1/legion/projects/<legion_project>`), so the listener hands nothing off. A role is handed
+off to its newest session whether its issue has left the workflow or not. A message handed off
+raises no wake report, and costs its sender what its publish stored, as a send's own publish
+does. For a role the registry holds no entry
 for, the listener keeps the message for the role's first holder and wakes the role. A kept copy
 that Dispatch answers for, a copy Dispatch's outbox kept, a copy of a publish that names a
 Dispatch post or a copy kept for a time Dispatch asked (`keep_for` under source `dispatch`), can
@@ -679,14 +679,15 @@ listener hands nothing off: its grant
 (`natsgrant.Edge`) publishes the agent topics and its own projects' role topics
 (`notifications.agent.>`, `notifications.role.<project>.>`) but neither the hand-off subject
 `notifications.legion.<project>.agents.<session>` nor the kept lane `notifications.envoy.kept.>`, so
-a role publish through an edge listener to a role nobody holds is answered as it was before the
-hand-off: `404`, with nothing kept.
+a role publish through an edge listener to a role nobody holds is answered `404`, with nothing kept.
 A role send the API refuses `404` also raises one exception on
 `notifications.envoy.exceptions.notifications.role.<role>`, naming the reason it refused:
 `unclaimed` when nothing claims the role and nothing was kept, or `holder_lapsed` when the claim's
-holder is no longer live and nothing was kept. A publish the listener hands off is not refused, so
-it raises none. That exception is only a bus signal: nothing re-sends a refused publish except the
-Legion daemon's own outbox notice, whose row retries by itself.
+holder is no longer live and nothing was kept. An edge listener raises it only for a role of one of
+its own projects, whose exception subject its grant publishes; it withholds the exception of any
+other role topic and counts it in `envoy_edge_exceptions_withheld_total`. A publish the listener
+hands off is not refused, so it raises none. That exception is only a bus signal: nothing re-sends
+a refused publish except the Legion daemon's own outbox notice, whose row retries by itself.
 
 Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
 its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
@@ -718,7 +719,7 @@ again. A notice that reaches Dispatch before it has recorded the attempt settles
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
 refuses or only stores for the stopped session, keeps the answer the listener gave. No Legion
-daemon writes an answering record yet, so until one does no lookup carries either field.
+daemon writes an answering record, so no lookup carries either field.
 
 An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
 as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
@@ -972,11 +973,13 @@ a session measures its age at the current time throughout. So during that time
 `GET /v1/registry/<id>`, a role answer's `holder_state`, `last_seen` in a 404 and a Legion agent's
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 
-The role claim reaper, a deregistration, an unsubscribe and an edge listener's registration of
-another project's role release a role claim. The reaper keeps a claim renewed inside the live
+The role claim reaper, a deregistration and an unsubscribe release a role claim, and so does a
+registration, of each claim its session holds of a role its token may not hold: at an edge
+listener, a role of none of the projects its token lists, and at any other listener, a role of a
+private project its broker token does not name. The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and
 the process that holds it keeps the role. Past that window the reaper weighs the claim on its
-holder's session, as it always has: it keeps the claim while that session is not yet `gone` and
+holder's session: it keeps the claim while that session is not yet `gone` and
 releases it once it is, for a claim that names a process and one that names none alike, so an
 `unresponsive` holder keeps its role. The one claim the reaper releases while its holder's session
 still answers is one a hand-back marked, and then only once its own renewal has lapsed, since no
@@ -1230,7 +1233,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_SESSION_GONE_HORIZON` | How long after its last registration a session reads `unresponsive` before it reads `gone`, as a Go duration; default `1h`. The role claim reaper releases a claim only once its holder's session is `gone`, and then only when nobody renewed that claim inside the live window; the one claim it releases while its holder's session still answers is one a hand-back marked. An unsubscribe, a deregistration and an edge listener's registration release a claim as well ([Live, unresponsive, gone](#live-unresponsive-gone)). Keep it below the session bucket's maximum age (`ENVOY_SESSION_MAX_AGE`), or a record the bucket expires first reads `gone` before the horizon. A listener whose bucket's age is at or below the horizon logs a warning at its start. Dispatch's server reads it too and judges a role route's holder by it, so give every listener of a deployment and Dispatch the same value: a horizon only the listener carries has Dispatch count an event sent to a holder the listener still calls `unresponsive`, with nothing sent ([Live, unresponsive, gone](#live-unresponsive-gone)). |
 | `ENVOY_SESSION_REAP_INTERVAL` | How often the session reaper deletes the records of `gone` sessions, and settles the session bucket's maximum age, as a Go duration; default `1m`. |
 | `ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL` | The interval of the listener's consumer sweep, as a Go duration; default `5m`. A session that deregisters has its consumer deleted with its registration, and a session whose record the session reaper deletes has its consumer's delete tried with that record. One that simply ended — its pane closed, its box rebooted — and whose record the bucket's `ENVOY_SESSION_MAX_AGE` dropped first deregisters nothing, so this sweep is what frees the slot it holds: its first attempt at that consumer comes at the first interval after the cache finds the record lapsed, by its deadline or absent from a completed read ([Messages a session missed](#messages-a-session-missed)). In the fixed naming mode a pass lists the stream's consumers only after such a lapse, or after a pass that could not finish; a pass over an untrusted copy arms the next trusted pass even if no cause stood. An unchanged refill arms nothing. In that mode the first pass after a listener task gains its machine's durable binding reads the list that gain made, so a fleet whose sessions all live and whose copies stay trusted costs no list after it. In the fresh naming mode every trusted pass makes its own list, after the binding's list has arrived, to end replay mode and delete retired consumer names. A pass deletes at most 256 consumers, each checked against the `envoy_sessions` bucket before it goes, and runs only on a shared listener's task that holds its machine's durable binding, over a copy of the sessions it can trust; the rest, and those a leader read that did not answer or a refused grant left, wait for a later pass. A consumer whose delete failed is tried again by its name at the next interval, with no list, on every listener; an edge listener runs that retry and no pass. |
-| `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, only an unsubscribe, a deregistration and an edge listener's registration release a claim ([Live, unresponsive, gone](#live-unresponsive-gone)), and the reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
+| `ENVOY_ROLE_CLAIM_REAP_INTERVAL` | How often the role claim reaper looks for role claims nobody has renewed inside the live window whose holder is `gone`, or which a hand-back marked, and releases them, as a Go duration; default `5m`. Besides the reaper, an unsubscribe and a deregistration release a claim, and a registration releases each claim the session holds of a role its token may not hold: at an edge listener, a role of none of the projects its token lists, and at any other listener, a role of a private project its broker token does not name ([Live, unresponsive, gone](#live-unresponsive-gone)). The reaper keeps a claim its holder still renews whatever that holder's session record says. While `ENVOY_SESSION_MAX_AGE` is below `ENVOY_SESSION_GONE_HORIZON`, keep it at or above that age: a record the bucket expires reads `gone` before the horizon, so a shorter period takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon no record goes early, and the period only says how long past the horizon a `gone` holder keeps its role: keep it well inside the horizon instead. |
 | `ENVOY_SESSION_MAX_AGE` | The `envoy_sessions` bucket's `MaxAge`, as a Go duration: how long a registration record survives in NATS. No listener creates the bucket: `envoy-infra buckets create` makes it at `2h`, an hour past the default gone horizon ([Running Envoy on one machine](#running-envoy-on-one-machine)). Set, the listener applies this age to the bucket at its start and on every pass of its session reaper; unset, it leaves the bucket's age as it is. A bucket an older build created keeps its `5m` until this setting raises it. A listener whose bucket's age is at or below `ENVOY_SESSION_GONE_HORIZON` logs a warning at its start that names both values. `/healthz` reports the age in use as `session_max_age` and the gone horizon as `session_gone_horizon`. |
 | `ENVOY_WEBHOOKS` | Which webhook routes to mount, for example `github,slack`. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. Under any other user those publishes are refused. No session can have a message stored under that lane by a stream's subject transform either: neither a host user that it shares with the host's listener nor a session the auth service admits holds a stream's create or update. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | Required with `github`: the webhook secret. |

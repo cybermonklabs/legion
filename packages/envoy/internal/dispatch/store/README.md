@@ -9,7 +9,9 @@ Give each migration's own `.up.sql` a header comment that describes it, as `0129
 This README sits beside the directory because the directory is embedded with `all:`.
 Both readers, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding anything but `<version>_<name>.up.sql` or `.down.sql`.
 
-`envoy-dispatch migrate` applies each embedded forward migration that `schema_migrations` lacks in numeric version order, or the boot does with `DISPATCH_MIGRATE_STEP` off (`Store.Migrate` and `migrateSet` in `store.go`); a database that records no version starts from the baseline and then applies the files it does not name in version order, but for six optional index migrations, which a step-off boot builds once it serves (below, "An empty database starts from the baseline").
+`envoy-dispatch migrate` (`Store.Migrate` and `migrateSet` in `store.go`) applies each embedded forward migration that `schema_migrations` lacks in numeric version order, the optional index migrations (`deferredIndexVersion`) included.
+A boot with `DISPATCH_MIGRATE_STEP` off, and a database subcommand that migrates, apply the same through `Store.MigrateForServing` but for those optional indexes, which a step-off server builds in the background once it serves (`Store.MigrateDeferredIndexes`).
+A database that records no version starts from the baseline and then applies the files it does not name in version order (below, "An empty database starts from the baseline").
 A release's migrate run must fit in what is left of its Job's deadline after the pod's start and any earlier attempt, and data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: the paragraph below that begins "Under `DISPATCH_MIGRATE_STEP=on`" gives the bound and where that work runs.
 Dispatch creates the table under its advisory lock so that any two runs at once, of one kind or of two (`envoy-dispatch migrate`, a step-off boot, or a database subcommand that migrates), do not race to create it.
 It records each version once even if that version merges below one already applied (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied`).
@@ -133,11 +135,11 @@ Such a file keeps its version row, so no boot builds the index again; its `.up.s
 The other exception is a file that holds its own `begin` and `commit`, as the rollback scripts of `20261222175300`, `20261222175301`, `20261222175302`, `20261222175306`, `20261222175307` and `20261222175308` do: it is one transaction already, so run it with `psql -v ON_ERROR_STOP=1 -f <file>`; psql's documentation says `--single-transaction` does not have the desired effect on a file that holds its own `BEGIN` and `COMMIT`.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 
-**A cold migration of the whole set stays under 20 s.**
-`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` times `Store.Migrate` of an empty database through the whole set in the race-built test binary of `cmd/coldmigration`, on a PostgreSQL 18 of its own, and fails above 20 s; the aim is 12 s or less, a goal that no test checks.
-It runs in `test-arm64` on `ubuntu-24.04-arm`, the class of the store's tests, which build their templates from such a migration, alone in its leg.
-As an `external` test it runs again, never from a cached result, in every run that selects it and runs its legs; whether a pull request's run runs them is its gate's decision (`.github/ci-notes/ci-job-targets.md`, "The pull-request gate").
-Its `test.log` prints the binary's embedded build information, the text `go version -m` reads, with `-race=true`, then the count of migrations, the time and the bound.
+**A cold migration of the whole set stays under a bound of shared-buffer blocks.**
+`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` runs `Store.Migrate` of an empty database through the whole set on a PostgreSQL server of its own, counts the shared-buffer blocks the database's backends hit or read (`blks_hit` and `blks_read` of `pg_stat_database`), and fails above `coldMigrationBound` (`cold_migration_time_test.go`), whose comment gives the counts it was set from.
+It counts work, not time, since wall time and CPU time both stretch on a loaded machine, where the block count of the same migrations moves little; so it runs beside other tests and needs no runner to itself.
+Its result is cached and reused until one of its inputs changes, such as the migrations or the store; whether a pull request's run runs it is its gate's decision (`.github/ci-notes/ci-job-targets.md`, "The pull-request gate").
+The test logs the command's lines: the count of migrations, the blocks they hit or read and the bound, then `cold migration: ok` or `cold migration: OVER THE BOUND: <blocks> blocks is above <bound>`.
 
 **An empty database starts from the baseline.**
 `20261222175100_baseline.up.sql` is the set's baseline: its first line is `-- pgmigrate:baseline`, its next two name the commit of `main` whose files it was cut from and the release its proof migrates first, and each `-- pgmigrate:covers` line after them names one file of the set, 467 files through `20261202192055`, with the identity and applied text a runner records of it (`pgmigrate.Baseline`).
@@ -149,7 +151,7 @@ A vacuum the run does not complete after the baseline's commit, because it or on
 After the vacuum, the run applies, in version order, each file the baseline does not name, including a file merged later with a lower version; a run through `Store.MigrateForServing` leaves the six optional index migrations (`deferredIndexVersion`) to the background runner below.
 Every other database never runs the baseline's statements: it applies each file it lacks, as before, and records the baseline once it records every file the baseline names.
 A run of exactly the versions a caller lists (`Store.MigrateVersions`, `cmd/dispatch-migrate`) starts from the baseline only where the list holds the baseline, every file it names and each older baseline, since the baseline records all of them; a copy of a database that records no baseline row applies the files one by one.
-The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
+The files the baseline names stay in the set, and the edit rule holds them and the baseline as any landed file: an edit it permits keeps the baseline's pinned identity and applied text accepted, though the edited file's own record can then differ from what the baseline pins (`pgmigrate.CoveredRecord`).
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove`, which `baseline_prove_test` runs in every merge group, compares a database built from each baseline with one its source commit's whole set built.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 The cut puts the baseline's `UPDATE` statements after the indexes and the constraints that build one, and before the triggers and foreign keys, so no trigger fires on them and no index is built over a row they updated; in this baseline they also come before the `NOT VALID` check constraints.
@@ -157,14 +159,15 @@ An index whose build meets a row a HOT update left dead, in the build's own tran
 The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 It compares only which indexes each table has, since a database a release migrated builds a late lower-version file's index after the indexes of higher files.
 The next cut covers every file through its own cut, the earlier baseline's among them; an empty database runs only the newest baseline at most its target and records the older ones.
-The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
+The next cut is due before a cold migration of the whole set passes `coldMigrationBound`.
+An empty database runs the newest baseline's statements in place of the files it covers, then each file it does not cover, so every file merged after a cut adds to the shared-buffer blocks that `coldmigration_test` counts (above), and the test's log gives that count beside the bound.
 
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 
-The Dispatch server starts serving before building the optional unread and dismissed thread indexes, the Legion facts tree-walk index, the build announcer's indexes of unpublished announcements and of heartbeats, and the task progress loop's index of stamps by rule.
+A step-off Dispatch server starts serving before it builds the optional indexes (`deferredIndexVersion` in `store.go`, whose comment names them); under `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` builds them with the other migrations, and a process's readiness gate waits for them.
 Thread reads can use the narrower indexes, the tree walk can scan the project's rows, and the announcer's and the task progress loop's reads can scan their tables, until the new indexes are valid.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
@@ -173,7 +176,7 @@ The migration version is recorded only after the index build succeeds.
 A failed build is reported, but the runner still tries the other deferred indexes.
 
 `Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
-An already-applied migration takes no xid at that recheck.
+An already-applied migration runs no `select pg_current_xact_id()`, since the recheck returns before it; its transaction takes an xid only where the recheck writes a fix of the row's recorded identity (`pgmigrate.RecheckRecorded`).
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
 The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
 Older observers remain correct: the migration takes its xid before an event default can draw an id.
@@ -245,7 +248,7 @@ See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and
 
 The author must check compatibility; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
-The wait for a concurrent build or its leftover drop instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`.
+Each lock wait of a concurrent build or drop, the drop of a build's leftover included, instead uses `pgmigrate.IndexBuildLockTimeout`, which allows for long-running serving queries such as those bounded by `api.SearchStatementBound`; an optional index build (`deferredIndexVersion`) keeps that bound for the drop of its leftover alone and runs its `CREATE INDEX CONCURRENTLY` with no lock timeout.
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
@@ -414,7 +417,8 @@ It logs `dispatch: display tree retention dropped older versions` with its bound
 A pass stopped before its fill finished drops no version; every tick after the fill finished runs the retention, which finds nothing to drop until a deploy leaves a version behind.
 `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers both: the process takes no lease of the fill's, stores no tree of the fill's, drops none and moves no cursor, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once (`setting=DISPATCH_TEXT_TREE_FILL value=off`).
 A process started later with the setting `on`, or unset, takes the pass up past its last key.
-A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
+A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request and answered.
+The read hands the store of that tree to the server's background work, which runs beside the rest of the request and which the answer does not wait for; a read at a cut, or one that still holds a pooled connection, stores none (`treesStorable` in `../api/text_trees.go`).
 Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so a rollback runs them in the order `20261221081302`, `20261221081301`, `20261221081300`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
 None deletes a row of `schema_migrations`.
 A release that reverts the partitioning keeps the three up files, since the edit check refuses a head that drops a landed version, and ships one forward migration, above every other, whose text is the three down files in that order (not one migration per file, which could stop part-way or run out of order); `20261221081302`'s header gives what it does in each state of `text_trees`.
@@ -579,8 +583,9 @@ Where the shared pool gives the search index build's watch no connection within 
 The bound is that `Deadline` where it is set, and `diagnosisCleanupTimeout` (1 s) otherwise.
 Dispatch's `closeAndDrop` then closes the connection under `pgmigrate.LockTimeout`.
 A migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, is the one case in which the restore has no timer: it runs on the caller's context.
-For a migration that context is the migrate run's or a step-off boot's, as it is for the version record after the migration, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied; for an optional index that a step-off server builds once it serves, it is that server's.
-For a drop it is the context of a server's index retirement task (`api.RunIndexRetirement`).
+For a migration that context is that of the run that applies it, as it is for the version record after the migration: the migrate run's, a step-off boot's, that of a database subcommand that migrates, or a tool's, such as `dispatch-seed`'s.
+So a slow restore delays that run instead of failing a migration that applied; for an optional index that a step-off server builds once it serves, it is that server's.
+For a drop it is the context of the caller of `store.RetireIndexes`: a server's index retirement task (`api.RunIndexRetirement`), or a run that drops the retired indexes after its migrations, such as `dispatch-seed`'s.
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
 

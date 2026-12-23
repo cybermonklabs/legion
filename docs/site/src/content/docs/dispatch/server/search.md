@@ -70,7 +70,7 @@ A new spec version refreshes the issue's keyword index and schedules embedding w
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines enqueueing.
 An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
 `open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
-Live document text reaches a search of the present once its room settles, 2 s after its last flushed edit (`docs.DefaultSettle`), and the search items worker's next tick, within about a second more, writes its row (`searchItemsWorkerInterval`).
+Live document text reaches a search of the present once its room settles, 2 s after its last flushed edit (`docs.DefaultSettle`), and the search items worker's next pass writes its row: the settlement's commit wakes the worker, whose passes start at least a second apart (`searchItemsWorkerGap`).
 
 Every trigger builds its vector with `search_vector` (0087; the issues trigger's through `issue_search_vector`, `20261105145242`, which bounds the key, the title and the spec joined and cuts the spec's half alone).
 Postgres holds at most 1,048,575 bytes of lexemes and positions in one vector.

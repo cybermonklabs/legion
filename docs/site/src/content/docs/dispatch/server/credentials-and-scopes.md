@@ -71,7 +71,7 @@ So a room of a project the token does not see answers as a room no document has:
 A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
 Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
 A read-only socket, a token's or a browser's, is never credited with an edit, since the room takes no update it sends.
-A program writes a document through the edits route, `POST /api/v1/artifacts/{id}/edits` or its successor `POST /api/v2/artifacts/{id}/edits`, the one write path that holds every document rule.
+A program writes a document through the API instead: through the edits route, `POST /api/v1/artifacts/{id}/edits` or its successor `POST /api/v2/artifacts/{id}/edits`, or through an upload that replaces the document's text (`storeArtifact` in `internal/dispatch/api/artifacts.go`), and both keep the document rules, `409 ANSWERED_ASK_KEPT` among them (`docs.SocketCaller`).
 A sign-in's socket is writable where the document service's own conditions let it: an open issue and a fleet that admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 
 A broker-issued token acting for its person holds `person` alone, except a confirmed box sign-in, an approve-only token and a Dispatch sign-in (`brokerTokenActor`).
@@ -171,11 +171,11 @@ A read can still record token use, rebuild caches from stored data, or store a [
 `register` refuses to mount a table with a GET row that has no class.
 Every other route of the table but a caller-introspection route, a read that sets `RefuseReadOnly` among them, `GET /ws/live` and, for a broker-issued token, `GET /ws/doc/{room}`, answers a read-only token `403 READ_ONLY_TOKEN` (`contracts.DispatchReadOnlyToken`, generated from `packages/contracts`) with no `WWW-Authenticate` challenge (`refuseLimitedToken`).
 A read-only token that carries a cut [reads at that past time](/legion/dispatch/server/reads-at-a-past-time/#read-only-tokens-with-a-cut).
-A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
+A read that answers `as_of` answers it as of its cut, and `GET /api/v1/whoami` and its `/api/v2` successor `GET /api/v2/me` name the cut.
 Caller-introspection routes answer it with no cut.
-Every other read but the read of several records, `GET /ws/live` and `GET /ws/doc/{room}` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
+Every other read but the read of several records answers it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present, and so do `GET /ws/live` and `GET /ws/doc/{room}`.
 The two mounts of the read of several records (`GET /api/v1/reference-reads` and `GET /api/v2/reference-reads`) admit the token, and each single read they run answers it as its own route does: at the cut where that route answers `as_of`, and otherwise with `403 AS_OF_TOKEN_NOT_SERVED` in that member's body.
-No `/api/v2` route answers `as_of`.
+`GET /api/v2/me/inbox` is the one `/api/v2` route that answers `as_of`.
 Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use:
 for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
 `GET /api/v1/issues/{key}/results` is a read:

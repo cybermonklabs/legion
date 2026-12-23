@@ -1,9 +1,10 @@
 // Package pgmigrate holds what Envoy's two PostgreSQL migration runners share:
 // Dispatch's (internal/dispatch/store) and the secrets broker's (internal/cipher/store).
-// Both record applied migrations by version and file identity, apply every pending version
-// in numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
-// starts a database that records no version from its set's baseline instead, as Baselines below
-// says.
+// Both record applied migrations by version and file identity, apply pending versions in
+// numeric order, and bound the waits for locks that can hold up reads and writes. Dispatch's
+// runner starts a database that records no version from its set's baseline instead, as Baselines
+// below says, and Dispatch's serving start (Store.MigrateForServing) leaves its optional index
+// builds until the server serves (Store.MigrateDeferredIndexes).
 //
 // # Loading a migration set
 //
@@ -43,7 +44,9 @@
 // next two lines name the commit of main whose files it was cut from (-- pgmigrate:from) and the
 // release its proof migrates first (-- pgmigrate:release), and each -- pgmigrate:covers line after
 // them names one file it covers, in version order, with the identity and applied text a runner
-// records of that file ([CoveredRecord]). The files it covers stay in the set, unchanged: it names
+// records of that file ([CoveredRecord]). The files it covers stay in the set, and an edit of one
+// that the edit rule permits (Checking edits before merge, below) keeps its pinned identity and
+// applied text accepted, though the edited file's own record can then differ. The baseline names
 // them, never a range of versions, so a file merged later with a lower version stays an ordinary
 // file it does not cover. [Load] refuses a header out of that form, any of its directives on
 // another line of any file, a covered file the set lacks or whose file refuses its pinned identity
@@ -240,8 +243,10 @@
 // TestTheScannerRefusesEachShapeConcurrentIndexRefuses holds the scanner to refusing each shape
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
-// it holds the migration key's session advisory lock on an owned connection through the
-// statement and separate version insert, then closes it. Both admitted statements are idempotent,
+// it holds a session advisory lock on an owned connection through the statement and the separate
+// version insert, then frees the key and closes the connection: the migration key for a required
+// migration, and a key of its own for an optional index build that its serving start leaves until
+// the server serves (dispatch's deferredIndexKey). Both admitted statements are idempotent,
 // so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version
@@ -331,7 +336,10 @@
 // including a concurrent build's waits for older snapshots and a concurrent drop's waits.
 // The watch never cancels another session. A lock granted between its read and cancel
 // can let the cancel interrupt the statement's work instead; a transactional attempt
-// rolls back. A failed watch read leaves the wait under its own bound.
+// rolls back. A watch reading that fails before it sends its query, as one whose dial fails does,
+// cancels nothing, so the wait stays under its own bound unless a later reading cancels it. A
+// reading from the cut on whose query fails may have cancelled the wait, so it counts as a watch
+// cancellation.
 // A watch cancellation returns [LockTimeoutError] with RunDeadline, spends the attempt's
 // time and ends the retries. A statement timeout without a watch cancellation is not
 // retried. The budget is not a whole-boot deadline: successful attempts spend none,

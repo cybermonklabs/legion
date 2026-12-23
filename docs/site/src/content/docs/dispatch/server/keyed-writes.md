@@ -121,7 +121,8 @@ Each item below names a status and code, then its meaning.
 - `400 REQUEST_BODY_UNREADABLE`
 
   The keyed layer could not read the whole body, so the handler did not run and no key was claimed, and the same key may be sent again.
-  [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) (`readKeyedBody` and `keyedWrites`) defines which read failures use this refusal.
+  On a `/api/v2` route with a JSON body, the decoder reads the body before the keyed layer and gives this refusal for a body it cannot read, also before any key is claimed.
+  [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) (`readKeyedBody` and `keyedWrites`) defines which of the keyed layer's read failures use this refusal, and `readBounded` in [`decode_v2.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/decode_v2.go) which of the decoder's do.
 
 A 5xx but `503 CHECK_STATES_UNSETTLED`, a 401, a 408 and a 429 are not stored:
 the key is released and the next attempt runs the request again, unless the request had already committed a write.
@@ -174,9 +175,10 @@ The layer reads a keyed body before its handler runs, spooling at most the route
 
 - 1 MiB for every other keyed route.
 
-A body past it is answered its route's `413` by the layer itself, and the handler does not run.
-A first attempt whose body cannot be read is answered `400 REQUEST_BODY_UNREADABLE` before the handler runs; [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go) gives that answer, and [`apicode.RequestBodyUnreadable`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) defines its status and code.
-A repeat whose body cannot be read while its key's first request is still running is answered `409 KEY_IN_FLIGHT`.
+A body past it is answered its route's `413`, and the handler does not run: on a `/api/v2` route with a JSON body by the decoder, which reads the body before the keyed layer, and on every other keyed route by the layer itself.
+On a `/api/v2` route with a JSON body, `readBounded` in [`decode_v2.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/decode_v2.go) also answers a body it cannot read `400 REQUEST_BODY_UNREADABLE`, on a first attempt and on a repeat alike.
+On every other keyed route, a first attempt whose body the keyed layer cannot read is answered `400 REQUEST_BODY_UNREADABLE` before the handler runs, by [`request_keys.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/request_keys.go), and a repeat whose body it cannot read while its key's first request is still running is answered `409 KEY_IN_FLIGHT`.
+[`apicode.RequestBodyUnreadable`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go) defines that refusal's status and code.
 A body Dispatch cannot spool to its temporary directory is Dispatch's own failure, a 5xx with the key echoed, which the client asks again.
 
 Every answer the layer judged echoes the key back (`Idempotency-Key: <key>`).

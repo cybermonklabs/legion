@@ -131,7 +131,7 @@ title: Identity
   It accepts the `X-Dispatch-User` header's value, lowercases it and records the person.
   It reads that header alone: boot refuses any other header name, so header identity never reads a credential header such as `Authorization` or `Cookie` as a person, and no such header's value reaches the access line or an error the log writes.
   The harness must set `DISPATCH_IDENTITY_HEADER_TRUSTED=1`;
-  Dispatch refuses header identity when that flag is absent or when any `DISPATCH_SIGNIN_*` setting is present, so it cannot share a deployment with Google sign-in.
+  Dispatch refuses header identity when that flag is not set, or when `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` is set, so it cannot share a deployment with Google sign-in; it takes `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, which Dispatch does not read.
 
 The people Dispatch has seen, either way, are the assignee picker's options and the only names an issue may be assigned to.
 

@@ -1,6 +1,8 @@
 // Package apicode declares the codes Dispatch's API refuses a request with through its error
 // writers; the codes it does not declare are named below.
-// Each code that needs more than its name carries a doc comment that defines its meaning.
+// Some codes carry a doc comment that defines their meaning. Many carry only their name and
+// status, such as ArtifactPrimary, CheckAmbiguous and PlanApprovedByReview; the doc comment of
+// each condition a v2 route pairs such a code with (Refusal, conditions.go) says when it answers.
 //
 // A Code is a struct with unexported fields, so no package but this one makes a code, and a string
 // literal does not convert to one: the API's error writers (writeError, writeErrorAt) take a Code.
@@ -850,7 +852,9 @@ var (
 	// AsOfNotServed is an as_of sent to a route that does not answer as_of and whose query the
 	// decoder does not read (asOfGate): a route of the /api/v1 table, and a test hook or a row
 	// marked OfINFRA979 at either path. A row the decoder reads, at /api/v2 and at its /api/v1
-	// path alike, refuses as_of as it refuses any key it does not declare (QueryKeyUnknown).
+	// path alike, refuses as_of as it refuses any key it does not declare (QueryKeyUnknown). It is
+	// also a parameter, such as route_status or order, that a request at a cut, from as_of or from
+	// a token, sends and the records at the cut cannot evaluate (refuseParameterAtCut).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest)
 	// CheckStatesUnsettled is a test handoff whose issue still owes, past the handoff's wait, a
 	// check state its results changed: nothing is recorded. This build never answers it: its test

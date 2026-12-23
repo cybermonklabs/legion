@@ -16,7 +16,7 @@ The container runs its pinned image, pgvector on PostgreSQL 18 with `pg_textsear
 The script preloads `pg_stat_statements` and `pg_textsearch` with `-c shared_preload_libraries=pg_stat_statements,pg_textsearch`, replacing the image's own preload argument, and turns `pg_textsearch`'s segment compression off with `-c pg_textsearch.compress_segments=off`: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([Keyword search of the present](/legion/dispatch/server/search/)).
 The priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where that module is not preloaded.
 The script also starts the server with `-c max_prepared_transactions=10`, since four tests prepare transactions, which PostgreSQL allows none of by default: `TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon` and `TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead` in `internal/dispatch/events`, and `TestMeaningVectorOwnerRepairPreparedTransaction` and `TestMeaningVectorRepairNamesStalledTransactions` in `internal/dispatch/store`.
-The first fails without them; the other three skip.
+The first fails without them, the second and third skip, and the fourth skips only its `prepared transaction` case while its other cases run.
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
 A migration creates each of the three extensions.
 `pg_textsearch` provides the BM25 index access method that a [search of the present](/legion/dispatch/server/search/) ranks its keyword half by.
@@ -28,5 +28,5 @@ It refuses a stopped `dispatch-pg` on the pinned image that was created without 
 It refuses a running `dispatch-pg` on the pinned image, or one it has just started, whose server reports `max_prepared_transactions` below 10, whose server does not preload both `pg_stat_statements` and `pg_textsearch` (above), such as one created before the script passed the preload argument, or whose server reports `pg_textsearch.compress_segments` as anything but `off`.
 Each refusal prints the commands to dump the databases and restore them into a new container on the pinned image, with 1 GiB at `/dev/shm`, both libraries preloaded, compression off, and 10 prepared transactions allowed.
 The script never stops, renames, removes or recreates the old container itself.
-The database retains the migrated schema; each Postgres-backed Go test runs on a database of its own, cloned on the same server from a migrated template ([`storetest`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/storetest/storetest.go)).
+The database retains the migrated schema; each Postgres-backed Go test runs on a database of its own on the same server, which [`storetest`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/storetest/storetest.go) makes: most are clones of a template migrated once, and a test that migrates its own database gets an empty one.
 

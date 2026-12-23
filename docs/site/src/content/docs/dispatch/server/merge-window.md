@@ -44,7 +44,10 @@ Four prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_R
 
 - The `gh` runs below use its configured credential, not necessarily Dispatch's deployed App credential.
   Before enabling a repository, verify that the deployed App can read `mergeQueue`, `stack` and the writers' reviews.
-  Measure a complete pass with its installation token first, since a refused read fails the pass at that read.
+  Measure a complete pass with its installation token first.
+  A refused read of the merge queue fails that repository's read at the queue.
+  A refused part of a listed pull request, its reviews among them, leaves that pull request's state and reviews unread, and the repository's read fails once the list is read.
+  A refused stack field leaves only that pull request's stack unread.
 
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
@@ -73,8 +76,8 @@ Other headless states, including unknown states, and headless incomplete entries
 A present head is always recorded and protected.
 `merge_window_queues` holds each repository's merge queue as the last read of it found it, front first:
 each entry's pull request and head, its place and its state as GitHub numbers and names them, its head commit where GitHub builds it a merge group, and whether a client put it in against a held verdict, the check the window posted at that head a failure when a read first found the entry there.
-`merge_window_code_owners` holds, for a repository whose rules require a code owner's review, the complete read's last read of its CODEOWNERS file at the default branch's head, the first of `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS` that holds one, or why the read failed;
-a failed read keeps a good read at the same head.
+`merge_window_code_owners` holds, for a repository in review mode whose rules require a code owner's review, the complete pass's last read of its CODEOWNERS file at the default branch's head: the file at the first path that holds one, in the order GitHub looks (`windowCodeOwnersPaths` in `window_code_owners.go`), none where no path does, or why the read failed.
+A failed read keeps a good read at the same head.
 The CODEOWNERS query uses the same bounded retries as the other GitHub fact reads.
 `pull_request_window_files` holds, for each open pull request the window reads in such a repository, its changed files at the head and base branch they were read at, a renamed file's earlier path too, or why that list is no read of them: GitHub listed the most files it lists, or a page of its list passed the size bound.
 A read that fails records nothing there; one that failed on its own, not cut off by a rate limit, the end of the file reads or the catch-up allowance (below), records its failure in `merge_window_file_failures`.
@@ -437,7 +440,8 @@ The merge window reads this answer for delivery priority, and the merge bot read
 `forward_merge_only` accepts only base merges that record the tree a clean re-merge writes.
 `base_merges_only` accepts every two-parent base merge whatever tree it records: a clean merge, a conflict resolution, or a merge that adds another edit.
 The window carries an approval, and the bot an owner's acceptance, from an earlier commit to the head where `base_merges_only` accepts the commits between them.
-Where an answer carries no `base_merges_only`, each reads `forward_merge_only` in its place.
+Where an answer carries no `base_merges_only`, the bot reads `forward_merge_only` in its place.
+The window then carries an approval where `forward_merge_only` holds, and otherwise leaves the carry unread.
 A two-parent commit beside a base commit the branch already holds brings nothing in, and both fields accept it only where it records the branch's own tree, so it hides no edit.
 
 An unchanged completed input repeats no worker work.
@@ -490,7 +494,8 @@ The upper layer must meet the priority rule before its rank can make the lower l
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
-Only a selected in-repository branch defines each lower layer.
+Only a selected branch that is no fork's defines each lower layer.
+The window selects a branch known to be the repository's own before one not yet known.
 Members of a valid stack do not hold one another.
 
 A configured queue cap adds one more rule, after every other one, only while the base branch requires `merge-window`.
