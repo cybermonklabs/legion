@@ -755,6 +755,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
+	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
+	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",

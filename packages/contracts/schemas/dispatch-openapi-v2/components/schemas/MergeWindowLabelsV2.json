@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "writes": {
+      "items": {
+        "$ref": "#/components/schemas/MergeWindowLabelWriteV2"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "writes"
+  ],
+  "type": "object"
+}

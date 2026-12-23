@@ -125,6 +125,10 @@ exports_files(
         "ci-graph.sh",
         "ci-log-guard.sh",
         "ci-log-templates.txt",
+        # The merge window's tests read the held label these two name
+        # (packages/envoy/internal/dispatch/mergewindow).
+        "ci-targets/gate.py",
+        "ci-targets/pr-state.sh",
         "ci-targets/targets.py",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
