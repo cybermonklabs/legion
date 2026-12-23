@@ -74,7 +74,7 @@ func TestAnOutboxKeyOfEitherFormNamesItsRow(t *testing.T) {
 		{key: "legion-outbox:"},
 		{key: "dispatch:7"},
 	} {
-		id, createdAt, ok := ParseOutboxKey(tc.key)
+		id, createdAt, refusals, ok := ParseOutboxKey(tc.key)
 		got := int64(0)
 		if !createdAt.IsZero() {
 			got = createdAt.UnixMicro()
@@ -82,14 +82,9 @@ func TestAnOutboxKeyOfEitherFormNamesItsRow(t *testing.T) {
 				t.Errorf("ParseOutboxKey(%q) reads its time in %s, want UTC", tc.key, createdAt.Location())
 			}
 		}
-		if id != tc.id || got != tc.micros || ok != tc.ok {
-			t.Errorf("ParseOutboxKey(%q) = %d, %d µs, %t; want %d, %d µs, %t", tc.key, id, got, ok, tc.id, tc.micros, tc.ok)
-		}
-		if !tc.ok {
-			continue
-		}
-		if base, refusals := CutRefusals(tc.key); refusals != tc.refusals || AfterRefusals(base, refusals) != tc.key {
-			t.Errorf("CutRefusals(%q) = %q, %d; want the key it was made from and %d refusals", tc.key, base, refusals, tc.refusals)
+		if id != tc.id || got != tc.micros || refusals != tc.refusals || ok != tc.ok {
+			t.Errorf("ParseOutboxKey(%q) = %d, %d µs, %d refusals, %t; want %d, %d µs, %d refusals, %t",
+				tc.key, id, got, refusals, ok, tc.id, tc.micros, tc.refusals, tc.ok)
 		}
 	}
 }

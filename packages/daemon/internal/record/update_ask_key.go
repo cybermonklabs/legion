@@ -25,7 +25,7 @@ func IsUpdateAskKey(token claim.Token, key string) bool {
 	if token == "" {
 		return false
 	}
-	base, refusals := CutRefusals(key)
+	base, refusals := cutRefusals(key)
 	_, rest, found := strings.Cut(base, updateAskKeyPrefix+string(token)+":")
 	if !found {
 		return false

@@ -113,11 +113,11 @@ type Notice struct {
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under the dedupe key
-	// the failed publish had (Notice.PublishKey: that row's id, its created_at, which the copy's row
-	// takes as its own, and the refusals that publish had met, which the copy's row starts at). A
-	// listener's report of a failed forward therefore names the same source row for each copy
-	// (exceptionNotice). A copy has its own Resends count, so the listener does not mistake its
-	// bytes for a retry of the original. ResendOf is local bookkeeping and is stripped before the
+	// the failed publish had (SendKey from Notice.PublishKey: that row's id, its created_at, which
+	// the copy's row takes as its own, and the refusals that publish had met, which the copy's row
+	// starts at). A listener's report of a failed forward therefore names the same source row for
+	// each copy (exceptionNotice). A copy has its own Resends count, so the listener does not mistake
+	// its bytes for a retry of the original. ResendOf is local bookkeeping and is stripped before the
 	// publish.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
@@ -827,13 +827,13 @@ func (n Notice) Published(id int64) (Notice, string) {
 	return n, OutboxKey(copied)
 }
 
-// PublishKey is the dedupe key the runner publishes the notice of row under (SendKey), after the
-// refusals row met (AfterRefusals). A re-held copy uses the source row's id and carries its
-// created_at, since the source may be gone before the copy runs, and starts at the refusals of the
-// attempt whose forward failed (the daemon's reholdNotice). If a legacy report has no timestamp,
+// PublishKey is the key the notice of row goes out under before any refusal; SendKey puts the
+// refusals row met after it (AfterRefusals). A re-held copy uses the source row's id and carries
+// its created_at, since the source may be gone before the copy runs, and starts at the refusals of
+// the attempt whose forward failed (the daemon's reholdNotice). If a legacy report has no timestamp,
 // the first copy gets its own created_at from the store and subsequent copies keep that timestamp.
 func (n Notice) PublishKey(row OutboxRow) string {
-	return AfterRefusals(OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt), row.Refusals)
+	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
 // WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the

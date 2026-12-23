@@ -95,39 +95,40 @@ func OutboxPublishKey(id int64, createdAt time.Time) string {
 // SendKey is the dedupe key the outbox publishes the next attempt of row, whose payload is
 // payload, under, and the one place that key is made: a notice's (Notice.PublishKey), an update
 // ask's, which names the claim it asks (UpdateAskKey, the claim named in project, the daemon's
-// project token, as UpdateAsk.ClaimOf names it), and every other row's own (OutboxPublishKey),
-// each after the refusals the row met (AfterRefusals, OutboxRow.Refusals).
+// project token, as UpdateAsk.ClaimOf names it), or every other row's own (OutboxPublishKey), after
+// the refusals the row met (AfterRefusals, OutboxRow.Refusals).
 func SendKey(row OutboxRow, payload OutboxPayload, project string) (string, error) {
+	key := OutboxPublishKey(row.ID, row.CreatedAt)
 	switch payload := payload.(type) {
 	case Notice:
-		return payload.PublishKey(row), nil
+		key = payload.PublishKey(row)
 	case UpdateAsk:
 		token, err := payload.ClaimOf(project, row.Issue)
 		if err != nil {
 			return "", fmt.Errorf("the key of outbox row %d: the %s of %s: %w", row.ID, payload.Role, row.Issue, err)
 		}
-		return AfterRefusals(UpdateAskKey(token, row.ID, row.CreatedAt), row.Refusals), nil
+		key = UpdateAskKey(token, row.ID, row.CreatedAt)
 	}
-	return AfterRefusals(OutboxPublishKey(row.ID, row.CreatedAt), row.Refusals), nil
+	return AfterRefusals(key, row.Refusals), nil
 }
 
-// ParseOutboxKey is the row id and the created_at an outbox key names, and whether key is one: the
-// id and the created_at, in UTC, of a key OutboxPublishKey writes, whatever count of refusals
-// AfterRefusals put after it, and the id alone, with the zero time, of one OutboxKey writes, the
-// form of a release before OutboxPublishKey, which a row in flight across that upgrade still names
-// and which carries no refusals. Each number is read only in the one form strconv.FormatInt writes
-// a positive int64, so one attempt of one row has one key.
-func ParseOutboxKey(key string) (id int64, createdAt time.Time, ok bool) {
-	base, refusals := CutRefusals(key)
+// ParseOutboxKey is the row id, the created_at and the count of refusals an outbox key names, and
+// whether key is one: the id and the created_at, in UTC, of a key OutboxPublishKey writes, with the
+// count AfterRefusals put after it, 0 where it put none, and the id alone, with the zero time and
+// no count, of one OutboxKey writes, the form of a release before OutboxPublishKey, which a row in
+// flight across that upgrade still names. Each number is read only in the one form
+// strconv.FormatInt writes a positive int64, so one attempt of one row has one key.
+func ParseOutboxKey(key string) (id int64, createdAt time.Time, refusals int, ok bool) {
+	base, refusals := cutRefusals(key)
 	rest, found := strings.CutPrefix(base, outboxKeyPrefix)
 	if !found {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
 	}
 	id, createdAt, ok = parseRowAt(rest)
 	if !ok || (refusals > 0 && createdAt.IsZero()) {
-		return 0, time.Time{}, false
+		return 0, time.Time{}, 0, false
 	}
-	return id, createdAt, true
+	return id, createdAt, refusals, true
 }
 
 // refusalsMark parts the key of a message from the count of the listener's refusals of it that
@@ -149,10 +150,10 @@ func AfterRefusals(key string, refusals int) string {
 	return key + refusalsMark + strconv.Itoa(refusals)
 }
 
-// CutRefusals is key without the count of refusals AfterRefusals put after it, and that count:
+// cutRefusals is key without the count of refusals AfterRefusals put after it, and that count:
 // key itself and 0 where it carries none, the count read only in the one form strconv.Itoa writes
 // a positive int.
-func CutRefusals(key string) (string, int) {
+func cutRefusals(key string) (string, int) {
 	at := strings.LastIndex(key, refusalsMark)
 	if at < 0 {
 		return key, 0

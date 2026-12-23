@@ -251,27 +251,29 @@ func (s *roleService) read(read func()) {
 // for a session other than its role's launch.
 type refusalRow struct {
 	name        string
+	kind        record.OutboxKind
 	queue       func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
 	ends        []listenerAnswer
 	heldMessage bool
 }
 
 // refusalRows is every executor that publishes to a role, each with the decision it takes on each
-// refusal.
+// refusal. It holds every kind the lanes run that publishes to one role
+// (record.OutboxKind.WaitsForRole), which TestEveryExecutorPublishesThroughTheOneKeyRule checks.
 var refusalRows = []refusalRow{
-	{name: "a hook prompt", queue: queueHookPrompt},
-	{name: "a phase-ended message", queue: queuePhaseEnded},
-	{name: "the review round cap's prompt", queue: queueCapPrompt},
-	{name: "an architect's notice", queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
-	{name: "a controller's notice", queue: queueControllerNotice},
-	{name: "the merger's message that its pull request left the merge queue", queue: queueMergeQueueRemoval, heldMessage: true},
-	{name: "a merge forward's ask to the merger", queue: queueMergeForward, heldMessage: true},
-	{name: "a role message", queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
-	{name: "a role message a project's pause still owes its role", queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
-	{name: "a role message a wake still owes its role", queue: queueWokenRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
-	{name: "a merge-conflict notice", queue: queueConflictNotice, heldMessage: true},
-	{name: "an update round's ask", queue: queueUpdateAsk, ends: []listenerAnswer{refusedUnclaimed, refusedGone}},
-	{name: "the ask of the project release this process runs", queue: queueReleaseAsk},
+	{name: "a hook prompt", kind: record.OutboxKindHookPrompt, queue: queueHookPrompt},
+	{name: "a phase-ended message", kind: record.OutboxKindPhaseEnded, queue: queuePhaseEnded},
+	{name: "the review round cap's prompt", kind: record.OutboxKindCapPrompt, queue: queueCapPrompt},
+	{name: "an architect's notice", kind: record.OutboxKindNotice, queue: queueWorkingArchitectsNotice, ends: []listenerAnswer{refusedCapability, refusedDenied}},
+	{name: "a controller's notice", kind: record.OutboxKindControllerNotice, queue: queueControllerNotice},
+	{name: "the merger's message that its pull request left the merge queue", kind: record.OutboxKindMergeQueueRemoval, queue: queueMergeQueueRemoval, heldMessage: true},
+	{name: "a merge forward's ask to the merger", kind: record.OutboxKindMergeForward, queue: queueMergeForward, heldMessage: true},
+	{name: "a role message", kind: record.OutboxKindRoleMessage, queue: queueRoleMessage, ends: []listenerAnswer{refusedUnclaimed, refusedGone, refusedCapability, refusedDenied}},
+	{name: "a role message a project's pause still owes its role", kind: record.OutboxKindRoleMessage, queue: queuePauseHeldRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
+	{name: "a role message a wake still owes its role", kind: record.OutboxKindRoleMessage, queue: queueWokenRoleMessage, ends: []listenerAnswer{refusedCapability, refusedDenied}},
+	{name: "a merge-conflict notice", kind: record.OutboxKindRoleMessage, queue: queueConflictNotice, heldMessage: true},
+	{name: "an update round's ask", kind: record.OutboxKindUpdateAsk, queue: queueUpdateAsk, ends: []listenerAnswer{refusedUnclaimed, refusedGone}},
+	{name: "the ask of the project release this process runs", kind: record.OutboxKindUpdateAsk, queue: queueReleaseAsk},
 }
 
 // queueWorkingArchitectsNotice is queueNotice's row to an architect whose claim works on ses_live.
@@ -649,6 +651,9 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 		runRowAt(t, runner, id, 0)
 		service.holderTakes()
 		runRowAt(t, runner, id, 5*time.Minute)
+		if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first}) {
+			t.Fatalf("publishes under %v; want %s, then %s again, since the daemon read no body of the first 404", keys, first, first)
+		}
 		runRowAt(t, runner, id, 5*time.Minute)
 		second := record.AfterRefusals(first, 1)
 		if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first, second}) {
@@ -911,11 +916,12 @@ func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 
 // Every executor that publishes to a role publishes its row under the key the outbox's one publish
 // path makes for it (record.SendKey), the row's key after the refusals stored on the row, and none
-// under a key of its own: each kind that publishes to a role, run once with three refusals stored
-// on its row, goes out under its key with :r3 after it. The rows hold every kind the lanes run that
-// publishes to one role (record.OutboxKind.WaitsForRole), so a kind added to that list fails this
-// test until somebody gives it a row. The state lane's message is no role send, and keeps its
-// head's own key whatever count the head holds.
+// under a key of its own: each row of refusalRows, and a re-held copy of a notice, run once with
+// three refusals stored on its row, goes out under its key with :r3 after it. refusalRows holds
+// every kind the lanes run that publishes to one role (record.OutboxKind.WaitsForRole), so a kind
+// added to that list fails this test until somebody gives it a row, which
+// TestEachSendAfterARefusalTakesANewKey then runs too. The state lane's message is no role send,
+// and keeps its head's own key whatever count the head holds.
 func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -925,23 +931,8 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 			t.Fatalf("store three refusals on row %d: %v", id, err)
 		}
 	}
-	rows := []struct {
-		name  string
-		kind  record.OutboxKind
-		queue func(t *testing.T, listener *listenerStandIn) (*outbox, int64, string)
-	}{
-		{"a hook prompt", record.OutboxKindHookPrompt, queueHookPrompt},
-		{"a phase-ended message", record.OutboxKindPhaseEnded, queuePhaseEnded},
-		{"the review round cap's prompt", record.OutboxKindCapPrompt, queueCapPrompt},
-		{"an architect's notice", record.OutboxKindNotice, queueWorkingArchitectsNotice},
-		{"a copy of an architect's notice", record.OutboxKindNotice, queueNoReaderNoticeCopy},
-		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice},
-		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval},
-		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward},
-		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage},
-		{"a merge-conflict notice", record.OutboxKindRoleMessage, queueConflictNotice},
-		{"an update round's ask", record.OutboxKindUpdateAsk, queueUpdateAsk},
-	}
+	rows := append(slices.Clone(refusalRows),
+		refusalRow{name: "a copy of an architect's notice", kind: record.OutboxKindNotice, queue: queueNoReaderNoticeCopy})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -975,7 +966,7 @@ func TestEveryExecutorPublishesThroughTheOneKeyRule(t *testing.T) {
 		}
 	})
 	held := map[record.OutboxKind]bool{}
-	for _, row := range rows {
+	for _, row := range refusalRows {
 		held[row.kind] = true
 	}
 	for _, lane := range record.OutboxLanes() {

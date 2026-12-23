@@ -16,8 +16,14 @@
 --
 -- The release before this one names each column of outbox and of answer_questions it reads and
 -- writes (record's outboxColumns and its statements, store's questionColumns and its statements),
--- so it neither reads nor writes these, and an insert of it takes their default. Under it a row
--- with a count goes out under its key with no count, the key it sent before its first refusal.
+-- so it neither reads nor writes these, and an insert of it takes their default. It sends a row's
+-- kept first publish (outbox.first_publish) under the key that first publish names, and a row with
+-- a count kept its first publish under a key with that count, so the way back drops the first
+-- publish of each row with a count: under the release before such a row composes its message again
+-- and goes out under its key with no count, the key it sent before its first refusal. One such
+-- row goes out twice: an attempt under its counted key that the listener took, whose finish did
+-- not commit, goes out once more under the key with no count, and records its role notice once
+-- more, since that notice's mark is kept with the first publish.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
@@ -30,6 +36,7 @@
 -- on every row.
 --
 -- begin;
+-- update outbox set first_publish = null where refusals > 0;
 -- alter table outbox drop column if exists refusals;
 -- alter table answer_questions drop column if exists forward_refusals;
 -- delete from schema_version where version = 20261222215111;

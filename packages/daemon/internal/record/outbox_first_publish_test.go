@@ -114,3 +114,59 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 		t.Fatalf("a keep for a row that is gone = %v, want ErrOutboxLeaseLost", err)
 	}
 }
+
+// The count of a refused or taken attempt is fenced on the run's lease, as every write of a run is:
+// a run whose lease lapsed, after another run claimed the row, counts nothing and leaves the first
+// publish the row keeps, since its count would move the next attempt's key and drop the bytes
+// another run is sending. Under the lease that holds the row the count rises once and drops them.
+func TestACountUnderALeaseThatNoLongerHoldsTheRowCountsNothing(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)
+	const issue = "LEGION-302"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.EnqueueDesignGates(ctx, tx, DesignGatesPublish{Issue: issue,
+			Gates: []DesignGateDocument{{Step: DesignStepSpec, ArtifactID: "artifact-spec-1"}}}, now))
+	})
+	var id int64
+	must(t, st.Pool().QueryRow(ctx, `select id from outbox where issue = $1`, issue).Scan(&id))
+	claim := func(at time.Time) OutboxRow {
+		t.Helper()
+		var claimed OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			var ok bool
+			var err error
+			claimed, ok, err = records.ClaimRow(ctx, tx, id, at, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatalf("outbox row %d was not claimable at %s", id, at)
+			}
+		})
+		return claimed
+	}
+	read := func() OutboxRow {
+		t.Helper()
+		row, err := scanOutbox(st.Pool().QueryRow(ctx, `select `+outboxColumns+` from outbox where id = $1`, id))
+		must(t, err)
+		return row
+	}
+	stale := claim(now)
+	first := FirstPublish{Message: "design gates of LEGION-302", Payload: `{"reason":"spec"}`, DedupeKey: OutboxPublishKey(id, stale.CreatedAt)}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.KeepFirstPublish(ctx, tx, id, stale.LeaseToken, first)
+		must(t, err)
+	})
+	holding := claim(now.Add(2 * time.Minute))
+	if holding.LeaseToken == stale.LeaseToken {
+		t.Fatalf("UNKNOWN: the claim after the lease lapsed kept the lease %q", holding.LeaseToken)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, stale.LeaseToken)) })
+	if row := read(); row.Refusals != 0 || row.FirstPublish == nil || *row.FirstPublish != first {
+		t.Fatalf("after a count under the lapsed lease the row counts %d refusals and keeps %+v; want 0 and %+v", row.Refusals, row.FirstPublish, first)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.NoteOutboxRefusal(ctx, tx, id, holding.LeaseToken)) })
+	if row := read(); row.Refusals != 1 || row.FirstPublish != nil {
+		t.Fatalf("after a count under the holding lease the row counts %d refusals and keeps %+v; want 1 and none", row.Refusals, row.FirstPublish)
+	}
+}

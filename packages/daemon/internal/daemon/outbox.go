@@ -124,8 +124,9 @@ const (
 	// behind it — the starts that wait for the branch first of all.
 	branchRowTimeout = 30 * time.Second
 	// firstPublishAcquire and firstPublishWrite bound the write that keeps a row's first publish
-	// (firstPublish) as a claim write is bounded (supervise.Deps.BoundWrite: its wait in the pool's
-	// queue, then the write): an update ask publishes under its claim's machine lock
+	// (firstPublish), and the write that counts a refused or taken attempt (countAttempt), as a
+	// claim write is bounded (supervise.Deps.BoundWrite: its wait in the pool's queue, then the
+	// write): an update ask publishes under its claim's machine lock
 	// (supervise.Machine.PublishUpdateAsk), which a database that stopped answering must not hold
 	// for the length of the outage, and no other publish waits on it longer either.
 	firstPublishAcquire = 30 * time.Second
@@ -540,56 +541,52 @@ func (r *outbox) publish(ctx context.Context, row record.OutboxRow, topic, messa
 
 // publishTo is publish answering the session the listener stored the message for, "" where its
 // answer names none (notify.Publisher.Publish): the one evidence of who was told at the write, which
-// a held message bound to its role's launch reads (deliverHeld). A message the listener took on a
-// role topic of an issue is recorded on the worker lane (recordRoleNotice), its role the first of
-// roles or else the one its topic's claim names. A run that sends the first publish of an earlier
-// run of this outbox whose notice is owed sends nothing and answers what the listener answered that
-// run (sentBefore).
+// a held message bound to its role's launch reads (deliverHeld).
 func (r *outbox) publishTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) (string, error) {
-	key, err := r.sendKey(row)
-	if err != nil {
-		return "", err
-	}
-	if err := r.heldBack(ctx, topic, key); err != nil {
-		return "", err
-	}
-	message, payload, err = r.firstPublish(ctx, row, message, payload, key)
-	if err != nil {
-		return "", err
-	}
-	if before, sent := r.sentBefore(ctx, row); sent {
-		return before.holder, nil
-	}
-	holder, err := r.notices.Publish(ctx, topic, message, payload, key)
-	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, message, holder, false, payload, key, roles)
-	}
-	return holder, r.noteRefusal(ctx, row, err)
+	holder, _, err := r.sendAttempt(ctx, row, topic, message, payload, false, roles)
+	return holder, err
 }
 
 // publishKept is publish with keep (notify.Publisher.PublishKept), the publish every kept role
 // message makes through publishKeptToRole, held as publish is: a topic heldBack refuses is not
 // published, kept or not, and answers the gate's notify.ErrNoHolder.
 func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, message string, payload any, roles ...claim.Role) (bool, error) {
+	_, kept, err := r.sendAttempt(ctx, row, topic, message, payload, true, roles)
+	return kept, err
+}
+
+// sendAttempt is the one body of publishTo and publishKept, keep choosing the listener's route,
+// answering the session the listener stored the message for and whether it kept it. A message the
+// listener took on a role topic of an issue is recorded on the worker lane (recordRoleNotice), its
+// role the first of roles or else the one its topic's claim names. A run that sends the first
+// publish of an earlier run of this outbox whose notice is owed sends nothing and answers what the
+// listener answered that run (sentBefore).
+func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role) (string, bool, error) {
 	key, err := r.sendKey(row)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if err := r.heldBack(ctx, topic, key); err != nil {
-		return false, err
+		return "", false, err
 	}
 	message, payload, err = r.firstPublish(ctx, row, message, payload, key)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	if before, sent := r.sentBefore(ctx, row); sent {
-		return before.kept, nil
+		return before.holder, before.kept, nil
 	}
-	kept, holder, err := r.notices.PublishKept(ctx, topic, message, payload, key)
+	var holder string
+	var kept bool
+	if keep {
+		kept, holder, err = r.notices.PublishKept(ctx, topic, message, payload, key)
+	} else {
+		holder, err = r.notices.Publish(ctx, topic, message, payload, key)
+	}
 	if err == nil {
 		r.recordRoleNotice(ctx, row, topic, message, holder, kept, payload, key, roles)
 	}
-	return kept, r.noteRefusal(ctx, row, err)
+	return holder, kept, r.noteRefusal(ctx, row, err)
 }
 
 // sendKey is the dedupe key the attempt of row publishes under (record.SendKey), which an executor
@@ -619,16 +616,19 @@ func (r *outbox) noteRefusal(ctx context.Context, row record.OutboxRow, publishe
 
 // countAttempt counts on row an attempt whose key the role service would answer with the same
 // outcome again, a refusal or a take by another session (deliverHeld), under the run's lease
-// (record.Store.NoteOutboxRefusal), in a transaction of its own, so it stands whether the run then
-// finishes the row, waits or fails. The count drops the first publish of the counted key, whose
-// mark of a recorded role notice goes with it, so the notice this run still owes for a take is
-// written first, in the same transaction (recordOwedNotice). A row no lease holds, which no lane
-// claimed, has no run to count it under, so nothing is written for it.
+// (record.Store.NoteOutboxRefusal), in a transaction of its own, bounded as the keep of a first
+// publish is (firstPublishAcquire), so it stands whether the run then finishes the row, waits or
+// fails. The count drops the first publish of the counted key, whose mark of a recorded role
+// notice goes with it, so the notice this run still owes for a take is written first, in the same
+// transaction (recordOwedNotice). A row no lease holds, which no lane claimed, has no run to count
+// it under, so nothing is written for it.
 func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 	if row.LeaseToken == "" {
 		return nil
 	}
-	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	counting, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+	defer cancel()
+	return store.Transact(counting, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -3658,7 +3658,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
+	return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, published)
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one

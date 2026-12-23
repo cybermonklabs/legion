@@ -243,7 +243,7 @@ func TestAReportOfTheExecutorsOwnPublishIsQueuedAgain(t *testing.T) {
 	if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 		t.Fatalf("rehold: %v", err)
 	}
-	published, _, _ := record.ParseOutboxKey(sent.key)
+	published, _, _, _ := record.ParseOutboxKey(sent.key)
 	want := fmt.Sprintf(`LEGION-2 {"kind": "pull-request-missing", "role": "architect", "reason": "no pull request", "resends": 1, "resend_of": %d}`, published)
 	if got := queuedNotices(t, pool); len(got) != 1 || got[0] != want {
 		t.Fatalf("after a report of the publish %+v, queued %v; want %s", sent, got, want)
@@ -1229,7 +1229,7 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 		return err
 	}
 
-	kept := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, refused())
+	kept := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, notice.PublishKey(row), refused())
 	if !errors.Is(kept, notify.ErrHolderUnresponsive) || errors.Is(kept, errNoticeWaits) {
 		t.Fatalf("answer to an unresponsive holder = %v, want the row kept and retried on its backoff", kept)
 	}
@@ -1241,7 +1241,7 @@ func TestANoticeIsKeptWhileItsArchitectsSessionIsUnresponsive(t *testing.T) {
 	}
 
 	state = "gone"
-	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, refused()); dropped != nil {
+	if dropped := runner.noticeAnswered(context.Background(), row, notice, treeSnapshot{}, architect, notice.PublishKey(row), refused()); dropped != nil {
 		t.Fatalf("answer to a holder that is gone = %v, want the notice finished undelivered", dropped)
 	}
 }
@@ -1282,14 +1282,14 @@ func TestANoticeWaitsForAnArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); !errors.Is(held, errNoticeWaits) {
 		t.Fatalf("answer for an architect whose start is queued = %v, want the notice held for it (errNoticeWaits)", held)
 	}
 
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); finished != nil {
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); finished != nil {
 		t.Fatalf("answer for an architect with no claim and no start queued = %v, want the notice finished undelivered", finished)
 	}
 }
@@ -1333,14 +1333,14 @@ func TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("queue the architect's start: %v", err)
 	}
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); !errors.Is(held, errNoticeWaits) || !wait.OnlyRoutine(held) {
 		t.Fatalf("answer for a failed architect whose start is queued = %v, want the notice held for it as a routine wait (errNoticeWaits)", held)
 	}
 
 	if _, err := pool.Exec(context.Background(), `delete from outbox where id = $1`, startID); err != nil {
 		t.Fatalf("finish the architect's start: %v", err)
 	}
-	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); finished != nil {
+	if finished := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); finished != nil {
 		t.Fatalf("answer for a failed architect with no start queued = %v, want the notice finished undelivered", finished)
 	}
 }
@@ -1407,7 +1407,7 @@ func TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads(t *testing.T) {
 	row.ID = 73
 	noHolder := fmt.Errorf("publish notice: %w", notify.ErrNoHolder)
 
-	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, noHolder); !errors.Is(held, errNoticeWaits) {
+	if held := runner.noticeAnswered(context.Background(), row, notice, tree, architect, notice.PublishKey(row), noHolder); !errors.Is(held, errNoticeWaits) {
 		t.Fatalf("answer for an architect whose start made its claim between the notice's two reads = %v, want the notice held for it (errNoticeWaits)", held)
 	}
 	if landing.land != nil {

@@ -32,8 +32,9 @@ body: |-
   refusals (daemon API entry 20261222215651, controller-notice-refusal-key), the wait route's
   reading of a claim's own update ask, and the answer loop's reading of its own forwards and of the
   daemon's notices. One migration, `20261222215111_refusal_keys`, adds the two counts, 0 on every
-  row; its way back drops them, and the release before then sends each row under its key with no
-  count.
+  row; its way back drops them and the first publish each row with a count kept under a key with
+  that count, so the release before then sends each row under its key with no count; an attempt
+  under a counted key that the listener took, whose finish did not commit, goes out once more.
 time: 2026-12-22T22:00:00Z
 custom:
   Issue: INFRA-8526

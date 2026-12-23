@@ -3993,7 +3993,7 @@ func keptRowOfDelivery(id string) int64 {
 // 0 for a key no row minted. A re-held copy goes out under the key of the row it copies, which is the
 // row whose text it carries.
 func keptRowOfKey(key string) int64 {
-	row, _, ok := record.ParseOutboxKey(key)
+	row, _, _, ok := record.ParseOutboxKey(key)
 	if !ok {
 		return 0
 	}
