@@ -291,13 +291,13 @@ var errorType = types.Universe.Lookup("error").Type()
 // callWithin, which Compact sends through, answer the far side's refusal as a
 // stream.RefusedError. The test counts every method of either type, not Prompt alone: a
 // compaction's refusal carries Oh My Pi's words too, and an error that carries none has none to
-// match. In the supervisor it is the variable the send goroutine also gives its adoption's error
-// (Machine.startSend). A refusal carries the agent's words in that error (runtime.RefusalReason),
-// and its Error method returns them (reaches). Only a target of type error holds it: of a call
-// with several results, the others, such as get_state's answer beside its error, carry no
-// refusal; and a value built around the error, such as the PromptRefused the send goroutine
-// hands on, holds it in a field, which the test follows where refusalWords names the field and
-// nowhere else.
+// match. In the supervisor it is the variable of the send goroutine (Machine.startSend), which
+// holds errSendAnswered instead where an answer made the send moot. A refusal carries the agent's
+// words in that error (runtime.RefusalReason), and its Error method returns them (reaches). Only a
+// target of type error holds it: of a call with several results, the others, such as get_state's
+// answer beside its error, carry no refusal; and a value built around the error, such as the
+// PromptRefused the send goroutine hands on, holds it in a field, which the test follows where
+// refusalWords names the field and nowhere else.
 func (r *refusalTaint) sendAnswer(target types.Object, expr ast.Expr) bool {
 	if !types.Identical(target.Type(), errorType) {
 		return false

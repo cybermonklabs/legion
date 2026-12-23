@@ -105,7 +105,8 @@ func (s *stopTransaction) made() []stopCall {
 	return slices.Clone(s.calls)
 }
 
-// wantStops is the stop transaction asked exactly these stops, in order, each landed as given.
+// wantStops is the stop transaction asked exactly these stops, in order, each landed as given
+// (sameStop).
 func (s *stopTransaction) wantStops(t *testing.T, want ...stopCall) []stopCall {
 	t.Helper()
 	got := s.made()
@@ -113,12 +114,20 @@ func (s *stopTransaction) wantStops(t *testing.T, want ...stopCall) []stopCall {
 		t.Fatalf("the stop transaction was asked %d times (%+v), want %d", len(got), stopsOf(got), len(want))
 	}
 	for i := range want {
-		if got[i].stop != want[i].stop || got[i].landed != want[i].landed {
+		if !sameStop(got[i].stop, want[i].stop) || got[i].landed != want[i].landed {
 			t.Fatalf("stop transaction call %d = %+v landed %v, want %+v landed %v",
 				i, got[i].stop, got[i].landed, want[i].stop, want[i].landed)
 		}
 	}
 	return got
+}
+
+// sameStop is whether got is the stop want names: its pause and the launch it owes, and its pod
+// and its moment where want names them. A row that names no pod and no moment states the pause
+// and the launch alone, and holds every stop of them, wherever and whenever the machine made it.
+func sameStop(got, want PauseStop) bool {
+	return got.Pause == want.Pause && got.LaunchOwed == want.LaunchOwed &&
+		(want.PodUID == "" || got.PodUID == want.PodUID) && (want.At.IsZero() || got.At.Equal(want.At))
 }
 
 func stopsOf(calls []stopCall) []PauseStop {
@@ -333,7 +342,7 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 	stopAskedAgain := func(t *testing.T, h *harness, gated *gatedConn, task string) {
 		t.Helper()
 		gated.release <- struct{}{}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.wantState(StateIdle)
 		h.wantCalls("Suspend", 0)
 		if pause, held := h.heldPause(); !held || pause != 7 {
@@ -358,7 +367,7 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 	}{
 		{name: "acknowledged, then the provider's refusal as the result", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.wantState(StateIdle)
 			h.wantCalls("Suspend", 0)
 			if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true, Error: providerError, HTTPStatus: 529}); err != nil {
@@ -370,7 +379,7 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 				t.Fatalf("the prompt's result: %v", err)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		}},
 		{name: "the send lost, then the pause's stop asked again", answer: func(t *testing.T, h *harness, gated *gatedConn, task string) {
 			gated.FailPrompt(errBoom)
@@ -845,7 +854,7 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 		if p := h.pending(); !p.ConfirmedAt.IsZero() || p.Task != "implement the plan" {
 			t.Fatalf("the claim holds %+v, want the task pending and unsent", p)
 		}
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantPrompts(0)
 
 		flag.set(0)
@@ -1010,7 +1019,7 @@ func TestAHoldWhosePauseEndedHoldsNothingBack(t *testing.T) {
 		if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
 			t.Fatalf("a compaction of a claim whose hold names an ended pause = %v, want it taken", err)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 		if asked := h.conn.Compactions(); len(asked) != 1 {
 			t.Fatalf("Oh My Pi was asked %d compactions, want the one", len(asked))
@@ -1244,7 +1253,7 @@ func TestAPauseStopThatCutAStartShortIsDecidedThoughItsPauseEnded(t *testing.T) 
 	if err := h.handle(pauseStop(h.token, 7)); err != nil {
 		t.Fatalf("the stop that cut the start short, decided once its pause had ended, = %v; want the claim suspended", err)
 	}
-	if err := <-launched; !errors.Is(err, context.Canceled) {
+	if err := testwait.Receive(t, "the cut launch's answer", launched); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the cut launch returned %v, want its context's cancellation", err)
 	}
 	h.wantState(StateSuspended)
@@ -1267,7 +1276,7 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 			t.Fatal("the stop whose transaction failed returned no error")
 		}
 		h.wantState(StateSuspended)
-		if owed := h.owedStopsNow(); !slices.Equal(owed, []PauseStop{{Pause: 7}}) {
+		if owed := h.owedStopsNow(); !slices.EqualFunc(owed, []PauseStop{{Pause: 7}}, sameStop) {
 			t.Fatalf("the machine owes stops %+v, want pause 7's", owed)
 		}
 		if stored := h.store.load(h.token); stored.State != StateIdle {
@@ -1388,7 +1397,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1426,7 +1435,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1519,13 +1528,13 @@ func TestAResumeWhileAPauseStopsRuntimeCallRunsStillWritesTheStop(t *testing.T) 
 			case <-time.After(50 * time.Millisecond):
 			}
 			close(gated.release)
-			if err := <-stopped; err != nil {
+			if err := testwait.Receive(t, "the stop's answer", stopped); err != nil {
 				t.Fatalf("the stop = %v", err)
 			}
-			if err := <-resumed; err != nil {
+			if err := testwait.Receive(t, "the resume's answer", resumed); err != nil {
 				t.Fatalf("the resume's event = %v", err)
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 			h.wantState(StateSuspended)
 			stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: tc.owed}, landed: true})
@@ -1748,7 +1757,7 @@ func TestTheWakeLetOutStampIsTheMomentOfEachLetOut(t *testing.T) {
 	mu.Unlock()
 
 	h.clock.Advance(waiting.At.Sub(h.clock.Now()))
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 
 	h.wantStarts(secondToken, 1)
 	want(t, stamp{token: h.token, at: start}, stamp{token: secondToken, at: waiting.At})

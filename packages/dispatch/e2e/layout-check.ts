@@ -207,8 +207,9 @@ function addLayoutSheet({ faces, files, id, sheet }: LayoutSheetInit): void {
  *  `FontFace` that is `loaded`. A sheet or a face that never reached the document, or a face whose
  *  bytes the browser could not read, would leave its text in the host's own faces, which only a
  *  host with other fonts than CI's would show, so each is named, in `PINNED_FACES`' order.
- *  `pinFontFaces` holds it before a row's text draws, and a layout reading (`measureSettledPage`)
- *  once the page has settled, in the document current then. A failure's message carries what the
+ *  A row that pinned its faces (`pinFontFaces`) holds it once its `goto` has loaded the document,
+ *  before its text is read, and a layout reading (`measureSettledPage`) once the page has
+ *  settled, in the document current then. A failure's message carries what the
  *  document holds of the sheet's install and of its faces. */
 export async function expectPinnedFaces(page: Page): Promise<void> {
   // This read waits inside the document until its font set is ready.
@@ -253,20 +254,23 @@ export async function expectPinnedFaces(page: Page): Promise<void> {
   ).toEqual([]);
 }
 
-/** Draws the page's text in the pinned faces, and holds that the current document has them
- *  (`expectPinnedFaces`). From the first call on, every document the page loads gets the sheet and
- *  the faces before it draws; the current one gets them now if it has not. Call it before reading
- *  anything whose size follows its text, as a row that measures text does, such as a header's
- *  height. A layout reading pins its faces itself (`checkLayout`). */
+/** Draws every document the page loads from now on in the pinned faces, from its first frame, for
+ *  a row that reads anything whose size follows its text, such as a table's columns or a header's
+ *  height. Call it before the page's first `goto`, then hold that the loaded document has its faces
+ *  with `expectPinnedFaces`. A page that loaded a document before its first pin is refused: that
+ *  document drew in other faces, and a width the page measured then stays. A face made from bytes
+ *  is loaded when it is added, so the browser fires no `loadingdone` for it (Chromium), and
+ *  `loadingdone` is what the app's text measures run again on, `@legion/proof-editor`'s
+ *  `cell-line-widths.ts` and `nesting-room.ts` among them. A layout
+ *  reading pins its faces itself (`checkLayout`). */
 export async function pinFontFaces(page: Page): Promise<void> {
+  if (!pinnedPages.has(page) && page.url() !== "about:blank") {
+    throw new Error(
+      `pinFontFaces comes before the page's first goto: the page already holds ${page.url()}, ` +
+        "which drew in other faces than the pinned ones"
+    );
+  }
   await installLayoutSheet(page);
-  // A document loaded since the page's first call made its faces itself, so the files' bytes
-  // cross to the page again only for a document loaded before it.
-  const made = await page.evaluate(
-    () => (window as LayoutSheetWindow).__layoutPinnedFaces === true
-  );
-  if (!made) await page.evaluate(addLayoutSheet, layoutSheetInit());
-  await expectPinnedFaces(page);
 }
 
 /** One reading: a route, in one of its states or as it loads, at one width. */

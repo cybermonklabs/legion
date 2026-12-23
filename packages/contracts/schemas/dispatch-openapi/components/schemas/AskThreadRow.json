@@ -148,7 +148,7 @@
       "type": "integer"
     },
     "rewrite": {
-      "$ref": "#/components/schemas/TextRewrite"
+      "$ref": "#/components/schemas/TextRewriteWithTrees"
     },
     "state": {
       "type": "string"

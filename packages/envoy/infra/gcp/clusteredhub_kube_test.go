@@ -89,10 +89,9 @@ func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetProvider(), clusteredProviderRef, "%s %s runs on the hub's provider", r.Type, r.Name)
 }
 
-// The hub builds its own Kubernetes provider, the component's child, from kubeconfig, kept
-// secret: server-side apply, and mutable ConfigMaps, so a users change updates the chart's
-// ConfigMap in place rather than deleting and recreating it under the running pods. Every
-// Kubernetes child, the chart and the priority class read among them, runs on that provider.
+// The hub owns the provider so the chart's ConfigMap and the tailnet Secret stay available during
+// updates. All Kubernetes children use that provider, including the priority class read, and its
+// kubeconfig stays secret.
 func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
@@ -104,6 +103,7 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	inputs := provider.Inputs.Mappable()
 	require.Equal(t, true, inputs["enableServerSideApply"])
 	require.Equal(t, true, inputs["enableConfigMapMutable"])
+	require.Equal(t, true, inputs["enableSecretMutable"], "the hub's provider updates Secrets in place")
 	value, secret := pulumitest.Plain(provider.Inputs["kubeconfig"])
 	require.True(t, secret, "the kubeconfig stays secret")
 	require.Equal(t, kubeconfig, value.StringValue())

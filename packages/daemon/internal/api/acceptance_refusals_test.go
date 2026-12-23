@@ -183,6 +183,11 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		}, status: http.StatusBadGateway, code: "ISSUE_CLOSED",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: issue is closed",
 			step:  dispatchRefusedStep},
+		{name: "Dispatch answers the checks code with 400", only: "close_root", arrange: func(statuses *statusRecorder) {
+			statuses.err = &dispatch.Error{Status: http.StatusBadRequest, Code: "ISSUE_CHECKS_NOT_PASSING", Message: "bad request"}
+		}, status: http.StatusBadGateway, code: "ISSUE_CHECKS_NOT_PASSING",
+			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: bad request",
+			step:  dispatchRefusedStep},
 		{name: "Dispatch's parent status rule refuses the close naming no child", only: "close_root", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
 				Message: "this change would leave a parent's status out of line with its children's."}
@@ -200,12 +205,14 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
 			step:  "{again} once each open child of another project is done or in icebox"},
-		{name: "Dispatch's parent status rule names a child", only: "close_root", arrange: func(statuses *statusRecorder) {
+		// A close is refused for each open child and for the nearest open issue below each closed
+		// child (relation descendant), which the daemon's Dispatch client keeps in one list.
+		{name: "Dispatch's parent status rule names the issues below it", only: "close_root", arrange: func(statuses *statusRecorder) {
 			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
 				Message: "this change would leave a parent's status out of line with its children's.",
-				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}}}
+				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}, {Key: "OTHR-7", Project: "OTHR", Status: "todo"}}}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
-			cause: "these Dispatch children of it are not done: LEGION-209 (LEGION, in_progress). Dispatch's parent status rule refused the {writes} write",
+			cause: "these Dispatch issues below it are not done: LEGION-209 (LEGION, in_progress), OTHR-7 (OTHR, todo). Dispatch's parent status rule refused the {writes} write",
 			step:  "{again} once each one is done"},
 
 		{name: "the judgement's read of the record fails", judgeErr: errors.New("the read of the record failed"),
@@ -261,11 +268,46 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 					if step := say(row.step); !strings.Contains(message, step) {
 						t.Errorf("the %s refusal says %q, want it naming the next step, %q", row.code, message, step)
 					}
+					if row.status == http.StatusBadGateway && strings.Contains(h.serverLog.String(), "code=CLOSE_CHECKS_NOT_PASSING") {
+						t.Errorf("a gateway failure logged a checks conflict:\n%s", h.serverLog)
+					}
 					if got := facts.recorded(); len(got) != 0 {
 						t.Fatalf("facts = %#v, want none applied", got)
 					}
 				})
 			}
 		})
+	}
+}
+
+func TestCloseRootAnswersAChecksRefusalWith409(t *testing.T) {
+	const issue = "LEGION-208"
+	const message = "Check c-tests has not passed."
+	h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)
+	before := readIssue(t, h, issue)
+	if before == nil {
+		t.Fatal("close fixture has no issue record")
+	}
+	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHECKS_NOT_PASSING", Message: message}
+	architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+
+	answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
+		"grantId": architect.grant(t), "issue": issue, "reason": "moot",
+	}, nil)
+	detail := refused(t, answer, http.StatusConflict, "CLOSE_CHECKS_NOT_PASSING")
+	for _, part := range []string{message, "record each check's pass", "change the issue's Verification document", "make the close_root again"} {
+		if !strings.Contains(detail, part) {
+			t.Errorf("close refusal says %q, want it to include %q", detail, part)
+		}
+	}
+	line := oneStatusLine(t, h, "api: Dispatch refused a close for its checks; nothing was written or recorded")
+	if line["code"] != "CLOSE_CHECKS_NOT_PASSING" || line["issue"] != issue || line["act"] != "close_root" {
+		t.Errorf("log = %v, want CLOSE_CHECKS_NOT_PASSING for %s's close_root", line, issue)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none applied", got)
+	}
+	if after := readIssue(t, h, issue); after == nil || after.Phase != before.Phase || after.Status != before.Status {
+		t.Fatalf("issue after refusal = %+v, want phase %s and status %s unchanged", after, before.Phase, before.Status)
 	}
 }

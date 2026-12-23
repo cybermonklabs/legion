@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The block types the typed-node pass reads: a decision and a reading, whose blocks are nodes of
@@ -532,7 +533,10 @@ func PlanDecisionNodes(ctx context.Context, q store.Queryer, index BlockIndex, a
 // the version's decisions and readings and the reconcile of the rows of their ties and of the
 // rows of those kinds index holds of blocks the version no longer holds as one of its own
 // (pairScope.holding), against index, with what each states appended to the pass's facts. Bare
-// facts whose index holds no such row plan nothing.
+// facts whose index holds no such row plan nothing. That share takes the head schema's form
+// (versions.HeadForm), which any read of a stored version it makes goes through, as docs'
+// planBlockIndex does: its one caller, PlanDecisionNodes, is planned only by the server (docs'
+// indexDeferredVersion), which serves a migrated database.
 func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index BlockIndex, facts TypedFacts, versionAt time.Time) error {
 	scope := facts.typedScope().holding(index)
 	if !facts.read && len(scope.blocks) == 0 {
@@ -541,7 +545,7 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	writer := facts.document.Writer
 	d.blocks = BlockIndexing{
 		artifactID: d.artifactID, refKey: facts.document.RefKey, version: d.version, versionAt: versionAt,
-		pairs: facts.typedPairs(), scope: scope,
+		form: versions.HeadForm, pairs: facts.typedPairs(), scope: scope,
 	}
 	only := make(map[string]struct{}, len(facts.typed))
 	for _, id := range facts.typed {
@@ -733,7 +737,10 @@ type OpenedAskTies struct {
 // Moved answers, by block, the targets whose counts that block's rows moved, which the
 // ask.opened that records its ask names: an opened block held no shaped row before, since its
 // pairs had no ask's node to hang on, so each moved target is one its own pairs reach. Stated
-// answers what it states, held for those events.
+// answers what it states, held for those events. The reconcile takes the head schema's form
+// (versions.HeadForm), which any read of a stored version it makes goes through, as docs'
+// planBlockIndex does: only the server's settlement plans it (docs' writeOpenedAskTies), and the
+// server serves a migrated database.
 func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, artifactID string, version int, at time.Time, facts TypedFacts, opened map[string]string) (OpenedAskTies, error) {
 	plan := OpenedAskTies{held: index}
 	if !facts.read || len(opened) == 0 {
@@ -757,7 +764,7 @@ func PlanOpenedAskTies(ctx context.Context, q store.Queryer, index BlockIndex, a
 		}
 	}
 	plan.blocks = BlockIndexing{
-		artifactID: artifactID, refKey: facts.document.RefKey, version: version, versionAt: at,
+		artifactID: artifactID, refKey: facts.document.RefKey, version: version, versionAt: at, form: versions.HeadForm,
 		pairs: pairs, scope: &pairScope{kinds: []string{TupleShaped}, blocks: slices.Sorted(maps.Keys(own))},
 	}
 	tuples, held, err := plan.blocks.planBlockRefs(ctx, q, index, facts.document.Writer)
