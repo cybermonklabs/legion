@@ -123,7 +123,7 @@ def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (even
     duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
     releasePending := s.captureReleasePending before event
     releaseDebt := s.captureReleaseDebt before event
-    choice := if NativeChoice.observesFleet event then s.captureChoice before after else s.choice }
+    choice := if s.limits.isSome && NativeChoice.observesFleet event then s.choice.capture before after else s.choice }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -705,7 +705,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         exact Or.inr (Or.inr (by decide))) :
       Step rules s p (.drain e) { s with
         fleet
-        native := { s.native with drain := next
+        native := { s.native with
+          drain := next
           choice := match e with
             | .transfer .. => s.native.captureChoice s.fleet fleet
             | _ => s.native.choice }
