@@ -23,6 +23,8 @@ import Engine.Proofs.R9BSilent.AdmittedConclusion
 import Engine.Proofs.R9BSilent.TerminalRelease
 import Engine.Proofs.R9BSilent.PeripheralTypedSources
 import Engine.Proofs.R9BSilent.TypedProvenance
+import Engine.Proofs.R9BSilent.SilentFence
+import Engine.Proofs.R9BSilent.RetentionClock
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -239,6 +241,33 @@ theorem stableReaderEventuallyReplaces (r : Runner Original) (boot : Boots r)
         R9.recordedNudgePersists r nudgeAt id nudge noted k (Nat.le_trans (Nat.le_max_right readAt nudgeAt) later),
         wait, read, sampledNow, retained⟩)
   exact never ⟨k, Nat.le_trans since later, chosen⟩
+
+/-- The stable-reader case proves the exact nudge-and-replacement outcome
+of `SilentReplacement`, including the original boundary's replacement grace. -/
+theorem stableReaderSettlesSilentDuty (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (n id : Nat) (owed : OwedRecord) (attempt : SessionId) (limits : Limits)
+    (service : Temporal r)
+    (configured : ∀ k, (r.state k).native.limits = some limits)
+    (mode : (r.state n).keepsMode (r.state n).fleet)
+    (due : owed.deadline ≤ (timed (r.state n)).now)
+    (stable : ∀ k ≥ n, (∀ j, n ≤ j → j < k → r.event j ≠ .replaceSilent id attempt) →
+      (world (r.state k)).dispatch.obligations id = some owed ∧
+      (world (r.state k)).dispatch.decided id = none ∧ (timed (r.state k)).current owed.key ∧
+      NativeSilentArchitect (r.state k) owed.key attempt ∧ ¬ (world (r.state k)).openPersonWait owed.key ∧
+      (r.state k).native.workers.retained (id, owed.deadline) = none) :
+    ∃ m ≥ n, ∃ stamp, (world (r.state (m + 1))).daemon.nudged id = some stamp ∧
+      stamp ≤ (timed (r.state m)).now ∧
+      stamp + (project r input).replaceLimit owed.key.issue ≤ (timed (r.state m)).now ∧
+      (world (r.state (m + 1))).daemon.attempts attempt = some ⟨owed.key, .architect, .ended⟩ ∧
+      ArchitectOwed (r.state (m + 1)) owed.key := by
+  have initially := (stable n (Nat.le_refl _) (fun j lower earlier => (Nat.not_lt_of_ge lower earlier).elim)).1
+  obtain ⟨m, after, selected⟩ := stableReaderEventuallyReplaces r boot n id owed attempt limits
+    service configured mode due stable
+  obtain ⟨stamp, wrote, sampled, grace, ended, owedNext⟩ :=
+    selectedReplacementSettlesDueWork r boot n m id owed attempt initially after selected
+  exact ⟨m, after, stamp, wrote, sampled, grace, ended, owedNext⟩
+
+#print axioms stableReaderSettlesSilentDuty
 
 #print axioms stableReaderEventuallyReplaces
 #print axioms selectedReplacementSettlesDueWork
