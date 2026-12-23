@@ -21,9 +21,11 @@ the go_test of the package compiled with the tag, which go_tagged_inner (//bazel
 writes, tagged ci-inner and manual, so only a public test runs it. With services, the runner runs
 under a rules_itest service_test that starts the servers first (bazel/go/services.bzl), in the
 sandbox under block-network, composed as every shell service owner's is (service_runner_test,
-//bazel/sh:defs.bzl). With a deadline the whole run, the builds' preparation and the
-servers' start included, runs under //bazel/sh:deadline.sh, and the test is tagged
-deadline:<seconds>.
+//bazel/sh:defs.bzl). With tools (bazel/tools/defs.bzl's TOOLS), with-tools.sh readies them before
+the runner: bun_checkout publishes the declared Bun install into the checkout for a scenario
+whose tests bundle or run this tree's dispatch command there. With a deadline the whole run,
+including build preparation and service startup, runs under //bazel/sh:deadline.sh and the test
+is tagged deadline:<seconds>.
 
 Everything of the target is on the public test: its tags (no-sandbox where it prepares a build,
 and the class tag), its env, env_inherit, data, size, timeout and deadline. No test depends on
@@ -76,6 +78,7 @@ build the same app twice on every change to it.
 """
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
 
 _PREPARED = ["previous"]
 
@@ -106,6 +109,7 @@ def dispatch_build_test(
         env_inherit = [],
         services = [],
         tags = [],
+        tools = [],
         **kwargs):
     """A two-build scenario.
 
@@ -137,6 +141,8 @@ def dispatch_build_test(
         TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
+      tools: tools that with-tools.sh readies before the runner, such as bun and bun_checkout
+        when a scenario runs the checkout's Dispatch CLI and needs its node_modules.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
     if (tag == None) == (test == None):
@@ -196,9 +202,8 @@ def dispatch_build_test(
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     if not services:
-        deadline_test(
+        attributes = dict(
             name = name,
-            src = _RUNNER,
             deadline = deadline,
             args = runner_args,
             data = files,
@@ -207,11 +212,24 @@ def dispatch_build_test(
             tags = test_tags(tags),
             **kwargs
         )
+        if tools:
+            with_tools_test(test = _RUNNER, tools = tools, **attributes)
+        else:
+            deadline_test(src = _RUNNER, **attributes)
         return
+
+    runner = _RUNNER
+    if tools:
+        declared = tool_attributes(tools)
+        env.update(declared.env)
+        env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % _RUNNER
+        files = merge_data(files, declared.data)
+        inherited = [variable for variable in inherited if variable not in declared.env]
+        runner = "//bazel/tools:with-tools.sh"
 
     service_runner_test(
         name = name,
-        runner = _RUNNER,
+        runner = runner,
         args = runner_args,
         data = files,
         env = env,

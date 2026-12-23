@@ -25,27 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// countLateFinal's transaction holds the project barrier exclusive, as every fact does, until it
-// commits. It runs through the runner (store.TransactScoped), which takes the pool's fact gate
-// before it begins that transaction, so a count that waits for the barrier holds no pool connection
-// while it waits (store.Pool.FactGate): at most one count, the one the gate let begin, holds a
-// connection and waits on the barrier. Here a long fact, a transaction of the store's own pool,
-// holds the barrier, and several counts of launches that ended at once run against it. While the
-// barrier is held, exactly one of them holds a connection waiting on it; the rest wait for the
-// gate, holding none, so the number of pool connections queued on the barrier stays one.
-//
-// The mutation that makes it fail: let the runner ask the pool for no fact gate (scopedAttempt
-// begins its transaction straight away). Then every count begins its transaction, takes a
-// connection and waits on the held barrier, so this many connections queue on it at once and the
-// number read below is the number of counts, not one — which is the pool exhaustion this guards
-// against: a burst of ended launches holds every connection behind one long fact.
 func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// A pool large enough that, without the gate, every count can take a connection and wait on the
-	// barrier — so under the mutation the number read is the count, not the pool size — while the
-	// gate keeps it to one.
 	const counts = 4
 	const poolConns = 8
 
@@ -64,9 +47,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 	}
 	t.Cleanup(st.Close)
 
-	// observer reads the database's lock waits from a session of its own, so it answers even when
-	// every connection of the count pool is held. A count waiting on the barrier is a backend with
-	// an ungranted advisory lock; the long fact's barrier is granted, so it is not counted.
 	observer := databaseSession(t, dsn, "legion late-count test observer")
 	barrierWaiters := func() int {
 		var n int
@@ -78,9 +58,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		return n
 	}
 
-	// A long fact holds the barrier exclusive, so every count queues behind it. It is a transaction
-	// of the store's own pool, counted in facts as every fact's is (the barrier refuses any other);
-	// the pool keeps poolConns-1 connections for the counts, more than counts.
 	lockTx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin the barrier holder's transaction: %v", err)
@@ -119,15 +96,10 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		counting = append(counting, testwait.Receive(t, "a late count's goroutine to start", started))
 	}
 
-	// The mechanism is engaged once a count reaches the held barrier.
 	testwait.Eventually(t, "a late count to wait on the held barrier", func() bool {
 		return barrierWaiters() >= 1
 	})
 
-	// While the barrier is held, a count either waits for the gate inside FactGate or holds a
-	// connection queued on the barrier, and none moves on until the barrier is freed: once the two
-	// together are every count, the queue on the barrier is read. The gate keeps exactly one count
-	// there; without the gate every count takes a connection and joins it.
 	queued := testwait.Until(t, fmt.Sprintf("each of the %d late counts to wait for the fact gate or on the held barrier", counts), func() (int, bool) {
 		waiters := barrierWaiters()
 		return waiters, waitingForTheFactGate(counting)+waiters == counts
@@ -145,7 +117,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 		t.Errorf("with %d late counts behind a held barrier, %d pool connections were queued on the barrier at once, want exactly 1: the gate keeps only its holder on a connection and the rest wait for the gate holding none", counts, waiters)
 	}
 
-	// Freed, the counts take the barrier in turn and finish; none is left holding a connection.
 	if err := lockTx.Rollback(ctx); err != nil {
 		t.Fatalf("release the barrier: %v", err)
 	}
@@ -159,10 +130,6 @@ func TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection(t *t
 
 var factGateFrame = frameOf((*store.Pool).FactGate)
 
-// waitingForTheFactGate is how many of the goroutines whose dumps start with one of headers
-// (goroutineHeader) are blocked in the select of store.Pool.FactGate, waiting for the pool's fact
-// gate. The dump is of every goroutine of the test binary, so the headers keep the package's other
-// running tests out of the count.
 func waitingForTheFactGate(headers []string) int {
 	buf := make([]byte, 1<<20)
 	n := goruntime.Stack(buf, true)
@@ -181,7 +148,6 @@ func waitingForTheFactGate(headers []string) int {
 	return waiting
 }
 
-// A daemon started after a final committed but its count did not must recover that count at boot.
 func TestABootCountsStoredLateFinals(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)
@@ -216,8 +182,6 @@ func TestABootCountsStoredLateFinals(t *testing.T) {
 	}
 }
 
-// A final may commit before the step end that awaits it commits its count. The production count
-// waits for the project barrier so it sees that count after the end commits.
 func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -270,8 +234,6 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 		close(done)
 	}()
 	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
-		// The production count's backend queues on the barrier the ending transaction holds, so
-		// pg_blocking_pids names factPID for it (never a database-wide waiter count).
 		var waiting bool
 		err := observer.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, factPID).Scan(&waiting)
 		return err == nil && waiting

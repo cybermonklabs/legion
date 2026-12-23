@@ -44,9 +44,6 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 	if err := os.WriteFile(rolePromptPath(stateDir, token), []byte("implement\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// The six below, the table and the role profile are the whole of Env only for a daemon holding
-	// none of the passthrough variables a launch is told beside them (stallLimitVariables): this
-	// test's daemon holds none.
 	fixtureenv.Unset(t, stallLimitVariables...)
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	var asked []string
@@ -65,8 +62,6 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 	if err != nil || spec.Repository != ghrepo.MustParse("zeta/tools") {
 		t.Fatalf("SpawnSpec = %q, %v; want zeta/tools, the runtime's to locate the workspace from", spec.Repository, err)
 	}
-	// The claim's own App first, as before the table, then the other App, whose one identity is
-	// all of its roles': each is asked as its App (workflowRuntime.identityAs).
 	want := []string{string(appauth.Implement) + " on zeta/tools", string(appauth.Review) + " on zeta/tools"}
 	if !slices.Equal(asked, want) {
 		t.Errorf("identity asked for the Apps %q, want the claim's own App and then the other App, each on the recorded repository alone, %q: the owner its lease is minted for is identity's own to decide", asked, want)
@@ -93,16 +88,11 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 	}
 }
 
-// appIdentities is the identity each of the two GitHub Apps commits as, for the launch tests that
-// give each App its own: every role of an App commits as that App's one identity
-// (appauth.AppRoleFor).
 var appIdentities = map[appauth.AppRole]runtime.GitIdentity{
 	appauth.Review:    {Name: "legion-review[bot]", Email: "8+legion-review[bot]@users.noreply.github.com"},
 	appauth.Implement: {Name: "legion-implement[bot]", Email: "9+legion-implement[bot]@users.noreply.github.com"},
 }
 
-// appOf is role's own App on an issue whose plan defines no role (appauth.AppRoleFor), which every
-// role of claim.Roles has.
 func appOf(role claim.Role) appauth.AppRole {
 	app, err := appauth.AppRoleFor(role, appauth.Planned{})
 	if err != nil {
@@ -111,8 +101,6 @@ func appOf(role claim.Role) appauth.AppRole {
 	return app
 }
 
-// otherApp is the App other than role's own (appOf): the App a launch of role asks for the
-// identity of the roles its own App does not cover (specs.roleIdentities).
 func otherApp(role claim.Role) appauth.AppRole {
 	if appOf(role) == appauth.Implement {
 		return appauth.Review
@@ -260,10 +248,8 @@ func TestALaunchWhoseContextEndsDuringTheOtherAppsMintFails(t *testing.T) {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	for _, ending := range []struct {
-		name string
-		want error
-		// launch is the launch's context, and what the other App's mint does with it before it
-		// answers that context's error, as a mint the context ended does.
+		name   string
+		want   error
 		launch func() (ctx context.Context, during func(), stop func())
 	}{
 		{name: "cancelled during the mint", want: context.Canceled, launch: func() (context.Context, func(), func()) {
@@ -309,9 +295,6 @@ func TestALaunchWhoseContextEndsDuringTheOtherAppsMintFails(t *testing.T) {
 	}
 }
 
-// launchTokens is a token source whose every write lease carries its App's identity (identities),
-// and which records each App it mints for, in order. Like every other test's token source, it
-// answers no known-identity read.
 type launchTokens struct {
 	identities map[appauth.AppRole]runtime.GitIdentity
 	minted     []appauth.AppRole
@@ -326,9 +309,6 @@ func (l *launchTokens) ReadToken(_ context.Context, role appauth.AppRole, _ stri
 	return appauth.Lease{}, fmt.Errorf("a launch asks the %s App for no read token", role)
 }
 
-// knownLaunchTokens is launchTokens that also answers appauth.KnownIdentities for the Apps known
-// names, as appauth.Manager does once a lease of the App fetched its identity, and records each
-// App it is asked about, in order.
 type knownLaunchTokens struct {
 	*launchTokens
 	known map[appauth.AppRole]bool
