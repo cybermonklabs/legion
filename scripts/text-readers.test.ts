@@ -8,6 +8,8 @@ import {
   CASES,
   type Entry,
   FIXTURE_DIRECTORIES,
+  HISTORY_DIRECTORIES,
+  HISTORY_NAMES,
   judge,
   MESSAGES,
   READ_GO_ROOTS,
@@ -45,12 +47,6 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
       "scripts/e2e/routes.sh": `grep -c 'method=GET route=/api/v1/issues' "$log"\n`,
       "scripts/e2e/refused.sh": `grep 'dispatch: request' "$log" | grep -c ' status=5'\n`,
       "scripts/e2e/sign-in.sh": `grep -c 'route=/auth/start' "$log"\n`,
-      "scripts/e2e/healthz.sh": `grep -c 'path=/healthz' "$log"\n`,
-      "scripts/e2e/unmatched.sh": `grep -c 'route=unmatched' "$1"\n`,
-      "scripts/e2e/escaped-slash.sh": `grep -c 'route=\\/api\\/v1\\/issues' "$1"\n`,
-      "scripts/e2e/stamped.sh": `grep -c -E 'time=2[^ ]* level=INFO msg="dispatch: listening"' "$1"\n`,
-      "scripts/e2e/both.sh": `grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"\n`,
-      "scripts/e2e/cloud-comment.sh": `grep -F 'msg="dispatch: listening"' "$1" # jsonPayload.message\n`,
       "docs/both.md":
         'The filter is `textPayload:"msg=\\"dispatch: listening\\"" OR jsonPayload.message="dispatch: listening"`.\n',
       "scripts/e2e/bin/probe": `#!/bin/sh\ngrep -q 'msg="dispatch: listening"' "$1"\n`,
@@ -83,19 +79,13 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
     "packages/envoy/loadtest/open-docs.json:1",
     "scripts/e2e/bare.py:1",
     "scripts/e2e/bin/probe:2",
-    "scripts/e2e/both.sh:1",
     "scripts/e2e/bus.sh:1",
-    "scripts/e2e/cloud-comment.sh:1",
-    "scripts/e2e/escaped-slash.sh:1",
     "scripts/e2e/escaped.sh:1",
     "scripts/e2e/filter.sh:1",
-    "scripts/e2e/healthz.sh:1",
     "scripts/e2e/probe.sh:1",
     "scripts/e2e/refused.sh:1",
     "scripts/e2e/routes.sh:1",
     "scripts/e2e/sign-in.sh:1",
-    "scripts/e2e/stamped.sh:1",
-    "scripts/e2e/unmatched.sh:1",
   ]);
 });
 
@@ -296,7 +286,7 @@ test("each case of the analyzer's testdata/cases.txt is a raw read or none as it
   expect(misjudged).toEqual([]);
 });
 
-test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the Go roots and the fixture directories the walk takes", () => {
+test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the Go roots and the fixture directories the walk takes, and passes over the history it passes over", () => {
   const bzl = readFileSync(resolve(REPO_ROOT, "scripts/text_reader_files.bzl"), "utf8");
   const list = (name: string) => {
     const body = bzl.match(new RegExp(`^${name} = \\[([^\\]]*)\\]`, "m"))?.[1];
@@ -306,6 +296,8 @@ test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the G
   expect(list("READ_KINDS")).toEqual([...READ_KINDS].sort());
   expect(list("READ_GO_ROOTS")).toEqual([...READ_GO_ROOTS].sort());
   expect(list("FIXTURE_DIRECTORIES")).toEqual([...FIXTURE_DIRECTORIES].sort());
+  expect(list("HISTORY_DIRECTORIES")).toEqual([...HISTORY_DIRECTORIES].sort());
+  expect(list("HISTORY_NAMES")).toEqual([...HISTORY_NAMES].sort());
 });
 
 /**
