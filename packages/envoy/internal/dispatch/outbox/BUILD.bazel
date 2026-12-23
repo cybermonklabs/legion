@@ -137,6 +137,7 @@ go_test(
         "store_tuples_test.go",
         "targeted_message_role_test.go",
         "throughput_test.go",
+        "unfilled_event_test.go",
         "unpinned_role_author_double_test.go",
         "unpinned_role_author_past_lease_test.go",
         "unpinned_role_delivered_mention_test.go",

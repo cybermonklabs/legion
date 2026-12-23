@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Every event now stores its subject: the project it belongs to, or, for an event of no project,
+  its owner and the people who read it beside every full member, so a later release can decide what
+  a reader of the event log sees from the event itself. `events` gains `subject_project`,
+  `subject_owner` and `subject_parties`, set by a `before insert` trigger on every append, this
+  release's and the one before's alike, and the rows keyed from an event or its issue (marked status
+  writes, a role's undelivered notes and kept copies' expiries, and access changes) gain theirs. The
+  key fill keys the events stored before the migration, 500 a batch, and `envoy-dispatch key-census`
+  reads them. No policy reads a key yet, so no answer changes and no reader loses an event.
+  Tying a session to a person does not add them to past events or copies. Placement still
+  updates the project of the session's own events and its files' events.
+
+  The fill writes a new version of every stored event: before this release reaches production, an
+  operator checks that the database's free disk is at least twice the size of `events` with its
+  indexes (`cmd/dispatch/README.md`, "The key census").
+time: 2026-12-18T18:44:00Z
+custom:
+  Issue: INFRA-6168

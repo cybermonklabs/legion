@@ -91,6 +91,16 @@ The runner's rules are `pgmigrate`'s documentation, and a migration's note, if i
 
 Dispatch has no pre-deploy migration census; [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails) says what checks a migration.
 
+### Event key backfill
+
+The event key fill sets `subject_project`, or `subject_owner` and `subject_parties` for an event without a project. It processes events in batches of 500 in ID order, then fills the tables that copy their keys. `envoy-dispatch key-census` reports unfinished fills and mismatched stored keys.
+
+Session placement can change an event's project. A later person tie never changes who is recorded on an existing event or copy. A message event keeps the parties named by its thread, a file event copies its file's subject, and an expiry copies the event's stored subject. For an event the fill has not reached, the expiry writer uses the same rule as the fill.
+
+The `child.added`, `child.status`, and `child.removed` events use the project of the issue named in `payload.child_key`. If that issue is absent, they use the project named by its key prefix if it exists, or the outer issue's project otherwise. When the named issue moves, `events_child_issue` finds those events, and the same transaction updates their keys and copy expiries. Moving the outer issue does not change a known child's event keys.
+
+Before deploying the release that adds this fill, record current free disk bytes and the result of `select pg_total_relation_size('public.events')` with their observation time in the deploy note. Do not deploy unless free bytes are at least twice that size. The fill writes a new row version and new index entries until vacuum reclaims the old ones.
+
 ### [Migration guardrails](../../internal/dispatch/store/README.md#migration-guardrails)
 
 ### [The node and tuple store census](../../../../docs/site/src/content/docs/dispatch/server/store-census.md)

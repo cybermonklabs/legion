@@ -42,6 +42,12 @@ type keyFill struct {
 // keyFillBatch is the batch a fill of a narrow table starts at.
 const keyFillBatch = 2000
 
+// eventKeyFillBatch is the batch events' fill starts at, below keyFillBatch: an event's row is
+// wider than those of slice 2k's tables and is keyed through dispatch_subject_of_event, and a batch
+// holds its rows from the outbox's record of them until it commits. A batch that runs out of time
+// halves (keyFill.run).
+const eventKeyFillBatch = 500
+
 // keyFillWideBatch is the batch artifact_versions' fill starts at. A version's row carries its
 // markdown and its search vector, so a batch of them rewrites more of the heap than a batch of a
 // narrow table's rows; an update rewrites the row's main tuple and leaves its TOAST values.
@@ -205,6 +211,45 @@ var keyFills = []keyFill{
 	keyedFromDocument("reference_excerpt_freshness", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("reference_excerpt_owed", []string{"artifact_id::uuid"}, keyFillBatch),
 	keyedFromDocument("user_document_reads", []string{"login", "artifact_id::uuid"}, keyFillBatch),
+	keyedFromIssue("event_write_ids", []string{"write_id::uuid"}, "issue_key", ""),
+	keyedFromIssue("outbox_role_undelivered_notes", []string{"event_id::bigint", "role"}, "issue_key", ""),
+	{
+		Table:  "events",
+		Batch:  eventKeyFillBatch,
+		Fill:   eventsFill,
+		Census: eventsCensus,
+	},
+	{
+		Table: "outbox_role_copy_expiries",
+		Batch: keyFillBatch,
+		// A copy of an unfilled direct-message event can get its fallback key before
+		// placement, while the event gets its key after placement. Reconcile that copy
+		// now that events' fill is complete. 3k has no placement re-key for direct messages.
+		Fill: keysetFill("outbox_role_copy_expiries", []string{"event_id::bigint", "role", "keep_attempt::integer"}, nil,
+			`project_key = e.subject_project, owner = e.subject_owner, parties = e.subject_parties`,
+			`join public.events e on e.id = b.event_id`,
+			`((t.project_key is null and t.owner is null)
+				or (e.type like 'message.%' and num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+					and num_nonnulls(e.subject_project, e.subject_owner) = 1
+					and (t.project_key, t.owner, t.parties) is distinct from
+						(e.subject_project, e.subject_owner, e.subject_parties)))`),
+		Census: `select count(*) from public.outbox_role_copy_expiries t
+			left join public.events e on e.id = t.event_id
+			` + eventParents + `
+			where ` + eventSubjectMismatch("t.project_key", "t.owner", "t.parties") + `
+				or (t.project_key, t.owner, t.parties) is distinct from (e.subject_project, e.subject_owner, e.subject_parties)`,
+	},
+	{
+		Table: "project_access_changes",
+		Batch: keyFillBatch,
+		Fill: keysetFill("project_access_changes", []string{"event_id::bigint"}, nil,
+			`project_key = s.subject_project`,
+			`join public.events e on e.id = b.event_id cross join lateral `+eventSubjectOf("e", eventSubjectPayload("e")),
+			`t.project_key is null`),
+		Census: `select count(*) from public.project_access_changes t
+			left join public.events e on e.id = t.event_id
+			where t.project_key is null or t.project_key is distinct from e.project_key`,
+	},
 }
 
 // agentSessionsFill places each session the proven project records place in exactly one
@@ -241,6 +286,90 @@ const agentSessionsFill = `
 		(select jsonb_build_array(b.id)::text from batch b order by b.id desc limit 1),
 		coalesce((select array_agg('session ' || b.id || ' is placed in ' || array_to_string(b.projects, ', ') order by b.id)
 			from batch b where cardinality(b.projects) > 1), '{}'::text[])`
+
+const childEventTypes = `('child.added', 'child.status', 'child.removed')`
+
+// eventSubjectPayload avoids reading TOAST for events whose subject does not use the payload.
+func eventSubjectPayload(row string) string {
+	return `case when ` + row + `.type in ` + childEventTypes + `
+			or num_nonnulls(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id) = 0
+			then ` + row + `.payload end`
+}
+
+// eventSubjectOf computes the subject as the event insert trigger does.
+func eventSubjectOf(row, payload string) string {
+	return `public.dispatch_subject_of_event(` + row + `.project_key, ` + row + `.issue_key, ` + row + `.artifact_id, ` + row + `.type, ` + payload + `) s`
+}
+
+// eventsFill is events' Fill: keysetFill's walk by id, with a batch that carries an event's payload
+// only where its subject reads it. The batch reads the owning issue's project once and passes it
+// as the fallback project for child events and the subject of ordinary issue events.
+// It writes no event whose subject no row gives: an event of an issue or a document that is gone, or of a kind of no owner
+// dispatch_subject_of_event does not name, each of which the census counts.
+var eventsFill = `
+	with batch as materialized (
+		select t.id, coalesce(t.project_key, i.project_key) as project_key, t.issue_key, t.artifact_id, t.type,
+			` + eventSubjectPayload("t") + ` as payload
+		from public.events t
+		left join public.issues i on i.key = t.issue_key
+		where $1::jsonb is null or t.id > ($1::jsonb ->> 0)::bigint
+		order by t.id
+		limit $2
+	), keyed as (
+		update public.events t
+		set subject_project = s.subject_project, subject_owner = s.subject_owner, subject_parties = s.subject_parties
+		from batch b cross join lateral ` + eventSubjectOf("b", "b.payload") + `
+		where t.id = b.id and t.subject_project is null and t.subject_owner is null
+			and num_nonnulls(s.subject_project, s.subject_owner) > 0
+		returning 1
+	)
+	select (select count(*) from keyed),
+		(select jsonb_build_array(b.id)::text from batch b order by b.id desc limit 1),
+		'{}'::text[]`
+
+// eventSubjectMismatch is the census's rule for a row keyed by the subject of an event e, its key in
+// the column project and its owner and parties in owner and parties, over e's parents as
+// eventParents joins them: the row is counted where it holds not exactly one of key and owner, or
+// where its key is not its subject: the named child or its known project prefix for a child event,
+// with the event's own issue as fallback; otherwise e's project_key, its issue's project, its
+// document's stored subject (a), the stored subject of the document a references.published event
+// names (r), its session's base key (s), and the deployment for the named deployment events.
+// Document and session events follow placement, not later ties. A message's event keeps the
+// key it was written with until slice 6k re-keys it together with its message; its copy must
+// match the event's stored subject.
+func eventSubjectMismatch(project, owner, parties string) string {
+	return `num_nonnulls(` + project + `, ` + owner + `) <> 1
+				or case when e.type in ` + childEventTypes + `
+					then (` + project + `, ` + owner + `, ` + parties + `) is distinct from (child.subject_project, child.subject_owner, child.subject_parties)
+					else (e.project_key is not null and ` + project + ` is distinct from e.project_key)
+						or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
+					end
+				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (a.subject_project, a.owner, a.parties))
+				or (r.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (r.subject_project, r.owner, r.parties))
+				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (s.project_key, s.owner, s.parties))
+				or (num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+					and e.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
+					and ` + owner + ` is distinct from 'deployment')`
+}
+
+// eventParents joins the event's issue i, document a, payload-named document r, and session key s.
+const eventParents = `left join public.issues i on i.key = e.issue_key
+			left join lateral (
+				select k.subject_project, k.subject_owner, k.subject_parties
+				from public.dispatch_subject_of_event(coalesce(e.project_key, i.project_key), e.issue_key,
+					e.artifact_id, e.type, e.payload) k
+				where e.type in ` + childEventTypes + `
+			) child on true
+			left join public.artifacts a on a.id = e.artifact_id
+			left join public.artifacts r on r.id =
+				public.dispatch_document_reference_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)
+			left join lateral (select true as found, k.project_key, k.owner, k.parties
+				from public.dispatch_session_owner(public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload)) k
+				where public.dispatch_session_subject_of_event(e.project_key, e.issue_key, e.artifact_id, e.type, e.payload) is not null) s on true`
+
+var eventsCensus = `select count(*) from public.events e
+			` + eventParents + `
+			where ` + eventSubjectMismatch("e.subject_project", "e.subject_owner", "e.subject_parties")
 
 // keyPasses are the one-time passes FillKeys runs after every fill of keyFills, each over a table
 // a fill already keys, in this order. A pass is a keyFill named for the pass, not a table: key_fills

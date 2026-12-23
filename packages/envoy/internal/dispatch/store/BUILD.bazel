@@ -186,6 +186,7 @@ go_test(
         "issues_search_fastupdate_migrations_test.go",
         "issues_search_spec_migrations_test.go",
         "item_blocks_migrations_test.go",
+        "key_fill_events_test.go",
         "key_fill_test.go",
         "key_migration_cycle_test.go",
         "large_arguments_test.go",
