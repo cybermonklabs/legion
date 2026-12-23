@@ -38,7 +38,6 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 bazel_dep(name = "tar.bzl", version = "0.7.0")
 
 include("//bazel/images:images.MODULE.bazel")
-
 include("//bazel/tools:tools.MODULE.bazel")
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
