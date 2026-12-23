@@ -164,7 +164,7 @@ export function App() {
                 key={view.id}
                 href={addressUrl({ ...address, view })}
                 aria-current={address.view?.id === view.id ? "page" : undefined}
-                className={`${primaryViews[view.id] ? "flex" : "hidden lg:flex"} min-h-11 shrink-0 items-center border-b-2 border-transparent px-1 text-sm font-medium text-text-muted hover:text-text aria-[current=page]:border-accent aria-[current=page]:text-text lg:min-h-14`}
+                className={`${primaryViews[view.id] ? "flex" : "hidden lg:flex"} min-h-11 min-w-11 shrink-0 items-center justify-center border-b-2 border-transparent px-1 text-sm font-medium text-text-muted hover:text-text aria-[current=page]:border-accent aria-[current=page]:text-text lg:min-h-14`}
                 onClick={(event) => {
                   if (
                     event.button === 0 &&
@@ -182,7 +182,10 @@ export function App() {
               </a>
             ))}
             <Menu>
-              <MenuTrigger className="min-h-11 px-2 lg:hidden" aria-label="More views">
+              <MenuTrigger
+                className={`min-h-11 min-w-11 px-2 lg:hidden ${address.view && !primaryViews[address.view.id] ? "font-semibold text-accent" : ""}`}
+                aria-label="More views"
+              >
                 More ▾
               </MenuTrigger>
               <MenuPopup align="end">
@@ -192,6 +195,7 @@ export function App() {
                     <MenuItem
                       className="min-h-11"
                       key={view.id}
+                      aria-current={view.id === address.view?.id ? "page" : undefined}
                       onClick={() => navigate({ ...address, view })}
                     >
                       {view.label}
