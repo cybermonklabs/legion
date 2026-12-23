@@ -36,7 +36,6 @@ import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
-/** The controller project's key in Dispatch. */
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
 const PEER_SESSION = "ses-peer-agent";
 
@@ -364,7 +363,6 @@ async function dispatchListener(
   };
 }
 
-/** A daemon-launched controller on a real Dispatch, past its start turn. */
 interface DispatchController {
   readonly session: DaemonController;
   readonly live: DispatchCliLive;
@@ -394,10 +392,6 @@ async function startCaseDispatch(
   });
 }
 
-/**
- * Starts a controller against the test's real Dispatch server and settles its start turn.
- * `dispatchURL` can put a proxy between the controller and Dispatch.
- */
 async function startDispatchController(
   fixture: DispatchFixture,
   directories: DispatchCliDirectories,

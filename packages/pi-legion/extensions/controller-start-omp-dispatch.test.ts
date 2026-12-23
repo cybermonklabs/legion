@@ -201,8 +201,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
 
     expect(listener.sends.map((each) => each.target)).toEqual([controller, controller]);
 
-    // A person's side turn and a comment side turn each reach the model and get their replies
-    // to Dispatch, once each passes the check against the copy Dispatch stored.
     const sideWords = `REQUEST-SIDE-${randomUUID().slice(0, 8)}: please check the board.`;
     const sideReply = `ACK-${randomUUID().slice(0, 8)}`;
     const side = await live.asPerson<{ readonly id: string }>(
