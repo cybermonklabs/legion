@@ -8,6 +8,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 ## Parts
 
 - The MCP stdio server: the session's Envoy ingress and the `envoy_*` tools, and in a Legion pane the claim and the `legion` tool, on the Legion modules pi-legion runs (`packages/pi-shared/ARCHITECTURE.md`).
+  The `legion` tool's `handoff_complete` answers with the daemon's answer whole, as the JSON text of its result, so the model reads a taken completion's `notice`, such as `VERDICT_NOT_TAKEN` on a tester's completion whose testing move Dispatch's check states decide.
 
 - The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.

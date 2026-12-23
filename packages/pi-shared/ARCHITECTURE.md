@@ -68,6 +68,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
 
+- `handoff_complete` hands the daemon's answer to the agent whole, so a taken completion's `notice` reaches it: `VERDICT_NOT_TAKEN` tells a tester that Dispatch's check states at the head it tested decide the testing move and its verdict was not taken, and the tool's description tells the tester that this notice is no refusal and not to complete again.
+  A handoff report's `head` goes as the completion's `commit` only where it is a whole commit id (`COMMIT_ID_PATTERN` of `@legion/contracts/dispatch-tools-constants`), the rule the daemon holds a tester's commit to (`INVALID_COMMIT`): a planner's, tester's or reviewer's report whose head has another shape goes with no commit, and an implementer's is refused before it goes.
+
 ## Build and deploy
 
 Each plugin's bundle inlines this package; nothing builds it alone.

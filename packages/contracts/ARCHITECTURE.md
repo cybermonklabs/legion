@@ -19,6 +19,9 @@ The side that defines a shape holds its source; the other side is generated from
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
+  The mirror requires only the fields plugin code reads (`LEGION_ANSWER_READS`), so a key a later daemon adds or stops serving is read rather than refused.
+  So `LegionHandoffCompleteResponse` takes `notice` as optional: the `code` and `message` that contract entry `20261220145747` (`testing-check-states`) adds to the answer of a completion the daemon takes without acting on all of it, such as `VERDICT_NOT_TAKEN` on a tester's completion whose test record carries a check states serial.
+  A notice is never a refusal, and the `legion` tool hands it to the agent whole.
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
@@ -29,6 +32,9 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - A limit that both the server and a client enforce is one exported constant here, emitted into Go as `contracts.<Name>`, or as `native.<Name>` for a word or bound of native delivery; never write the number twice.
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
+
+- A commit id is one rule, `COMMIT_ID_PATTERN` in `src/dispatch-tools-constants.ts` (40 lowercase hex characters, or 64 for a SHA-256 repository), which `COMMIT_ID_RULE_WORDS` says in words; `gen-go.ts` writes both into Go as `contracts.CommitIDPattern` and `contracts.CommitIDRule`, which envoy's `commitid` reads.
+  Dispatch's routes and pi-shared's read of a handoff report's `head` hold to it, and the daemon refuses a tester's handoff commit that breaks it (`INVALID_COMMIT`), since the check states that decide the testing move name their head by a whole commit id.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
   The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.

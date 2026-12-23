@@ -2,5 +2,5 @@
 title: Go coordinator
 parent: legion
 depends_on: [pi-envoy]
-paths: [packages/daemon, scripts/e2e]
+paths: [packages/daemon, packages/daemon/internal/checkstatetest, scripts/e2e]
 ---

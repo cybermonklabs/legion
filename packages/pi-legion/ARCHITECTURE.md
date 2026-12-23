@@ -22,6 +22,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 - The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; each operation mints its grant in-process.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
+  Its `handoff_complete` answers with the daemon's answer whole, as the result's text and its details, so the agent reads a taken completion's `notice`, such as `VERDICT_NOT_TAKEN` on a tester's completion whose testing move Dispatch's check states decide (`packages/pi-shared/ARCHITECTURE.md`).
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
 
