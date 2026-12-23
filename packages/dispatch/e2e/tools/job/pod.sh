@@ -1,41 +1,7 @@
 # shellcheck shell=bash
-# pod.sh <repository URL> <browser runtime script>: one browser-job.sh run inside the image
-# ci.yaml's test-browser job runs in, as its uid 1001: `bazel test --config=ci` of BJ_TARGETS at
-# BJ_COMMIT, with the tools, the preparation and the runtime identities a test-browser leg gives
-# its targets (setup-bazel, ci-leg.sh prepare and dispatch-e2e-prepare.sh, ci-leg.sh service),
-# then the targets' records. Argument 2 is the text of the launcher's
-# dispatch-browser-runtime-inputs.sh, which the pod runs only for a tree that has none.
-# render.sh puts this file into a Job's args; browser-job.sh --via local runs it in a container of
-# the same image. Its inputs are the environment:
-#   BJ_COMMIT       the 40-hex commit, fetched from the repository URL
-#   BJ_PATCH        1: apply the patch (BJ_PATCH_OBJECT in the bucket, or /work/in/patch.diff) with
-#                   `git apply --3way` and commit it, so HEAD is the tree under test
-#   BJ_TARGETS      Bazel labels or patterns, separated by spaces
-#   BJ_SELECT       1: run CI's own pull_request selection between BJ_COMMIT and HEAD
-#                   (.github/scripts/ci-targets/impacted.sh, ci-executed and targets.py select, as
-#                   ci.yaml's targets job runs them) and test only the targets it selects, in any
-#                   leg, among tests(BJ_TARGETS)
-#   BJ_BUILD        labels to build as well, their output files copied to build/
-#   BJ_CACHE        the cache's name, empty for no disk cache; BJ_CACHE_SAVE 1 keeps what the run
-#                   added to it (BJ_CACHE_OBJECT in the bucket, or /store/<name> for a local run)
-#   BJ_BUCKET       the build bucket, empty for a local run; BJ_OUT_OBJECT the outputs' archive
-#   BROWSER_IMAGE, BROWSER_CONTAINER_OPTIONS   what runtime-inputs keys as the browser container
-# It writes, under /work/out: bep.json and bazel-exit of the test run; testlogs/<package>/<name>/
-# with test.outputs/, test.xml and test.log of each target the BEP names; report.json, the merged
-# Playwright JSON report of every blob report, and reports/<name>.json, each target's own; for a
-# selection, selection/ (impacted.txt, ci-executed.json, targets.py's outputs, select.log),
-# universe-base.txt and universe.txt (the tests among the targets at BJ_COMMIT and in the patched
-# tree), select-exit (3 where a tree does not load), select-cause where it is not 0, and
-# selected.txt; unrunnable.txt, the tests the run leaves out because they need the host's Docker
-# (tagged leg-prepare:dispatch-host); build/ for BJ_BUILD. A Job packs it to BJ_OUT_OBJECT.
-# prepare.log holds the checkout preparation, including the docs site's Chromium and PostgreSQL
-# when a runnable target declares leg-prepare:docs-chromium.
-# openapi-paths.txt names the generated checkout files present after the test, or "none".
-# The log ends with BJ-DONE. Setup that fails prints BJ-SETUP-FAILED <cause> and exits 0, so the
-# Job is not run again for a cause that would fail it again.
+# prepare.log records checkout preparation. openapi-paths.txt lists the generated
+# checkout files still present after testing, or says "none".
 set -uo pipefail
-# The labels CI's selection (targets.py's selection.json) places in any of its legs, among the
-# universe file's: CI places some browser targets in a test-x86_64 or test-arm64 leg.
 selected_labels() {
   LC_ALL=C comm -12 <(jq -r '.legs[][] | .labels[]' "$1" | LC_ALL=C sort -u) <(LC_ALL=C sort -u "$2")
 }
@@ -66,8 +32,8 @@ browser_runtime_inputs() {
     bash -c "$1" dispatch-browser-runtime-inputs.sh --bazelrc "$2"
   fi
 }
-# The docs site's checkout test needs a job PostgreSQL server. Use port 55432 in the pod's
-# network namespace, as dispatch-browser-postgres.sh does: the browser shards use Unix sockets.
+# Older docs checkout tests use a job PostgreSQL server. Use TCP port 55432 to
+# match dispatch-browser-postgres.sh; the browser shards use Unix sockets.
 start_docs_postgres() {
   local dir=$1 port=55432
   local options="-p $port -c listen_addresses=127.0.0.1 -c unix_socket_directories="
@@ -133,8 +99,6 @@ openapi_paths() {
   [ "$found" = true ] || printf 'none\n'
 }
 
-# Sourcing this file in pod-selection.test.ts defines the preparation functions without running
-# the pod.
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 repo_url=$1
 browser_inputs_from_launcher=${2:-}
@@ -159,16 +123,11 @@ for tool in git curl jq python3 zstd tar sha256sum; do
   command -v "$tool" > /dev/null || fail_setup "the image holds no $tool"
 done
 
-# The bucket, read and written with the pod's own Google identity from the metadata server. Each
-# call gives curl the token on standard input (-H @-), not as an argument, which every process of
-# the pod can read.
 gcs_token() {
   curl -fsS --retry 5 -H 'Metadata-Flavor: Google' \
     'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token' | jq -er .access_token
 }
 gcs_name() { jq -rn --arg s "$1" '$s | @uri'; }
-# gcs_get <object> <file>: 0 with the object in <file>, 1 where the bucket holds no such object, 2
-# where the read failed.
 gcs_get() {
   local token code
   token=$(gcs_token) || return 2
@@ -189,10 +148,6 @@ gcs_put() {
   [ "$code" = 200 ] || { say "writing gs://$BJ_BUCKET/$2 answered $code: $(head -c 300 "$W/put.out")"; return 1; }
 }
 
-# The disk and repository caches: a Job's from the bucket, a local run's from /store, each a copy
-# of its own, so a run that keeps nothing changes nothing another run reads. Bazel 8.9.0 writes
-# its disk cache whatever --remote_upload_local_results says, so the copy is what keeps a read-only
-# run from adding to the cache.
 if [ -n "$BJ_CACHE" ]; then
   if [ -n "$BJ_BUCKET" ]; then
     gcs_get "$BJ_CACHE_OBJECT" "$W/cache.tar.zst"
@@ -220,8 +175,6 @@ git init -q "$tree" && git -C "$tree" fetch -q --depth 1 --no-tags "$repo_url" "
   && git -C "$tree" checkout -q --detach FETCH_HEAD || { cat "$W/fetch.log"; fail_setup "git fetch of $BJ_COMMIT from $repo_url (push it first)"; }
 cd "$tree" || fail_setup "cd $tree"
 
-# The tools, as setup-bazel installs them: bazelisk as bazel, with the Bazel .bazelversion names in
-# bazelisk's cache, bazel-diff for a selection, and Bun; each held to its row's digest.
 # shellcheck source=/dev/null
 . .github/scripts/ci-tools.sh || fail_setup "cannot source .github/scripts/ci-tools.sh"
 version=$(ci_tools_field bazel version) || fail_setup "ci-tools.yaml holds no bazel row"
@@ -239,9 +192,6 @@ fi
 ci_tools_fetch bun-linux-x64 "$W/bin/bun" && chmod +x "$W/bin/bun" && ln -sfn bun "$W/bin/bunx" || fail_setup "fetch bun"
 say "tools: $(bazel --version 2> /dev/null), bun $(bun --version)"
 
-# ~/.bazelrc as setup-bazel writes it (its downloader config), with the caches on the claim. No
-# sandbox.bazelrc: a build pod gets no user namespace for linux-sandbox, and the strategy below
-# says so rather than leave Bazel to find out.
 if [ -f .github/actions/setup-bazel/home-rc.sh ]; then
   HOME=$W/home RUNNER_TEMP=$W/rt bash .github/actions/setup-bazel/home-rc.sh > /dev/null || fail_setup "home-rc.sh"
 fi
@@ -254,9 +204,6 @@ fi
 } >> "$W/home/.bazelrc"
 space "after setup"
 
-# For a selection, the tests among the targets in the commit's tree and in the patched one: a
-# reader of a replayed change sees which targets the patch adds and which it takes away. A tree
-# whose query fails does not load, which is the selection's failure, not the setup's.
 labels=$W/labels.txt
 tr ' ' '\n' <<< "$BJ_TARGETS" | sed '/^$/d' > "$labels"
 universe() {
@@ -313,8 +260,6 @@ fi
 
 if [ -n "$BJ_BUILD" ]; then
   mkdir -p "$OUT/build"
-  # cquery names each output from the execution root, which is not the checkout (the checkout has
-  # no bazel-out link under --config=ci).
   # shellcheck disable=SC2086
   bazel build --config=ci $BJ_BUILD && root=$(bazel info --config=ci execution_root 2> /dev/null) \
     && bazel cquery --config=ci --output=files $BJ_BUILD 2> /dev/null > "$W/build.txt" && [ -s "$W/build.txt" ] \
@@ -322,10 +267,6 @@ if [ -n "$BJ_BUILD" ]; then
     || echo "BJ-BUILD-FAILED $BJ_BUILD"
 fi
 
-# The tests tagged leg-prepare:dispatch-host run Playwright on the host against the harness's
-# Postgres in Docker (CI places them in a test-x86_64 leg, whose runner prepares the host), and
-# this image's pod has no Docker daemon: they are not tested here. unrunnable.txt names each one
-# the run would have tested, so a reader counts it UNKNOWN by name, never run or reused.
 if [ -s "$labels" ]; then
   wanted=$(tr '\n' ' ' < "$labels")
   bazel query --output=label "attr(tags, 'leg-prepare:dispatch-host', tests(set($wanted)))" 2> "$W/host.err" \
@@ -337,8 +278,6 @@ if [ -s "$labels" ]; then
   [ ! -s "$OUT/unrunnable.txt" ] || say "not tested, since each needs the host's Docker: $(tr '\n' ' ' < "$OUT/unrunnable.txt")"
 fi
 if [ -s "$labels" ]; then
-  # The preparation a test-browser leg makes for its Playwright targets (ci-leg.sh prepare with
-  # bun_checkout, dispatch-e2e-prepare.sh), then the identities its service step writes.
   t=$(date +%s)
   contracts=$(browser_contract_targets "$labels" 2> "$OUT/prepare.log") \
     || { tail -n 60 "$OUT/prepare.log"; fail_setup "the query for Dispatch browser inputs failed"; }
@@ -380,7 +319,12 @@ if [ -s "$labels" ]; then
     done
   done
   if compgen -G "$W/blobs/all/*.zip" > /dev/null; then
-    (cd packages/dispatch && bunx playwright merge-reports --reporter=json "$W/blobs/all") > "$OUT/report.json" 2> "$W/merge.err" \
+    # The checkout can predate the merge config, but Playwright still needs one root for all sandboxes.
+    (
+      jq -nr --arg path "$tree/packages/dispatch/e2e" '"module.exports = { testDir: \($path | @json) };"' > "$W/merge.config.cjs" &&
+        cd packages/dispatch &&
+        bunx playwright merge-reports --config "$W/merge.config.cjs" --reporter=json "$W/blobs/all"
+    ) > "$OUT/report.json" 2> "$W/merge.err" \
       || { rm -f "$OUT/report.json"; echo "BJ-REPORT-FAILED all: $(head -c 300 "$W/merge.err")"; }
     for dir in "$W"/blobs/*/; do
       name=$(basename "$dir")

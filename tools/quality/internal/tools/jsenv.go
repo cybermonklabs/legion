@@ -14,23 +14,15 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// npmProject is the directory of the standalone Bun project that pins the report's npm tools.
 const npmProject = "tools/quality/npm"
 
-// npmInstalledMarker is the file NpmTools writes once an install finished; a directory without it
-// is an install that did not finish, and is made again.
 const npmInstalledMarker = ".quality-installed"
 
-// npmToolsDir is the cache directory of one lockfile's install: a change of the lockfile is a new
-// directory, so an install is never reused across versions.
 func npmToolsDir(cache string, lock []byte) string {
 	sum := sha256.Sum256(lock)
 	return filepath.Join(cache, "npm-"+hex.EncodeToString(sum[:]))
 }
 
-// NpmTools installs the head's tools/quality/npm project (its package.json and bun.lock) with
-// `bun install --frozen-lockfile` into a directory of env.Cache keyed by the lockfile, once, and
-// returns that directory. Both sides run these tools: the head's versions, whatever the base pins.
 func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	manifest, err := os.ReadFile(filepath.Join(env.HeadRoot, filepath.FromSlash(npmProject), "package.json"))
 	if err != nil {
@@ -81,16 +73,10 @@ func NpmTools(ctx context.Context, env run.Env) (string, error) {
 	return dir, nil
 }
 
-// prepareJSGenerator renders Dispatch API outputs from the tree being measured, not
-// from the other revision or as part of dependency installation. Older trees have
-// either their own generator at this path or a committed TypeScript module.
 const prepareJSGenerator = "packages/contracts/scripts/gen-api.ts"
 
-// prepareJSGeneratedAPI is the file prepareJSGenerator renders, which every type check that reads
-// the Dispatch API types compiles.
 const prepareJSGeneratedAPI = "packages/contracts/src/dispatch-api.generated.ts"
 
-// prepareJSRoot is the state of one root's preparation: done once its answer is known.
 type prepareJSRoot struct {
 	mu   sync.Mutex
 	done bool
@@ -102,20 +88,11 @@ var (
 	prepareJSRoots = map[string]*prepareJSRoot{}
 )
 
-// jsPackageAt reports whether root holds a package.json: a side without one, such as the empty
-// tree, has no JavaScript project to install or read.
 func jsPackageAt(root string) bool {
 	_, err := os.Stat(filepath.Join(root, "package.json"))
 	return err == nil
 }
 
-// PrepareJS readies the JavaScript tree at root for the tools that read it whole (tsc,
-// dependency-cruiser and Knip), once per root for the life of the process: `bun install
-// --frozen-lockfile --ignore-scripts`, then, where packages/contracts/package.json exists,
-// the tree's own API generator, the check that the v1 TypeScript module exists, and
-// `bun run --cwd packages/contracts build`. A failed step is *run.Unreadable, even
-// where an earlier render's file is still there.
-// Later calls to the same root reuse the first answer, except after cancellation.
 func PrepareJS(ctx context.Context, root string) error {
 	prepareJSMu.Lock()
 	state, ok := prepareJSRoots[root]
@@ -176,8 +153,6 @@ func prepareJSRun(ctx context.Context, root string) error {
 	return nil
 }
 
-// prepareJSToolVersion is what `bun <script> --version` prints in dir, trimmed: the version of a
-// tool installed from npm, which its row must hold at its pin.
 func prepareJSToolVersion(ctx context.Context, dir, script string) (string, error) {
 	out, err := command(ctx, dir, nil, "bun", script, "--version")
 	if err != nil {
@@ -189,12 +164,6 @@ func prepareJSToolVersion(ctx context.Context, dir, script string) (string, erro
 	return strings.TrimSpace(string(out.Stdout)), nil
 }
 
-// npmWholeTree readies an npm tool that reads side's whole tree (dependency-cruiser, Knip): it
-// prepares the side's tree (PrepareJS), installs the npm tools (NpmTools), and reads the version
-// of script, a path under their node_modules. It returns the arguments of `bun` that run the tool
-// with the configuration file config read from the base, for the caller to add the tool's own
-// arguments to. A side with no package.json, such as an empty base, has no project to read: ok is
-// false, and nothing is installed.
 func npmWholeTree(ctx context.Context, env run.Env, side run.Side, script, config string) (args []string, version string, ok bool, err error) {
 	if !jsPackageAt(side.Root) {
 		return nil, "", false, nil

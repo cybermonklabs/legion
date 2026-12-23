@@ -32,6 +32,41 @@ type Revisions interface {
 	CommitPolicyRevision(context.Context, policyrev.Candidate) (policyrev.Head, error)
 }
 
+// Activation is how a process takes part in activating a profile generation higher than the
+// head's. Two deployments of the broker can serve one database at two addresses and roll on their
+// own schedules, and a process behind a head of a higher generation refuses every decision
+// (requests' fence), so the store commits such a generation only once every address it records has
+// a live process ready to serve that very snapshot (policyrev.ErrActivationWaiting): until then
+// the old processes go on deciding under the head they reach, and from then on each address has a
+// process that commits or adopts the head without another read of the secret store.
+// Current.Activate calls it.
+type Activation interface {
+	// Announce records candidacy as this process's: everything of its start that can fail has
+	// succeeded, and it holds the complete load of the candidacy's snapshot ready to publish. A
+	// write of this process's record never lands after a later one. Its error refuses the start.
+	Announce(ctx context.Context, candidacy Candidacy) error
+	// Withdraw takes back the snapshot this process offers: once it returns nil, no commit counts
+	// the offer any more, and a commit that counted it has landed. A staged process runs it before
+	// it replaces the load it offers.
+	Withdraw(ctx context.Context) error
+	// Wait answers nil once a commit of candidacy's snapshot would no longer wait, or the head is
+	// no longer the revision the candidacy's load read over; ErrPrepareAgain once the addresses it
+	// waits at offer another snapshot of the candidacy's generation, profile file and
+	// configuration; and ctx's error once ctx ends. Any other error refuses the start.
+	Wait(ctx context.Context, candidacy Candidacy) error
+}
+
+// Candidacy is what a process offers at its address: its profile generation, profile-file digest
+// and configuration digest, the snapshot digest of the complete load it holds ready (or serves),
+// and Base, the revision of the head that load read before it listed.
+type Candidacy struct {
+	Generation    int64
+	ProfileFile   string
+	Configuration string
+	Snapshot      string
+	Base          int64
+}
+
 // ErrPolicyStale is a process that cannot use the committed head: a partial reread that cannot
 // adopt it after the operation's one catch-up (OneCatchUp), or whose immutable configuration
 // cannot match it; a catch-up that could not reach it (CatchUp); and, in requests, a decision or
@@ -167,19 +202,19 @@ func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-// commit commits set over base, the head the load read before it started listing at start. A
-// load whose List the store did not hold is full: its commit confirms or commits the head and
-// validates it at start. A load whose List the store answered from its last result
-// (listAnswer.held) is not, since that answer is no listing of the store as it is now: it may
-// commit a difference its describes read fresh, and validates nothing.
-func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time, full bool) (policyrev.Head, error) {
+// candidateOf is the candidate a load of set over base, the head the load read before it started
+// listing at start, commits. A load whose List the store did not hold is full: its commit confirms
+// or commits the head and validates it at start. A load whose List the store answered from its
+// last result (listAnswer.held) is not, since that answer is no listing of the store as it is now:
+// it may commit a difference its describes read fresh, and validates nothing.
+func (c *Current) candidateOf(set *Set, base int64, start time.Time, full bool) (policyrev.Candidate, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {
-		return policyrev.Head{}, err
+		return policyrev.Candidate{}, err
 	}
 	candidate.Base, candidate.Full = base, full
 	if full {
 		candidate.Started = start
 	}
-	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+	return candidate, nil
 }

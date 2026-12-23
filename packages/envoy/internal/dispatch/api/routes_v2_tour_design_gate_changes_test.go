@@ -8,8 +8,6 @@ import (
 
 func init() { addTourSteps("design-gate-changes", designGateChangesTourSteps) }
 
-// designGateChangesTourSteps reads the design-gate changes of a day holding one change of the
-// toured issue, so the tour validates the change against the rendered OpenAPI document.
 func designGateChangesTourSteps() []tourStep {
 	return []tourStep{{
 		Method: http.MethodGet, Pattern: "/design-gate-changes", Status: http.StatusOK,

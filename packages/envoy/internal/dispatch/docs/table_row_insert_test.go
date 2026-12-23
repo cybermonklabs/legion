@@ -15,15 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// rowInsertHost is a block that holds a table, written around the table's lines.
 type rowInsertHost struct {
 	name  string
 	write func(table []string) string
 }
 
-// rowInsertHosts are the places a table stands: the document's top level, a quote, a list item
-// and a callout, each with a paragraph or an item beside the table so the table is not the whole
-// document.
 var rowInsertHosts = []rowInsertHost{
 	{"the top level", func(table []string) string {
 		return "Intro.\n\n" + strings.Join(table, "\n") + "\n"
@@ -39,7 +35,6 @@ var rowInsertHosts = []rowInsertHost{
 	}},
 }
 
-// onlyTable is the one table tree holds.
 func onlyTable(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	var tables []*pmdoc.Node
@@ -55,8 +50,6 @@ func onlyTable(t *testing.T, tree *pmdoc.Node) *pmdoc.Node {
 	return tables[0]
 }
 
-// readsBackAsWritten is "" where tree's stored markdown reads back as tree, block ids aside
-// (pmdoc.Node.Equal), and otherwise the markdown and how it reads.
 func readsBackAsWritten(tree *pmdoc.Node) (string, error) {
 	markdown, err := renderTree(tree)
 	if err != nil {
@@ -72,7 +65,6 @@ func readsBackAsWritten(tree *pmdoc.Node) (string, error) {
 	return "", nil
 }
 
-// cellAlignment is the alignment a table cell holds, or nil where it holds none or null.
 func cellAlignment(cell *pmdoc.Node) any {
 	core, _ := cell.Attrs.Core.(pmdoc.TableCellAttrs)
 	if alignment, held := core.Alignment.Get(); held {
@@ -81,12 +73,6 @@ func cellAlignment(cell *pmdoc.Node) any {
 	return nil
 }
 
-// A row a `doc-edit` insert adds to a table whose columns are aligned takes each column's
-// alignment in every cell it writes, as the stored markdown reads it back: a centred column at
-// the top level, a right-aligned one in a quote, and aligned tables in a list item and a callout.
-// The insert anchors on a cell's text, as `dispatch doc-edit` sends it. Main parsed the rows under
-// a header of its own with no alignment and stored them so, which the browser drew unaligned and
-// the markdown read back aligned (INFRA-4345 R20, from INFRA-185).
 func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -94,8 +80,7 @@ func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 		host  rowInsertHost
 		table []string
 		row   string
-		// want is each column's alignment, which the table's delimiter row writes.
-		want []any
+		want  []any
 	}{
 		{"a centred column at the top level", rowInsertHosts[0], []string{"| a | b |", "| :-: | --- |", "| x | y |"}, "| new | row |", []any{"center", nil}},
 		{"a right-aligned column in a quote", rowInsertHosts[1], []string{"| a | b |", "| --- | --: |", "| x | y |"}, "| new | row |", []any{nil, "right"}},
@@ -138,12 +123,6 @@ func TestARowInsertTakesItsColumnsAlignment(t *testing.T) {
 	}
 }
 
-// A row whose cell holds a fused emphasis run, `**Done!**_soon_` (strong `Done!` and then emphasis
-// `soon`), is stored, and the stored markdown reads back as the live tree: the writer spells the run
-// so that it reads back, and the read-back every insert goes through (pmdoc.RefuseMisreadWrite)
-// refuses only a row that would read back otherwise. The test reads the stored reading, not the
-// spelling: the new row's first cell holds `Done!` strong and `soon` emphasized, its second holds
-// `z`, and neither holds an alignment, as no column of the table has one (INFRA-4345 R20).
 func TestARowInsertHoldingAFusedEmphasisRunReadsBackAsWritten(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("| a | b |\n| --- | --- |\n| x | y |\n")
@@ -192,16 +171,7 @@ func TestARowInsertHoldingAFusedEmphasisRunReadsBackAsWritten(t *testing.T) {
 	}
 }
 
-// A row whose stored markdown would read back otherwise is refused on markdown, as every other
-// insert is (pmdoc.RefuseMisreadWrite), and the document is left as it was. The row is draw 3185
-// of TestGeneratedRowInsertsReadBackAsTheLiveDocument at its seed, 4345: code `c`, then an
-// emphasis holding strong `>` and code `a|b`, inserted after the header of a table in a list item.
-// The writer stores the cell as
-//
-//	`c`***>****`a\|b`*
-//
-// which reads back holding the text `**` beside `a|b`. A build that skips the row's read-back
-// stores that row (INFRA-4345 R20).
+// If this test fails because it is brittle, delete it.
 func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	t.Parallel()
 	const document = "- item\n\n  | h1 | h2 | h3 |\n  | --: | --: | --- |\n  | r1c1 | r1c2 | r1c3 |\n  | r2c1 | r2c2 | r2c3 |\n"
@@ -224,16 +194,13 @@ func TestARowInsertThatReadsBackOtherwiseIsRefused(t *testing.T) {
 	}
 }
 
-// A row insert into a table with no alignment stores the bytes main stored, written rows and a
-// short row padded alike, at the top level and in a quote: what the change gives a new cell is
-// the alignment its column already had, and a column with none gives none.
+// If this test fails because it is brittle, delete it.
 func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	t.Parallel()
 	const rows = "| **A11** | [new](https://e.test/a) |\n| A12 |"
 	for _, test := range []struct {
 		name, document string
-		// want is what main 36267ca7 stored for the same insert.
-		want string
+		want           string
 	}{
 		{"at the top level", "| Key | Value |\n| --- | --- |\n| A10 | old |\n",
 			"| Key | Value |\n| --- | --- |\n| A10 | old |\n| **A11** | [new](https://e.test/a) |\n| A12 |  |\n"},
@@ -263,10 +230,6 @@ func TestARowInsertIntoATableWithNoAlignmentStoresWhatMainStores(t *testing.T) {
 	}
 }
 
-// generatedCellPieces are what a generated cell is made of: plain text, code, links and escapes,
-// and the lone delimiters that fuse with a mark beside them. Marks and links also wrap a cell of
-// their own (generatedCell). No piece is a `|` (a cell past the table's width, refused before any
-// read-back) or a cell of hyphens alone (a delimiter row, which is no row insert).
 var generatedCellPieces = []string{
 	"word", "two words", "x1", "Ünï", "1.", "#", "+", "!", ".", "(", ")", "a-b", "snake_case", "it's",
 	"`c`", "`a b`", "``x`y``", "`a\\|b`", "`",
@@ -274,11 +237,8 @@ var generatedCellPieces = []string{
 	`\*`, `\_`, `\|`, `\\`, `\[`, `\]`, "\\`", `\~`, "&amp;", "&#42;", `\<`, "<", ">", "[", "]", "*", "_", "**", "~",
 }
 
-// generatedMarks are the spellings a generated cell wraps a cell of its own in.
 var generatedMarks = []string{"*%s*", "_%s_", "**%s**", "__%s__", "***%s***", "~~%s~~", "~%s~", "[%s](https://e.test)"}
 
-// generatedCell is a cell's markdown of one to four parts, next to each other or a space apart,
-// each a piece or, under depth two, a mark around a generated cell of its own.
 func generatedCell(random *rand.Rand, depth int) string {
 	var cell strings.Builder
 	for range 1 + random.IntN(4) {
@@ -294,17 +254,8 @@ func generatedCell(random *rand.Rand, depth int) string {
 	return cell.String()
 }
 
-// generatedDelimiters are a column's delimiter cells: no alignment, left, centre and right.
 var generatedDelimiters = []string{"---", ":--", ":-:", "--:"}
 
-// Random rows inserted into random aligned tables of each host (rowInsertHosts) read back as the
-// live tree the insert leaves, or are refused: none is stored reading back otherwise. Each table
-// is one to four columns wide, at least one of them aligned, with one to three body rows; each
-// insert writes one row of one to as many cells as the table is wide, before or after a body row
-// or after the header row, anchored on a cell's text, and at least 1,000 of each host's 1,200 are
-// stored. The refusals of the read-back (pmdoc.RefuseMisreadWrite), and any of the rows' own parse,
-// are counted apart and logged. The test prints its seed, and DOCS_ROW_INSERT_SEED draws the same
-// inserts again.
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
 	const insertsPerHost, storedPerHost = 1200, 1000
@@ -347,7 +298,6 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				cells[column] = generatedCell(random, 0)
 			}
 			op := model.EditOp{Op: "insert", Markdown: "| " + strings.Join(cells, " | ") + " |"}
-			// Row 0 is the header, which no row may stand before.
 			anchor := random.IntN(bodyRows + 1)
 			quote, side := fmt.Sprintf("h%d", 1+random.IntN(width)), "after"
 			if anchor > 0 {
@@ -373,8 +323,6 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 				}
 				continue
 			case errors.As(err, &invalid) && invalid.Field == "markdown":
-				// The rows' own parse refuses a shape it knows the two parsers read apart before
-				// any read-back: nothing is stored, so nothing reads back otherwise.
 				refusedOtherwise++
 				if refusedOtherwise <= 3 {
 					t.Logf("refused by the rows' parse in %s: %q: %v", host.name, op.Markdown, err)

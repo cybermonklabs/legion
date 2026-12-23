@@ -1,6 +1,6 @@
 # The Envoy image's own build-context filter. BuildKit reads <Dockerfile>.dockerignore beside the
 # Dockerfile in place of the context's root .dockerignore, and every build of this Dockerfile is a
-# BuildKit one (release-envoy-listener.yaml, //packages/envoy:smoke_image and docker compose).
+# BuildKit one (release-envoy-listener.yaml or docker compose).
 # Unlike the worker image's root .dockerignore, this file keeps the envoy-infra module's go.mod,
 # go.sum and non-test Go sources because the image builds /usr/local/bin/envoy-infra from them.
 # The worker image keeps using the root file, which leaves the module out.

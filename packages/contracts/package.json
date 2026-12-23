@@ -247,9 +247,6 @@
   },
   "main": "dist/index.js",
   "types": "src/index.ts",
-  "//": [
-    "The test command sets a 20000 ms timeout. Tests that run build or generator subprocesses set their own timeouts."
-  ],
   "scripts": {
     "gen:go": "bun run scripts/gen-go.ts",
     "check:go": "bun run scripts/gen-go.ts --check",

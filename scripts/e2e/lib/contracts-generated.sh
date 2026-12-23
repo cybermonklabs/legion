@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Render both OpenAPI documents from this tree before running a Bun test. The red-at-base
-# harness copies this wrapper and its test files into the base's worktree, so build that
-# worktree's Go routes, not the caller's files. Run the test in the original directory.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)

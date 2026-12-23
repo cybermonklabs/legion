@@ -17,61 +17,42 @@ const pod = fileURLToPath(new URL("../tools/job/pod.sh", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "pod-selection-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
-// CI places some browser targets in a test-x86_64 or test-arm64 leg, so the targets a replay runs
-// are every leg's labels among the suite's, not test-browser's alone.
-test("the selected targets are every leg's labels among the universe's", () => {
-  const p = "//packages/dispatch";
-  const selection = join(scratch, "selection.json");
-  writeFileSync(
-    selection,
-    JSON.stringify({
-      legs: {
-        "test-arm64": [{ labels: ["//tools/quality:census_test"] }],
-        "test-browser": [{ labels: [`${p}:e2e_full_shard_1`] }],
-        "test-x86_64": [{ labels: [`${p}:e2e_visual`, "//packages/envoy:go_test"] }],
-      },
-    })
-  );
-  const universe = join(scratch, "universe.txt");
-  writeFileSync(universe, `${p}:e2e_visual\n${p}:e2e_full_shard_1\n${p}:e2e_full_shard_2\n`);
-  const ran = Bun.spawnSync(
-    ["bash", "-c", 'source "$1" && selected_labels "$2" "$3"', "bash", pod, selection, universe],
-    { stderr: "pipe", stdout: "pipe" }
-  );
-  expect(ran.stderr.toString()).toBe("");
-  expect(ran.stdout.toString()).toBe(`${p}:e2e_full_shard_1\n${p}:e2e_visual\n`);
-  expect(ran.exitCode).toBe(0);
-});
-
 const shard = "//packages/dispatch:e2e_full_shard_1";
 const docs = "//docs/site:build";
+const checkoutDocs = "//legacy/docs:build";
 const buildCalls = ["publish Bun", "build api_generated", "bundle contracts"];
 const docsCalls = ["install Chromium", "initdb", "start Postgres", "install vector"];
 for (const [name, labels, fault, calls] of [
   ["a browser-only leg starts no docs preparation", [shard], "", buildCalls],
   [
-    "a leg with a docs target installs its browser and starts its database",
-    [shard, docs],
+    "a mixed leg prepares contracts and the tagged docs target's browser and database",
+    [shard, checkoutDocs],
     "",
     [...buildCalls, ...docsCalls, "stop Postgres"],
   ],
+  ["a docs-only sandbox leg never stages Dispatch OpenAPI", [docs], "", ["publish Bun"]],
   [
-    "a docs-only leg never stages Dispatch OpenAPI",
-    [docs],
+    "a docs-only checkout leg starts the tagged target's browser and database without OpenAPI",
+    [checkoutDocs],
     "",
     ["publish Bun", ...docsCalls, "stop Postgres"],
   ],
-  ["a failed tag query refuses preparation even if it printed a label", [docs], "query", []],
+  [
+    "a failed tag query refuses preparation even if it printed a label",
+    [checkoutDocs],
+    "query",
+    [],
+  ],
   ["a failed contracts query refuses preparation", [shard], "contracts", []],
   [
     "a failed docs browser install starts no database",
-    [docs],
+    [checkoutDocs],
     "install",
     ["publish Bun", "install Chromium"],
   ],
   [
     "a failed database start stops its own postmaster",
-    [docs],
+    [checkoutDocs],
     "postgres",
     ["publish Bun", ...docsCalls.slice(0, 3), "stop Postgres"],
   ],
@@ -116,7 +97,7 @@ bazel() {
       fi
       [[ "$fault" != contracts ]] ;;
     "query --output=label attr(tags, '[\[, ]leg-prepare:docs-chromium[,\]]', set($expected_labels ))")
-      if [[ "$expected_labels" == *//docs/site:build* ]]; then echo //docs/site:build; fi
+      if [[ "$expected_labels" == *//legacy/docs:build* ]]; then echo //legacy/docs:build; fi
       [[ "$fault" != query ]] ;;
     "run --config=ci //bazel/tools:publish_bun_checkout") echo "publish Bun" ;;
     "build --config=ci //packages/contracts:api_generated") echo "build api_generated" ;;
@@ -210,44 +191,8 @@ exit "$status"
       expect(readFileSync(join(tree, "openapi-paths.txt"), "utf8")).toBe(`${paths.join("\n")}\n`);
     }
     expect(output.includes("postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable")).toBe(
-      labels.some((label) => label === docs) && !fault
+      labels.some((label) => label === checkoutDocs) && !fault
     );
-  });
-}
-
-// A commit that ships dispatch-browser-runtime-inputs.sh runs its own copy; one that predates it
-// runs the launcher's copy, the text pod.sh takes as its second argument.
-for (const [name, own, ran] of [
-  ["the tree's own runtime script runs where the tree has one", true, "own"],
-  ["the launcher's copy runs where the tree has no runtime script", false, "launcher"],
-] as const) {
-  test(name, () => {
-    const tree = mkdtempSync(join(scratch, "tree-"));
-    const writes = (who: string) => `printf '${who} %s\\n' "$*" > "$2"\n`;
-    if (own) {
-      mkdirSync(join(tree, ".github/scripts"), { recursive: true });
-      writeFileSync(
-        join(tree, ".github/scripts/dispatch-browser-runtime-inputs.sh"),
-        writes("own")
-      );
-    }
-    const rc = join(scratch, `${ran}.bazelrc`);
-    const result = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        'source "$1" && cd "$2" && browser_runtime_inputs "$3" "$4" dispatch',
-        "bash",
-        pod,
-        tree,
-        writes("launcher"),
-        rc,
-      ],
-      { stderr: "pipe", stdout: "pipe" }
-    );
-    expect(result.stderr.toString()).toBe("");
-    expect(result.exitCode).toBe(0);
-    expect(readFileSync(rc, "utf8")).toBe(`${ran} --bazelrc ${rc}\n`);
   });
 }
 

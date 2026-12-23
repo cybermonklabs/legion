@@ -8,8 +8,6 @@ import (
 
 func init() { addTourSteps("workflow-changes", workflowChangesTourSteps) }
 
-// workflowChangesTourSteps reads the workflow changes of a day holding one write of the toured
-// issue's plan, so the tour validates the change against the rendered OpenAPI document.
 func workflowChangesTourSteps() []tourStep {
 	return []tourStep{{
 		Method: http.MethodGet, Pattern: "/workflow-changes", Status: http.StatusOK,
