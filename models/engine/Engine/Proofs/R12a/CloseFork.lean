@@ -264,10 +264,8 @@ def closeTapeState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunn
 
 theorem closeTapeStateBeforeAnswer (merge : OpaqueMerge.State) (n : Nat) (before : n ≤ 14) :
     closeTapeState merge false n = closeTapeState merge true n := by
-  unfold closeTapeState
-  split
-  · rfl
-  · split <;> first | rfl | omega
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | solve | omega | rfl
 
 
 def closeTapeEvent (n : Nat) : RuleRunner.Event :=
@@ -550,7 +548,7 @@ theorem closeQuietTick (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
   have edge : RuleRunner.Step (rules bad) s .daemon (.fleet .tick)
       { s with fleet := t.fleet, native := s.native.captureFleet s.fleet .tick t.fleet } :=
     .fleet s (.native (.tick _)) (by intro _ missing; cases bad <;> cases missing)
-      (by cases bad <;> rfl) trivial (Or.inr (by cases bad <;> trivial))
+      (by cases bad <;> rfl) trivial (Or.inl (by cases bad <;> rfl))
       native drain
   have spent : NativeTiming.meters s.fleet s.native.spent t.fleet.now = s.native.spent := by
     funext id
