@@ -59,6 +59,13 @@ with_tools_test(
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
         "//:go_work",
+        # models select validates all catalog code paths before filtering by model.
+        "//packages/daemon/internal/agentsession/driver:all_files",
+        "//packages/daemon/internal/agentsession/executor:all_files",
+        "//packages/daemon/internal/agentsession/gateway:all_files",
+        "//packages/daemon/internal/agentsession/sessionlog:all_files",
+        "//packages/daemon/internal/agentsession/toolwrap:all_files",
+        "//packages/daemon/internal/core/agentsession:all_files",
         "//packages/envoy/cmd/dispatch:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
