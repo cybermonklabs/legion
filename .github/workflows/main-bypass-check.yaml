@@ -673,9 +673,32 @@ jobs:
 
           while read -r act sha; do
             [[ "$act" == dispatch ]] || continue
-            # GITHUB_TOKEN starts full bypass runs as github-actions[bot]. A job-named
-            # dispatch can run beside them without checking the whole range.
-            # Replaced pending runs can appear as completed/cancelled; never use their heads.
+            printf '%s\n' "$sha" > "$decision"
+          done <<<"$tokens"
+          BYPASS_PROOF
+          if timeout --kill-after=5s "${BYPASS_PROOF_SECONDS:-480}s" \
+            bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/bypass-proof.sh" </dev/null
+          then
+            [[ -s "$decision" ]] || exit 0
+            sha=$(cat "$decision")
+          else
+            proof_status=$?
+            sha=$HEAD_SHA
+            if [[ "$proof_status" == 124 || "$proof_status" == 137 ]]; then
+              reason="the train evidence read timed out"
+            else
+              reason="the train evidence read failed (exit $proof_status)"
+            fi
+            echo "::warning::$reason; dispatching main CI for $sha" >&2
+            printf '\n%s; dispatching main CI for `%s`.\n' "$reason" "$sha" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Resolve the range on both dispatch paths. If it cannot be read, leave any
+          # waiting run in place instead of replacing it with a narrower comparison.
+          cat > "$RUNNER_TEMP/bypass-comparison-base.sh" <<'COMPARISON_BASE'
+            source .github/scripts/gh-read.sh
+            sha=$1
+            # GITHUB_TOKEN starts full bypass runs as github-actions[bot]. Replaced
+            # pending runs can appear as completed/cancelled; do not use their heads.
             migration_base=$BASE_SHA
             for ((page = 1; ; page++)); do
               runs=$(gh_wait_reset gh api \
@@ -688,7 +711,6 @@ jobs:
               fi
             done
             if [ -n "$started_head" ] && [ "$started_head" != "$sha" ]; then
-              # Read only the merge-base SHA: the checkout can be too shallow to prove ancestry.
               compare_err="$RUNNER_TEMP/bypass-base-compare"
               if merge_base=$(gh_wait_reset --stderr "$compare_err" gh api \
                 "repos/$GITHUB_REPOSITORY/compare/$started_head...$sha?per_page=1" --jq '.merge_base_commit.sha'); then
@@ -698,29 +720,17 @@ jobs:
                 fi
               else
                 cat "$compare_err" >&2
-                grep -qF '(HTTP 404)' "$compare_err" || exit 1
+                grep -qF "(HTTP 404)" "$compare_err" || exit 1
               fi
             fi
-            printf '%s %s\n' "$sha" "$migration_base" > "$decision"
-          done <<<"$tokens"
-          BYPASS_PROOF
-          if timeout --kill-after=5s "${BYPASS_PROOF_SECONDS:-480}s" \
-            bash --noprofile --norc -eo pipefail "$RUNNER_TEMP/bypass-proof.sh" </dev/null
-          then
-            [[ -s "$decision" ]] || exit 0
-            read -r sha migration_base < "$decision"
-          else
-            proof_status=$?
-            sha=$HEAD_SHA
-            migration_base=$BASE_SHA
-            if [[ "$proof_status" == 124 || "$proof_status" == 137 ]]; then
-              reason="the train evidence read timed out"
-            else
-              reason="the train evidence read failed (exit $proof_status)"
-            fi
-            echo "::warning::$reason; dispatching main CI for $sha" >&2
-            printf '\n%s; dispatching main CI for `%s`.\n' "$reason" "$sha" >> "$GITHUB_STEP_SUMMARY"
-          fi
+            printf "%s\n" "$migration_base"
+          COMPARISON_BASE
+          migration_base=$(timeout --kill-after=5s 60s bash --noprofile --norc -eo pipefail \
+            "$RUNNER_TEMP/bypass-comparison-base.sh" "$sha" </dev/null) || {
+            code=$?
+            echo "::error::The bypass could not determine the main CI comparison base (exit $code). No waiting run was replaced." >&2
+            exit "$code"
+          }
           source .github/scripts/gh-read.sh
           gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$migration_base"
           echo "::notice::$sha reached $GITHUB_REF_NAME without a passing queue or train verdict that covers this push, so ci.yaml was started on $GITHUB_REF_NAME"

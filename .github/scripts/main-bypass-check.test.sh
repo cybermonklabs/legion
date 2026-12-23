@@ -1361,10 +1361,16 @@ case "${words[*]}" in
   "api $repo/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100") answer "$dir/ci-ok.json" ;;
   "api $repo/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>="*) answer "$dir/workflow-runs.json" ;;
   "api $repo/actions/workflows/ci.yaml/runs?branch=main&event=workflow_dispatch&actor=github-actions%5Bbot%5D&per_page=100&page=1")
+    [ ! -e "$dir/refuse-main-runs" ] || refuse
     answer "$dir/main-dispatch-runs.json" ;;
   "api $repo/actions/workflows/ci.yaml/runs?branch=main&event=workflow_dispatch&actor=github-actions%5Bbot%5D&per_page=100&page=2")
     answer "$dir/main-dispatch-runs.next" ;;
   "api $repo/compare/"*"...$HEAD_SHA?per_page=1")
+    [ ! -e "$dir/refuse-main-compare" ] || refuse
+    if [ -e "$dir/missing-main-compare" ]; then
+      echo "gh: Not Found (HTTP 404)" >&2
+      exit 1
+    fi
     answer "$dir/main-dispatch-compare.json" ;;
   "api $repo/commits/$HEAD_SHA/pulls?per_page=100")
     [ ! -e "$dir/refuse-pulls" ] || refuse
@@ -1568,6 +1574,36 @@ step_run "$step_dir/no-pulls.json"
 check "the step passes" "$(is "$status" 0)"
 check "starts ci.yaml on main with the range the waiting run would have checked" \
   "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$last_started")"
+
+echo "case: an evidence failure still checks the range of the waiting CI run it replaces"
+touch "$step_dir/refuse-pulls"
+step_run "$step_dir/no-pulls.json"
+rm "$step_dir/refuse-pulls"
+check "the failed evidence read is logged" "$(contains "$err" 'the train evidence read failed')"
+check "the fallback still starts CI from the running head" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$last_started")"
+
+echo "case: a failed comparison read cannot replace a waiting CI run with a narrower range"
+touch "$step_dir/refuse-main-compare"
+step_run "$step_dir/no-pulls.json"
+rm "$step_dir/refuse-main-compare"
+check "the comparison failure is visible" "$(contains "$err" 'could not determine the main CI comparison base')"
+check "the waiting run is not replaced" "$(is "$dispatched" "")"
+
+echo "case: a failed run-list read leaves the waiting CI run in place"
+touch "$step_dir/refuse-main-runs"
+step_run "$step_dir/no-pulls.json"
+rm "$step_dir/refuse-main-runs"
+check "the list failure is visible" "$(contains "$err" 'could not determine the main CI comparison base')"
+check "the waiting run is not replaced" "$(is "$dispatched" "")"
+
+echo "case: a compare 404 after a proof failure is logged before using the push base"
+touch "$step_dir/refuse-pulls" "$step_dir/missing-main-compare"
+step_run "$step_dir/no-pulls.json"
+rm "$step_dir/refuse-pulls" "$step_dir/missing-main-compare"
+check "the 404 is logged" "$(contains "$err" 'Not Found (HTTP 404)')"
+check "an unserved comparison head uses the push base" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
 
 echo "case: the newest completed dispatch can be the comparison base after a page of pending runs"
 jq '{total_count: 102, workflow_runs: [.workflow_runs[2:][] | .status = "completed" | .conclusion = "success"]}' \

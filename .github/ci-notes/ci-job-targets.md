@@ -74,7 +74,7 @@ An off-main merge cannot defer main CI.
 The last verified landing reuses the passing run if its tree matches, even when the landing sequence was interrupted. Otherwise it dispatches main CI.
 An unproved landing does not use the named run to skip main CI.
 If a group stops early, the next train dispatches unless it tested from that main tip.
-If the evidence cannot be read or the proof reaches its eight-minute deadline, the bypass logs why and dispatches main CI.
+If the train evidence cannot be read or the proof reaches its eight-minute deadline, the bypass logs why and proceeds to the comparison-base lookup.
 The release check tests tree equality separately: it does not infer that every member's squash has the group's tested tree.
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
@@ -346,6 +346,9 @@ It needs no selection artifact or job output; the report does not delay selectio
 A main dispatch must supply `migration-base`.
 The bypass checker uses the newest started full bypass run's head if it is an ancestor of the push's head, or the commit before the push otherwise.
 Queued and cancelled runs do not count, so the next run's range includes the commits of a replaced run.
+The bypass makes that lookup even when train evidence fails.
+If the compare API cannot find the earlier head (HTTP 404), the bypass logs it and uses the push base.
+On other lookup failures or a timeout, it fails the job without replacing a waiting run.
 The clone gate reads the same `inputs.migration-base` from the event payload.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.
