@@ -57,7 +57,7 @@ func TestARelayRestartFiltersOnNoOtherSessionsInboxItsStoredRowNames(t *testing.
 	// A new epoch registered after the run's restart replaces the run; its restart reads the row
 	// under the session's lock and writes the consumer's filter before it lets the lock go.
 	unlock := rig.deps.consumers.locks.lock(sessionID)
-	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	unlock()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)

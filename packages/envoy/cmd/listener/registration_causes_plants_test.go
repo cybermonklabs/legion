@@ -150,13 +150,13 @@ func plantFieldChanged(t *testing.T) {
 			continue
 		}
 		c.registerBody(t, s, changed, "a registration whose "+field+" changed while delivery.consumer is false, to a plugin that reads no relay frame it did not ask for",
-			causeWant{path: causeFull, status: http.StatusConflict, reason: deliveryReasonNotRequested})
+			causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
 		c.fullThenUnchanged(t, s, "the refusal of a changed "+field+", which kept nothing")
 	}
 
 	c.registerBody(t, s, s.body.with("plugin_version", "13.0.0"),
 		"a registration whose plugin_version changed while delivery.consumer is false, to a build that reads no unasked relay frame",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: deliveryReasonNotRequested})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
 	c.fullThenUnchanged(t, s, "the refusal of a plugin_version below the unasked-relay minimum")
 }
 
@@ -226,7 +226,7 @@ func plantNothingKept(t *testing.T) {
 
 	refused := s.body.with("delivery", map[string]any{"consumer": false})
 	c.registerBody(t, s, refused, "a registration the listener refuses, from a client that asks for no consumer and reads no relay frame it did not ask for",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: deliveryReasonNotRequested})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
 	c.fullThenUnchanged(t, s, "a refused registration, which kept nothing")
 
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
@@ -405,13 +405,13 @@ func plantGrantRefused(t *testing.T) {
 	recorder := c.a.send(http.MethodPost, "/v1/interests/subscribe", other.encoded(t, other.body), nil)
 	consumers.SetInfoFault(nil)
 	var refusal subscribeRefusal
-	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || recorder.Code != http.StatusServiceUnavailable || refusal.Reason != string(refusedNoGrant) {
 		t.Fatalf("the plant did not take: another session's registration whose consumer call the server refused for want of a grant was answered %d %s (%v); want 503 %s",
-			recorder.Code, recorder.Body.String(), err, deliveryReasonNoGrant)
+			recorder.Code, recorder.Body.String(), err, string(refusedNoGrant))
 	}
 
 	c.register(t, s, "the heartbeat while the listener's delivery grant is refused",
-		causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: deliveryReasonNoGrant})
+		causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: string(refusedNoGrant)})
 	grant.Advance(noGrantBackoff + time.Millisecond)
 	c.fullThenUnchanged(t, s, "the grant restored once its refusal's backoff passed")
 }

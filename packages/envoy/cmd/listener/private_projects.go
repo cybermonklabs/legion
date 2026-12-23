@@ -60,23 +60,28 @@ import (
 // (sessionDelivery.refollowStrict): a lock that was not free and an update the server refused or
 // denied are failures here, where the unsubscribe route's repair leaves them to the session's next
 // heartbeat. It answers nil once done, and otherwise the answer of the step that failed, which the
-// route writes in place of the 403, and which the client retries: the retryable 503 of a release
-// that failed (writeEdgeReleaseRefusal), private_projects_unknown or the bus-unavailable 503 of a
-// decision the rule could not make (writePrivateHoldError), and, for a read, a removal, a filter
-// repair or a known-session record write that failed, whatever its cause - a consumer update the
-// listener's grant denied included, which the store's answer would make a 403 the client never
-// retries - registration_repair_failed, 503 with Retry-After: 1 (registrationRepairRefusal), the
-// cause logged apart.
-func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) func(http.ResponseWriter) {
+// route writes in place of the 403, counted under its cause (registrationRefusals), and which the
+// client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
+// edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
+// judge the stored topics for want of a list it may act on (refusedTopics' one error), and, for a
+// read, a removal, a filter repair or a known-session record write that failed, whatever its cause
+// - a consumer update the listener's grant denied included, which the store's answer would make a
+// 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
+// (registrationRepairRefusal), the cause logged apart.
+func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, sessionID string, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 	if _, err := hold.releaseRefusedRoles(ctx, d.registry); err != nil {
 		logger.Warn("listener could not release a role claim of a private project the session's token does not name from a registration it refused; the registration is answered 503",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return func(w http.ResponseWriter) { writeEdgeReleaseRefusal(ctx, w, err) }
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
+		}
 	}
-	unavailable := func(what string, err error) func(http.ResponseWriter) {
+	unavailable := func(what string, err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
 			slog.String("session_id", sessionID), slog.String("step", what), slog.String("error", err.Error()))
-		return func(w http.ResponseWriter) { registrationRepairRefusal().write(w) }
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			registrationRepairRefusal().writeRegistration(w, r, refusals, refusedRegistrationRepairFailed)
+		}
 	}
 	stored, _, err := d.registry.FromLeader(ctx, sessionID)
 	switch {
@@ -87,7 +92,9 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 	}
 	refused, _, err := hold.private.refusedTopics(sessionID, stored.Topics)
 	if err != nil {
-		return func(w http.ResponseWriter) { writePrivateHoldError(w, err) }
+		return func(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals) {
+			privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
+		}
 	}
 	if len(refused) > 0 {
 		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
@@ -173,7 +180,8 @@ type privateProjectsView struct {
 // privateProjects reads the private-project list on each tick. Before its first synced listing,
 // a missing or unsynced bucket is absent and no project is private. A refused read is unknown
 // even before that first listing. After a synced listing, a missing, unsynced or refused bucket
-// is unknown until another synced listing. Other failed reads keep the last list until stale.
+// is unknown until another synced listing. Other failed reads keep the last list until stale, but
+// not an absent reading (failed): a failed read after one leaves no list.
 // While it holds no list it may act on, it logs privateProjectsUnknownLine at WARN every
 // privateProjectsUnknownLogEvery (reportUnknown), and envoy_private_projects_unknown reads 1
 // (unknown). A listener that connects as a static user (static) asks nothing and reads no project

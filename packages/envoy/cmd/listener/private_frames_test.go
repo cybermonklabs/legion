@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -33,8 +34,9 @@ const (
 
 // A session registers the wildcard of every issue's events while PRIV is public. PRIV is then made
 // private before the session's next registration. With a token naming only INFRA, PRIV's event does
-// not reach the session, counted once, and INFRA's after it does. The controls receive PRIV's event:
-// PRIV left public, a token naming PRIV, and a session registered on the shared bearer.
+// not reach the session, counted once as withheld and once as the relay's refusal under its reason,
+// and INFRA's after it does. The controls receive PRIV's event: PRIV left public, a token naming
+// PRIV, and a session registered on the shared bearer.
 func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -71,6 +73,7 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
 					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
 				}
+				requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1, refusalSeries(metrics.Other): 0})
 				return
 			}
 			frames := receiveFrames(t, standIn, 2)
@@ -284,11 +287,12 @@ func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.Consu
 
 // A frame the relay cannot judge yet is given back, not dropped: while the copy holds no list it
 // may act on, a frame of PRIV to a session whose token names only INFRA is left unacknowledged
-// and uncounted while an INFRA event after it is delivered and acknowledged, and it reaches the
-// session once the list answers with PRIV public. A frame the relay dropped is acknowledged: once
-// PRIV is private a frame of PRIV is counted and the consumer's acknowledgement floor passes it,
-// and when PRIV is public again it is not delivered, the session's next frame being a marker
-// stored after the switch.
+// and uncounted, as withheld and as a refusal, while an INFRA event after it is delivered and
+// acknowledged, and it reaches the session once the list answers with PRIV public. A frame the
+// relay dropped is acknowledged: once PRIV is private a frame of PRIV is counted, as withheld and as
+// a refusal under its reason, and the consumer's acknowledgement floor passes it, and when PRIV is
+// public again it is not delivered, the session's next frame being a marker stored after the
+// switch.
 func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	t.Parallel()
 	var offset atomic.Int64
@@ -308,6 +312,7 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	if got := rig.withheld(t, withheldPrivateProject); got != -1 {
 		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d with a frame given back, want no series", withheldPrivateProject, got)
 	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 0})
 	offset.Store(0)
 	if frames := receiveFrames(t, standIn, 1); frames[0].item.EventID != waiting.EventID {
 		t.Errorf("once the list answers, the session received %s, want the frame given back %s", frames[0].item.EventID, waiting.EventID)
@@ -320,6 +325,7 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
 		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
 	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1})
 	testwait.Until(t, "the consumer's acknowledgement floor to pass the dropped frame", func() (*natsgo.ConsumerInfo, bool) {
 		info := consumerInfo(t, rig, privIntruder)
 		return info, info.AckFloor.Stream > droppedSeq

@@ -13,6 +13,7 @@ import (
 type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
+	numDeleted        uint64
 }
 
 func (s sessionStreamState) streamID() (string, error) {
@@ -109,26 +110,35 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	if err != nil {
 		return sessionStreamState{}, err
 	}
+	return decodeStreamState(reply.Data)
+}
+
+// decodeStreamState is what readStreamState reads of a stream info answer, data: the stream's
+// identity from its metadata, and its first sequence, last sequence and number of messages deleted
+// from inside it from its state. The server leaves num_deleted out of an answer whose count is 0.
+func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
 		Config struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq uint64 `json:"first_seq"`
-			LastSeq  uint64 `json:"last_seq"`
+			FirstSeq   uint64 `json:"first_seq"`
+			LastSeq    uint64 `json:"last_seq"`
+			NumDeleted uint64 `json:"num_deleted"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
+	if err := json.Unmarshal(data, &response); err != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	if response.Error != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
 	return sessionStreamState{
-		id:       response.Config.Metadata[StreamIDMetadataKey],
-		firstSeq: response.State.FirstSeq,
-		lastSeq:  response.State.LastSeq,
+		id:         response.Config.Metadata[StreamIDMetadataKey],
+		firstSeq:   response.State.FirstSeq,
+		lastSeq:    response.State.LastSeq,
+		numDeleted: response.State.NumDeleted,
 	}, nil
 }
 

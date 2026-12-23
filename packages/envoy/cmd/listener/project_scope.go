@@ -154,6 +154,13 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 	writeJSON(w, e.status, e.body)
 }
 
+// writeRegistration is write for a refused registration of r, counted under cause
+// (registrationRefusals).
+func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause registrationRefusal) {
+	refusals.count(r, cause)
+	e.write(w)
+}
+
 // edgeHoldKey is the context key that marks a request an edge listener admitted.
 type edgeHoldKey struct{}
 
@@ -539,19 +546,20 @@ func (h *edgeTopicHold) releasedRoleWarning(role string) string {
 // the claim record the rest of the text names.
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
 
-// writeEdgeReleaseRefusal answers a registration whose release of the session's claims of other
-// projects' roles failed (edgeTopicHold.releaseRefusedRoles, err) with the retryable 503 either
-// way, since the claim stands and the session may not be served while it does. A bus that did not
-// answer is the bus-unavailable 503 (writeBusUnavailable); a release the bus answered - a claim
-// record no read can decode, a refused key - names that record after edgeReleaseFailedPrefix,
-// with Retry-After: 1 as well, since another listener may rewrite or free the claim meanwhile.
-func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err error) {
+// writeEdgeReleaseRefusal answers a registration, r, whose release of the session's claims of
+// other projects' roles failed (edgeTopicHold.releaseRefusedRoles, err) with the retryable 503
+// either way, since the claim stands and the session may not be served while it does. A bus that
+// did not answer is the bus-unavailable 503 (writeBusUnavailable), counted edge_bus_unavailable; a
+// release the bus answered - a claim record no read can decode, a refused key - names that record
+// after edgeReleaseFailedPrefix, with Retry-After: 1 as well, since another listener may rewrite or
+// free the claim meanwhile, counted edge_release_failed.
+func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if !storeAnswered(ctx, err) {
-		writeBusUnavailable(w, err)
+		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
 // holdsRole reports whether the hold's session may hold role, named by its claim's key: at the
@@ -822,19 +830,20 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-// answerRepositoryOutage answers a registration the hold refused because a read it needs, err,
+// answerRepositoryOutage answers a registration, r, the hold refused because a read it needs, err,
 // gave no whole answer: the edge's repository read (refusal or holdPlan, errRepositoriesUnknown),
 // or, off the edge, the private projects while the listener has no list it may act on
 // (errPrivateProjectsUnknown). Such a registration renews no role claim, which is recorded as every
 // registration that renewed nothing is (store.Registry.RecordRenewalFailures), and renews the
 // session's entry alone (renewThroughOutage), so the session outlives the outage. The edge's answer
-// is the 503 repositories_unknown: it names no topic, since the edge cannot say which of the GitHub
-// topics to refuse, and its text is the listener's own, since the broker's answer, which err may
-// quote, goes to the log alone. Where the broker's 503 named a wait (serverwait.WaitIn), the answer
-// carries it as Retry-After, rounded up to whole seconds, so the client registers again no sooner
-// than the broker asked; otherwise it carries none. The private rule's answer is the 503
-// private_projects_unknown, with Retry-After: 1 (privateProjectsUnknownRefusal).
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+// is the 503 repositories_unknown, counted under that cause: it names no topic, since the edge
+// cannot say which of the GitHub topics to refuse, and its text is the listener's own, since the
+// broker's answer, which err may quote, goes to the log alone. Where the broker's 503 named a wait
+// (serverwait.WaitIn), the answer carries it as Retry-After, rounded up to whole seconds, so the
+// client registers again no sooner than the broker asked; otherwise it carries none. The private
+// rule's answer is the 503 private_projects_unknown, with Retry-After: 1
+// (privateProjectsUnknownRefusal).
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, and the registration follows a topic that needs it; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
@@ -845,7 +854,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
 	if h.private != nil {
-		privateProjectsUnknownRefusal().write(w)
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
 	}
 	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
@@ -853,7 +862,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	if wait, named := serverwait.WaitIn(err); named {
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 	}
-	refusal.write(w)
+	refusal.writeRegistration(w, r, refusals, refusedRepositoriesUnknown)
 }
 
 // holdOutage reports whether err, from a hold's refusal or holdPlan, is a read the hold needs that

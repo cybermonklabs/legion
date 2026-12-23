@@ -1,0 +1,274 @@
+package alertrules_test
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/alertrules"
+)
+
+// update has TestTheCommittedRenderIsAFreshRender write the committed render from a fresh one rather
+// than compare the two, from packages/envoy:
+// go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update.
+var update = flag.Bool("update", false, "write ../alerts/delivery.rules.rendered.yaml from a fresh render of ../alerts/delivery.rules.yaml with its production values")
+
+// The rules file and its committed render, from this package's directory.
+var (
+	rulesFile    = filepath.Join("..", "alerts", "delivery.rules.yaml")
+	renderedFile = filepath.Join("..", "alerts", "delivery.rules.rendered.yaml")
+)
+
+// twoRules is a rules file whose two rules each name a parameter `count`, so a value for one rule's
+// count must leave the other's alone, and whose first rule has a second parameter the second rule
+// does not have.
+const twoRules = `rules:
+  - name: first
+    summary: The first rule's series passed its bounds.
+    expr: sum(first_total) > ${count} and sum(first_total) < ${ceiling}
+    for: 5m
+    params:
+      count:
+        value: 10
+        reason: Ten is the first rule's floor.
+      ceiling:
+        value: 1000
+        reason: A thousand is the first rule's ceiling.
+  - name: second
+    summary: The second rule's series passed its bound.
+    expr: max(second_seconds) > ${count}
+    for: 0s
+    params:
+      count:
+        value: 2.5
+        reason: Two and a half seconds is the second rule's bound.
+`
+
+// dollarRule is a rules file whose expression holds dollars of its own beside its placeholder: a
+// regular expression's end anchor, and label_replace's $1.
+const dollarRule = `rules:
+  - name: hosts
+    summary: More hosts answered than the bound allows.
+    expr: 'count(label_replace(up{job=~"envoy-.*$"}, "host", "$1", "instance", "(.*):.*")) > ${count}'
+    for: 0s
+    params:
+      count:
+        value: 3
+        reason: Three hosts is the bound.
+`
+
+// requireRender fails t unless got holds one alerting rule for each rule of f, in order, with the
+// expression exprs gives it.
+func requireRender(t *testing.T, f alertrules.File, got alertrules.Group, exprs ...string) {
+	t.Helper()
+	if len(got.Rules) != len(f.Rules) || len(exprs) != len(f.Rules) {
+		t.Fatalf("the render holds %d rules for the file's %d: %+v", len(got.Rules), len(f.Rules), got)
+	}
+	for i, r := range f.Rules {
+		if got.Rules[i].Expr != exprs[i] {
+			t.Errorf("rule %q renders the expression %q, and wants %q", r.Name, got.Rules[i].Expr, exprs[i])
+		}
+	}
+}
+
+// requireRefused fails t unless err is a refusal that names each of the identifiers: the rule,
+// parameter, placeholder or field it is about.
+func requireRefused(t *testing.T, err error, identifiers ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("accepted, and wanted a refusal naming %q", identifiers)
+	}
+	for _, identifier := range identifiers {
+		if !strings.Contains(err.Error(), identifier) {
+			t.Errorf("the refusal does not name %q:\n%v", identifier, err)
+		}
+	}
+}
+
+// A render replaces each placeholder by its parameter's production value, or by a caller's value
+// for that parameter of that rule alone, keeps every other $ of an expression as it is, and refuses
+// a placeholder or a caller's value that names no parameter of its rule.
+func TestTheRenderSubstitutesEachParameterAndRefusesAnUnknownOne(t *testing.T) {
+	t.Parallel()
+	f, err := alertrules.Parse([]byte(twoRules))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+
+	t.Run("production values", func(t *testing.T) {
+		t.Parallel()
+		got, err := f.Render(nil)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		requireRender(t, f, got, "sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5")
+	})
+
+	t.Run("a caller's value sets one rule's parameter", func(t *testing.T) {
+		t.Parallel()
+		got, err := f.Render(alertrules.Values{"second": {"count": 7}})
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		requireRender(t, f, got, "sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 7")
+	})
+
+	for _, row := range []struct {
+		name        string
+		values      alertrules.Values
+		identifiers []string
+	}{
+		{"a rule the file does not have", alertrules.Values{"third": {"count": 1}}, []string{"third"}},
+		{"a parameter no rule has", alertrules.Values{"first": {"floor": 1}}, []string{"floor", "first"}},
+		{"another rule's parameter", alertrules.Values{"second": {"ceiling": 1}}, []string{"ceiling", "second"}},
+	} {
+		t.Run("refuses "+row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := f.Render(row.values)
+			requireRefused(t, err, row.identifiers...)
+		})
+	}
+
+	t.Run("refuses a placeholder that names no parameter", func(t *testing.T) {
+		t.Parallel()
+		_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "< ${ceiling}", "< ${limit}", 1)))
+		requireRefused(t, err, "limit", "first")
+	})
+
+	t.Run("keeps a regular expression's anchor and label_replace's $1", func(t *testing.T) {
+		t.Parallel()
+		hosts, err := alertrules.Parse([]byte(dollarRule))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		const kept = `count(label_replace(up{job=~"envoy-.*$"}, "host", "$1", "instance", "(.*):.*")) > `
+		got, err := hosts.Render(nil)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		requireRender(t, hosts, got, kept+"3")
+		got, err = hosts.Render(alertrules.Values{"hosts": {"count": 5}})
+		if err != nil {
+			t.Fatalf("render with count at 5: %v", err)
+		}
+		requireRender(t, hosts, got, kept+"5")
+	})
+
+	t.Run("refuses a placeholder that names no parameter beside the expression's own dollars", func(t *testing.T) {
+		t.Parallel()
+		_, err := alertrules.Parse([]byte(strings.Replace(dollarRule, "> ${count}", "> ${limit}", 1)))
+		requireRefused(t, err, "limit", "hosts")
+	})
+}
+
+// A parameter whose reason is missing, empty or blank is refused, naming the parameter and its rule.
+func TestAParameterWithNoReasonIsRefused(t *testing.T) {
+	t.Parallel()
+	const reasonLine = "        reason: Ten is the first rule's floor.\n"
+	for _, row := range []struct{ name, replacement string }{
+		{"left out", ""},
+		{"empty", "        reason: \"\"\n"},
+		{"blank", "        reason: \"   \"\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := alertrules.Parse([]byte(strings.Replace(twoRules, reasonLine, row.replacement, 1)))
+			requireRefused(t, err, "count", "first")
+		})
+	}
+}
+
+// A parameter that no placeholder of its rule's expression uses is refused, even when another
+// rule's expression uses a parameter of that name.
+func TestAParameterNoPlaceholderUsesIsRefused(t *testing.T) {
+	t.Parallel()
+	_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "max(second_seconds) > ${count}", "max(second_seconds) > 2.5", 1)))
+	requireRefused(t, err, "count", "second")
+}
+
+// A file outside the schema is refused, naming what is wrong: a key the schema does not have, a
+// field left out, a value left out, two rules of one name, and a file with no rule.
+func TestAFileOutsideTheSchemaIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, file  string
+		identifiers []string
+	}{
+		{"a key the schema does not have", strings.Replace(twoRules, "    for: 5m\n", "    for: 5m\n    severity: page\n", 1), []string{"severity"}},
+		{"a field left out", strings.Replace(twoRules, "    for: 5m\n", "", 1), []string{"first", "for"}},
+		{"a value left out", strings.Replace(twoRules, "        value: 10\n", "", 1), []string{"count", "first"}},
+		{"two rules of one name", strings.Replace(twoRules, "name: second", "name: first", 1), []string{"first"}},
+		{"no rule", "rules: []\n", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := alertrules.Parse([]byte(row.file))
+			requireRefused(t, err, row.identifiers...)
+		})
+	}
+}
+
+// A rules file is one YAML document: a second document after it, or content after it that does not
+// parse, is refused rather than dropped, and one document with its own start and end markers reads
+// as the same file without them.
+func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, file string }{
+		{"a second document", twoRules + "---\nrules: []\n"},
+		{"content after the document that does not parse", twoRules + "---\n: : [\n"},
+	} {
+		t.Run("refuses "+row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := alertrules.Parse([]byte(row.file))
+			requireRefused(t, err)
+		})
+	}
+	t.Run("reads one document with its markers", func(t *testing.T) {
+		t.Parallel()
+		f, err := alertrules.Parse([]byte("---\n" + twoRules + "...\n"))
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		got, err := f.Render(nil)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		requireRender(t, f, got, "sum(first_total) > 10 and sum(first_total) < 1000", "max(second_seconds) > 2.5")
+	})
+}
+
+// The committed render of the rules file, delivery.rules.rendered.yaml, is byte for byte a fresh
+// render with the production values, so a change to the rules file that does not commit its render
+// fails here. With -update the test writes the committed render instead.
+func TestTheCommittedRenderIsAFreshRender(t *testing.T) {
+	t.Parallel()
+	f, err := alertrules.Load(rulesFile)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	g, err := f.Render(nil)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	fresh, err := g.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if *update {
+		if err := os.WriteFile(renderedFile, fresh, 0o644); err != nil {
+			t.Fatalf("write %s: %v", renderedFile, err)
+		}
+		return
+	}
+	committed, err := os.ReadFile(renderedFile)
+	if err != nil {
+		t.Fatalf("read %s (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy): %v", renderedFile, err)
+	}
+	if !bytes.Equal(committed, fresh) {
+		t.Fatalf("%s is not a fresh render of %s: commit the render with the change (go test -run '^TestTheCommittedRenderIsAFreshRender$' ./alertrules/ -update writes it, from packages/envoy)\n--- committed\n%s--- fresh\n%s",
+			renderedFile, rulesFile, committed, fresh)
+	}
+}

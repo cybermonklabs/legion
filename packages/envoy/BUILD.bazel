@@ -39,6 +39,15 @@ exports_files(
     ],
 )
 
+# The listener's design (architectureDoc in //packages/envoy/cmd/listener): one of that package's
+# tests compares its list of registration refusal causes with the code, and another checks that it
+# names each binding-move window.
+# keep
+exports_files(
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # The configurations of the boundary check and the sleep check (//.github/scripts:dispatch_boundary,
 # //.github/scripts:check_test_sleeps).
 # keep
@@ -705,10 +714,15 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener, which pack_envoy_binaries builds with the host go for each release target.
+# The listener, which pack_envoy_binaries builds with the host go for each release target, and
+# which the process tests of envoy-probe and listenertest build with the host go from the checkout.
 # keep
 go_srcs(
     name = "listener_go_srcs",
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
+    ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

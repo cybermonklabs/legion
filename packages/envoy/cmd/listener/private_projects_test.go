@@ -58,7 +58,8 @@ type privateRig struct {
 	issuer           clusterIssuer
 	// brokers is the rig's broker-token credential, which every handler of its routes checks.
 	brokers *brokerTokens
-	// met holds envoy_private_frames_withheld_total, the relay's count of the frames it dropped.
+	// met holds envoy_private_frames_withheld_total, the relay's count of the frames it dropped, and
+	// the delivery series (newDeliveryOutcomes), as one listener's /metrics serves them.
 	met   *metrics.Registry
 	wakes *natsgo.Subscription
 }
@@ -93,6 +94,9 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	met := metrics.New()
 	rig := newEdgeRigServing(t, nil, func(relays *sessionRelays) {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
+		outcomes := newDeliveryOutcomes(met)
+		relays.delivery.outcomes = outcomes
+		outcomes.follow(relays)
 		if options.nakDelay > 0 {
 			relays.nakDelay = options.nakDelay
 		}

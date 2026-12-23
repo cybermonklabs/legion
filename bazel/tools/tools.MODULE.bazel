@@ -263,6 +263,14 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "promtool_linux_amd64",
+    build_file_content = 'exports_files(["promtool"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "promtool",
+    strip_prefix = "prometheus-{version}.linux-amd64",
+)
+
+ci_tools_archive(
     name = "pulumi_cli_linux_amd64",
     build_file_content = 'filegroup(name = "cli", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
     ci_tools = "//:.github/ci-tools.yaml",

@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,7 +27,7 @@ func startMessageTTLListener(t *testing.T, uri string, settings ...string) *cmdt
 func TestTheListenerEnablesMessageTTLWithoutChangingRetention(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	nc := testnats.Connect(t, uri)
 	t.Logf("broker version: %s", nc.ConnectedServerVersion())
 	js, err := nc.JetStream()
@@ -133,7 +134,7 @@ func TestTheListenerRefusesUnsupportedMessageTTLTopology(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			provisionListenerServer(t, uri, nil)
+			listenertest.Provision(t, uri, nil)
 			nc := testnats.Connect(t, uri)
 			js, err := nc.JetStream(nats.MaxWait(time.Second))
 			if err != nil {
