@@ -315,6 +315,12 @@ export const projectDefaultAssigneesQuery = () =>
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
+export const projectLabelsQuery = (project: string) =>
+  queryOptions({
+    queryKey: ["project-labels", project] as const,
+    queryFn: async () => (await api.getProjectLabels(project)).labels,
+  });
+
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
   "board-move",
   project,

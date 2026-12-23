@@ -1456,6 +1456,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
+  getProjectLabels(key: string) {
+    return this.read("/api/v2/projects/{key}/labels", { key });
+  }
+
   getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
     return this.read(
       "/api/v2/projects/{key}/delivery",
