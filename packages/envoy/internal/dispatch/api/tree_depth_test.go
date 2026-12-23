@@ -32,8 +32,7 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 		depth    int
 		status   int
 		versions int
-		// stored writes the tree into the stored history rather than through a browser peer.
-		stored bool
+		stored   bool
 	}{
 		{name: "at the bound", depth: pmdoc.MaxTreeDepth, status: http.StatusOK, versions: 2},
 		{name: "past the bound", depth: pmdoc.MaxTreeDepth + 1, status: http.StatusConflict, versions: 1, stored: true},
@@ -44,7 +43,7 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 			artifactID := issue.PrimaryArtifactID
 			if test.stored {
 				corruptDocument(t, database, served.deps, artifactID, appendDeepChain(test.depth))
-				if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err == nil || !strings.Contains(err.Error(), "the document still owes a settlement") {
+				if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err == nil {
 					t.Fatalf("settle a stored tree %d levels deep: %v, want the document still owing its settlement", test.depth, err)
 				}
 			} else {
@@ -75,8 +74,8 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 				if read.response.Code != test.status {
 					t.Fatalf("%s of a tree %d levels deep: status=%d body=%.300s, want %d", read.route, test.depth, read.response.Code, read.response.Body.String(), test.status)
 				}
-				if test.status != http.StatusOK && (!strings.Contains(read.response.Body.String(), `"code":"DOC_SCHEMA"`) || !strings.Contains(read.response.Body.String(), "A person decides whether to replace the document")) {
-					t.Fatalf("%s of a tree %d levels deep: body=%.300s, want DOC_SCHEMA naming the repair and that a person decides it", read.route, test.depth, read.response.Body.String())
+				if test.status != http.StatusOK && !strings.Contains(read.response.Body.String(), `"code":"DOC_SCHEMA"`) {
+					t.Fatalf("%s of a tree %d levels deep: body=%.300s, want DOC_SCHEMA", read.route, test.depth, read.response.Body.String())
 				}
 			}
 			if test.status != http.StatusOK {

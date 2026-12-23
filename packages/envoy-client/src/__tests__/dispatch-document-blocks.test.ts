@@ -164,6 +164,7 @@ describe("readDocumentBlocks", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a read that fails on a document that exists is no first upload", async () => {
     const { fetchImpl } = dispatch((path) =>
       path === "/api/v1/artifacts/doc-spec/text?blocks=true"

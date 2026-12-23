@@ -53,7 +53,6 @@ func TestConfigCheckReadsAHooksPromptFile(t *testing.T) {
 	}
 }
 
-// hookNaming is a `hooks:` block of one hook that reads its words from promptFile.
 func hookNaming(promptFile string) string {
 	return "hooks:\n  - name: stuck\n    on: work_back\n    every: 5\n    roles: [implementer]\n    prompt_file: " + promptFile + "\n"
 }

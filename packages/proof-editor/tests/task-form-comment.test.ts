@@ -1,31 +1,3 @@
-/**
- * The task form's comment (src/task-form-comment.ts): which paragraphs
- * `isTaskFormCommentParagraph` takes, read off real trees, what the display entry's
- * `drawDisplayTree` draws of them, and what the live editor draws of them
- * (src/task-form-comment-plugin.ts).
- *
- * Each tree is the headless engine's reading of a pmdoc fixture, with the server's block schema
- * and the generator's block ids (./task-form-fixtures.ts), and a row holds each reading to the tree
- * the generator recorded. A case no fixture spells (a hard break beside the comment, a plain item
- * inside a task, the task's own paragraph moved to another place) is built from those trees' own
- * nodes, so a case and its control share the very paragraph node, read by one engine.
- *
- * `drawDisplayTree` must leave its input, a JSON tree or a node, unchanged. The expected HTML
- * comes from ProseMirror's DOMSerializer: it draws the original tree where there is no form
- * comment, or a copy with just the comment removed where there is one.
- *
- * The live rows run the editor `createProofEditor` builds, over a Yjs document seeded with the
- * same trees: it hides the comment of each paragraph the predicate takes and no other, follows
- * words typed before or after the comment, by this editor or another, and a change of the item's
- * task state, and leaves the document, its Yjs fragment and its Markdown as they are. It marks a
- * hidden comment as selected while a node or text selection covers it, and no element under an
- * empty caret, a selection elsewhere or a selection of a comment it draws. The rows that type
- * through the browser's keyboard and an input method, Enter and Backspace among the keys, hold
- * each comment's drawing to the predicate read off the editor's own tree after every step, and
- * read the hidden comment's mark after every step, ArrowRight, Shift+ArrowRight and ArrowLeft
- * among them (`packages/dispatch/e2e/task-comment-drawing.multiprocess.e2e.ts`).
- */
-
 import { expect, test } from "bun:test";
 import {
   DOMSerializer,
@@ -64,10 +36,8 @@ import {
 } from "./task-form-fixtures";
 import { withTwoEditors } from "./two-editors";
 
-/** The comment's characters. */
 const COMMENT = "<!-- -->";
 
-/** The fixture `name`, of the corpus or of the near set, with the tree the generator recorded. */
 function fixtureNamed(name: string): Fixture {
   const found =
     fixtures.find((fixture) => fixture.name === name) ??
@@ -78,17 +48,14 @@ function fixtureNamed(name: string): Fixture {
   return found;
 }
 
-/** Each fixture's tree, read once, so that every row naming a fixture holds the same nodes. */
 const trees = new Map<string, ProseMirrorNode>();
 
-/** The engine's reading of the fixture `name`. */
 function tree(name: string): ProseMirrorNode {
   const read = trees.get(name) ?? parseFixture(fixtureNamed(name).markdown);
   trees.set(name, read);
   return read;
 }
 
-/** The fixtures the cases read. */
 const FIXTURES = [
   "task-form-checked-heading",
   "task-form-checked-quote",
@@ -110,8 +77,6 @@ const FIXTURES = [
   "hard-break-before-inline-html-then-a-paragraph",
 ];
 
-/** The checked task of `task-form-checked-heading`: its document, its list, the task, the
- *  paragraph it opens with, which holds the comment alone, and the heading after it. */
 function checkedTask() {
   const doc = tree("task-form-checked-heading");
   const list = doc.child(0);
@@ -119,42 +84,33 @@ function checkedTask() {
   return { doc, list, task, comment: task.child(0), heading: task.child(1) };
 }
 
-/** A document whose one block is the checked task's list, holding `item` alone. */
 function inTaskList(item: ProseMirrorNode): ProseMirrorNode {
   const { doc, list } = checkedTask();
   return doc.copy(Fragment.from(list.copy(Fragment.from(item))));
 }
 
-/** The paragraph `WORDS` that the task of `inline-drawing-later-checked` opens with. */
 function words(): ProseMirrorNode {
   return tree("inline-drawing-later-checked").child(0).child(0).child(0);
 }
 
-/** The checked task's own paragraph, as the first of an item with no task state. */
 function ownParagraphInPlainItem(): ProseMirrorNode {
   const { task } = checkedTask();
   return inTaskList(task.type.create({ ...task.attrs, checked: null }, task.content, task.marks));
 }
 
-/** The checked task's own paragraph, as the task's second paragraph. */
 function ownParagraphLater(): ProseMirrorNode {
   const { task, comment, heading } = checkedTask();
   return inTaskList(task.copy(Fragment.from([words(), comment, heading])));
 }
 
-/** The checked task's own paragraph cut out of its task: a document holding it alone. */
 function ownParagraphCut(): ProseMirrorNode {
   const { doc, comment } = checkedTask();
   return doc.copy(Fragment.from(comment));
 }
 
-/** An inline node as a case names it: its type, and its text or html value. */
 const html = (value: string) => `html ${JSON.stringify(value)}`;
 const text = (value: string) => `text ${JSON.stringify(value)}`;
 
-/** A paragraph of a tree that holds an html node or that the predicate takes: its parent's type
- *  and `checked`, its index in that parent, its inline nodes, and whether the predicate takes
- *  it. */
 interface Occurrence {
   readonly parent: string;
   readonly checked?: boolean | null;
@@ -163,7 +119,6 @@ interface Occurrence {
   readonly taken: boolean;
 }
 
-/** A paragraph at `index` of a list item whose `checked` is `checked`. */
 function inItem(
   checked: boolean | null,
   index: number,
@@ -173,7 +128,6 @@ function inItem(
   return { parent: "list_item", checked, index, inline, taken };
 }
 
-/** One case: its tree, and every paragraph of it that holds an html node, in document order. */
 interface Case {
   readonly name: string;
   readonly build: () => ProseMirrorNode;
@@ -278,15 +232,12 @@ const CASES: readonly Case[] = [
   },
 ];
 
-/** How a case names `node`, an inline node. */
 function inlineName(node: ProseMirrorNode): string {
   if (node.isText) return text(node.text ?? "");
   if (node.type.name === "html") return html(String(node.attrs.value));
   return node.type.name;
 }
 
-/** Every paragraph of `doc` that holds an html node or that the predicate takes, in document
- *  order, each judged at the parent and index it stands at. */
 function occurrencesOf(doc: ProseMirrorNode): Occurrence[] {
   const found: Occurrence[] = [];
   doc.descendants((node, _pos, parent, index) => {
@@ -305,7 +256,6 @@ function occurrencesOf(doc: ProseMirrorNode): Occurrence[] {
   return found;
 }
 
-/** The JSON paths of the `content` of each paragraph of `node` that the predicate takes. */
 function takenContentPaths(node: ProseMirrorNode, path = "$"): string[] {
   const paths: string[] = [];
   node.forEach((child, _offset, index) => {
@@ -316,8 +266,6 @@ function takenContentPaths(node: ProseMirrorNode, path = "$"): string[] {
   return paths;
 }
 
-/** Whether `item`, read off its JSON alone, is a task whose first child is a paragraph holding
- *  one html node, the comment. */
 function opensWithFormComment(item: DocumentJSON): boolean {
   const [first] = item.content ?? [];
   return (
@@ -330,8 +278,6 @@ function opensWithFormComment(item: DocumentJSON): boolean {
   );
 }
 
-/** The expected tree of `json`: a copy with the comment of each task that opens with it taken
- *  out, the task's state, the emptied paragraph and the blocks after it kept. */
 function withoutFormComments(json: DocumentJSON): DocumentJSON {
   if (json.content === undefined) return json;
   const content = json.content.map(withoutFormComments);
@@ -342,8 +288,6 @@ function withoutFormComments(json: DocumentJSON): DocumentJSON {
   return { ...json, content };
 }
 
-/** The JSON paths at which `b` differs from `a`: where one holds a key the other does not, or a
- *  value that is not the other's. */
 function differences(a: unknown, b: unknown, path = "$"): string[] {
   if (Bun.deepEquals(a, b, true)) return [];
   if (
@@ -366,8 +310,6 @@ function isNode(input: ProseMirrorNode | DocumentJSON): input is ProseMirrorNode
   return typeof input.type !== "string";
 }
 
-/** Draws `input` with the fixtures' schema and reports its HTML, its text and whether the input
- *  still has the same JSON. */
 function drawKeeping(
   window: Window,
   input: ProseMirrorNode | DocumentJSON,
@@ -385,8 +327,6 @@ function drawKeeping(
   };
 }
 
-/** ProseMirror's own drawing of `json` over the fixtures' schema, as HTML: what `drawDisplayTree`
- *  draws of a tree when given no option. */
 function referenceHTML(window: Window, json: DocumentJSON): string {
   const document = window.document as unknown as Document;
   const host = document.createElement("div");
@@ -484,14 +424,12 @@ for (const { name, build, occurrences } of CASES) {
   });
 }
 
-/** The trees that hold the checked task's own paragraph where it is not the form's. */
 const SHARING = [
   ["ordinary list item", ownParagraphInPlainItem],
   ["later paragraph", ownParagraphLater],
   ["context-free extracted fragment", ownParagraphCut],
 ] as const;
 
-/** The predicate's answer at each place `paragraph` stands in `doc`. */
 function judged(doc: ProseMirrorNode, paragraph: ProseMirrorNode): boolean[] {
   const answers: boolean[] = [];
   doc.descendants((node, _pos, parent, index) => {
@@ -503,8 +441,6 @@ function judged(doc: ProseMirrorNode, paragraph: ProseMirrorNode): boolean[] {
 for (const [place, build] of SHARING) {
   for (const qualifyingFirst of [true, false]) {
     const order = qualifyingFirst ? "the task first" : `the ${place} first`;
-    /** The checked task's document and the tree holding its paragraph at `place`, in this row's
-     *  order, each with whether the paragraph is the form's there. */
     const documents = (): [ProseMirrorNode, boolean][] => {
       const pair: [ProseMirrorNode, boolean][] = [
         [checkedTask().doc, true],
@@ -542,31 +478,24 @@ for (const [place, build] of SHARING) {
   }
 }
 
-/** Every element the live editor draws for an html node in `view`, hidden or not. */
 function commentElements(view: EditorView): Element[] {
   return Array.from(view.dom.querySelectorAll('span[data-type="html"]'));
 }
 
-/** The elements the live editor hides in `view`: each one the plugin's class is on. */
 function hiddenElements(view: EditorView): Element[] {
   return Array.from(view.dom.querySelectorAll(`.${TASK_FORM_COMMENT_CLASS}`));
 }
 
-/** The elements the live editor marks as selected in `view`: each one the plugin's second class
- *  is on. */
 function selectedElements(view: EditorView): Element[] {
   return Array.from(view.dom.querySelectorAll(`.${TASK_FORM_COMMENT_SELECTED_CLASS}`));
 }
 
-/** A Yjs document holding `doc`, as the server's copy of a document holds it. */
 function sharedDocument(doc: ProseMirrorNode): Y.Doc {
   const ydoc = new Y.Doc();
   prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
   return ydoc;
 }
 
-/** Where the first paragraph of `doc` that the predicate takes stands, and where its list item
- *  does: the paragraph is the item's first child, so it starts right inside the item. */
 function formParagraph(doc: ProseMirrorNode): { item: number; paragraph: number } {
   let found: { item: number; paragraph: number } | undefined;
   doc.descendants((node, position, parent, index) => {
@@ -579,8 +508,6 @@ function formParagraph(doc: ProseMirrorNode): { item: number; paragraph: number 
   return found;
 }
 
-/** The fixtures of the form: each a task, or a task in a task, whose first paragraph holds the
- *  comment alone and is followed by a block. */
 const FORMS = [
   "task-form-checked-heading",
   "task-form-unchecked-heading",
@@ -590,7 +517,6 @@ const FORMS = [
   "task-form-nested-task-unchecked",
 ] as const;
 
-/** The forms that hold one task. */
 const SINGLE_FORMS = FORMS.slice(0, 4);
 
 for (const { name, build, occurrences } of CASES) {
@@ -617,7 +543,6 @@ for (const { name, build, occurrences } of CASES) {
   });
 }
 
-/** Each block of `doc` in document order, by its type and, for a list item, its `checked`. */
 function blockShape(doc: ProseMirrorNode): string[] {
   const shape: string[] = [];
   doc.descendants((node) => {
@@ -633,18 +558,12 @@ for (const name of FORMS) {
   test(`task form comment/live/${name}: installing the plugin and drawing it changes neither the document, its Yjs fragment nor its Markdown`, async () => {
     const ydoc = sharedDocument(tree(name));
     const fragment = ydoc.getXmlFragment("prosemirror");
-    // Every write the editor makes to the shared document, from its load on.
     const written: Y.Transaction[] = [];
     ydoc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (transaction.changed.size > 0) written.push(transaction);
     });
     await withMarksEditor(ydoc, ({ handle, view }) => {
       expect(hiddenElements(view).length).toBeGreaterThan(0);
-      // The editor derives each heading's `id` from its words as it loads
-      // (`syncHeadingIdPlugin`), and the binding writes what the editor derived at its first
-      // update. So the first transaction, which changes no document, settles that write, and
-      // every write so far changes only the attributes the editor derives (`changesOnlyDerived`,
-      // ../src/sync-wire.mjs): the plugin wrote nothing of its own.
       view.dispatch(view.state.tr.setSelection(TextSelection.atStart(view.state.doc)));
       expect(written.every(changesOnlyDerived), "the editor's writes as it loaded").toBe(true);
       const doc = view.state.doc.toJSON();
@@ -656,8 +575,6 @@ for (const name of FORMS) {
       expect(occurrencesOf(view.state.doc)).toEqual(occurrencesOf(tree(name)));
       const stored = fragment.toString();
       const markdown = handle.getMarkdown();
-      // A transaction that changes no document draws the comment again from the set it has, and
-      // changes neither the editor's document, the shared one nor the Markdown.
       view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
       expect(hiddenElements(view).length).toBeGreaterThan(0);
       expect(view.state.doc.toJSON()).toEqual(doc);
@@ -674,7 +591,6 @@ for (const name of SINGLE_FORMS) {
         const doc = view.state.doc.toJSON();
         const markdown = handle.getMarkdown();
         const { paragraph } = formParagraph(view.state.doc);
-        // The comment is the paragraph's one child: it starts right inside the paragraph.
         const at = paragraph + (side === "before" ? 1 : 2);
         placeCaret(view, at);
         typeText(view, "WORD");
@@ -766,7 +682,6 @@ test("task form comment/live/a transaction that changes no document keeps the se
   });
 });
 
-/** Where the first node of `doc` past `past` that `wanted` takes starts and ends. */
 function firstNode(
   doc: ProseMirrorNode,
   wanted: (node: ProseMirrorNode) => boolean,
@@ -790,10 +705,8 @@ for (const name of SINGLE_FORMS) {
       const markdown = handle.getMarkdown();
       const drawn = taskFormCommentKey.getState(view.state);
       const { paragraph } = formParagraph(view.state.doc);
-      // The comment is the paragraph's one child: it starts right inside the paragraph.
       const before = paragraph + 1;
       const after = paragraph + 2;
-      // The words of the block after the paragraph, the heading's or the quote's.
       const words = firstNode(view.state.doc, (node) => node.isText, after);
       const at = view.state.doc;
       const selections: [what: string, selection: Selection, marked: boolean][] = [

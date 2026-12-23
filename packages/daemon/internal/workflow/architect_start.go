@@ -45,74 +45,19 @@ const (
 // a start and the narrowing of its held task is narrowed into the shape it stands in then. Decided
 // is the one value the reader leaves to its caller (ArchitectStartOf says why).
 type ArchitectStart struct {
-	// Root is the tree's root as the record holds it: its key, its tree, the generation the tree
-	// is open at, the phase it stands in and whether its run has stood in a phase of its own
-	// (record.Issue.TakenBack).
-	Root record.Issue
-	// Carried says a hand-over carried the root in at the generation it stands at, which the
-	// hand-over row of that generation says (ArchitectCarried): the root stands in the run that
-	// hand-over carried it into, in the phase that came with it or in one it has moved to since,
-	// which the record does not tell apart (ArchitectAtWork says why). The derivation reads it for
-	// a root past phase.Admitted alone, so the reader reads that row for such a root alone.
-	Carried bool
-	// GateCarried says the hand-over that carried the root in brought its design gate with it
-	// (record.HandedOverRoot.GateCarried), which it does where the tree it left had one. A tree
-	// whose root was reopened in its linger has its gate cleared, so its children are handed over
-	// with none, and their architects register their own steps
-	// (internal/prompts/roles/architect-root.md). The reader reads it with Carried.
-	GateCarried bool
-	// PhaseFinished says the phase a carried root stands in is over by its own terminating fact
-	// (PhaseFinished): it stands in merging and its pull request has merged, so the daemon starts
-	// no worker of that phase again: the promotion that opens its tree passes it over (admit's
-	// startMidPhaseMembers). The reader reads it for a carried root alone, the one root whose task
-	// names that phase's worker.
+	Root          record.Issue
+	Carried       bool
+	GateCarried   bool
 	PhaseFinished bool
-	// StackedMerge is the pull request whose merge finished a carried root's phase (PhaseFinished)
-	// where that merge went into another issue's branch or a join branch
-	// (record.PullRequest.MergedIntoIssueBase), nil for every other root. Such a merge is no merge
-	// of the root: it closes nothing and moves no phase (merged, transition), so the root stays in
-	// merging until a person closes it, or, after a merge into a join branch, whose change is on no
-	// base, until a later merge of the task's branch, and its task says so in the words the merge's
-	// notice uses (otherIssueBaseReason). The reader reads it with PhaseFinished, from the one row
-	// that answers both (phaseFinishedBy).
-	StackedMerge *record.PullRequest
-	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
-	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader
-	// reads them for a carried root alone, as it reads PhaseFinished.
-	Runs []record.Run
-	// Gate is the steps the deployment gates and the design gate rows the root holds now
-	// (record.Store.GatesOf). The zero value is a root that has registered nothing.
-	Gate record.TreeGate
-	// Served is the issue generation of the last confirmed task the tree's architect claim retired
-	// that carried one (record.Store.ArchitectServed), zero where that tree has no architect claim
-	// or its claim has retired no such task. It is a run, which the claim's own generation is not:
-	// that counts the claim's launches, and the claim is kept from one run to the next.
-	Served uint64
-	// ServedEntry is the phase entry of the last confirmed task that claim retired that carried
-	// one (supervise.Claim.ServedEntry, read by the same reader), zero where that tree has no
-	// architect claim or its claim has retired no such task. A confirmed task of no entry, such as
-	// a wake's, leaves it where it stood (supervise's retirePending, Claim.ServingEntry).
-	ServedEntry int64
-	// MembersRun says an issue of the root's tree other than the root stands past phase.Admitted
-	// in the workflow (record.Store.TreeMembersRun): a member a re-admitted tree's first run starts
-	// again (admit's startMidPhaseMembers), or one whose own first phase has started. The
-	// derivation reads it for a root at phase.Admitted alone (its fourth and fifth rules), so the
-	// reader reads it for such a root alone.
-	MembersRun bool
-	// Resting is each root that rests on the root's approval and is still in the workflow, as
-	// restingRootsTask writes it (dispatch://INFRA-3320, R8), empty where there is none. It is a
-	// fact of the record like the gate rows, so the reader fills it for every root: an ancestor
-	// the daemon recorded in no live tree when a root came to rest on its approval was queued no
-	// resting-root notice then (queueRestingRoot), and its start is where it hears of that root.
-	Resting string
-	// Decided is what a person decided on the tree while nobody in it could hear them, as
-	// KeptDecisionsTask writes it, empty where there is nothing.
-	Decided string
-	// Requested says the root's open next change carries a request for new work (D17): its
-	// generation is a next change (record.OnNextChange) and a request row stands carried by it.
-	// The derivation reads it before any other rule, so the owner is told the request's
-	// instruction (requestInstruction) whatever else holds of the root.
-	Requested bool
+	StackedMerge  *record.PullRequest
+	Runs          []record.Run
+	Gate          record.TreeGate
+	Served        uint64
+	ServedEntry   int64
+	MembersRun    bool
+	Resting       string
+	Decided       string
+	Requested     bool
 }
 
 // ArchitectStartOf reads from the record what the first task of root's architect is derived from
@@ -161,8 +106,6 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 	if start.Gate.Rows, err = store.GatesOf(ctx, tx, root.Key); err != nil {
 		return ArchitectStart{}, err
 	}
-	// The root is the reading daemon's own record, so its key's project is the daemon's, whose
-	// claim answers where two claim projects hold a root architect claim of it.
 	project, err := claim.ProjectToken(claim.ProjectOfKey(root.Key))
 	if err != nil {
 		return ArchitectStart{}, err
@@ -363,9 +306,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 	return task.String()
 }
 
-// architectLead is what leads every shape of a root architect's task: Decided, then Resting, a
-// blank line between them, either left out where it is empty, and the empty string where both
-// are.
 func architectLead(start ArchitectStart) string {
 	switch {
 	case start.Decided == "":
@@ -376,8 +316,6 @@ func architectLead(start ArchitectStart) string {
 	return start.Decided + "\n\n" + start.Resting
 }
 
-// changeCarriesRequest says whether issue's open next change (record.OnNextChange) carries a request
-// for new work that still holds: a request row its generation carries that no withdrawal ended.
 func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
 	if !record.OnNextChange(issue) {
 		return false, nil
@@ -391,15 +329,6 @@ func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, is
 	}), nil
 }
 
-// writeFreshTree writes the task of a tree nobody has architected: the whole first act, since
-// nothing of this tree has been claimed, decomposed or registered.
-//
-// Where a member of the tree runs (MembersRun, which reaches here at generation 1 alone), the
-// task says neither that nothing in the tree runs nor that nothing else starts it and no message
-// is coming: that member's worker runs, and its notices reach the architect. It closes on what
-// holds of the root itself, that its own first phase starts only once its design gate opens. It
-// still asks for the decomposition, since the architect files the children its spec names and
-// reads the ones already filed in Dispatch.
 func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 	runs, closing := " while nothing in it runs", " Nothing else starts this tree, and no message is coming."
 	if start.MembersRun {
@@ -412,32 +341,6 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 	task.WriteString(closing)
 }
 
-// writeCarriedPhase writes the task of a root a hand-over carried in. It stands in the run that
-// hand-over carried it into, with the phase records and the pull request the carry brought and,
-// where the hand-over row says so, the design gate (GateCarried), so it is asked for no spec and
-// no decomposition (internal/prompts/roles/architect-root.md).
-//
-// The phase it names is the phase the root stands in now, which is the phase that came with it
-// until the root moves on and one of that same run after. The record does not tell the two apart
-// — the hand-over row names no phase, and nothing else the promotion writes says the root still
-// stands where the carry put it (ArchitectAtWork says what was read) — so every clause here holds
-// of either. What its closing sentence says turns on that phase. A phase its own terminating fact
-// has already ended (PhaseFinished: merging, its pull request merged) starts no worker: the
-// promotion that opens the root's tree passes it over (admit's startMidPhaseMembers) and the merge
-// ended the work, and the root moves into verifying, where it waits for its checks and the rest of
-// its tree (closeMerged, judgeClose). A merge into another issue's branch or a join branch
-// (StackedMerge) ended the merger's work as well, but it moves nothing: it is no merge of the root,
-// which stays in merging (merged, transition), so the sentence says what the merge's notice says
-// of a root (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase
-// and that a person closes the root, or, for a join branch, that its change is on no base and the
-// root is not to be closed for it (joinMergeWords). Otherwise it turns on the role that works the
-// root at that phase
-// (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at
-// step the role of the open run of the root's step there, else of the step its plan names there):
-// the worker of a step a worker works is started by the daemon — by that promotion where the
-// carry put the root there, by the transition that moved it where it moved on — admitted and
-// accepting are the architect's own phases, and a phase no role works, which is held or a wait on
-// a person, starts no worker until the architect retries it or the person answers.
 func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	gate := ", and that hand-over brought no design gate"
 	if start.GateCarried {
@@ -468,9 +371,6 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	}
 }
 
-// writeGateStanding writes the task of a root that holds design gate rows while its gate is not
-// open: where its gate stands, step by step, and then the tree taken up from there. A spec is
-// registered under those rows already, so the task asks for no decomposition.
 func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch, carry that gate on from where it stands "+
@@ -478,14 +378,6 @@ func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 		start.Root.Key, ArchitectGateRowsLabel, gateStanding(start.Gate))
 }
 
-// writeGateOpen writes the task of a root at admitted whose design gate is open: where each step
-// stands, which says why it is open, and then the tree taken up from where it stands. Such a root
-// stands at admitted only while its first phase waits, so the task says what the daemon waits
-// for before it starts that phase: an admission slot, which a root released for the wait holds
-// none of, and the open children under it and the issues it is blocked by, which the waiting line
-// reads (blockers.waitsOf). It then says what the architect does about that wait in this turn:
-// each open child not released yet waits for its plan and its release, which the architect gives
-// (internal/prompts/roles/architect-root.md), so the task tells it not to wait for that phase.
 func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
@@ -496,11 +388,6 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }
 
-// writeEarlierGeneration writes the task of a tree that ran at an earlier generation. Re-admission
-// cleared that generation and its design gate with it, so the spec is registered again; the
-// children of the old decomposition are not filed again. The task says nothing of what runs in
-// the tree, since the re-admission starts again each member that stood mid-phase (admit's
-// startMidPhaseMembers), and says only what the root's own first phase waits for.
 func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and its tree %s and is open again at generation %d, holding an admission slot. "+
 		"Re-admission cleared the old generation and its design gate with it. "+
@@ -510,11 +397,6 @@ func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 	task.WriteString(" Decompose nothing anew. Its own first phase starts only once its design gate opens again.")
 }
 
-// writeGateAsk writes what the architect does about the design gate once the spec is written: a
-// request for approval of each document the deployment gates and a registration of each of their
-// steps, or, where it gates none, the one registration that opens the gate with no approval. again
-// is " again" for a tree whose earlier generation's gate re-admission cleared, and empty for a tree
-// registering a first time.
 func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string) {
 	switch {
 	case len(steps) == 1:
@@ -527,20 +409,6 @@ func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string
 	}
 }
 
-// gateStanding says where a root's design gate stands, one clause per step the tree is gated on
-// (record.TreeSteps: the deployment's steps, in its order, and a Verification document the root
-// registered beside a deployment that gates the spec alone): whether the root has registered the
-// step, at which document version, and what opened that version or what a person has said of it.
-// It reads the steps the gate holds the tree's work on (record.TreeGate.Required) rather than the
-// gated list, so a deployment that gates no step still reports the one registration that opens
-// its gate; under that deployment no person approves anything, so no clause of it names one. A
-// step open on an ancestor's approval (record.DesignGate.OnBasis) names that approval
-// (basisApproval) and that no person approved the root's version, never that a person approved it
-// (dispatch://INFRA-3320, R2). A changes request below the registered version is an answer to a
-// document the architect has moved past, which leaves the current version unanswered. Whether a
-// step is open is the standing the tree was last told (record.ToldStanding), as every text reads
-// it, and a person's approval of an older version that Dispatch reports current for the latest is
-// named with that version (approvedAtWords, dispatch://INFRA-6065 R3).
 func gateStanding(gate record.TreeGate) string {
 	steps := gate.Required()
 	said := make([]string, 0, len(steps))
@@ -572,8 +440,6 @@ func gateStanding(gate record.TreeGate) string {
 	return strings.Join(said, "; ")
 }
 
-// gatedDocuments names every gated step's own document, in the deployment's order, as a sentence
-// lists them (listed): "its Verification document and its primary document".
 func gatedDocuments(steps []record.DesignStep) string {
 	named := make([]string, len(steps))
 	for i, step := range steps {

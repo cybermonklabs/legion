@@ -91,7 +91,6 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 			}
 		}
 	}
-	// The report route and outbox start have separate adapter tests.
 	for _, tc := range []struct {
 		name      string
 		act, want run
@@ -117,7 +116,7 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 		{"check_bound",
 			func(_ *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 				end(rig, first)
-				rig.now = second.BoundAt.Add(time.Hour) // Both are due; the fact names the first.
+				rig.now = second.BoundAt.Add(time.Hour)
 				rig.fact(intake.CheckBound{Issue: waitRoot, OpenedAt: first.OpenedAt})
 			}, started(true)},
 		{"report",
@@ -139,7 +138,6 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 			func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 				rig.seedChild(waitChild, phase.Done, "done")
 				child := rig.issue(waitChild)
-				// The record keys a pull request by its repository and number, and the root holds #42.
 				second.Number = 44
 				seedPR(t, rig.pool, record.PullRequest{Issue: child.Key, Repo: waitRepo, Number: second.Number,
 					Branch: "legion/" + child.Key, Base: "main", State: record.PullRequestMerged, MergeSHA: second.MergeSHA})
@@ -161,7 +159,6 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				if got := rig.rows(child.Key, "issue_suspend"); got != 0 {
 					t.Fatalf("leave with the earlier check open queued %d pod suspensions, want none", got)
 				}
-				// Close the remaining check without effects, so the only suspension can come from leave.
 				first.ClosedAt, first.Outcome, first.LookOpen = &rig.now, record.CheckRecorded, false
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 					return record.NewStore().PutProductionCheck(t.Context(), tx, first)
@@ -175,7 +172,6 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 			}},
 		{"re-entry",
 			func(t *testing.T, rig *waitRig, _, _ record.ProductionCheck) {
-				// The re-entry API reads a child in a running tree.
 				root := rig.issue(waitRoot)
 				root.Key, root.Tree, root.Phase, root.Status = waitChild, waitChild, phase.Implementing, "in_progress"
 				seedIssue(t, rig.pool, root)
@@ -265,7 +261,6 @@ func TestAResultOpensNoLookOnACheckOfAnEarlierGeneration(t *testing.T) {
 	rig.seedCheck(waitRoot, waitGeneration-1, waitRootMerge, record.CheckNotRun)
 	old := *productionCheck(t, rig.pool, waitRoot)
 	answer := answerOf(waitRoot, nil, noResult("c-after", waitRootMerge))
-	// Record the preceding read without letting its handler open the current check.
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		encoded, err := json.Marshal(answer)
 		if err != nil {
@@ -431,7 +426,6 @@ func TestAFailedClaimCountsAgainstTheCheckItWorked(t *testing.T) {
 	if got.LookOpen || got.FailedLooks != 1 || !got.Open() || !reflect.DeepEqual(other, second) {
 		t.Fatalf("after named failure: first = %+v, second = %+v, want only the first to back off", got, other)
 	}
-	// A stored fact without an opening still uses the release-before reading of the newest row.
 	fact.OpenedAt = time.Time{}
 	rig.fact(fact)
 	if after := readNamedCheck(t, rig, first); !reflect.DeepEqual(after, got) {
@@ -452,7 +446,6 @@ func TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts(t *testing.T
 		return record.NewStore().PutProductionCheck(t.Context(), tx, first)
 	})
 	first = readNamedCheck(t, rig, first)
-	// The failed claim still serves A for reporting, but failed trying to deliver B's look.
 	previous := supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}
 	pending := supervise.CheckLook{Look: second.Looks, OpenedAt: second.OpenedAt}
 	failure := failedClaim(waitRoot, claim.RoleTester)
@@ -530,7 +523,6 @@ func TestAFailedClaimNamingALookThatNoLongerHoldsChargesNoCheck(t *testing.T) {
 		status := PhaseStatus(at)
 		for _, tc := range []struct {
 			name string
-			// look readies the checks and answers the look the failed claim's pending task names.
 			look func(t *testing.T, rig *waitRig, first record.ProductionCheck) supervise.CheckLook
 		}{
 			{"a stale look number", func(t *testing.T, rig *waitRig, first record.ProductionCheck) supervise.CheckLook {

@@ -2,7 +2,7 @@
 # If this test fails because it is brittle, delete it.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits)
+readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits render)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -20,6 +20,87 @@ if [ "$#" -ne 1 ] || ! "$part_known"; then
       'rc=0; for p in $(bash loadtest/cluster/cluster.test.sh --parts); do bash loadtest/cluster/cluster.test.sh "$p" || rc=1; done; [ "$rc" = 0 ]'
   } >&2
   exit 2
+fi
+
+# Rendering needs no Kubernetes, registry, or download. The fixture root has the same
+# package and tool paths as the checkout, but its fetch command can only return our Helm.
+part_render() (
+  local here repo cluster tools helm tool out
+  local -a chart
+  here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+  helm=$(command -v helm) || { printf 'FAIL: render needs the pinned Helm on PATH\n' >&2; exit 1; }
+  repo=$(mktemp -d "${TMPDIR:-/tmp}/cluster-render.XXXXXX")
+  trap 'rm -rf -- "$repo"' EXIT
+  cluster=$repo/packages/envoy/loadtest/cluster
+  tools=$repo/bin
+  out=$repo/nats.yaml
+  mkdir -p "$cluster" "$tools" "$repo/.github/scripts"
+  cp -- "$here/../common.sh" "$cluster/.."
+  cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml,nats-*.tgz} "$cluster/"
+  chart=("$cluster"/nats-*.tgz)
+  if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
+    printf 'FAIL: expected exactly one vendored chart in %s\n' "$cluster" >&2
+    exit 1
+  fi
+  for tool in bash dirname mktemp cp sha256sum cut grep head sed sort tr cat mv rm; do
+    ln -s "$(command -v "$tool")" "$tools/$tool"
+  done
+  export RENDER_FETCH_LOG=$repo/fetch.log RENDER_HELM=$helm
+  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$1" = helm ]
+printf '%s\n' "$1" >>"$RENDER_FETCH_LOG"
+cp -- "$RENDER_HELM" "$2"
+EOF
+  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+
+  render() {
+    PATH=$tools "$BASH" "$cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$out"
+  }
+  fail_render() {
+    printf 'FAIL: %s\n' "$1" >&2
+    cat "$repo/render.log" >&2
+    exit 1
+  }
+
+  printf 'changed chart\n' >>"${chart[0]}"
+  if render >"$repo/render.log" 2>&1; then
+    fail_render 'render accepted a changed chart'
+  fi
+  grep -Fq "${chart[0]} has sha256 " "$repo/render.log" &&
+    grep -qE 'has sha256 [0-9a-f]{64}, not [0-9a-f]{64}; refusing it' "$repo/render.log" ||
+    fail_render 'render did not diagnose the changed chart'
+  [[ ! -e $RENDER_FETCH_LOG && ! -e $out && ! -e $out.tmp ]] ||
+    fail_render 'render fetched Helm or wrote output before the chart check'
+  cp -- "$here/${chart[0]##*/}" "${chart[0]}"
+
+  # Without Helm, only the fixture's fetch command can supply it. Reject a fetch that
+  # returned the wrong version and prove the same path renders with the pinned one.
+  printf '#!/bin/sh\nprintf "v0.0.0\\n"\n' >"$repo/wrong-helm"
+  chmod +x "$repo/wrong-helm"
+  if RENDER_HELM=$repo/wrong-helm render >"$repo/render.log" 2>&1; then
+    fail_render 'render accepted the wrong fetched Helm version'
+  fi
+  [[ $(<"$RENDER_FETCH_LOG") == helm && ! -e $out ]] &&
+    grep -qF 'gave a helm that answers v0.0.0, and HELM pins' "$repo/render.log" ||
+    fail_render 'render did not diagnose the wrong fetched Helm'
+  rm -- "$RENDER_FETCH_LOG"
+  render >"$repo/render.log" 2>&1 || fail_render 'render using fetched Helm failed'
+  [[ $(<"$RENDER_FETCH_LOG") == helm ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
+    fail_render 'fetched Helm did not reproduce the NATS manifest'
+
+  rm -- "$RENDER_FETCH_LOG" "$out"
+  ln -s "$helm" "$tools/helm"
+  render >"$repo/render.log" 2>&1 || fail_render 'render using Helm on PATH failed'
+  [[ ! -e $RENDER_FETCH_LOG ]] && cmp -s "$here/manifests/nats.yaml" "$out" ||
+    fail_render 'Helm on PATH fetched a tool or did not reproduce the NATS manifest'
+  printf 'PASS: the vendored NATS chart renders offline, and a changed chart or wrong Helm is refused\n'
+)
+
+if [[ $cluster_test_part == render ]]; then
+  part_render
+  exit
 fi
 
 if [ ! -v CLUSTER_TEST_MARK ]; then

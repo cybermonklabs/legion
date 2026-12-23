@@ -7,13 +7,6 @@ import (
 	"strings"
 )
 
-// The labels of labels.json are the calibration of the judge (R13): JudgeCalibrationAnswers
-// answers of answer tasks, each labelled pass or fail against its task's facts by two agents of
-// different model families, each on its own, and then agreed between them with the discussion
-// that agreed it. The eval program puts each answer to the judge, rendered by chips.RenderAnswer
-// against the seed, and prints how many of the agreed labels the judge's verdict meets, against
-// JudgeAgreementFloor.
-
 // The two labels an answer takes.
 const (
 	LabelPass = "pass"
@@ -26,8 +19,6 @@ const (
 // a link to another item with words of its own as those words - which is also what the judge reads
 // it as. Every label of the file was given on that rendering.
 type Labels struct {
-	// Labellers are the two agents that labelled every answer, by the name each label gives, and
-	// the model family each runs on.
 	Labellers []Labeller       `json:"labellers"`
 	Answers   []LabelledAnswer `json:"answers"`
 }
@@ -43,16 +34,11 @@ type Labeller struct {
 // label is given to the answer as the person reads it, rendered by chips.RenderAnswer against the
 // seed's store.
 type LabelledAnswer struct {
-	// Task is the task the answer answers, whose words and facts the judge reads it against.
-	Task string `json:"task"`
-	// Answer is the raw answer, its markdown as the run wrote it, links and all.
-	Answer string `json:"answer"`
-	// Labels is each labeller's own label, by its name, with its reason, given before the two
-	// compared.
-	Labels []Label `json:"labels"`
-	// Label is the label the two agreed, and Discussion how: empty where they gave it alike.
-	Label      string `json:"label"`
-	Discussion string `json:"discussion,omitempty"`
+	Task       string  `json:"task"`
+	Answer     string  `json:"answer"`
+	Labels     []Label `json:"labels"`
+	Label      string  `json:"label"`
+	Discussion string  `json:"discussion,omitempty"`
 }
 
 // Label is one labeller's label of an answer.

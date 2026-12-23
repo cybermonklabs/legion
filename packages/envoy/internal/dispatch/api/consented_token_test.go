@@ -22,16 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// consentedTokenRig is a broker-token rig whose person, brokerTestPerson, signs in with a session
-// cookie, and that cookie.
 type consentedTokenRig struct {
 	*brokerTokenRig
 	cookie *http.Cookie
 }
 
-// newConsentedTokenRig is newBrokerTokenRigOn on a server whose identity is the session cookie
-// (identity.CookieIdentity), with a live session for brokerTestPerson and the cookie that carries
-// it.
 func newConsentedTokenRig(t *testing.T) consentedTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
@@ -50,8 +45,6 @@ func newConsentedTokenRig(t *testing.T) consentedTokenRig {
 	return consentedTokenRig{brokerTokenRig: rig, cookie: cookie}
 }
 
-// asBrowser carries one request through the server as the person's browser: the session cookie
-// and no other credential.
 func (r consentedTokenRig) asBrowser(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := brokerRequest(t, method, path, body, "", "")
@@ -59,7 +52,6 @@ func (r consentedTokenRig) asBrowser(t *testing.T, method, path string, body any
 	return r.serve(request)
 }
 
-// storedAuthor is the author the comments table holds for the comment id names.
 func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 	t.Helper()
 	var raw []byte

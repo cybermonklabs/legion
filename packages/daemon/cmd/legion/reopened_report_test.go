@@ -15,18 +15,13 @@ import (
 	"testing"
 	"time"
 
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// reportRequested is the moment of the controller's accepted todo in each issue the report test
-// reads.
 var reportRequested = time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 
-// reportIssue is one issue as the stand-in Dispatch serves it: its event log, each version of its
-// close-wait.md, what each version of its Verification document changed, and whether the second
-// page of its log answers 500, a page of events the report cannot read.
 type reportIssue struct {
 	events    []json.RawMessage
 	failPage  bool
@@ -34,8 +29,6 @@ type reportIssue struct {
 	changes   map[int]dispatch.ArtifactChanges
 }
 
-// reportDispatch is Dispatch as `legion reopened-report` reads it, which takes only the
-// credential scheme names with token, and counts each request it was sent.
 type reportDispatch struct {
 	url    string
 	scheme string
@@ -45,7 +38,6 @@ type reportDispatch struct {
 	asked  []string
 }
 
-// newReportDispatch serves issues, taking each request whose Authorization is scheme and token.
 func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*reportIssue) *reportDispatch {
 	t.Helper()
 	d := &reportDispatch{scheme: scheme, token: token, issues: issues}
@@ -137,20 +129,17 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 	return d
 }
 
-// requests is each path the stand-in was asked, in order.
 func (d *reportDispatch) requests() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]string(nil), d.asked...)
 }
 
-// writeReportJSON answers value as JSON.
 func writeReportJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// reportLog writes one issue's Dispatch log for the stand-in, each event at the next sequence.
 type reportLog struct {
 	t     *testing.T
 	key   string
@@ -158,12 +147,10 @@ type reportLog struct {
 	waits int
 }
 
-// newReportLog is the log of key, empty.
 func newReportLog(t *testing.T, key string) *reportLog {
 	return &reportLog{t: t, key: key, issue: &reportIssue{closeWait: map[int]string{}, changes: map[int]dispatch.ArtifactChanges{}}}
 }
 
-// event appends one event of typ by actor at at, carrying payload, as Dispatch's log serves it.
 func (l *reportLog) event(typ string, actor dispatch.Actor, at time.Time, payload map[string]any) {
 	l.t.Helper()
 	seq := int64(len(l.issue.events) + 1)
@@ -178,14 +165,11 @@ func (l *reportLog) event(typ string, actor dispatch.Actor, at time.Time, payloa
 	l.issue.events = append(l.issue.events, encoded)
 }
 
-// status appends an issue event of the daemon's that leaves the issue at status.
 func (l *reportLog) status(at time.Time, status string) {
 	l.event("issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(l.key)}, at,
 		map[string]any{"key": l.key, "status": status, "changed": []string{"status"}})
 }
 
-// wait appends the daemon's next version of close-wait.md, rendered from stored as the daemon
-// renders it (record.CloseWaitDocument).
 func (l *reportLog) wait(at time.Time, stored record.StoredWait) {
 	l.t.Helper()
 	encoded, err := json.Marshal(stored)
@@ -206,8 +190,6 @@ func (l *reportLog) wait(at time.Time, stored record.StoredWait) {
 	l.event("artifact.version", daemon, at, map[string]any{"artifact_id": "cw-" + l.key, "version": map[string]int{"number": l.waits}})
 }
 
-// reopenedLog is an issue whose first work merged and closed, then the controller's todo at
-// reportRequested, the change it started open, and that change's first phase started at once.
 func reopenedLog(t *testing.T, key string) *reportLog {
 	l := newReportLog(t, key)
 	l.event("issue.created", dispatch.Actor{Kind: "user", ID: "operator@example.com"}, reportRequested.Add(-96*time.Hour),
@@ -222,15 +204,11 @@ func reopenedLog(t *testing.T, key string) *reportLog {
 	return l
 }
 
-// ownerEdit appends version 4 of the Verification document by the owner, adding a check block.
 func (l *reportLog) ownerEdit(at time.Time) {
 	l.issue.changes[4] = dispatch.ArtifactChanges{Blocks: []dispatch.BlockChange{{ID: "c-export", Type: "check", Change: dispatch.ChangeAdded}}}
 	l.event("artifact.version", dispatch.Actor{Kind: "session", ID: "ses-owner"}, at, map[string]any{"artifact_id": "vr-" + l.key, "version": map[string]int{"number": 4}})
 }
 
-// reportIssues is the three issues the report test reads: ACME-1, whose owner wrote a check during
-// the change's first phase and whose change merged as pull request #51; ACME-2, whose log's second
-// page cannot be read; and ACME-3, whose change is still open.
 func reportIssues(t *testing.T) map[string]*reportIssue {
 	written := reopenedLog(t, "ACME-1")
 	written.ownerEdit(reportRequested.Add(time.Hour))
@@ -246,8 +224,6 @@ func reportIssues(t *testing.T) map[string]*reportIssue {
 	return map[string]*reportIssue{"ACME-1": written.issue, "ACME-2": unreadable.issue, "ACME-3": open.issue}
 }
 
-// reportConfig writes a controller.yaml naming the project ACME, dispatchURL and the lines extra
-// (its Dispatch credential), and answers its path.
 func reportConfig(t *testing.T, dispatchURL string, extra ...string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -264,7 +240,6 @@ func reportConfig(t *testing.T, dispatchURL string, extra ...string) string {
 	return path
 }
 
-// reportLines is each line the report printed, its fields, by the line's first word.
 func reportLines(stdout string) map[string][][]string {
 	lines := map[string][][]string{}
 	for line := range strings.Lines(stdout) {
@@ -276,7 +251,6 @@ func reportLines(stdout string) map[string][][]string {
 	return lines
 }
 
-// fieldsOf is the lines of kind whose first field is key.
 func fieldsOf(lines map[string][][]string, kind, key string) [][]string {
 	var of [][]string
 	for _, fields := range lines[kind] {

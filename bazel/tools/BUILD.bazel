@@ -1,7 +1,10 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_command.bzl", "go_module_command")
+load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load(":defs.bzl", "go_sdk_tool", "linux_tool")
+load(":quint_home.bzl", "quint_home")
 
 exports_files(
     [
@@ -44,6 +47,30 @@ go_sdk_tool(
 go_sdk_command(
     name = "gofmt",
     command = "cmd/gofmt",
+    visibility = ["//visibility:public"],
+)
+
+# The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
+go_module_proxy(
+    name = "nats_server_config_reloader_modules",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+)
+
+go_module_command(
+    name = "nats_server_config_reloader",
+    srcs = ["//tools:pinned_nats_server_config_reloader"],
+    gotags = ["timetzdata"],
+    package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
+    proxy = ":nats_server_config_reloader_modules",
+    visibility = ["//visibility:public"],
+    x_defs = {"main.Version": "0.24.0"},
+)
+
+go_module_command(
+    name = "go-licenses",
+    srcs = ["//tools:pinned_go_licenses"],
+    package = "github.com/google/go-licenses/v2",
+    proxy = "@go_module_proxy_go_licenses//:proxy",
     visibility = ["//visibility:public"],
 )
 
@@ -113,6 +140,7 @@ genrule(
         "prepush-strace/ioctl-const.patch",
         "prepush-strace/next-event.patch",
         "prepush-strace/sched-attr.patch",
+        "prepush-strace/sigreturn-unused.patch",
         "prepush-strace/source.json",
         "@prepush_strace_source//:strace.tar.xz",
     ],
@@ -156,6 +184,12 @@ alias(
 )
 
 linux_tool(
+    name = "prometheus_nats_exporter",
+    repository = "prometheus_nats_exporter",
+    target = "prometheus-nats-exporter",
+)
+
+linux_tool(
     name = "omp",
     arm64 = False,
     repository = "omp",
@@ -171,7 +205,6 @@ linux_tool(
 
 linux_tool(
     name = "gh",
-    arm64 = False,
     repository = "gh",
     target = "gh",
 )
@@ -264,6 +297,34 @@ linux_tool(
     name = "ryl",
     repository = "ryl",
     target = "ryl",
+)
+
+linux_tool(
+    name = "apalache_dist",
+    repository = "apalache",
+    target = "dist",
+)
+
+quint_home(
+    name = "model_quint_home",
+    srcs = [
+        ":apalache_dist",
+        ":quint_evaluator",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+linux_tool(
+    name = "temurin_jre",
+    repository = "temurin_jre",
+    target = "release",
+)
+
+linux_tool(
+    name = "temurin_jre_files",
+    repository = "temurin_jre",
+    row = False,
+    target = "jre",
 )
 
 linux_tool(

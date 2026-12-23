@@ -10,18 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-// The byte budget of each stage a native message passes through, as functions of the source
-// limit (ENVOY_NOTIFICATIONS' max_msg_size, the largest source it admits, header block and body
-// together) and the context cap, which bounds a session copy's Envoy-Session-Contexts. The
-// constants these read (FanoutCopyHeaderBaseBytes, RoleCopyHeaderMaxBytes,
-// RepublishHeaderGrowthBytes, SessionServiceFrameHeaderBaseBytes, RoleServiceFrameHeaderMaxBytes,
-// StoredReadPageMetadataMaxBytes) are computed in packages/contracts/src/envoy-native-frames.ts,
-// whose doc comments give each derivation, and generated into this package;
-// fixtures/envoy-native/budgets.json holds them and these functions' values for both languages.
-// Every header block they bound stays under JetStreamHeaderMaxBytes for every admitted source and
-// context cap, whatever that source's own header block holds, since no builder copies it. Each
-// function refuses an input whose budget would pass JSONSequenceMax (checkBudget).
-
 func checkSourceLimit(sourceLimit int64) error {
 	if sourceLimit < 1 || sourceLimit > JSONSequenceMax {
 		return fmt.Errorf("native: source limit %d is not a positive byte count", sourceLimit)
@@ -29,10 +17,6 @@ func checkSourceLimit(sourceLimit int64) error {
 	return nil
 }
 
-// checkBudget returns budget, the budget an input of value bytes gives, and refuses it past
-// JSONSequenceMax (2^53 − 1): the TypeScript twins compute each budget as a JavaScript number,
-// which past it no longer holds every whole number, so both languages refuse the input rather than
-// answer apart. An input is at most JSONSequenceMax, so no budget here overflows an int64.
 func checkBudget(budget int64, input string, value int64) (int64, error) {
 	if budget > JSONSequenceMax {
 		return 0, fmt.Errorf("native: %s %d gives a budget past %d bytes", input, value, int64(JSONSequenceMax))
@@ -99,8 +83,6 @@ type StoredReadItem struct {
 	Seq      uint64
 	Subject  string
 	StoredAt time.Time
-	// Envelope is the stored envelope's bytes, which the page carries as standard base64 with
-	// padding.
 	Envelope []byte
 }
 

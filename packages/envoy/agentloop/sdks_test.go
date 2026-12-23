@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/agentloop/responsessdk"
 )
 
-// init registers, for every test of the package, the SDKs agentloop/protocols registers for a
-// binary. The package's own tests cannot import agentloop/protocols, which imports agentloop, so
-// they register the two packages it registers, which import no part of agentloop.
 func init() {
 	UseAnthropic(anthropicsdk.SDK{})
 	UseResponses(responsessdk.SDK{})
@@ -23,8 +20,9 @@ func init() {
 // refuses it before it converts a message. Control: openai-chat, which runs on neither SDK, runs
 // in the same binary, and its call reaches the endpoint.
 //
-//nolint:paralleltest // nor are its rows: it takes out the SDKs init registered and puts them back when it ends, and every other row on anthropic-messages, azure-anthropic or openai-responses needs them. go test starts the body of a test that calls t.Parallel only once every test that does not has returned, so none of those rows runs beside it.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // nor are its rows: it takes out the SDKs init registered and puts them back when it ends, and every other row on anthropic-messages, azure-anthropic or openai-responses needs them. go test starts the body of a test that calls t.Parallel only once every test that does not has returned, so none of those rows runs beside it.
 func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 	anthropic, responses := anthropicUsed.Load(), responsesUsed.Load()
 	t.Cleanup(func() {

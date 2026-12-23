@@ -39,10 +39,8 @@ import type {
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DeliveryPage } from "./DeliveryPage";
 
-// The list view, so the page renders without the timeline chart, whose library needs a canvas.
 const DELIVERY_URL =
   "/delivery?mode=list&from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
-/** The custom window DELIVERY_URL names, as the page subscribes it. */
 const URL_WINDOW = { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" };
 
 const emptyCounts = {
@@ -68,8 +66,6 @@ const NOT_CONFIGURED = "DELIVERY_NOT_CONFIGURED";
 const notConfiguredMessage =
   "delivery is not configured; set delivery_settings through PUT /api/v1/settings/delivery";
 
-/** The measures the timeline's body still carries for the page's window, with nothing in them:
- *  the page draws none of them. */
 const emptyMeasures: DeliveryMeasuresResponse = {
   window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
   computed_at: "2024-06-02T00:00:00Z",
@@ -143,7 +139,6 @@ const emptyTimeline: DeliveryTimelineWithMeasures = {
   window: { from: "2024-06-01T00:00:00Z", to: "2024-06-02T00:00:00Z" },
 };
 
-/** A session group of two sessions, as the page's answer lists it. */
 const RELEASE_CREW: DeliverySessionGroup = {
   created_at: "2026-10-11T00:00:00Z",
   created_by: { id: "alice@example.com", kind: "user" },
@@ -154,15 +149,11 @@ const RELEASE_CREW: DeliverySessionGroup = {
   updated_by: { id: "alice@example.com", kind: "user" },
 };
 
-/** How many pull requests each of `RELEASE_CREW`'s two sessions and one session outside it have,
- *  and their titles, as the page's answer counts and names them. */
 const RELEASE_CREW_SESSIONS = {
   session_pr_counts: { s1: 2, s2: 1, s3: 1 },
   session_titles: { s1: "Planner one", s2: "Planner two", s3: "Reviewer" },
 };
 
-/** The router's query string, where a test reads what the page wrote to the URL, and the key of
- *  its location, which every write of the address makes anew, even one of the same query. */
 function LocationProbe() {
   const location = useLocation();
   return (
@@ -172,8 +163,6 @@ function LocationProbe() {
   );
 }
 
-/** The unit DOM lays nothing out, so the box the list's rows scroll in reports a height and
- *  each drawn row its own: without them the table has no window to draw and lists no row. */
 function measureList(): () => void {
   const box = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   const row = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -197,8 +186,6 @@ function measureList(): () => void {
   };
 }
 
-/** Renders the page at `url`, in a box of its own at the end of the document, else in
- *  `container`. */
 function renderPage(url = DELIVERY_URL, { container }: { container?: HTMLElement } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   restoreLayout = measureList();
@@ -216,16 +203,11 @@ function renderPage(url = DELIVERY_URL, { container }: { container?: HTMLElement
   return queryClient;
 }
 
-/** The one panel the page's filter trigger opens, which holds the four facets that are no
- *  column of the list while the List view is chosen, and all nine on the Timeline. It is
- *  portalled out of the page, so its controls are found in the document rather than inside the
- *  row. */
 async function openFilterPanel(user: UserEvent): Promise<void> {
   const trigger = screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
   if (trigger.getAttribute("aria-expanded") !== "true") await user.click(trigger);
 }
 
-/** A facet of that panel, by the concept it picks from. */
 async function panelFacet(user: UserEvent, label: string): Promise<HTMLElement> {
   await openFilterPanel(user);
   return screen.getByRole("button", { name: new RegExp(`^${label}: `) });
@@ -236,7 +218,6 @@ function currentSearch(): URLSearchParams {
 }
 
 let sockets: FakeLiveSockets;
-/** Puts back the measurements `measureList` replaced, for a test that rendered the page. */
 let restoreLayout: (() => void) | undefined;
 beforeEach(() => {
   sockets = installFakeLiveSockets();
@@ -247,7 +228,6 @@ afterEach(() => {
   restoreLayout = undefined;
 });
 
-/** The page's live socket, once the page has opened one, as Dispatch accepts it. */
 async function openSocket(): Promise<FakeLiveSocket> {
   await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
   const socket = sockets.latest();
@@ -255,7 +235,6 @@ async function openSocket(): Promise<FakeLiveSocket> {
   return socket;
 }
 
-/** The newest subscribe frame of `kind` the page has sent on `socket`, once it has sent one. */
 function subscription(
   socket: FakeLiveSocket,
   kind: DeliveryLiveView["kind"]
@@ -263,7 +242,6 @@ function subscription(
   return waitFor(() => socket.subscribed(kind));
 }
 
-/** The newest subscribe frame of `view`'s kind, once it subscribes `view`. */
 function subscriptionTo(socket: FakeLiveSocket, view: DeliveryLiveView): Promise<LiveSubscribe> {
   return waitFor(() => {
     const frame = socket.subscribed(view.kind);
@@ -272,12 +250,10 @@ function subscriptionTo(socket: FakeLiveSocket, view: DeliveryLiveView): Promise
   });
 }
 
-/** Dispatch sends `frame` to the page. */
 function serve(socket: FakeLiveSocket, frame: LiveServerFrame): void {
   act(() => socket.receive(frame));
 }
 
-/** The page subscribed its timeline, and Dispatch answered with `body`. */
 async function answered(body: DeliveryTimelineWithMeasures): Promise<FakeLiveSocket> {
   const socket = await openSocket();
   const { sub } = await subscription(socket, "timeline");
@@ -318,8 +294,6 @@ test("an unconfigured timeline shows the setup form in its place, reading no set
     ).toBeDefined();
     expect(screen.queryByRole("button", { name: "Timeline" })).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    // DELIVERY_NOT_CONFIGURED already says no record is stored: the form's fields are there at
-    // once, empty, with no read of the record and no loading line.
     expect(screen.queryByText("Loading delivery settings…")).not.toBeInTheDocument();
     expect((screen.getByLabelText("Deploy repository") as HTMLInputElement).value).toBe("");
 
@@ -337,8 +311,6 @@ test("an unconfigured timeline shows the setup form in its place, reading no set
     await waitFor(() => expect(putDeliverySettings).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
-    // The save reads nothing again: the page stays subscribed, and Dispatch answers that same
-    // subscription once a configuration exists.
     expect(socket.subscribes()).toHaveLength(1);
     expect(queryClient.isFetching()).toBe(0);
     serve(socket, snapshotFrame(sub, emptyTimeline));
@@ -363,15 +335,11 @@ test("a reconnect while the timeline is unconfigured keeps the setup form and it
   await user.paste("acme/widgets");
   const draft = () => (screen.getByLabelText("Deploy repository") as HTMLInputElement).value;
 
-  // Coming back to the tab (TanStack's focus listener is on `window`) reads nothing.
   act(() => {
     window.dispatchEvent(new Event("visibilitychange"));
   });
   expect(socket.subscribes()).toHaveLength(1);
 
-  // Dispatch restarts: the page opens a new socket within the first attempt's spread (its draw
-  // pinned to the start of the window here) and subscribes again. Any render of the timeline's
-  // body while that waits would unmount the form, so the draft surviving says none happened.
   const random = spyOn(Math, "random").mockReturnValue(0);
   act(() => socket.drop(1012));
   random.mockRestore();
@@ -507,7 +475,6 @@ test("the filter panel offers each value with its count, subscribes a pick and k
   const socket = await answered(timeline);
 
   expect(await screen.findByText("1 PR in current filter/window")).toBeDefined();
-  // The four facets that are no column sit behind the row's one trigger.
   expect((await panelFacet(user, "Repository")).textContent).toBe("Any repository");
   await user.click(await panelFacet(user, "Priority"));
   const priorityOptions = within(screen.getByRole("listbox", { name: "Priority options" }));
@@ -515,11 +482,9 @@ test("the filter panel offers each value with its count, subscribes a pick and k
   expect(options).toEqual(["No issue3", "P01"]);
   await user.click(priorityOptions.getByRole("option", { name: /^P0/ }));
 
-  // Dispatch applies the facets: the pick is a view of its own, its query the GET route's.
   await subscriptionTo(socket, { kind: "timeline", window: URL_WINDOW, query: "priority=P0" });
   expect((await panelFacet(user, "Priority")).textContent).toBe("1 selected");
 
-  // The issue is a column of the list, so its filter sits on that column's own header.
   await user.click(screen.getByRole("button", { name: "Filter Issue" }));
   expect(screen.getByRole("option", { name: /ACME-1 — Ship widgets/ })).toBeDefined();
 
@@ -534,7 +499,6 @@ test("the filter panel offers each value with its count, subscribes a pick and k
   ]);
   await user.click(within(panelOf(colorBy)).getByRole("option", { name: "Component" }));
   expect(colorBy).toHaveAccessibleName("Color merges by Component");
-  // The list's dot follows the colour-by facet, and the row reads its issue with its priority.
   expect(screen.getByText("ACME-1 · P0")).toBeDefined();
 });
 
@@ -548,7 +512,6 @@ test("the header names the window and the freshness row the prototype's six sour
   expect(await screen.findByRole("heading", { name: "Delivery timeline" })).toBeDefined();
   const generated = await screen.findByText(/^Generated .* · window/);
   expect(generated.textContent).not.toContain("1970");
-  // No brush window in the URL: nothing to clear.
   expect(screen.queryByRole("button", { name: "clear brush window" })).toBeNull();
   const row = screen.getByRole("region", { name: "Source freshness" });
   const sources = [...row.querySelectorAll("[data-source]")].map((node) =>
@@ -584,13 +547,11 @@ test("while a facet pick waits for its snapshot, the header and freshness keep t
     query: "priority=P0",
   });
 
-  // The previous answer stays on screen while the new view's snapshot is out.
   expect(screen.getByText(/^Generated .* · window/).textContent).not.toContain("1970");
   const row = screen.getByRole("region", { name: "Source freshness" });
   expect(row.querySelector('[data-source="dispatch"]')?.textContent).toMatch(
     /^Dispatch \d+ s ago$/
   );
-  // The snapshot's answer lands a few microtasks after the frame: inside `act`, before the row ends.
   await act(async () => {
     serve(socket, snapshotFrame(picked.sub, { ...emptyTimeline, prs: [listedPR] }));
   });
@@ -632,7 +593,6 @@ test("the list sorts by its headers and a row opens the PR's details", async () 
   );
   expect(within(details).getByText("ACME-1 — Ship widgets")).toBeDefined();
   expect(within(details).getByText("Public API")).toBeDefined();
-  // A 70-minute lead time, written by the same rule as the list's Lead time cell.
   expect(within(details).getByText("1.2h")).toBeDefined();
   await user.click(within(details).getByRole("button", { name: "Close details" }));
   expect(screen.queryByRole("dialog", { name: "Details" })).not.toBeInTheDocument();
@@ -763,10 +723,6 @@ test("colouring by Parent agent offers the values to give their own colour and l
   expect(screen.queryByRole("button", { name: /^Own colour and lane/ })).not.toBeInTheDocument();
 });
 
-// R3: every list of options a reader picks from holds a text box that narrows the options. Color
-// merges by is the shared list's single pick of its choices: pressed, it opens with one text box,
-// a typed word leaves the choices it matches, and Enter on the one left colours the merges by it,
-// kept in the URL, as the select's pick did.
 test("the Color merges by list opens with a text box, a typed word narrows the choices, and a pick colours by it", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -784,13 +740,9 @@ test("the Color merges by list opens with a text box, a typed word narrows the c
   await waitFor(() => expect(currentSearch().get("colorBy")).toBe("parentAgent"));
   expect(colorBy).toHaveAccessibleName("Color merges by Parent agent");
   expect(colorBy).toHaveFocus();
-  // Parent agent offers its values their own colour and lane.
   expect(screen.getByRole("button", { name: /^Own colour and lane/ })).toBeDefined();
 });
 
-// A `<select>` set to the value it holds fires no change when that value is picked again. The
-// list opens on the choice it shows, so Enter at once picks that choice, and the page writes
-// nothing to the address: the router's location keeps its key (`LocationProbe`).
 test("a pick of the choice Color merges by shows writes nothing to the address", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -806,10 +758,6 @@ test("a pick of the choice Color merges by shows writes nothing to the address",
   expect(location.getAttribute("data-key")).toBe(before);
 });
 
-// R2: each control takes its size from the page, comfortable or compact, as a value the page
-// passes. The Delivery page is compact, as its search box and its Filter trigger are, so its
-// Window, Color merges by, Own colour and lane and each facet in its Filter panel draw the
-// compact size's room (`controlPadding.compact`), rather than room of their own.
 test("R2: the Window, Color merges by, Own colour and lane and the Filter panel's facets draw the Delivery page's compact size", async () => {
   const user = userEvent.setup();
   renderPage(`${DELIVERY_URL}&colorBy=parentAgent`);
@@ -894,8 +842,6 @@ test("a facet pick leaves the window rolling: it writes no from or to, and subsc
   });
 });
 
-// The search is asked for once the typing rests (`useSettled`): the URL keeps every keystroke, and
-// the page subscribes the text the typing rested on, never a text it passed through on the way.
 test("the search subscribes the text the typing rested on, once", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -942,9 +888,6 @@ test("the window control: a preset rolls and clears the brush, a custom range wr
   });
 });
 
-// A press that takes its own control away hands the focus on, never to the page's body (ruling
-// ff1a60f5). A preset picked from the Window list leaves the list's trigger, the same element,
-// holding the focus: the control stays mounted across a change of the window.
 test("a preset picked from the Window list keeps its trigger, and the focus on it", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -956,13 +899,8 @@ test("a preset picked from the Window list keeps its trigger, and the focus on i
   expect(trigger).toHaveFocus();
 });
 
-/** The page over `DELIVERY_URL`'s window with a brush window set in it, as a drag along the
- *  chart's time axis sets one, so the header draws clear brush window. */
 const BRUSHED_URL = `${DELIVERY_URL}&ws=${encodeURIComponent("2024-06-01T06:00:00.000Z")}&we=${encodeURIComponent("2024-06-01T12:00:00.000Z")}`;
 
-// Clear brush window goes with the brush it clears, and its focus goes to the Window list's
-// trigger, in the reader's sight as happy-dom draws every box: the line it sits in holds no other
-// control.
 test("clear brush window hands its focus to the Window list's trigger", async () => {
   const user = userEvent.setup();
   renderPage(BRUSHED_URL);
@@ -977,10 +915,6 @@ test("clear brush window hands its focus to the Window list's trigger", async ()
   expect(screen.getByRole("button", { name: pickNamed("Window") })).toHaveFocus();
 });
 
-// With the page scrolled below the Window list's trigger, so that the trigger stands wholly above
-// the window, clear brush window's focus goes to no control out of the reader's sight: the trigger
-// is passed over, and the main content around the page takes the focus at its own stop, with no
-// scroll, so the reader stays where they scrolled to.
 test("clear brush window with the Window list's trigger scrolled out of sight hands its focus to the main content's own stop, scrolling nothing", async () => {
   const user = userEvent.setup();
   const main = document.createElement("main");
@@ -991,12 +925,9 @@ test("clear brush window with the Window list's trigger scrolled out of sight ha
   serve(socket, snapshotFrame(timeline.sub, emptyTimeline));
   const clear = await screen.findByRole("button", { name: "clear brush window" });
   const trigger = screen.getByLabelText("Window");
-  // Wholly above the window's top edge, where the reader's scroll left it: happy-dom lays
-  // nothing out.
   trigger.getBoundingClientRect = () => new DOMRect(0, -60, 120, 32);
   clear.focus();
   const focuses = spyOn(HTMLElement.prototype, "focus");
-  // Every scroll the page is asked for.
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   try {
@@ -1005,7 +936,6 @@ test("clear brush window with the Window list's trigger scrolled out of sight ha
     expect(screen.queryByRole("button", { name: "clear brush window" })).toBeNull();
     expect(main).toHaveFocus();
     expect(focuses.mock.calls).toEqual([[{ preventScroll: true }]]);
-    // Each by what scrolled and how, so a failed match prints a line rather than a whole tree.
     expect(
       scrolls.map(({ element, how }) => `${how} of ${element?.tagName ?? "the page"}`)
     ).toEqual([]);
@@ -1049,8 +979,6 @@ test("the freshness row says Live with the last change while the socket is open,
   expect(prs?.textContent).toMatch(/^PRs Reconnecting · lost \d+ s ago$/);
 });
 
-/** happy-dom has no canvas, and ECharts throws without a 2D context: a context that accepts every
- *  call lets the timeline mount, though it paints nothing. */
 function stubCanvasContext(): () => void {
   const original = HTMLCanvasElement.prototype.getContext;
   const state: Record<string | symbol, unknown> = {};
@@ -1080,9 +1008,7 @@ test("a brush window narrows the merges shown but the waiting line still counts 
     );
     await answered({
       ...emptyTimeline,
-      // Merged 28 days before the window and not shipped: the server's `waiting`.
       waiting: [{ merged_at: "2024-05-04T00:00:00Z", deployed_at: null }],
-      // Merged inside the window at 01:00, before the brush, and still waiting.
       prs: [listedPR],
     });
     const chart = await screen.findByRole("img", { name: /^Delivery timeline/ });
@@ -1095,16 +1021,12 @@ test("a brush window narrows the merges shown but the waiting line still counts 
   }
 });
 
-/** The options of an open filter, by the name each is read out as (`<value>, <n> PR(s)`). */
 function optionNames(listbox: string): (string | null)[] {
   return within(screen.getByRole("listbox", { name: listbox }))
     .getAllByRole("option")
     .map((option) => option.getAttribute("aria-label"));
 }
 
-// A facet's options as they are read out, on the filter panel and on a column's header alike:
-// sorted by count, a placeholder in words, and a parent component with how many sub-components
-// it includes.
 test("a facet's options sort by count, read placeholders in words, and say a parent includes its sub-components", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -1131,8 +1053,6 @@ test("a facet's options sort by count, read placeholders in words, and say a par
     "The platform (includes 2 sub-components), 1 PR",
   ]);
 
-  // Parent agent is a column of the list, so its values are offered on that column's header,
-  // counted by the same answer.
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Filter Parent agent" }));
   expect(optionNames("Parent agent options")).toEqual(["No session, 5 PRs", "Agent 1, 2 PRs"]);
@@ -1156,7 +1076,6 @@ test("a facet's trigger names the facet and what is picked", async () => {
     "aria-label",
     "Repository: Any repository"
   );
-  // A picked value is a chip of the bar, which takes it off again.
   await user.click(
     within(controlBar("the Delivery page")).getByRole("button", {
       name: "Remove Component: Public API filter",
@@ -1185,8 +1104,6 @@ test("a group's Parent agent value reads as its name, and Edit groups opens the 
   expect(screen.getByRole("dialog", { name: "Session groups" })).toBeDefined();
 });
 
-// R5: the order the list is in rides in the page's address, absent until the reader presses a
-// header, so a shared link and a reload open the list ordered as they left it.
 test("the list's sort is a parameter of the address: absent until set, and it orders the rows it names", async () => {
   const user = userEvent.setup();
   const shipped: DeliveryPR = {
@@ -1205,7 +1122,6 @@ test("the list's sort is a parameter of the address: absent until set, and it or
     (await screen.findAllByRole("row"))
       .slice(1)
       .map((row) => (row instanceof HTMLTableRowElement ? row.cells[3]?.textContent : undefined));
-  // The list opens newest merge first, and says nothing about it in the address.
   expect(await titles()).toEqual(["feat: a waiting widget", "feat: a shipped widget"]);
   expect(currentSearch().has("sort")).toBe(false);
 
@@ -1247,15 +1163,10 @@ test("a link naming a sort opens the list in that order, and the facets it names
     (await screen.findAllByRole("row"))
       .slice(1)
       .map((row) => (row instanceof HTMLTableRowElement ? row.cells[3]?.textContent : undefined));
-  // Author, descending: the reload reads the order out of the address rather than the default.
   expect(await titles()).toEqual(["feat: a third widget", "feat: a waiting widget"]);
-  // And the column's own filter says what the address asked the server for.
   expect(screen.getByRole("button", { name: "Filter Author: 1 picked" })).toBeDefined();
 });
 
-// INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zM): a `?sort=` naming no sortable
-// column was kept, TanStack dropped the sort it could not draw, and the list fell back to the
-// answer's own order, oldest merge first.
 test("a sort naming no column of the list opens it newest merge first, and a column it names keeps its order", async () => {
   const older: DeliveryPR = {
     ...listedPR,
@@ -1271,8 +1182,6 @@ test("a sort naming no column of the list opens it newest merge first, and a col
       .slice(1)
       .map((row) => (row instanceof HTMLTableRowElement ? row.cells[3]?.textContent : undefined));
 
-  // An id no column has, and a column's header in place of its id: both are dropped, and the
-  // answer, which lists the older merge first, is drawn in the page's opening order.
   renderPage(`${DELIVERY_URL}&sort=foo,-Merged`);
   await answered({ ...emptyTimeline, prs: [older, listedPR] });
   expect(await titles()).toEqual(["feat: a waiting widget", "feat: an older widget"]);
@@ -1283,7 +1192,6 @@ test("a sort naming no column of the list opens it newest merge first, and a col
   cleanup();
   restoreLayout?.();
 
-  // Beside an unknown id, the column the address names still orders the list.
   renderPage(`${DELIVERY_URL}&sort=foo,-author`);
   await answered({ ...emptyTimeline, prs: [older, listedPR] });
   expect(await titles()).toEqual(["feat: a waiting widget", "feat: an older widget"]);
@@ -1293,10 +1201,8 @@ test("a sort naming no column of the list opens it newest merge first, and a col
   );
 });
 
-/** The page on the Timeline, the view it opens on, over the window `DELIVERY_URL` names. */
 const TIMELINE_URL = "/delivery?from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
-/** The nine facets as the page names them, in the order its panel lists them. */
 const NINE_FACETS = [
   "Repository",
   "Session",
@@ -1309,7 +1215,6 @@ const NINE_FACETS = [
   "Deployed",
 ];
 
-/** A window whose answer counts a value of every facet, so the panel draws each of them. */
 const everyFacet: DeliveryTimelineWithMeasures = {
   ...emptyTimeline,
   components: { "ACME/api": { parent: null, title: "Public API" } },
@@ -1328,18 +1233,12 @@ const everyFacet: DeliveryTimelineWithMeasures = {
   prs: [listedPR],
 };
 
-/** The trigger and every chip of the page's control bar, by the name each is read out as: read
- *  in the bar itself, since a chip is drawn there and, while the Filter panel is open, again at
- *  the panel's top, which is portalled outside the bar. */
 function rowControls(): string[] {
   return within(controlBar("the Delivery page"))
     .getAllByRole("button", { name: /^(Filter(?: · \d+)?|Remove .* filter)$/ })
     .map((button) => button.getAttribute("aria-label") ?? button.textContent ?? "");
 }
 
-// INFRA-3135's review round 1 (thread PRRT_kwDORFy7ds63p6zB): the row's panel held only the four
-// facets that are no column of the list, and the list is drawn in the List view alone, so on the
-// Timeline, the view the page opens on, the other five could be neither set nor taken off.
 test("on the Timeline the row's panel holds all nine facets, and a value picked there draws its chip", async () => {
   const user = userEvent.setup();
   const restoreCanvas = stubCanvasContext();
@@ -1369,8 +1268,6 @@ test("on the Timeline the row's panel holds all nine facets, and a value picked 
   }
 });
 
-// The same thread: `/delivery?author=x`, or a facet set in the List and carried back to the
-// Timeline, narrowed the chart while the row showed no count, no chip and no way to take it off.
 test("on the Timeline a link's facets each draw a chip, counted on the trigger, and a chip's press takes its value off", async () => {
   const user = userEvent.setup();
   const restoreCanvas = stubCanvasContext();
@@ -1398,8 +1295,6 @@ test("on the Timeline a link's facets each draw a chip, counted on the trigger, 
   }
 });
 
-// The same thread, in the List: a value picked on a column's header narrowed the list while the
-// row drew no chip for it, and the trigger did not count it.
 test("in the List a value picked on a column's header draws its chip in the row, and the chip's press takes it off the header", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -1418,9 +1313,7 @@ test("in the List a value picked on a column's header draws its chip in the row,
   await user.click(screen.getByRole("button", { name: "Remove Author: octocat filter" }));
   await waitFor(() => expect(currentSearch().has("author")).toBe(false));
   expect(screen.getByRole("button", { name: "Filter Author" })).toBeDefined();
-  // In the control bar's look the trigger says its count only while a narrowing is on.
   expect(rowControls()).toEqual(["Filter"]);
-  // In the List the five stay on their headers: the panel holds the four that are no column.
   await openFilterPanel(user);
   expect(
     within(screen.getByRole("dialog", { name: "Filter" }))
@@ -1429,16 +1322,12 @@ test("in the List a value picked on a column's header draws its chip in the row,
   ).toEqual(NINE_FACETS.slice(0, 4));
 });
 
-// F2 item 2: the row was drawn only once an answer was in, so while the page read - and after a
-// first read that failed - `?author=x` narrowed it with no chip, no count and no way off.
 test("before its first answer the row draws the link's chips and its count, from the address alone", async () => {
   const user = userEvent.setup();
   renderPage(`${DELIVERY_URL}&author=octocat&issue=ACME-1&rework=rework`);
   const socket = await openSocket();
   await subscription(socket, "timeline");
 
-  // Nothing has answered: the chips are the address's own, an issue reading as the key the
-  // address spells, since no title has been read for it.
   expect(await screen.findByText("Loading delivery timeline…")).toBeDefined();
   expect(rowControls()).toEqual([
     "Filter · 3",
@@ -1447,13 +1336,10 @@ test("before its first answer the row draws the link's chips and its count, from
     "Remove Rework: rework filter",
   ]);
 
-  // A chip's press takes its value off while the page is still reading.
   await user.click(screen.getByRole("button", { name: "Remove Author: octocat filter" }));
   await waitFor(() => expect(currentSearch().has("author")).toBe(false));
   expect(currentSearch().get("issue")).toBe("ACME-1");
 
-  // Once the answer is in - the one the press subscribed, since taking a value off asks
-  // Dispatch again - a value the answer names reads in its words.
   const { sub } = await subscriptionTo(socket, {
     kind: "timeline",
     window: URL_WINDOW,
@@ -1478,8 +1364,6 @@ test("after a first read that failed the row still draws the link's chips", asyn
   expect(rowControls()).toEqual(["Filter · 1", "Remove Author: octocat filter"]);
 });
 
-/** Each option of the list `trigger` opens, named `listbox`, by the name it is read out as
- *  (`listOptionNames`). Escape closes the list again, so the next read opens its own. */
 async function openedOptionNames(
   user: UserEvent,
   trigger: HTMLElement,
@@ -1491,15 +1375,10 @@ async function openedOptionNames(
   return names;
 }
 
-/** Each option of the panel's `facet` (`openedOptionNames`). */
 async function facetOptionNames(user: UserEvent, facet: string): Promise<string[]> {
   return openedOptionNames(user, await panelFacet(user, facet), `${facet} options`);
 }
 
-// INFRA-3135, round 25 (the tester's), by the architect's ruling of 2026-11-24 08:07Z: a count
-// beside a value is drawn only once the data it counts has answered. Before the timeline's first
-// answer the Timeline's panel offered every verdict of Rework and Deployed at "0 PRs", and a value
-// the address picks at 0 too, though nothing had counted them.
 test("on the Timeline the Filter panel draws no count beside a value before the first answer, and the answer's counts once it is in", async () => {
   const user = userEvent.setup();
   const restoreCanvas = stubCanvasContext();
@@ -1542,11 +1421,6 @@ test("after a first read that failed the Filter panel offers every verdict with 
   expect(await facetOptionNames(user, "Deployed")).toEqual(["deployed", "waiting", "not tracked"]);
 });
 
-// INFRA-3135's R5: every address a reader can write selects the rows it selected at the merge
-// base. A facet value the page knows no label for - `constructor`, a key every object inherits
-// and none of the labels' own, `bogus`, `P9` - is sent to Dispatch as it was there, which selects
-// no row by it, and the page draws it as a chip by its own word, so the reader can take it off.
-// Alone it lists nothing, as it did; beside a known value it lists what the known one does.
 for (const [facet, query, chip] of [
   ["priority", "priority=P9", "Remove Priority: P9 filter"],
   ["rework", "rework=constructor", "Remove Rework: constructor filter"],
@@ -1562,9 +1436,6 @@ for (const [facet, query, chip] of [
   });
 }
 
-// A word every object inherits names no count: the Filter panel's Priority list draws
-// `constructor` with a count of 0, where a plain read of the answer's counts drew Object's own
-// function there.
 test("an address value every object inherits draws no inherited count in the Filter panel", async () => {
   const user = userEvent.setup();
   renderPage(`${DELIVERY_URL}&priority=constructor`);
@@ -1604,8 +1475,6 @@ test("an unknown facet value beside a known one reaches the subscription with it
   ]);
 });
 
-/** Each row of the open list named `listbox`, by the name it is read out as, a picked row marked
- *  with a tick before it. */
 function pickedRows(listbox: string): string[] {
   return within(screen.getByRole("listbox", { name: listbox }))
     .getAllByRole("option")
@@ -1615,10 +1484,6 @@ function pickedRows(listbox: string): string[] {
     );
 }
 
-// Dispatch reads a priority the address spells as a person types it - `p1`, or the bare digit
-// `1` the issue routes store - as P1, and selects P1's rows by it. So the page reads it as P1 too:
-// one picked P1 row with P1's count, and a chip that says P1, never a second row of its own
-// spelling counted at 0 beside an unpicked P1.
 for (const spelling of ["p1", "1"] as const) {
   test(`?priority=${spelling} is P1: one picked P1 row with its count, and the chip Priority: P1`, async () => {
     const user = userEvent.setup();
@@ -1635,7 +1500,6 @@ for (const spelling of ["p1", "1"] as const) {
   });
 }
 
-// The count names one pull request in the singular and every other number in the plural.
 for (const [prs, line] of [
   [[listedPR], "1 PR in current filter/window"],
   [[listedPR, { ...listedPR, id: "acme/widgets#2", number: 2 }], "2 PRs in current filter/window"],
@@ -1647,8 +1511,6 @@ for (const [prs, line] of [
   });
 }
 
-// F2 item 3: the count is the answer's for the filter and the window the address names, so the
-// previous answer's number is never shown as this filter's.
 test("the count says it is counting while a new filter's read is out, and shows the answer's number again", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -1666,8 +1528,6 @@ test("the count says it is counting while a new filter's read is out, and shows 
     window: URL_WINDOW,
     query: "author=octocat",
   });
-  // The previous answer is still on screen (`keepPreviousData`), so its number is not this
-  // filter's and no number is drawn.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(screen.queryByText(/^\d+ PRs? in current filter\/window$/)).toBeNull();
 
@@ -1675,11 +1535,6 @@ test("the count says it is counting while a new filter's read is out, and shows 
   expect(await screen.findByText("0 PRs in current filter/window")).toBeDefined();
 });
 
-// INFRA-3135, round 26, by the ruling of 2026-11-24 08:07Z: a count beside a value is drawn only
-// once the data it counts has answered. After the first answer a pick in one facet sends a new
-// read, and while it is out the previous answer stays on screen (`keepPreviousData`): every other
-// facet in the open panel drew that answer's counts as the new filter's. Its values are drawn with
-// no count until the pick's read answers, as the header's count waits.
 test("while a pick's read is out the Filter panel's other facets draw no count beside a value, and the answer's counts once it is in", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -1698,7 +1553,6 @@ test("while a pick's read is out the Filter panel's other facets draw no count b
     window: URL_WINDOW,
     query: "repo=acme%2Fwidgets",
   });
-  // The first answer is still on screen while the pick's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await facetOptionNames(user, "Priority")).toEqual(["P0"]);
 
@@ -1713,7 +1567,6 @@ test("while a pick's read is out the Filter panel's other facets draw no count b
   expect(await facetOptionNames(user, "Priority")).toEqual(["P1, 2 PRs", "P0, 1 PR"]);
 });
 
-/** Each value a List column's header filter offers (`openedOptionNames`). */
 function columnOptionNames(user: UserEvent, column: string): Promise<string[]> {
   return openedOptionNames(
     user,
@@ -1722,8 +1575,6 @@ function columnOptionNames(user: UserEvent, column: string): Promise<string[]> {
   );
 }
 
-// The same for the List view's column filters, which count each value from the same answer: while
-// a pick's read was out, a header's filter drew the previous filter's count beside each value.
 test("while a pick's read is out a List column's filter draws no count beside a value, and the answer's counts once it is in", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -1743,7 +1594,6 @@ test("while a pick's read is out a List column's filter draws no count beside a 
     query: "issue=ACME-1",
   });
   await user.keyboard("{Escape}");
-  // The first answer is still on screen while the pick's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await columnOptionNames(user, "Author")).toEqual(["octocat"]);
 
@@ -1758,7 +1608,6 @@ test("while a pick's read is out a List column's filter draws no count beside a 
   expect(await columnOptionNames(user, "Author")).toEqual(["hubot, 2 PRs", "octocat, 1 PR"]);
 });
 
-/** Each agent the Own colour list offers (`openedOptionNames`). */
 function ownColourNames(user: UserEvent): Promise<string[]> {
   return openedOptionNames(
     user,
@@ -1767,18 +1616,12 @@ function ownColourNames(user: UserEvent): Promise<string[]> {
   );
 }
 
-/** A window's answer coloured by Parent agent, whose Own colour list offers Release crew with 3
- *  pull requests and Reviewer with 2. */
 const colouredByAgent: DeliveryTimelineWithMeasures = {
   ...everyFacet,
   color_counts: { ...emptyTimeline.color_counts, parent_agent: { "group:g1": 3, Reviewer: 2 } },
   session_groups: [RELEASE_CREW],
 };
 
-// The Own colour list counts each agent over every pull request of the window, with no facet or
-// search applied (`deliveryColorCounts` in Dispatch's `api/delivery.go`), so a facet pick's read
-// or a search's cannot change a count. The list drew none while such a read was out; by the
-// ruling of 2026-11-25 13:0xZ a read a count does not count never hides it, so it keeps them.
 test("while a new facet's or search's read is out in the same window the Own colour list keeps each agent's count", async () => {
   const user = userEvent.setup();
   const counted = ["Release crew, 3 PRs", "Reviewer, 2 PRs"];
@@ -1799,7 +1642,6 @@ test("while a new facet's or search's read is out in the same window the Own col
     query: "author=octocat",
   });
   await user.keyboard("{Escape}");
-  // The first answer is still on screen while the pick's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await ownColourNames(user)).toEqual(counted);
 
@@ -1811,14 +1653,10 @@ test("while a new facet's or search's read is out in the same window the Own col
     window: URL_WINDOW,
     query: "q=widget&author=octocat",
   });
-  // The pick's answer is still on screen while the search's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await ownColourNames(user)).toEqual(counted);
 });
 
-// The other half of the list's gate: its counts are the window's, so while a new window's read is
-// out the previous window's answer on screen holds that window's counts, and the list draws none
-// until the new window answers.
 test("while a new window's read is out the Own colour list draws no count beside an agent, and the new window's counts once it is in", async () => {
   const user = userEvent.setup();
   renderPage(`${DELIVERY_URL}&colorBy=parentAgent`);
@@ -1832,7 +1670,6 @@ test("while a new window's read is out the Own colour list draws no count beside
     window: { preset: 7 },
     query: "",
   });
-  // The first window's answer is still on screen while the new window's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await ownColourNames(user)).toEqual(["Release crew", "Reviewer"]);
 
@@ -1847,9 +1684,6 @@ test("while a new window's read is out the Own colour list draws no count beside
   expect(await ownColourNames(user)).toEqual(["Reviewer, 4 PRs", "Release crew, 1 PR"]);
 });
 
-/** Each session the session-groups editor lists under "Sessions in this window", by its text,
- *  read from the editor the Filter panel's **Edit groups** opens, which is closed again so the
- *  next read opens its own. */
 async function editorSessions(user: UserEvent): Promise<string[]> {
   await openFilterPanel(user);
   await user.click(screen.getByRole("button", { name: "Edit groups" }));
@@ -1861,11 +1695,6 @@ async function editorSessions(user: UserEvent): Promise<string[]> {
   return sessions;
 }
 
-// INFRA-3135, round 27 (the tester's row 359d0ed7): the editor lists the sessions of the answer
-// on screen with how many pull requests of the window each is first on. While a new window's read
-// was out the previous window's answer stayed on screen (`keepPreviousData`), and the editor drew
-// that window's counts as this one's. It lists those sessions with their groups and no count until
-// the new window answers, then that window's own sessions and counts.
 test("while a new window's read is out the session-groups editor draws no count beside a session, and the new window's sessions and counts once it is in", async () => {
   const user = userEvent.setup();
   renderPage();
@@ -1888,7 +1717,6 @@ test("while a new window's read is out the session-groups editor draws no count 
     window: { preset: 7 },
     query: "",
   });
-  // The first window's answer is still on screen while the new window's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   const held = await editorSessions(user);
   expect(held).toEqual([
@@ -1915,9 +1743,6 @@ test("while a new window's read is out the session-groups editor draws no count 
   ]);
 });
 
-// The editor's counts are of every pull request of the window, whatever the facets and the search
-// (`sessionPRCounts` in Dispatch's `api/delivery.go`), so a facet pick's read or a search's cannot
-// change one: by the ruling of 2026-11-25 13:0xZ such a read never hides them.
 test("while a new facet's or search's read is out in the same window the session-groups editor keeps each session's count", async () => {
   const user = userEvent.setup();
   const crewWindow: DeliveryTimelineWithMeasures = {
@@ -1946,7 +1771,6 @@ test("while a new facet's or search's read is out in the same window the session
     window: URL_WINDOW,
     query: "repo=acme%2Fwidgets",
   });
-  // The first answer is still on screen while the pick's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await editorSessions(user)).toEqual(counted);
 
@@ -1958,14 +1782,10 @@ test("while a new facet's or search's read is out in the same window the session
     window: URL_WINDOW,
     query: "q=widget&repo=acme%2Fwidgets",
   });
-  // The pick's answer is still on screen while the search's read is out.
   await screen.findByText("Counting PRs in current filter/window…");
   expect(await editorSessions(user)).toEqual(counted);
 });
 
-// F2 item 4: `?ws=x&we=y` was kept as written, `Date.parse` gave NaN and every pull request was
-// filtered out of the chart, the list and the count. One row per window, through this file's own
-// `test`, which unmounts inside act and has no `.each`.
 for (const [what, bad] of [
   ["two words", "ws=x&we=y"],
   ["one end alone", "ws=2024-06-01T06%3A00%3A00Z"],
@@ -1977,7 +1797,6 @@ for (const [what, bad] of [
     expect(await screen.findByText("1 PR in current filter/window")).toBeDefined();
     await waitFor(() => expect(currentSearch().has("ws")).toBe(false));
     expect(currentSearch().has("we")).toBe(false);
-    // A window that was never brushed draws no control to clear one.
     expect(screen.queryByRole("button", { name: "clear brush window" })).toBeNull();
   });
 }

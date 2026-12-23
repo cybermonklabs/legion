@@ -16,33 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// joinedRun is a run of more underscore-joined segments (letters, digits, dots or hyphens, each
-// ended by an underscore) than search_text (migration 0056) leaves: it puts a space after every
-// sixteenth.
 var joinedRun = regexp.MustCompile(`(?:[A-Za-z0-9.-]+_){17,}`)
 
-// parserCall is one text the parser was handed and the PL/pgSQL call stack that handed it.
 type parserCall struct{ body, stack string }
 
-// parserEntry is one form of one of pg_catalog's text-search functions that takes text, json or
-// jsonb: its name, its input types in order, each OUT parameter as `name type`, what it answers,
-// whether it answers a set, and whether it is strict.
 type parserEntry struct {
 	name, returns  string
 	inputs, outs   []string
 	retset, strict bool
 }
 
-// parserEntryNames are the entry points of the text-search parser that parserEntries must find:
-// a read that misses one of them has read the wrong catalog.
 var parserEntryNames = []string{"to_tsvector", "json_to_tsvector", "jsonb_to_tsvector", "to_tsquery", "plainto_tsquery",
 	"phraseto_tsquery", "websearch_to_tsquery", "ts_parse", "ts_debug", "ts_headline"}
 
-// parserEntries reads from pg_proc every form of every function of pg_catalog that takes text,
-// json or jsonb and answers a tsvector or a tsquery, or whose name begins ts_: every way a caller
-// hands text to the parser by a function's name, and a few text-search functions that do not
-// parse it (ts_delete, ts_lexize, ts_rewrite, ts_stat, ts_token_type), which no search path calls.
-// It is the one list the parser-input recorder shadows and the shape test refuses calls of.
 func parserEntries(t *testing.T, ctx context.Context, database *store.Store) []parserEntry {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
@@ -74,15 +60,6 @@ func parserEntries(t *testing.T, ctx context.Context, database *store.Store) []p
 	return entries
 }
 
-// recordParserInput connects to database with a search_path that puts, ahead of pg_catalog, a
-// function of the same signature for each of parserEntries. Each sends every text, json or jsonb
-// it is given, and the PL/pgSQL call stack that gave it, as a notice, then answers what
-// pg_catalog's own answers. A notice reaches the client when it is raised, so a call whose
-// subtransaction rolls back, as search_vector's does for a vector too long, is recorded too. A
-// call by a bare name resolves through the search_path, so on that connection every path that
-// hands text to the parser by a bare name hands it to the recorder first; a call qualified with
-// pg_catalog, and text @@ query, an operator, pass it by, which the shape test refuses. take
-// answers the calls since its last call.
 func recordParserInput(t *testing.T, ctx context.Context, database *store.Store) (conn *pgx.Conn, take func() []parserCall) {
 	t.Helper()
 	const hint = "parser input"
@@ -142,11 +119,8 @@ func recordParserInput(t *testing.T, ctx context.Context, database *store.Store)
 	}
 }
 
-// stackFunction reads the function a line of a PL/pgSQL call stack names.
 var stackFunction = regexp.MustCompile(`function ([a-z_]+)\(`)
 
-// callerFunctions names the PL/pgSQL functions of a recorded call stack below the recorder,
-// innermost first: search_vector, artifact_versions_search.
 func callerFunctions(stack string) []string {
 	var names []string
 	for _, line := range strings.Split(stack, "\n")[1:] {
@@ -192,11 +166,7 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 
 	conn, take := recordParserInput(t, ctx, database)
 
-	// Forty blocks between runs of fifteen segments, which a removal after search_text joins into
-	// one run of 600; then a plain run of 600, which reaches the parser whole if a path reads the
-	// text raw, though it removes no ask block.
 	text := strings.Repeat(strings.Repeat("a_", 15)+":::ask{}:::", 40) + "\n\n" + strings.Repeat("a_", 600)
-	// A title that holds a plain run of 400, which the duplicate check reads for its snippet too.
 	retitled := "Parser input, retitled " + strings.Repeat("a_", 400)
 	const insertVersion = `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`
 	for _, row := range []struct {
@@ -211,9 +181,7 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		{"a comment", `insert into comments (issue_key, author, body) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"comments_search"}},
 		{"an ask", `insert into asks (issue_key, author, question) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"asks_search"}},
 		{"a message", `insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, []any{text}, []string{"messages_search"}},
-		// A statement's own call to search_vector has search_vector outermost.
 		{"the related-item picker", relatedTermsSQL, []any{"PARSE", text, "", nil, "Parser input"}, []string{"search_vector"}},
-		// The issue's own title, so the issue is a candidate, its spec is compared and its title read.
 		{"the duplicate check", duplicateEqualLexemesQuery, []any{"PARSE", retitled, text, []string{}}, []string{"search_vector"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

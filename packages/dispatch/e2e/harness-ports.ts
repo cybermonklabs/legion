@@ -169,8 +169,8 @@ export interface HarnessPort {
 
 /** `env` with `listener`'s port unset under every name a child this process starts would read it
  *  under: the plain variable and the entry this process's stack carries it under in the manifest.
- *  A spec that starts a second listener of its own wants the OS to choose its port
- *  (`e2e/plain-http-proxy.e2e.ts`), and in a pooled run both hold the port, so dropping the plain
+ *  A spec that starts a second listener of its own wants the OS to choose its port, and in a
+ *  pooled run both hold the port, so dropping the plain
  *  one alone would still hand the child the port the harness listener holds, and it would die on
  *  `EADDRINUSE` before it printed its listening line. The child keeps `TEST_PARALLEL_INDEX`, so
  *  the stack it resolves is the one cleared here, and every other stack's record travels
