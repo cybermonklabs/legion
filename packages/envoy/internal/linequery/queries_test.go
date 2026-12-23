@@ -648,38 +648,54 @@ func deregistrationsCases() []queryCase {
 		{
 			name: "deregistrations by result and caller",
 			in: window(
-				l.deregistration(1, "10:01:00", "deleted", "session"),
-				l.deregistration(2, "10:02:00", "deleted", "session"),
-				l.deregistration(3, "10:03:00", "kept_another_instance", "session"),
-				l.deregistration(4, "10:04:00", "deleted", "daemon_clean_stop"),
-				l.deregistration(5, "10:05:00", "abandoned", "session"),
+				l.deregistration(1, "10:01:00", "deleted", "session", false),
+				l.deregistration(2, "10:02:00", "deleted", "session", false),
+				l.deregistration(3, "10:03:00", "kept_another_instance", "session", false),
+				l.deregistration(4, "10:04:00", "deleted", "daemon_clean_stop", false),
+				l.deregistration(5, "10:05:00", "unavailable", "session", false),
 				l.mark(6, "10:06:00", "roles_held", 1),
 			),
 			want: []string{
-				`{"result":"abandoned","caller":"session","deregistrations":1}`,
 				`{"result":"deleted","caller":"daemon_clean_stop","deregistrations":1}`,
 				`{"result":"deleted","caller":"session","deregistrations":2}`,
 				`{"result":"kept_another_instance","caller":"session","deregistrations":1}`,
+				`{"result":"unavailable","caller":"session","deregistrations":1}`,
 			},
 			controls: []control{marksCounted("payload->>'event' = 'envoy.deregistration'"), topLevel},
 		},
 		{
+			name: "a deregistration whose caller had gone before its answer counts under the route's result and caller",
+			in: window(
+				l.deregistration(1, "10:01:00", "deleted", "session", false),
+				l.deregistration(2, "10:02:00", "deleted", "session", true),
+				l.deregistration(3, "10:03:00", "refused", "session", true),
+			),
+			want: []string{
+				`{"result":"deleted","caller":"session","deregistrations":2}`,
+				`{"result":"refused","caller":"session","deregistrations":1}`,
+			},
+			controls: []control{{"leave out the lines whose caller had gone", []edit{{
+				"WHERE payload->>'event' = 'envoy.deregistration'",
+				"WHERE payload->>'event' = 'envoy.deregistration' AND NOT (payload->>'caller_gone')::BOOLEAN",
+			}}}},
+		},
+		{
 			name:     "a deregistration line the copy holds twice counts once, by its lifetime id and line number",
-			in:       window(l.deregistration(1, "10:01:00", "deleted", "session"), l.deregistration(1, "10:01:00", "deleted", "session")),
+			in:       window(l.deregistration(1, "10:01:00", "deleted", "session", false), l.deregistration(1, "10:01:00", "deleted", "session", false)),
 			want:     []string{`{"result":"deleted","caller":"session","deregistrations":1}`},
 			controls: []control{noLineDedupe()},
 		},
 		{
 			name: "a deregistration counts in the window that holds its line's own timestamp",
 			in: window(
-				l.deregistration(1, "09:59:59", "deleted", "session"),
-				received(l.deregistration(2, "10:30:00", "deleted", "session"), "11:00:05"),
-				l.deregistration(3, "11:00:00", "deleted", "session"),
+				l.deregistration(1, "09:59:59", "deleted", "session", false),
+				received(l.deregistration(2, "10:30:00", "deleted", "session", false), "11:00:05"),
+				l.deregistration(3, "11:00:00", "deleted", "session", false),
 			),
 			want:     []string{`{"result":"deleted","caller":"session","deregistrations":1}`},
 			controls: []control{written, receiveTime},
 		},
-		rare(window(l.deregistration(1, "10:30:00", "deleted", "session")),
+		rare(window(l.deregistration(1, "10:30:00", "deleted", "session", false)),
 			`{"result":"deleted","caller":"session","deregistrations":1}`),
 	}
 }

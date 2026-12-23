@@ -212,8 +212,8 @@ func (l lifetime) webhook(n int, clock, route, event, action, hook, result strin
 	return l.line(n, clock, "envoy.webhook", keys...)
 }
 
-func (l lifetime) deregistration(n int, clock, result, caller string) linequery.Entry {
-	return l.line(n, clock, "envoy.deregistration", "result", result, "caller", caller)
+func (l lifetime) deregistration(n int, clock, result, caller string, callerGone bool) linequery.Entry {
+	return l.line(n, clock, "envoy.deregistration", "result", result, "caller", caller, "caller_gone", callerGone)
 }
 
 func (l lifetime) sessionStart(n int, clock, session string) linequery.Entry {

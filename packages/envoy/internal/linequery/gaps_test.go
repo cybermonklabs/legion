@@ -25,7 +25,7 @@ func lineGapsCases() []queryCase {
 				l.mark(6, "10:06:00", "roles_held", 1),
 				l.sessionStart(9, "10:09:00", "session-a"),
 				l.record(1, "10:04:00", "process"),
-				listenerB.deregistration(1, "10:01:00", "deleted", "session"),
+				listenerB.deregistration(1, "10:01:00", "deleted", "session", false),
 				listenerB.mark(2, "10:02:00", "roles_held", 1),
 				listenerB.apiError(3, "10:03:00", "CONSUMER.INFO", 10014, "bus.consumerInfo"),
 				dispatchA.durableAck(1, "10:01:00", "delivery-events", 1, "issue", "ack"),

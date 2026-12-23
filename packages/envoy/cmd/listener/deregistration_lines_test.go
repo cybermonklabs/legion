@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
-	"maps"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -116,14 +118,21 @@ func (kv *deregistrationFaults) hold(key string) (arrived <-chan struct{}, relea
 // Each answer of DELETE /v1/sessions/<session_id> writes one line (eventline.Deregistration), at
 // its first final status, served as the listener serves it: through the API's own layer (apiAuth)
 // and the /v1 routes (registerV1Routes), under which a stop outlives its caller
-// (stopOutlivesItsCaller). Its result is abandoned where the caller's own request ended by then
-// (callerContext), whatever status follows, 200 included; otherwise deleted for a 200 that removed
-// the registration or found it absent, each kept result for its 200, kept_lost_race among them,
+// (stopOutlivesItsCaller). Its result is the route's: deleted for a 200 that removed the
+// registration or found it absent, each kept result for its 200, kept_lost_race among them,
 // refused for each 4xx and unavailable for each 5xx, a delete the bus does not answer and the
-// route's own budget running out among them; each by a session's caller. An answer the API's
-// layer gives before the route's handler runs, a host it does not serve, is no deregistration and
-// writes none. The results the live test does not stage (l-v-listener-lines) are staged here: a
-// lost race, a delete the bus does not answer, and callers that hang up.
+// route's own budget running out among them; each by a session's caller. Its caller_gone says
+// whether the caller's own request had ended by then (callerContext), and changes no result: a
+// stop whose caller hung up while its delete waited writes deleted, with caller_gone true. An
+// answer the API's layer gives before the route's handler runs, a refused credential, a host it
+// does not serve and a body that is not JSON, is no deregistration and writes none. The answers
+// the live test does not stage (l-v-listener-lines) are staged here: a lost race, a delete the bus
+// does not answer, callers that hang up, and the API layer's refusals.
+//
+// Controls, each failing its rows: a 5xx's line written with the result the route set (the
+// unavailable rows write deleted); callerContext answering the request's own context (the hung-up
+// rows write caller_gone false); the line written by a wrapper outside apiAuth (the 401, 421 and
+// 415 write lines).
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
@@ -143,54 +152,97 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 	logger := logging.New("test")
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{sessions: sessions, clock: budget}, "test-machine", logger)
-	handler := apiAuth(listenerAPIAuth{logger: logger}, routes)
-	serveFor := func(ctx context.Context, host, method, path string) int {
-		t.Helper()
+	const token = "deregistration-lines-token"
+	open := apiAuth(listenerAPIAuth{logger: logger}, routes)
+	closed := apiAuth(listenerAPIAuth{token: token, logger: logger}, routes)
+	request := func(ctx context.Context, method, path string, body io.Reader) *http.Request {
+		r := httptest.NewRequestWithContext(ctx, method, path, body)
+		r.Host = "127.0.0.1:9020"
+		return r
+	}
+	answer := func(handler http.Handler, r *http.Request) int {
 		recorder := httptest.NewRecorder()
-		request := httptest.NewRequestWithContext(ctx, method, path, nil)
-		request.Host = host
-		handler.ServeHTTP(recorder, request)
+		handler.ServeHTTP(recorder, r)
 		return recorder.Code
 	}
 	serve := func(ctx context.Context, method, path string) int {
-		t.Helper()
-		return serveFor(ctx, "127.0.0.1:9020", method, path)
+		return answer(open, request(ctx, method, path, nil))
 	}
-	want := map[[2]string]int{}
-	expect := func(status, wantStatus int, result string) {
+	type deregistrationLine struct {
+		result, caller string
+		callerGone     bool
+	}
+	bySession := func(result string, callerGone bool) deregistrationLine {
+		return deregistrationLine{result: result, caller: "session", callerGone: callerGone}
+	}
+	read := 0
+	// wrote fails t unless the request what answered wantStatus and, since the request before it,
+	// the deregistration lines want were written.
+	wrote := func(what string, status, wantStatus int, want ...deregistrationLine) {
 		t.Helper()
 		if status != wantStatus {
-			t.Fatalf("the request written %s answered %d, want %d", result, status, wantStatus)
+			t.Fatalf("%s answered %d, want %d", what, status, wantStatus)
 		}
-		want[[2]string{result, "session"}]++
+		var got []deregistrationLine
+		for _, entry := range lines.Entries(t) {
+			if entry["event"] != "envoy.deregistration" {
+				continue
+			}
+			result, _ := entry["result"].(string)
+			caller, _ := entry["caller"].(string)
+			callerGone, ok := entry["caller_gone"].(bool)
+			if !ok {
+				t.Fatalf("the deregistration line %v holds no boolean caller_gone", entry)
+			}
+			got = append(got, deregistrationLine{result: result, caller: caller, callerGone: callerGone})
+		}
+		got, read = got[read:], len(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s wrote the deregistration lines %+v, want %+v", what, got, want)
+		}
 	}
 	ctx := testwait.Context(t)
 
 	putSessionForInstance(t, sessions, "ses_dereg_present", "")
-	expect(serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present"), http.StatusOK, "deleted")
-	expect(serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present"), http.StatusOK, "deleted")
+	wrote("a stop of a registration", serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present"),
+		http.StatusOK, bySession("deleted", false))
+	wrote("a stop of a registration already removed", serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present"),
+		http.StatusOK, bySession("deleted", false))
 	putSessionForInstance(t, sessions, "ses_dereg_other_instance", "b2b2b2b2b2b2b2b2")
-	expect(serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_other_instance?client_instance_id=4f1c2a9e8b7d6c5a"), http.StatusOK, "kept_another_instance")
+	wrote("a stop naming another client instance",
+		serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_other_instance?client_instance_id=4f1c2a9e8b7d6c5a"),
+		http.StatusOK, bySession("kept_another_instance", false))
 	putSessionForInstance(t, sessions, "ses_dereg_later", "")
 	later, err := sessions.Get("ses_dereg_later")
 	if err != nil {
 		t.Fatalf("read ses_dereg_later: %v", err)
 	}
-	expect(serve(ctx, http.MethodDelete, fmt.Sprintf("/v1/sessions/ses_dereg_later?if_not_registered_after=%d", later.UpdatedAt-1)), http.StatusOK, "kept_later_registration")
+	wrote("a stop dated before the registration",
+		serve(ctx, http.MethodDelete, fmt.Sprintf("/v1/sessions/ses_dereg_later?if_not_registered_after=%d", later.UpdatedAt-1)),
+		http.StatusOK, bySession("kept_later_registration", false))
 	putSessionForInstance(t, sessions, "ses_dereg_lost_race", "")
 	faults.mu.Lock()
 	faults.lostRace = "ses_dereg_lost_race"
 	faults.mu.Unlock()
-	expect(serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_lost_race?client_instance_id=4f1c2a9e8b7d6c5a"), http.StatusOK, "kept_lost_race")
-	expect(serve(ctx, http.MethodGet, "/v1/sessions/ses_dereg_present"), http.StatusMethodNotAllowed, "refused")
-	expect(serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present?if_not_registered_after=soon"), http.StatusBadRequest, "refused")
+	wrote("a stop whose deletes lost their race",
+		serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_lost_race?client_instance_id=4f1c2a9e8b7d6c5a"),
+		http.StatusOK, bySession("kept_lost_race", false))
+	wrote("a GET", serve(ctx, http.MethodGet, "/v1/sessions/ses_dereg_present"),
+		http.StatusMethodNotAllowed, bySession("refused", false))
+	wrote("a stop whose moment is no number", serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present?if_not_registered_after=soon"),
+		http.StatusBadRequest, bySession("refused", false))
+	admitted := request(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present", nil)
+	admitted.Header.Set("Authorization", "Bearer "+token)
+	wrote("a stop under the token of a listener that requires one", answer(closed, admitted),
+		http.StatusOK, bySession("deleted", false))
 	// unavailable: a delete the bus did not answer, and the route's own budget running out while
 	// its delete waits and the caller still waits.
 	putSessionForInstance(t, sessions, "ses_dereg_unanswered", "")
 	faults.mu.Lock()
 	faults.failing = "ses_dereg_unanswered"
 	faults.mu.Unlock()
-	expect(serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_unanswered"), http.StatusServiceUnavailable, "unavailable")
+	wrote("a stop whose delete the bus did not answer", serve(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_unanswered"),
+		http.StatusServiceUnavailable, bySession("unavailable", false))
 	putSessionForInstance(t, sessions, "ses_dereg_budget", "")
 	arrived, release := faults.hold("ses_dereg_budget")
 	status := make(chan int, 1)
@@ -204,10 +256,11 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 		budget.Set(armed[len(armed)-1])
 		return "moved past it", true
 	})
-	expect(testwait.Receive(t, "the budget row's answer", status), http.StatusServiceUnavailable, "unavailable")
+	wrote("a stop that ran out the route's budget", testwait.Receive(t, "the budget row's answer", status),
+		http.StatusServiceUnavailable, bySession("unavailable", false))
 	release()
-	// abandoned: the caller's request ends while its delete waits. The stop outlives its caller, so
-	// the delete lands once released and the route answers 200 to a caller that went.
+	// The caller's request ends while its delete waits. The stop outlives its caller, so the delete
+	// lands once released and the route answers 200 to a caller that went.
 	putSessionForInstance(t, sessions, "ses_dereg_hung_up", "")
 	arrived, release = faults.hold("ses_dereg_hung_up")
 	caller, hangUp := context.WithCancel(ctx)
@@ -215,24 +268,25 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 	testwait.Receive(t, "the hung-up row's delete to arrive at the bucket", arrived)
 	hangUp()
 	release()
-	if got := testwait.Receive(t, "the hung-up row's answer", status); got != http.StatusOK {
-		t.Fatalf("the request whose caller hung up during its delete answered %d, want the stop carried out: 200", got)
-	}
-	want[[2]string{"abandoned", "session"}]++
-	// No deregistration: the API's layer refuses a host it does not serve before the route runs.
-	if got := serveFor(ctx, "example.com", http.MethodDelete, "/v1/sessions/ses_dereg_present"); got != http.StatusMisdirectedRequest {
-		t.Fatalf("the request for a host the listener does not serve answered %d, want 421", got)
-	}
-	// abandoned before the route reads anything: a request that ended before it arrived.
+	wrote("a stop whose caller hung up while its delete waited", testwait.Receive(t, "the hung-up row's answer", status),
+		http.StatusOK, bySession("deleted", true))
+	// No deregistration: the API's layer answers each of these before the route's handler runs.
+	wrote("a stop with no credential to a listener that requires one",
+		answer(closed, request(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present", nil)), http.StatusUnauthorized)
+	misdirected := request(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present", nil)
+	misdirected.Host = "example.com"
+	wrote("a stop for a host the listener does not serve", answer(open, misdirected), http.StatusMisdirectedRequest)
+	notJSON := request(ctx, http.MethodDelete, "/v1/sessions/ses_dereg_present", strings.NewReader("ses_dereg_present"))
+	notJSON.Header.Set("Content-Type", "text/plain")
+	wrote("a stop whose body is not JSON", answer(open, notJSON), http.StatusUnsupportedMediaType)
+	// A request that ended before it arrived.
 	ended, end := context.WithCancel(ctx)
 	end()
-	if got := serve(ended, http.MethodGet, "/v1/sessions/ses_dereg_present"); got != http.StatusMethodNotAllowed {
-		t.Fatalf("the ended request answered %d, want 405", got)
-	}
-	want[[2]string{"abandoned", "session"}]++
-	// abandoned with a 200: the caller's request ends after the delete landed and before the route
-	// writes its answer. The cache's watcher is stopped first, so no delivery of the delete marker
-	// reports the change from another goroutine before the delete's own answer.
+	wrote("a GET whose request ended before it arrived", serve(ended, http.MethodGet, "/v1/sessions/ses_dereg_present"),
+		http.StatusMethodNotAllowed, bySession("refused", true))
+	// The caller's request ends after the delete landed and before the route writes its answer. The
+	// cache's watcher is stopped first, so no delivery of the delete marker reports the change from
+	// another goroutine before the delete's own answer.
 	putSessionForInstance(t, sessions, "ses_dereg_late_hang_up", "")
 	if _, err := sessions.Get("ses_dereg_late_hang_up"); err != nil {
 		t.Fatalf("read ses_dereg_late_hang_up from the cache: %v", err)
@@ -248,18 +302,8 @@ func TestEachDeregistrationAnswerWritesOneLine(t *testing.T) {
 	})
 	code := serve(caller, http.MethodDelete, "/v1/sessions/ses_dereg_late_hang_up")
 	stop()
-	if !hungUp.Load() || code != http.StatusOK {
-		t.Fatalf("the late hang-up row answered %d (hung up %t), want 200 after the caller's request ended", code, hungUp.Load())
+	if !hungUp.Load() {
+		t.Fatal("the late hang-up row's caller did not hang up before the answer")
 	}
-	want[[2]string{"abandoned", "session"}]++
-
-	got := map[[2]string]int{}
-	for _, entry := range lines.Entries(t) {
-		if entry["event"] == "envoy.deregistration" {
-			got[[2]string{entry["result"].(string), entry["caller"].(string)}]++
-		}
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("the deregistration lines are %v, want one for each answer: %v", got, want)
-	}
+	wrote("a stop whose caller hung up after its delete landed", code, http.StatusOK, bySession("deleted", true))
 }

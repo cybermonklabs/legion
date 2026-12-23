@@ -93,10 +93,18 @@ var kinds = []struct {
 	{
 		name: "a deregistration",
 		write: func() {
-			eventline.NewDeregistration(eventline.DeregistrationKeptLaterRegistration, eventline.DeregistrationByDaemonCleanStop).Write()
+			eventline.NewDeregistration(eventline.DeregistrationKeptLaterRegistration, eventline.DeregistrationByDaemonCleanStop, false).Write()
 		},
 		event: "envoy.deregistration",
-		keys:  map[string]any{"result": "kept_later_registration", "caller": "daemon_clean_stop"},
+		keys:  map[string]any{"result": "kept_later_registration", "caller": "daemon_clean_stop", "caller_gone": false},
+	},
+	{
+		name: "a deregistration whose caller had gone before its answer",
+		write: func() {
+			eventline.NewDeregistration(eventline.DeregistrationDeleted, eventline.DeregistrationBySession, true).Write()
+		},
+		event: "envoy.deregistration",
+		keys:  map[string]any{"result": "deleted", "caller": "session", "caller_gone": true},
 	},
 	{
 		name:  "a session start",
@@ -295,7 +303,6 @@ func TestEachValueIsTheContractsName(t *testing.T) {
 		{string(eventline.DeregistrationKeptLostRace), "kept_lost_race"},
 		{string(eventline.DeregistrationRefused), "refused"},
 		{string(eventline.DeregistrationUnavailable), "unavailable"},
-		{string(eventline.DeregistrationAbandoned), "abandoned"},
 		{string(eventline.DeregistrationByDaemonCleanStop), "daemon_clean_stop"},
 		{string(eventline.DeregistrationBySession), "session"},
 

@@ -243,7 +243,10 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 	t.Run("envoy.deregistration", func(t *testing.T) {
 		got := map[[2]string]int{}
 		for _, line := range linesOf(lines, "envoy.deregistration", nil) {
-			requireKeys(t, line, "result", "caller")
+			requireKeys(t, line, "result", "caller", "caller_gone")
+			if line["caller_gone"] != false {
+				t.Errorf("the deregistration line %v says caller_gone %v, want false: each caller of the run waits for its answer", line, line["caller_gone"])
+			}
 			got[[2]string{line["result"].(string), line["caller"].(string)}]++
 		}
 		if !maps.Equal(got, ledger.deregistrations) {

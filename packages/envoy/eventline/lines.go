@@ -307,7 +307,6 @@ const (
 	DeregistrationKeptLostRace          DeregistrationResult = "kept_lost_race"
 	DeregistrationRefused               DeregistrationResult = "refused"
 	DeregistrationUnavailable           DeregistrationResult = "unavailable"
-	DeregistrationAbandoned             DeregistrationResult = "abandoned"
 )
 
 // DeregistrationCaller is who asked for a deregistration.
@@ -320,19 +319,23 @@ const (
 
 // Deregistration is the line envoy.deregistration: one deregistration of a session.
 type Deregistration struct {
-	result DeregistrationResult
-	caller DeregistrationCaller
+	result     DeregistrationResult
+	caller     DeregistrationCaller
+	callerGone bool
 }
 
-// NewDeregistration is a deregistration caller asked for, answered with result.
-func NewDeregistration(result DeregistrationResult, caller DeregistrationCaller) Deregistration {
-	return Deregistration{result: result, caller: caller}
+// NewDeregistration is a deregistration caller asked for, answered with result, and whether the
+// caller had gone before the answer. A caller's going changes no result: the listener carries out
+// a stop whose caller has gone.
+func NewDeregistration(result DeregistrationResult, caller DeregistrationCaller, callerGone bool) Deregistration {
+	return Deregistration{result: result, caller: caller, callerGone: callerGone}
 }
 
 // Write writes the line through the process's Log.
 func (d Deregistration) Write() {
 	if l := installed.Load(); l != nil {
-		l.write(eventDeregistration, slog.String("result", string(d.result)), slog.String("caller", string(d.caller)))
+		l.write(eventDeregistration, slog.String("result", string(d.result)), slog.String("caller", string(d.caller)),
+			slog.Bool("caller_gone", d.callerGone))
 	}
 }
 

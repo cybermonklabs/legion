@@ -1815,10 +1815,10 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 
 // deregistrationWriter writes the delete route's line (eventline.Deregistration) once, at the
 // answer's first final status, never at the handler's return or at the consumer's delete after
-// it: the caller, set where the route admits the daemon's clean stop, and the result, set where
-// the route decides a 200's outcome. A caller that went before the answer is abandoned, whatever
-// the answer (a stop outlives its caller, stopOutlivesItsCaller); otherwise a 4xx is refused, a 5xx
-// unavailable, and every other answer the result set.
+// it: the caller, set where the route admits the daemon's clean stop, and the result: refused for
+// a 4xx, unavailable for a 5xx, and for every other answer the result set where the route decides
+// a 200's outcome. The line also says whether the caller had gone by then (callerContext), which
+// leaves the result the route's: a stop outlives its caller (stopOutlivesItsCaller).
 type deregistrationWriter struct {
 	http.ResponseWriter
 	request   *http.Request
@@ -1834,14 +1834,12 @@ func (w *deregistrationWriter) commit(status int) {
 	w.committed = true
 	result := w.result
 	switch {
-	case callerContext(w.request).Err() != nil:
-		result = eventline.DeregistrationAbandoned
 	case status >= 400 && status < 500:
 		result = eventline.DeregistrationRefused
 	case status >= 500:
 		result = eventline.DeregistrationUnavailable
 	}
-	eventline.NewDeregistration(result, w.caller).Write()
+	eventline.NewDeregistration(result, w.caller, callerContext(w.request).Err() != nil).Write()
 }
 
 func (w *deregistrationWriter) WriteHeader(status int) {

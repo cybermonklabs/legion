@@ -3,6 +3,8 @@
 -- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
 -- Answers one row for each result and caller of the `envoy.deregistration` lines whose own
 -- timestamps lie in the window: their number.
+-- A line whose caller had gone before the answer (`caller_gone`) counts with the others under its
+-- result and caller, since that result is still the route's: the listener carries out such a stop.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
 
