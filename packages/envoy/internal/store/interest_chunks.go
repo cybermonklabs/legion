@@ -123,9 +123,16 @@ func CoveringTopics(topics []string) []string {
 	unique := slices.Compact(slices.Sorted(slices.Values(topics)))
 	forms := make([][]string, len(unique))
 	carries := make([]bool, len(unique))
+	byHead := map[string][]int{}
 	for i, topic := range unique {
 		forms[i] = contracts.TopicForms(topic)
 		carries[i] = !slices.ContainsFunc(forms[i], func(form string) bool { return !consumerCarries(form) })
+		if carries[i] {
+			for _, form := range forms[i] {
+				head := literalHead(form)
+				byHead[head] = append(byHead[head], i)
+			}
+		}
 	}
 	covers := func(pattern, subject int) bool {
 		if !carries[pattern] {
@@ -140,11 +147,13 @@ func CoveringTopics(topics []string) []string {
 	}
 	kept := make([]string, 0, len(unique))
 	for i, topic := range unique {
-		covered := false
-		for j := range unique {
-			if j != i && covers(j, i) && (j < i || !covers(i, j)) {
-				covered = true
-				break
+		coveredBy := func(j int) bool { return j != i && covers(j, i) && (j < i || !covers(i, j)) }
+		// A covering topic has a form that contains this topic, its first form, so it is filed under
+		// this topic whole or under this topic's text ahead of one of its tokens.
+		covered := slices.ContainsFunc(byHead[topic], coveredBy)
+		for at := 0; at < len(topic) && !covered; at++ {
+			if at == 0 || topic[at-1] == '.' {
+				covered = slices.ContainsFunc(byHead[topic[:at]], coveredBy)
 			}
 		}
 		if !covered {
@@ -152,6 +161,20 @@ func CoveringTopics(topics []string) []string {
 		}
 	}
 	return kept
+}
+
+// literalHead is the text of form ahead of its first wildcard token, which every subject the form
+// contains starts with, or all of form when it has no wildcard token, since such a form contains no
+// subject but itself.
+func literalHead(form string) string {
+	at := 0
+	for token := range strings.SplitSeq(form, ".") {
+		if token == "*" || token == ">" {
+			return form[:at]
+		}
+		at += len(token) + 1
+	}
+	return form
 }
 
 func (r *Registry) deleteChunks(ctx context.Context, kv bus.KeyValue, sessionID string, layout kvchunk.Layout, sent kvchunk.Sent) {
