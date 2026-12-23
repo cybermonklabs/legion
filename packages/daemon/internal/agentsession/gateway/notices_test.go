@@ -20,7 +20,9 @@ type stoppingLog struct {
 	notices chan sessionlog.Notice
 }
 
-func (l *stoppingLog) Follow(context.Context) (<-chan sessionlog.Notice, error) { return l.notices, nil }
+func (l *stoppingLog) Follow(context.Context) (<-chan sessionlog.Notice, error) {
+	return l.notices, nil
+}
 
 // A gateway whose commit notices stop while it serves ends its serving with ErrNoticesStopped, on
 // stdio and on a listener, rather than serving streams that no longer move. Control: a gateway that
