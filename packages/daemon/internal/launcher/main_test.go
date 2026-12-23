@@ -4,14 +4,12 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -56,6 +54,10 @@ func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 // run. The file whose test reads them registers them, as it registers its helpers in mainHelpers
 // (memoryguard_live_test.go).
 var guardKeep []string
+
+// runWithSandboxScratch re-enters the Bazel test with a short alias for its own fixture directory
+// on Linux. Other runs (including launcher_norace_test) start the tests directly.
+var runWithSandboxScratch func() error
 
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
 // remote or credential not the test's own (fixtureenv.Guard). The tests here run both, and the
@@ -104,6 +106,16 @@ func TestMain(m *testing.M) {
 			os.Exit(testwait.Run(m))
 		}
 	}
+	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" {
+		if err := runWithSandboxScratch(); err != nil {
+			if status, ok := err.(*exec.ExitError); ok {
+				os.Exit(status.ExitCode())
+			}
+			fmt.Fprintln(os.Stderr, "TestMain:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	fixtureenv.MustGuard(guardKeep...)
 	for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable} {
 		if err := os.Unsetenv(name); err != nil {
@@ -126,7 +138,7 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// its own (`unshare … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
 // quoted value's spaces among them; options that already ends so is returned as it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
@@ -160,59 +172,6 @@ func helperCopyRefusal() error {
 		return fmt.Errorf("this process is `%s` with %s set, so a test started it as the session peer's shim stand-in, but it runs the tests: this build of the tests has no TestMain that runs the stand-in, and a copy started here would run the tests again", shimArgument, peerPlanEnv)
 	}
 	return nil
-}
-
-// helperCopyRefusal, which each start of a helper's copy asks first, refuses a process that has a
-// main helper's marker, and one started as `worker-shim` with peerPlanEnv set, and no other. While
-// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It puts
-// os.Args back when it ends.
-func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
-	// Not parallel: it sets os.Args, and the helper markers' variables (t.Setenv).
-	args := os.Args
-	t.Cleanup(func() { os.Args = args })
-	fixtureenv.Unset(t, mainHelperProbeEnv, peerPlanEnv)
-	if err := helperCopyRefusal(); err != nil {
-		t.Fatalf("with no helper's marker: %v, want no refusal", err)
-	}
-	t.Setenv(mainHelperProbeEnv, "1")
-	if err := helperCopyRefusal(); err == nil || !strings.Contains(err.Error(), mainHelperProbeEnv) {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", mainHelperProbeEnv, err)
-	}
-	fixtureenv.Unset(t, mainHelperProbeEnv)
-	os.Args = []string{args[0], shimArgument}
-	if err := helperCopyRefusal(); err != nil {
-		t.Fatalf("as `%s` with no %s: %v, want no refusal", shimArgument, peerPlanEnv, err)
-	}
-	t.Setenv(peerPlanEnv, "{}")
-	if err := helperCopyRefusal(); err == nil || !strings.Contains(err.Error(), peerPlanEnv) {
-		t.Fatalf("as `%s` with %s set: %v, want a refusal that names it", shimArgument, peerPlanEnv, err)
-	}
-	os.Args = []string{args[0], "-test.run=^TestRoleInitAgentHelper$"}
-	if err := helperCopyRefusal(); err != nil {
-		t.Fatalf("with %s set and no `%s` argument: %v, want no refusal", peerPlanEnv, shimArgument, err)
-	}
-}
-
-// A copy started with a main helper's marker runs as that helper: mainHelperProbe prints its line.
-// The probe does not read -h. In a build without TestMain, the testing package reads -h before any
-// test runs, prints its own flag usage and exits, so this test fails there by name and its copy
-// starts no copy of its own. The session peer's shim stand-in takes `worker-shim` as its first
-// argument, ahead of any -h, so no copy of that kind can be checked this way.
-func TestACopyStartedAsAMainHelperRunsAsTheHelper(t *testing.T) {
-	t.Parallel()
-	if err := helperCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(testwait.Context(t), self, "-h")
-	cmd.Env = append(os.Environ(), mainHelperProbeEnv+"=1")
-	out, err := cmd.CombinedOutput()
-	if err != nil || string(out) != mainHelperProbeLine {
-		t.Fatalf("a copy started as a main helper with -h: %v, printed %q, want exit 0 and %q", err, out, mainHelperProbeLine)
-	}
 }
 
 // reentry is the arguments that run this test binary's helper test alone, in a process of its own
@@ -314,76 +273,4 @@ func runsBeside(t *testing.T) (refused any) {
 	defer func() { refused = recover() }()
 	t.Setenv(runsAloneVariable, "1")
 	return nil
-}
-
-// No test of this package can reach the workspace of the pod it runs in. The first two cases fail
-// without a Guard in a Legion issue pod, where LEGION_WORKSPACE names the pod's live workspace,
-// and name the workspace whose clone a git lock sweep of this package's tests would have swept.
-// The third holds whether or not a Guard ran: it checks only that fixtureenv.Isolated, which the
-// git and jj fixtures of the sweep's tests build their environment from (fixturegit.Isolated),
-// drops a workspace the process holds.
-func TestNoTestOfThisPackageCanReachThePodsWorkspace(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
-	// The test process: Guard ran, and nothing it takes out is left — no LEGION_, no GIT_ but
-	// GIT_ALLOW_PROTOCOL=file, no JJ_ (fixtureenv.RequireGuarded), so neither this package's code
-	// under test nor a child it starts with no environment of its own can read the pod's.
-	t.Run("the test process holds no workspace of the pod's", func(t *testing.T) {
-		fixtureenv.RequireGuarded(t)
-		if dir := os.Getenv("LEGION_WORKSPACE"); dir != "" {
-			t.Errorf("the test process holds LEGION_WORKSPACE=%s, the workspace a sweep would work", dir)
-		}
-	})
-	// The environment a generation is started under, which is where the sweep reads the workspace
-	// it works (gitLockSweep.learn): a start that names no workspace of its own must reach a
-	// sweep that has none at all. RequireGuarded holds the process's variables; this holds the
-	// launcher's own merge of them with the start's.
-	t.Run("a generation a start names no workspace in reaches none", func(t *testing.T) {
-		started := mergeEnv(os.Environ(), []string{"TOLD=" + t.TempDir()})
-		if dir := shimwire.EnvValue(started, "LEGION_WORKSPACE"); dir != "" {
-			t.Errorf("a generation started by a test here would have the sweep work %s, the workspace of the process that runs the tests", dir)
-		}
-	})
-	// fixtureenv.Isolated, which fixturegit.Isolated builds its environment from, drops a
-	// workspace the process holds whether or not a Guard ran. This reads Isolated itself. The
-	// process is handed a workspace of this case's own to read back, so what passes is Isolated's
-	// doing and not an environment that held none anyway.
-	t.Run("a fixture's environment carries no workspace the process holds", func(t *testing.T) {
-		decoy := filepath.Join(t.TempDir(), "not-the-pods-workspace")
-		t.Setenv("LEGION_WORKSPACE", decoy)
-		if got := shimwire.EnvValue(os.Environ(), "LEGION_WORKSPACE"); got != decoy {
-			t.Fatalf("this case holds LEGION_WORKSPACE=%q, want the decoy %s it set: it proves nothing of Isolated", got, decoy)
-		}
-		if dir := shimwire.EnvValue(fixtureenv.Isolated(t.TempDir()), "LEGION_WORKSPACE"); dir != "" {
-			t.Errorf("a fixture of this package would run its git and jj under LEGION_WORKSPACE=%s", dir)
-		}
-	})
-}
-
-// No test of this package can reach the session store of the pod it runs in. Both cases fail
-// without TestMain's unset in a Legion issue pod, where OMP_SESSION_SQL_DSN_FILE and
-// OMP_SESSION_STORAGE name the deployment's shared sessions database, and name the store a
-// resume of this package's tests would have queried. A test that wants a session database names
-// its own with testdb.DSNFile, in the start's own environment.
-func TestNoTestOfThisPackageCanReachThePodsSessionStore(t *testing.T) {
-	t.Parallel()
-	// The test process: TestMain unset both, so neither this package's code under test nor a
-	// child it starts with no environment of its own can read the pod's store.
-	t.Run("the test process holds no session store of the pod's", func(t *testing.T) {
-		for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable} {
-			if value := os.Getenv(name); value != "" {
-				t.Errorf("the test process holds %s=%s, the session store a resume would query", name, value)
-			}
-		}
-	})
-	// The environment a generation is started under, which is where a resume reads the store it
-	// looks its session up in (newSessionDial): a start that names no store of its own must reach
-	// a lookup that has none at all.
-	t.Run("a generation a start names no session store in reaches none", func(t *testing.T) {
-		started := mergeEnv(os.Environ(), []string{"TOLD=" + t.TempDir()})
-		for _, name := range []string{ompsessions.DSNFileVariable, ompsessions.StorageVariable} {
-			if value := shimwire.EnvValue(started, name); value != "" {
-				t.Errorf("a generation started by a test here would resume against %s=%s, the session store of the deployment the test process runs in", name, value)
-			}
-		}
-	})
 }

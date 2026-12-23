@@ -50,20 +50,20 @@ func TestLauncherPIDOneHelper(t *testing.T) {
 	}
 }
 
-// pidNamespace is the sudo argv prefix that runs a command as PID 1 of a PID namespace of its own,
-// with that namespace's own /proc, as this user: the shape of a pod's container, whose /proc lists
-// the container's few processes and whose first process adopts every orphan. A machine that
-// cannot make one skips the test, and CI, which can, fails it instead.
+// pidNamespace runs a command as PID 1 with its own /proc, without changing the test's UID.
+// unshare has the capability to mount /proc in the new user namespace; setpriv drops it before
+// the test starts. The outer Bazel sandbox stays in force, and the test needs no host sudo.
 func pidNamespace(t *testing.T) []string {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("PID namespace launcher proof requires Linux")
 	}
-	prefix := []string{"-n", "unshare", "--pid", "--fork", "--mount-proc", "--kill-child", "--setuid", strconv.Itoa(os.Getuid()), "--setgid", strconv.Itoa(os.Getgid())}
+	prefix := []string{"--user", "--map-current-user", "--keep-caps", "--pid", "--fork", "--mount-proc", "--kill-child",
+		"--", "setpriv", "--ambient-caps=-all", "--inh-caps=-all", "--"}
 	// The probe is killed at the end of its testwait span (testwait.Context), and a probe killed so
 	// fails the test by name, not a skip: it answers in milliseconds where the prerequisite holds.
 	ctx := testwait.Context(t)
-	probe := exec.CommandContext(ctx, "sudo", append(append([]string{}, prefix...), "/bin/true")...)
+	probe := exec.CommandContext(ctx, "unshare", append(append([]string{}, prefix...), "/bin/true")...)
 	if output, err := probe.CombinedOutput(); err != nil {
 		if ctx.Err() != nil {
 			t.Fatalf("PID namespace prerequisite: the probe had not answered before its testwait bound expired: %v: %s", err, output)
@@ -82,16 +82,16 @@ func pidNamespace(t *testing.T) []string {
 const pidOneHelperEnv = "LEGION_LAUNCHER_PID_ONE_HELPER"
 
 // runAsPIDOne runs the test binary's helper test as PID 1 of a PID namespace of its own
-// (pidNamespace), with only the test's own PATH, where its jj and git are, and pidOneHelperEnv in
-// its environment, fails t unless the helper ran and passed, and answers what it printed. The
-// helper's own deadline is reentrySpan from now, or this test's less helperDeadlineGap where that
-// is sooner, so a helper whose wait gives up near its deadline (reaperBound) prints why and ends,
-// and this test then still has that gap for its own cleanups before its alarm. When what ran
-// before it left the helper less than helperLeastTime, t fails by name and no helper starts: one
-// would reach its own alarm before its bounds could give up. The wait for the helper ends 30 s
-// after the helper's own deadline, so the helper's failure, its cleanups and its alarm come while
-// this test still waits: sudo is then sent SIGTERM, and 10 s later the wait returns whatever sudo
-// does (WaitDelay).
+// (pidNamespace), with only the test's own PATH, where its jj and git are, its GORACE and
+// pidOneHelperEnv in its environment, fails t unless the helper ran and passed, and answers what
+// it printed. The helper's own deadline is reentrySpan from now, or this test's less
+// helperDeadlineGap where that is sooner, so a helper whose wait gives up near its deadline
+// (reaperBound) prints why and ends, and this test then still has that gap for its own cleanups
+// before its alarm. When what ran before it left the helper less than helperLeastTime, t fails by
+// name and no helper starts: one would reach its own alarm before its bounds could give up. The
+// wait for the helper ends 30 s after the helper's own deadline, so the helper's failure, its
+// cleanups and its alarm come while this test still waits: unshare is then sent SIGTERM, and 10 s
+// later the wait returns whatever unshare does (WaitDelay).
 func runAsPIDOne(t *testing.T, helper string) string {
 	t.Helper()
 	prefix := pidNamespace(t)
@@ -110,7 +110,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 	args = append(append(append(args, self), reentryUntil(end, helper)...), "-test.v", "-test.count=1")
 	ctx, cancel := context.WithDeadline(context.Background(), end.Add(30*time.Second))
 	defer cancel()
-	command := exec.CommandContext(ctx, "sudo", args...)
+	command := exec.CommandContext(ctx, "unshare", args...)
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
 	output, err := command.CombinedOutput()
@@ -150,7 +150,7 @@ func namespaceRig(t *testing.T, grace time.Duration) *rig {
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
 		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)
-	command := exec.Command("sudo", args...)
+	command := exec.Command("unshare", args...)
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output
 	stdin, err := command.StdinPipe()
