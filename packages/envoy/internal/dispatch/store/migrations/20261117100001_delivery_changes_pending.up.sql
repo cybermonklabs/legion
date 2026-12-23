@@ -38,10 +38,11 @@
 -- delivery_changes_pending instead, taking no lock, and only the drain takes 6900 for them, in one
 -- short transaction of its own.
 --
--- delivery_changes_pending holds exactly the columns a delivery_changes row takes: kind, run_kind,
--- repo, ref, t_old, t_new and at, set by clock_timestamp() when the pending row is written. This
--- migration's move kept that at; 20261127133240's drain, which replaced it, inserts no at, so each
--- moved row takes delivery_changes' own clock_timestamp() default after the drain takes 6900. The
+-- delivery_changes_pending holds its own id, a bigserial primary key, and the columns a
+-- delivery_changes row takes besides its seq: kind, run_kind, repo, ref, t_old, t_new and at, set
+-- by clock_timestamp() when the pending row is written. This migration's move kept that at;
+-- 20261127133240's drain, which replaced it, inserts no at, so each moved row takes
+-- delivery_changes' own clock_timestamp() default after the drain takes 6900. The
 -- pending table's kinds are the five above: the two the Legion tables' triggers write and the
 -- three reserved ones. Every other change
 -- of the delivery intake is written into delivery_changes directly: pull_request, run, run_job and

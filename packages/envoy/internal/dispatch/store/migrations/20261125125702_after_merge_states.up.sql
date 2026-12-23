@@ -74,7 +74,8 @@
 -- where schema_migrations records them (the file refuses before that),
 -- 20261125125702_after_merge_states.down.sql also takes the schema back: it loses every stored
 -- hold, deploy, merge commit, merge time, run attempt and mark, and it deletes this migration's
--- version row, so the next boot of a release that carries this migration applies it again, which
+-- version row, so a release that carries this migration applies it again at its next boot with
+-- DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on, and the release
 -- then reads each hold from GitHub again and holds no deploy until the next one is recorded. A
 -- results read then refreshes a merged row with no merge time only where a rule older than
 -- delivery.AttributionRuleVersion last judged it, and a set of merges that still holds a row with

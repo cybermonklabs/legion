@@ -84,13 +84,13 @@
 -- index was built.
 --
 -- Nothing has to be repaired by hand. The version is recorded only after a build that finished,
--- so the next boot runs this migration again, and the runner drops an invalid index of this
--- name on this table with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS alone
--- would not cure it: Postgres skips the statement for any relation of that name, an invalid
--- index included, and a boot that skipped it that way would record the version over a
--- half-built index for good. A build that keeps failing is a lock or an old snapshot the boot's
--- log names, not an index to drop by hand.
+-- so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch migrate` with it
+-- on, runs this migration again, and the runner drops an invalid index of this name on this table
+-- with DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). IF NOT EXISTS alone would not cure it: Postgres skips
+-- the statement for any relation of that name, an invalid index included, and a run that skipped
+-- it that way would record the version over a half-built index for good. A build that keeps
+-- failing is a lock or an old snapshot the runner's log names, not an index to drop by hand.
 create index concurrently if not exists embeddings_window_embedded
     on embeddings (kind)
     where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash;

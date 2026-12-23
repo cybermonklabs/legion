@@ -55,10 +55,10 @@
 -- Except for inserts with no matching event, an unsequenced review therefore predates `0120`; its
 -- `ACCESS EXCLUSIVE` lock waits for transactions that already inserted a review.
 -- The body's comment above `create function artifact_reviews_own_row` names `docs.WriteReview`
--- twice; no function of that name exists now. The review writes are `docs.QueueReview` and
--- `docs.Ledger.QueueReview`: each inserts the review before it appends the review's event, then
--- writes the row's `event_seq` itself in the same transaction, so the trigger finds the row
--- sequenced and leaves it.
+-- twice; no function of that name exists now. Every review write goes through `docs.queueReview`,
+-- which `docs.QueueReview`, `docs.Ledger.QueueReview` and the carry's `docs.writeCarriedReview`
+-- call: it inserts the review before it appends the review's event, then writes the row's
+-- `event_seq` itself in the same transaction, so the trigger finds the row sequenced and leaves it.
 --
 -- The trigger adds no second table lock. A trigger on `events` would need its `SHARE ROW EXCLUSIVE`
 -- while holding `artifact_reviews`, against a carried approval that appended an event and then

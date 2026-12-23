@@ -42,8 +42,9 @@
 -- replaces: 0136_dashboard_assets.up.sql sha256:7b35f616ece1d22a4e4189956693b9e9c72bd00bd1ce6ac8f8586bac05851c9a
 -- replaces: 0136_dashboard_assets.up.sql sha256:952bfd84dfa1052058c777e7926611ed33bf974f623f4a9ebe92aa1fd1e8380f
 -- The preceding release still served its own pages from its image. An image
--- rollback leaves these tables in place for the next release that uses them; that release's boot
--- prunes unused assets subject to `dashboard.Prune`'s build retention rule.
+-- rollback leaves these tables in place for the next release that uses them; that release's
+-- dashboard pass, run by its `envoy-dispatch migrate` or, with DISPATCH_MIGRATE_STEP off, by each
+-- boot, prunes unused assets subject to `dashboard.Prune`'s build retention rule.
 create table dashboard_builds (
     build text primary key,
     entry text not null,

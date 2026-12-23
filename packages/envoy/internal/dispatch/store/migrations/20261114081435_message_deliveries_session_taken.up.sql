@@ -26,8 +26,9 @@
 -- blocks every write, for the length of a read of the table. A concurrent build takes SHARE UPDATE
 -- EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes over the table
 -- and a wait for transactions already open. A failed build leaves an INVALID index of this name
--- on message_deliveries, which the runner drops with DROP INDEX CONCURRENTLY and builds again on
--- the next boot, recording the version only after a build that finished.
+-- on message_deliveries, which the runner drops with DROP INDEX CONCURRENTLY and builds again at
+-- the next boot with DISPATCH_MIGRATE_STEP off or the next `envoy-dispatch migrate` with it on,
+-- recording the version only after a build that finished.
 --
 -- `20261114081436_drop_message_deliveries_session_created` drops the old index after this build.
 -- This build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`.

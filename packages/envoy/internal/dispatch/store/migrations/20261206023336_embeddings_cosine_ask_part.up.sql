@@ -20,11 +20,12 @@
 -- (store.RetiredIndexes): the vector goes into it too only until the server drops it in the
 -- background (store.RetireIndexes).
 --
--- Boot cost and failed-build recovery are 20261206023337's:
+-- The build's cost and failed-build recovery are 20261206023337's:
 -- two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
 -- graph of the kind's vectors built in pgmigrate.IndexBuildMaintenanceWorkMem, and an INVALID
--- index that the next boot drops and builds again. While it is invalid the arm plans as it did
--- before this index.
+-- index that the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch migrate`
+-- with it on, drops and builds again. While it is invalid the arm plans as it did before this
+-- index.
 -- replaces: 20261206023336_embeddings_cosine_ask_part.up.sql sha256:cb09871515243dce8cd23840869321cb217e818c39ec996760670e72c6293c6b
 -- replaces: 20261206023336_embeddings_cosine_ask_part.up.sql sha256:c1144f9f53fefb44a7e29c1b210a3c0d8307f611001f7962e364a6fd4130e2e9
 create index concurrently if not exists embeddings_cosine_ask_part

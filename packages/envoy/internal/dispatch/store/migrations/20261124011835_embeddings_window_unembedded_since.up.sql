@@ -51,8 +51,9 @@
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
 -- which the planner ignores and Postgres still maintains on each write once the build reached its
 -- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
--- that finished, so the next boot runs this migration again, and the runner drops an invalid index
--- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- that finished, so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch
+-- migrate` with it on, runs this migration again, and the runner drops an invalid index of this
+-- name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the probe reads the half's rows another way and answers the same age, slower.
 --

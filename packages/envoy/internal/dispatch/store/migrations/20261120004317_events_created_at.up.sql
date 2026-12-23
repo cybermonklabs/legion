@@ -28,16 +28,17 @@
 -- replaces: 20261120004317_events_created_at.up.sql sha256:b0d997199cd4273648c04c6df0a75c6f3fd9931fdaf49023d64e7a42fa2ef12c
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
--- built. The runner records the version only after a build that finished. At the next boot it
--- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
--- hand.
+-- built. The runner records the version only after a build that finished. The next attempt to
+-- apply the migration, such as at a boot with DISPATCH_MIGRATE_STEP off or in
+-- `envoy-dispatch migrate` with it on, drops the invalid index with DROP INDEX CONCURRENTLY and
+-- builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do
+-- not drop it by hand.
 create index concurrently if not exists events_created_at
     on events (created_at, id);

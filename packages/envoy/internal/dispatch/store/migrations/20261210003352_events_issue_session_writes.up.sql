@@ -44,7 +44,9 @@
 -- with both indexes and 0.204 ms without (medians of five rounds).
 -- Production's events held 2,870,703 live rows in a 2,773 MB heap (6,314 MB including indexes)
 -- on 2026-12-10 at 01:49Z, so each build reads about twice that local table, twice over.
--- Boot applies both before serving. An older dispatch CLI prints a capped count as "You've
+-- Both apply before Dispatch serves: a boot with DISPATCH_MIGRATE_STEP off applies them before it
+-- listens, and with the step on a process stays unready until `envoy-dispatch migrate` has applied
+-- them (readiness.Check). An older dispatch CLI prints a capped count as "You've
 -- sent 100 messages", although more may have been sent; the newer CLI says "100 or more".
 -- The advice thresholds at 3 and 6 are unchanged.
 create index concurrently if not exists events_issue_session_writes

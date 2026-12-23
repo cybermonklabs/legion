@@ -7,12 +7,13 @@
 -- Why it exists. A read at a cut gives a document's name as the previous_name of its first
 -- artifact.renamed after the cut, which names the document in its payload (artifact.id)
 -- (internal/dispatch/asof, artifactsShadow). Without this index no index narrows the read to the
--- document: no other index holds the renames by the document's id, and the read names no owner
--- column of events, so no owner's index serves it. On a copy of production's event log (843,238
--- events, 2026-11-20), the read without it took 4.3 ms for each document, 0.9 s of a search at a
--- cut. The index holds only the events of that type, keyed by the document's id, in id order, so
--- the read finds the first rename after the cut. Production's log held no rename on 2026-11-20, so
--- the index is near empty.
+-- document: no other index keys the renames by the document's id in their payload, and the read
+-- names no owner column of events, so no owner's index serves it. events_artifact_id_seq_key holds
+-- a project document's own events, its renames among them, by artifact_id, but the read does not
+-- name that column. On a copy of production's event log (843,238 events, 2026-11-20), the read
+-- without it took 4.3 ms for each document, 0.9 s of a search at a cut. The index holds only the
+-- events of that type, keyed by the document's id, in id order, so the read finds the first rename
+-- after the cut. Production's log held no rename on 2026-11-20, so the index is near empty.
 --
 -- The predicate must stay the shadow's word for word: artifactsShadow names the one type in its
 -- read. When the two do not agree, the answer stays correct, but the read does not use this index
@@ -38,10 +39,11 @@
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
--- built. The runner records the version only after a build that finished. At the next boot it
--- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
--- hand.
+-- built. The runner records the version only after a build that finished. The next attempt to
+-- apply the migration, such as at a boot with DISPATCH_MIGRATE_STEP off or in
+-- `envoy-dispatch migrate` with it on, drops the invalid index with DROP INDEX CONCURRENTLY and
+-- builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do
+-- not drop it by hand.
 create index concurrently if not exists events_artifact_renamed
     on events ((payload->'artifact'->>'id'), id)
     where type = 'artifact.renamed';

@@ -50,8 +50,8 @@
 -- adds both. It takes ACCESS EXCLUSIVE on events, which every write appends to and the outbox
 -- reads, and holds it only for the catalog write. It must first wait for every transaction that
 -- holds the table: the runner bounds the wait at pgmigrate.LockTimeout and retries within the
--- run's shared budget (pgmigrate/doc.go). Exhaustion fails the boot; queued appends wait through
--- the ALTER's lock waits and work until the transaction ends.
+-- run's shared budget (pgmigrate/doc.go). Exhaustion fails the migration run; queued appends wait
+-- through the ALTER's lock waits and work until the transaction ends.
 --
 -- The release before this one neither reads nor writes the columns, so the two roll side by side
 -- (`internal/dispatch/store/README.md`). An event a process of that

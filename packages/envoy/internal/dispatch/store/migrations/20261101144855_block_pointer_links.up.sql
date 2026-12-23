@@ -22,8 +22,9 @@
 --
 -- In the block schema (`pmdoc/schema/blocks.json`), `plan_task` declares `serves`, `needs`,
 -- `attests` and `parent` as `block[]`, `check` declares `serves`, and `ask` and `decision` declare
--- `shaped`. A document using them can hold pointer rows, which an older build that does not read
--- `to_types` lists like every other `block_refs` row.
+-- `shaped`. A document using them can hold pointer rows. An older build that does not read
+-- `to_types` lists them like every other `block_refs` row where it reads `block_refs` itself;
+-- where it reads `graph_edges`, it gets the view this migration filters by `block_ref_listed`.
 
 -- The block types the link may point at, the attribute's targets; null points at any block.
 alter table block_refs add column to_types text[];

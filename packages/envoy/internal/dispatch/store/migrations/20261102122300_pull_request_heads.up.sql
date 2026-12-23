@@ -21,7 +21,10 @@
 --                      read-through reading it through the App, or a `pull_request` event whose
 --                      own read was complete. On an open or merged row, null asks the reconcile
 --                      to read it at its next pass; `delivery.UpsertPullRequestHead` lists the
---                      writes that leave it null. Elapsed time alone does not trigger another read.
+--                      writes that leave it null. Elapsed time alone does not trigger another
+--                      read of a row with no read_via (20261222142000); the reconcile's parent
+--                      pull requests step reads an open row with a read_via again once
+--                      `delivery.ParentPullRequestReadEvery` has passed since its last read.
 --
 -- A new table: nothing existing is read or rewritten. Its foreign key takes SHARE ROW EXCLUSIVE on
 -- issues until the commit, so a write of issues waits for the commit and a read does not. The
@@ -89,8 +92,9 @@
 -- request's issue and the delivery row its copy (`followHeadIssue`, `storeCompletedPullRequest`),
 -- and had `ForgetAttributionInputs` mark every delivery row of the pull request, the repository
 -- compared without case.
--- Raising `delivery.AttributionRuleVersion` rejudges stored open and merged rows, as rule 10 did
--- when it stopped at the first naming source. No write un-merges a merged row.
+-- Raising `delivery.AttributionRuleVersion`, as rule 10 did when it stopped at the first naming
+-- source, rejudges stored open and merged rows with no read_via; it rejudges no merged row with a
+-- read_via that a read has stamped. No write un-merges a merged row.
 --
 -- `delivery.ListStalePullRequestHeads` offers an open or merged row once after a write leaves it
 -- unread, whatever its issue, and once per newer rule version. It never offers a row with a

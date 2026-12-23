@@ -7,10 +7,10 @@
 -- got. This migration writes no session_titles row and reads no other table, so it locks only the
 -- table it creates, takes no lock that grows with any table and commits in milliseconds.
 --
--- The fill itself is store.FillSessionTitles, which the boot runs in committed batches after the
--- migrations and before the server serves (cmd/dispatch/startup_database.go), as it runs
--- store.FillDocumentSearch for 20261101182501. It is not a migration for that one's reason: a
--- migration is one transaction (store/store.go applyMigrationOnce), the statement would read
+-- The fill itself is store.FillSessionTitles, a release pass (below) that runs in committed batches
+-- after the migrations and before the release serves (cmd/dispatch/release_passes.go), as
+-- store.FillDocumentSearch does for 20261101182501. It is not a migration for that one's reason: a
+-- data migration is one transaction (store/store.go applyMigrationOnce), the statement would read
 -- every session's events, events being the largest table a deployment holds, and 20261117100015's
 -- trigger is live by then, so a write of a session the statement had already written would wait
 -- at its commit for the whole statement while holding its owner's row, and every other write on
@@ -31,15 +31,22 @@
 -- over the emptied events and deletes the row. The singleton primary key keeps it one row, as
 -- 20261101182501's does.
 --
--- Boot runs `store.FillSessionTitles` after `store.FillDocumentSearch`.
+-- The release passes run `store.FillSessionTitles` after `store.FillDocumentSearch`.
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:359e4c142db455a1cc4b1fc5879018f6210f68a39c787ac69f424a18687d3fea
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:107e1c15b5c4ad8dd9ff0a36e3d07948142d5c4459ba0bf1f58c8f5d5c99e7c8
 -- replaces: 20261117100016_session_titles_backfill.up.sql sha256:ca5ba8caaa69a3183d2374747b2d4d5254ed28b579a1aae69675cba14a8eb27f
 --
--- Production used two replicas under `strategy: RollingUpdate` for this release. A new pod listens
--- only after migrating and filling, so the old pods serve during that work. The old build read
--- titles from `events`; the new trigger stores the titles its events carry. A failed fill logs
--- `slog.Error`, exits 1, and stops the rollout with the old pods serving.
+-- At this release, production ran under the Compose auto-deployer (deploy/scripts/autodeploy.sh),
+-- which replaces the dispatch service with `up -d --no-deps dispatch` and then waits for /healthz.
+-- A process with DISPATCH_MIGRATE_STEP off listens only after migrating and filling. Older
+-- processes serve during that work only where the new one starts beside them (a rolling update)
+-- or `envoy-dispatch migrate` does that work before the rollout (DISPATCH_MIGRATE_STEP on); a
+-- Recreate Deployment or the auto-deployer's `up -d` stops the old process first. The old build
+-- read titles from `events`; the new trigger stores the titles its events carry. A failed fill in
+-- a process with the step off logs `slog.Error` and exits 1 before the process listens. A rolling
+-- update then stops with the old pods serving; the auto-deployer stops the new image and, since
+-- its migrations changed the applied set, starts no older one and leaves recovery forward
+-- (roll_back_or_stop).
 --
 -- Each batch takes the next `store.SessionTitlesFillBatch` (1,000) sessions above the cursor and
 -- writes the newest title under the trigger's own guard: a row it wrote in the meantime is never

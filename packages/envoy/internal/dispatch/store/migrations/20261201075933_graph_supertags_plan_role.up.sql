@@ -46,7 +46,7 @@
 -- cmd/dispatch/supertag_nodes_test.go), where this file, 20261201081635 and 20261201193844 are the
 -- first three pending type migrations. It checks every block type's version after this file and
 -- after 20261201193844, then applies every later migration and holds the resulting schema to the
--- file. The runner applies each file once, in one transaction, and the triggers of 20261109051232
+-- file. The runner applies this file once, in one transaction, and the triggers of 20261109051232
 -- announce the change at its commit; its inserts are not repeatable, so it joins no second run
 -- (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A run by hand under
 -- `psql -v ON_ERROR_STOP=1` stops at its first insert, on graph_nodes' primary key (kind, id), and

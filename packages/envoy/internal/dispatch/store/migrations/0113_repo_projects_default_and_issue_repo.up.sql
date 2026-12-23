@@ -37,8 +37,8 @@
 -- touch it alone and its one read of it outside them holds no transaction. Reads of both tables
 -- queue for as long as the count and the ALTERs take. The runner's lock_timeout
 -- (pgmigrate.LockTimeout) bounds each attempt's wait for the lock. The runner retries a timed-out
--- attempt within pgmigrate.LockTimeoutRetryBudget, and fails the boot only once that budget is
--- spent.
+-- attempt within pgmigrate.LockTimeoutRetryBudget, and fails the migration run only once that
+-- budget is spent.
 --
 -- Only this release's API holds the cap; nothing here does. An earlier release serving once this
 -- commits, left running or started again by a rollback, could build a chain past it again, so the

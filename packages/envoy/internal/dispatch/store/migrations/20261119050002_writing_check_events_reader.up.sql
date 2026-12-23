@@ -1,4 +1,5 @@
 -- replaces: 20261119050002_writing_check_events_reader.up.sql sha256:7d5ec41bbebf04e4a844ee0cd22e52e2dfa5c906183f55e89edad2b49512e20c
+-- replaces: 20261119050002_writing_check_events_reader.up.sql sha256:3148000578bd2fb918bef1a337c5f8b5f8379486df70c0dea62d591f6aaf71cd
 -- 20261119050002_writing_check_events_reader.up.sql — each writing check event names its reader.
 --
 -- `reader` is the login of the person the text reaches, and null where a row has no
@@ -21,7 +22,8 @@
 -- a timestamp, not an order:
 -- migrations main took since sort after it, and the runner applies every version
 -- schema_migrations does not record, so a database that ran those first applies this one at its
--- next boot (internal/dispatch/store/migrate_out_of_order_test.go).
+-- next boot with DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on
+-- (internal/dispatch/store/migrate_out_of_order_test.go).
 
 alter table writing_check_events
   add column reader text,

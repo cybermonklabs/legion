@@ -10,22 +10,22 @@
 -- so reparenting LK-9 under LK-18000 locked the later row on disk first. When the reparent held
 -- that row while the update, already holding the earlier one,
 -- waited for it, and then asked for the earlier one, Postgres's deadlock check killed one side with
--- 40P01: the boot, or the reparent with a 500. Reproduced on 60,000 issues with the reparent 0.3 s
--- into the update, twice in two runs. The table lock is taken while the update holds nothing, so a
--- write it waits for completes, and no write waits for it while it holds a row that write needs:
--- the same reparent waits for this commit and then commits itself. 0066's form, a lock_timeout of
--- 500 ms against the 1 s deadlock_timeout, would have this give up first when it waited first, but
--- not when the reparent had already waited half a second for its row when this asked for the
--- reparent's; the table lock leaves no such case.
+-- 40P01: the migration, or the reparent with a 500. Reproduced on 60,000 issues with the reparent
+-- 0.3 s into the update, twice in two runs. The table lock is taken while the update holds
+-- nothing, so a write it waits for completes, and no write waits for it while it holds a row that
+-- write needs: the same reparent waits for this commit and then commits itself. 0066's form, a
+-- lock_timeout of 500 ms against the 1 s deadlock_timeout, would have this give up first when it
+-- waited first, but not when the reparent had already waited half a second for its row when this
+-- asked for the reparent's; the table lock leaves no such case.
 --
 -- EXCLUSIVE blocks no read. It holds every write of an issue row, and every write of a row whose
 -- key names one (its foreign-key check takes the row's key share), until this commits: on 2,905
 -- issues holding production's titles the update took 0.58 s at load 85, 0088 3 ms. Such writes
 -- already wait for it, since the event each appends locks and updates its issue's row. As for 0088,
 -- each attempt waits for the lock at most the runner's lock_timeout (pgmigrate.LockTimeout); the
--- runner retries an attempt that timed out (pgmigrate.RetryLockTimeouts) and fails the boot only
--- once the run's retry budget (pgmigrate.LockTimeoutRetryBudget) is spent. Its own migration, so
--- the ACCESS EXCLUSIVE lock 0088 takes is not held while it runs.
+-- runner retries an attempt that timed out (pgmigrate.RetryLockTimeouts) and fails the migration
+-- run only once the run's retry budget (pgmigrate.LockTimeoutRetryBudget) is spent. Its own
+-- migration, so the ACCESS EXCLUSIVE lock 0088 takes is not held while it runs.
 --
 -- Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store the title
 -- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a

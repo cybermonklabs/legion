@@ -37,9 +37,10 @@
 -- of those writes until it ends. A concurrent build takes SHARE UPDATE EXCLUSIVE, which no ordinary
 -- read or write waits on, at the cost of two passes over the table and a wait for the transactions
 -- already open. A failed build leaves an INVALID index of this name on refs, which the runner drops
--- with DROP INDEX CONCURRENTLY and builds again on its next attempt: a retry after a lock
--- timeout in the same run, or else the next boot with DISPATCH_MIGRATE_STEP off or the next
--- `envoy-dispatch migrate` with it on.
+-- with DROP INDEX CONCURRENTLY and builds again on its next attempt: the next boot with
+-- DISPATCH_MIGRATE_STEP off or the next `envoy-dispatch migrate` with it on. A build whose lock
+-- wait gave up has spent more than pgmigrate.LockTimeoutRetryBudget, so no retry follows in the
+-- same run (pgmigrate.RetryLockTimeouts).
 --
 -- With DISPATCH_MIGRATE_STEP off, the default, this index and its four siblings (20261215080458
 -- to 20261215080501) build at boot, before the process listens: openDatabase

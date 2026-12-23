@@ -22,8 +22,9 @@
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every session's choice, so every thread again
--- reaches every session that wrote in it, and its last statement makes the next boot of this
--- release apply this migration again.
+-- reaches every session that wrote in it, and its last statement makes this release apply this
+-- migration again at its next boot with DISPATCH_MIGRATE_STEP off, or its next
+-- `envoy-dispatch migrate` with it on.
 --
 -- drop table comment_thread_follows;
 -- delete from schema_migrations where version = 20261128175523;

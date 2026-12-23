@@ -3,7 +3,8 @@
 -- The rollback an operator runs by hand, with no process of the release that carries
 -- 20261125125702 serving: the release before it reads none of what this drops. It loses every
 -- stored hold, deploy, merge commit, merge time and check mark. It deletes the migration's version
--- row last, so the next boot of a release that carries it applies it again. It is one statement,
+-- row last, so a release that carries it applies it again at its next boot with
+-- DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on. It is one statement,
 -- so all drops and the delete are one transaction however it is run: run by psql with autocommit,
 -- a failure of the delete leaves every index, table and column and the version row as they were.
 --

@@ -16,8 +16,10 @@
 -- cache_read_tokens, queued_ms, elapsed_ms, fault}; attempts only for a call that made more than
 -- one try, fault only for a call whose last try ended on a fault), written once its model call
 -- ends; [] for a run that made none. The rewritten wording's own record is the ask.edited event,
--- whose previous wording is the original; a run a stopped process left rewriting reads as failed
--- once its time bound has passed, and the next request starts a new run.
+-- whose previous wording is the original. A run a stopped process left rewriting reads as failed
+-- once its heartbeat has lapsed (inboxsql.RewriteHeartbeatLapse; 20261222175200 added
+-- heartbeat_at), or, for a row with no heartbeat of its run, once its time bound has passed, and
+-- the next request starts a new run.
 --
 -- definitions holds each definition a person asked for (api/definitions.go): the words they
 -- selected, where they were (an ask, or a document at a version), the parts of Dispatch's record
