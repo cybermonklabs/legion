@@ -1214,7 +1214,10 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`. CI divides the rows across `//packages/dispatch:e2e_layout_shard_1` and `//packages/dispatch:e2e_layout_shard_2`, apart from the other spec groups ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)). Each step or document has its own deadline within the Playwright test.
+They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`.
+`bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
+PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
+browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.

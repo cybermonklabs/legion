@@ -9,6 +9,7 @@ load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_
 load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/planted-fault-tests.bzl", "planted_fault_tests")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
+load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
 load(":web_build.bzl", "dispatch_web_build")
 
@@ -1525,7 +1526,7 @@ step_test(
 # Both runs use their own stack, browser, listing and output directory.
 bun_script_test(
     name = "e2e_github_bodies",
-    size = "medium",
+    size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -1547,6 +1548,7 @@ bun_script_test(
         ":e2e_harness_data",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],
+    deadline = 59,
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
         "LANG",
@@ -1637,7 +1639,17 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# Compare both projects against the committed baselines using Bazel's Chromium and fonts.
+visual_runtime(
+    name = "e2e_visual_runtime",
+    image = "@ci_playwright_v1_64_1_noble_linux_amd64",
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    testonly = True,
+)
+
+# Compare both projects against the committed baselines with the renderer that drew them.
 # Keep the command literal: web/scripts/census/bazel-steps.ts reads it from this file.
 bun_script_test(
     name = "e2e_visual",
@@ -1652,12 +1664,14 @@ bun_script_test(
         "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "--",
         "e2e/visual-sandbox.sh",
+        "$(rlocationpath :e2e_visual_runtime)",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
         "e2e/visual-sandbox.sh",
         ":e2e_harness_data",
+        ":e2e_visual_runtime",
     ] + glob(["e2e/__screenshots__/**"]),
     directory = "packages/dispatch",
     env_inherit = _CI_IDENTITY + [
@@ -1670,7 +1684,7 @@ bun_script_test(
         "exclusive-if-local",
         "x86_64",
     ],
-    tools = _HOST_BROWSER_TOOLS,
+    tools = ["postgresql_server"],
 )
 
 # Each shard selects its rows from the same specs and keeps its own browser reports.
@@ -1697,6 +1711,7 @@ bun_script_test(
         "--project=chromium-layout",
     ],
     data = _LAYOUT_DATA,
+    deadline = 285,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
@@ -1728,6 +1743,7 @@ bun_script_test(
         "--project=chromium-layout",
     ],
     data = _LAYOUT_DATA,
+    deadline = 285,
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,

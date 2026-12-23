@@ -44,6 +44,7 @@ bun_script_test(
         "@playwright_webkit_linux_amd64//:browsers",
         "@playwright_webkit_linux_amd64//:fonts.conf",
     ],
+    deadline = 285,
     directory = "packages/design",
     env_inherit = [
         "LANG",
