@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -305,7 +306,7 @@ func TestStepFRetainedUnappliedCopyDoesNotSendHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := sub.Fetch(1, natsgo.Context(t.Context()))
+	batch, err := sub.Fetch(1, natsgo.MaxWait(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,6 +332,37 @@ func TestStepFRetainedUnappliedCopyDoesNotSendHTTP(t *testing.T) {
 	}
 	if got := r.gh.Requests(); len(got) != 0 {
 		t.Errorf("retained copy must not send any HTTP request, even with scheduler time advanced: got %v", got)
+	}
+}
+
+func TestStepFUnansweredExactBrokerReadCannotAuthorizeHTTP(t *testing.T) {
+	t.Parallel()
+	r := newStepFRig(t, "2m", true)
+	tail := r.receipt(r.missedRun(72004, "step-f-unanswered-exact-get"))
+	r.expire(false)
+	_, stop := r.start()
+	defer stop()
+	r.awaitAckFloor(tail)
+	relay := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	client, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(300*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	r.publisher.Bus = client
+	relay.Arm(10)
+	r.pass(r.stream().Now)
+	if relay.Sent() == 0 {
+		t.Error("the exact broker read did not reach the failure control")
+	}
+	if got := r.gh.Requests(); len(got) != 0 {
+		t.Errorf("an unanswered broker read is not evidence of expiry: got %v", got)
+	}
+	relay.Arm(0)
+	r.step = r.newStep()
+	r.pass(r.stream().Now)
+	if got := r.paths(); !slices.Equal(got, []string{runRead(72004)}) {
+		t.Errorf("once the real broker confirms exact absence, the receipt must remain eligible: got %v", got)
 	}
 }
 
