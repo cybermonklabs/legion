@@ -739,6 +739,32 @@ func TestMergeBotLandsDirectAStackWithOneMergeAsyncOnTheTopLayer(t *testing.T) {
 	}
 }
 
+// A GitHub stack's layers land with no Train-Run or Train-Member trailer, and the bot says so in
+// its log, naming the layers and the run, so a reader of main counts them as no tested landing
+// rather than missing them. merge-async takes one commit_message for the whole request (GitHub's
+// merge API reference, gh-stack docs/src/content/docs/reference/merge-api.md), and the stack's
+// layers land as one squash commit each, so one message cannot name each layer's member. The
+// direct merges around the stack still carry their trailers.
+func TestMergeBotLandsDirectAStackStatingItsLayersCarryNoTrailers(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	run := r.first(t).Pushes[len(r.first(t).Pushes)-1].Run
+	r.step(t)
+	r.step(t)
+	r.step(t)
+	if !landed(t, r) {
+		t.Fatalf("the stack did not land: staging=%+v calls=%v", r.first(t), g.calls)
+	}
+	logs := r.logs.String()
+	if !strings.Contains(logs, "layers land with no Train-Run or Train-Member trailer") ||
+		!strings.Contains(logs, "layers=\"[2 3]\"") || !strings.Contains(logs, fmt.Sprintf("run=%d", run)) {
+		t.Fatalf("the bot did not say the stack's layers carry no trailers; logs:\n%s", logs)
+	}
+	want := []string{fmt.Sprintf("Train-Run: %d\nTrain-Member: #1 head-1", run), fmt.Sprintf("Train-Run: %d\nTrain-Member: #4 head-4", run)}
+	if !slices.Equal(g.messages, want) {
+		t.Fatalf("direct squash messages = %q, want %q", g.messages, want)
+	}
+}
+
 func TestMergeBotLandsDirectNeverWithoutTheWindowLease(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }

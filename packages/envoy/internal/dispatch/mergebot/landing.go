@@ -417,10 +417,27 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 // workflows chooses the merge's profile (membersChangeWorkflows). If there is no recorded
 // request, continue only from a whole unit found done on the commit chain in its journal.
 // Otherwise stop the group and clear successes on heads that did not merge.
+//
+// The layers land with no Train-Run or Train-Member trailer (landMessage), and the bot logs that
+// for each request GitHub takes, naming the layers and the run: merge-async takes one
+// commit_message for the whole request (GitHub's merge API reference, gh-stack
+// docs/src/content/docs/reference/merge-api.md), while the layers land as one squash commit each,
+// so one message cannot name each layer's member. A reader of main counts them as no tested
+// landing.
 func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainAt string, workflows bool) (bool, string, error) {
 	top := unit[len(unit)-1]
 	request, err := l.writes.MergeStack(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, top.Number, top.Head, workflows)
 	if err == nil {
+		layers := make([]int, len(unit))
+		for i, m := range unit {
+			layers[i] = m.Number
+		}
+		var run int64
+		if len(l.s.Pushes) > 0 {
+			run = l.s.Pushes[len(l.s.Pushes)-1].Run
+		}
+		l.b.log().Warn("dispatch: merge bot: a stack's layers land with no Train-Run or Train-Member trailer, since merge-async takes one commit message for every layer",
+			"repo", l.s.Repo, "staging", l.s.ID, "layers", layers, "run", run, "request", request)
 		err = l.store.RecordStackMerge(ctx, id, request)
 	} else {
 		var refusal *MergeRefusal
