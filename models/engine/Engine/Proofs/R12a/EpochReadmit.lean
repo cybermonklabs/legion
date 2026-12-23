@@ -705,7 +705,7 @@ def settledReadmissionScript : Nat → Option Input
 
 #print axioms settledReadmissionPrefix
 
-private theorem readmissionReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
+theorem readmissionReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
     (world (readmissionReleased merge bad)).daemon.attempts id =
       if id = 4 then some ⟨nextKey, .architect, .ended⟩
       else if id = 3 then some { older with phase := .ended } else none := by
@@ -1021,5 +1021,136 @@ theorem readmissionCausal (merge : OpaqueMerge.State) (bad : Bool) :
       intro absent; cases reply.symm.trans absent
 
 #print axioms readmissionCausal
+
+private theorem readmissionReleasedRows (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId) :
+    (world (readmissionReleased merge bad)).dispatch.issues i =
+      if i = 0 then some (grantedRow.withStop nextKey (.person 0)) else none := by
+  let w := world (readmissionStopSubmitted merge bad)
+  have noParent (j : IssueId) : w.dispatch.parents j = none := by
+    cases bad <;> change put (fun _ => none) 0 (none : Option IssueId) j = none
+    all_goals simp [put]
+  have offRoot (other : i ≠ 0) : w.dispatch.issues i = none := by
+    have first : (world (readmissionFork merge)).dispatch.issues i = none := by
+      have before : (world (architectRunning merge)).dispatch.issues i = none := by
+        change put (put (fun _ => none) 0 _) 0 _ i = none
+        simp [put, other]
+      have stopped : (world (firstCommittedStop merge)).dispatch.issues i = none := by
+        change ((world (architectRunning merge)).stopFamily oldKey originalRow (.person 0)).dispatch.issues i = none
+        simp [World.stopFamily, put, oldKey, other, before]
+      have resumed : (world (readmitReserved merge)).dispatch.issues i = none := by
+        change put (world (firstCommittedStop merge)).dispatch.issues 0 (some resumedRow) i = none
+        simpa only [put, ite_eq_right other] using stopped
+      change put (world (readmitReserved merge)).dispatch.issues 0 (some grantedRow) i = none
+      simpa only [put, ite_eq_right other] using resumed
+    cases bad <;> exact first
+  change (w.stopFamily nextKey grantedRow (.person 0)).dispatch.issues i = _
+  by_cases same : i = 0
+  · simp [World.stopFamily, put, nextKey, same]
+  · have noDescendant : w.stopDescendant 0 i = false := by simp [World.stopDescendant, noParent]
+    simp [World.stopFamily, put, nextKey, same, noDescendant, offRoot same]
+
+theorem readmissionReleasedNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId)
+    (x : Issue) (route : Admission.Route) :
+    ¬ (fleet (readmissionReleased merge bad)).admission.candidate i x route := by
+  rintro ⟨⟨found, _, _⟩, eligibility, _⟩
+  change (world (readmissionReleased merge bad)).dispatch.issues i = some x at found
+  rw [readmissionReleasedRows] at found
+  split at found
+  · cases Option.some.inj found
+    have backlog : (grantedRow.withStop nextKey (.person 0)).row.status = .backlog := rfl
+    cases route <;> simp_all [Admission.Issue.route, Issue.active]
+  · cases found
+
+theorem readmissionReleaseCarry (merge : OpaqueMerge.State) (bad : Bool) :
+    (settledReadmissionPrefix merge bad).ReleaseCarry := by
+  intro n early episode active _
+  by_cases sender : 22 ≤ n
+  · change (fleet (epochServiceState merge bad n)).release = .active episode at active
+    rw [epochServiceReleasedFrame merge bad n sender] at active
+    cases bad <;> cases active
+  · change (fleet (epochServiceState merge bad n)).release = .active episode at active
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | (exfalso; omega) | (cases bad <;> cases active)
+
+#print axioms readmissionReleasedNoCandidate
+#print axioms readmissionReleaseCarry
+
+abbrev earlyReadmissionRules (bad : Bool) : Rules := policy bad
+
+def readmissionFinalSender (merge : OpaqueMerge.State) : RuleRunner.SenderState :=
+  epochSender merge 34
+
+theorem readmissionOfferedCleared (merge : OpaqueMerge.State) (req : RuleRunner.RequestRef) :
+    (readmissionFinalSender merge).offered req = none := by
+  have cleared := (grantAndStopClear firstGrantPayload req).1
+  by_cases terminal : req = .terminal 5 <;> by_cases grant : req = .grant 4 <;>
+    simp [readmissionFinalSender, epochSender, settleOne, nextGrantDone, replySettled, replyArrived, replyOffered,
+      put, terminal, grant, oldRepliesDone, cleared]
+
+theorem readmissionRecordedSettled (merge : OpaqueMerge.State) (bad : Bool) (req : RuleRunner.RequestRef)
+    (nonWork : ∀ id, req ≠ .work id) (recorded : RuleRunner.RequestRecorded (readmissionReleased merge bad) req) :
+    (readmissionFinalSender merge).reply req ≠ none := by
+  cases req with
+  | work id => exact (nonWork id rfl).elim
+  | parent k => cases bad <;> exact (recorded rfl).elim
+  | grant id =>
+    by_cases old : id = 3
+    · subst id; intro absent; cases absent
+    by_cases new : id = 4
+    · subst id; intro absent; cases absent
+    have noneRecorded : (fleet (readmissionReleased merge bad)).grants id = none := by
+      cases bad <;> change (if id = 4 then _ else if id = 3 then _ else none) = none <;> simp [old, new]
+    exact (recorded noneRecorded).elim
+  | terminal id =>
+    by_cases old : id = 2
+    · subst id; intro absent; cases absent
+    by_cases new : id = 5
+    · subst id; intro absent; cases absent
+    have noneRecorded : (fleet (readmissionReleased merge bad)).finalRequests id = none := by
+      cases bad <;> change (if id = 5 then _ else if id = 2 then _ else none) = none <;> simp [old, new]
+    exact (recorded noneRecorded).elim
+
+theorem readmissionGrantAnswered {merge : OpaqueMerge.State} {bad : Bool} {id : Nat} {res : Admission.Reservation}
+    (sent : (fleet (readmissionReleased merge bad)).grants id = some res)
+    (unanswered : (fleet (readmissionReleased merge bad)).grantReplies id = none) : False := by
+  cases bad <;> change (if id = 4 then _ else if id = 3 then _ else none) = some res at sent
+  all_goals
+    split at sent
+    · rename_i same; subst id; cases unanswered
+    · split at sent
+      · rename_i same; subst id; cases unanswered
+      · cases sent
+
+theorem readmissionTerminalAnswered {merge : OpaqueMerge.State} {bad : Bool} {id : Nat} {req : TerminalRequest}
+    (sent : (fleet (readmissionReleased merge bad)).finalRequests id = some req)
+    (unanswered : (fleet (readmissionReleased merge bad)).finalReplies id = none) : False := by
+  cases bad <;> change (if id = 5 then _ else if id = 2 then _ else none) = some req at sent
+  all_goals
+    split at sent
+    · rename_i same; subst id; cases unanswered
+    · split at sent
+      · rename_i same; subst id; cases unanswered
+      · cases sent
+
+theorem readmissionNoChoice (merge : OpaqueMerge.State) (bad : Bool) (key : EscalationKey) (since : Nat) :
+    ¬ (readmissionReleased merge bad).native.choice.candidate key since := by
+  intro candidate
+  have idle : NativeChoice.idleScope (readmissionReleased merge bad).fleet key := by
+    cases bad
+    all_goals
+      change (NativeChoice.State.capture (readmissionStopApplied merge _).native.choice
+        (readmissionStopApplied merge _).fleet (readmissionReleased merge _).fleet).candidate key since at candidate
+      rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+      · exact idle
+      · exact ready.1
+  obtain ⟨_, present, _⟩ := idle.2.1
+  rw [(readmissionStopsAndReleases merge bad).2.2.2.2.2] at present
+  exact List.not_mem_nil present
+
+#print axioms readmissionOfferedCleared
+#print axioms readmissionRecordedSettled
+#print axioms readmissionGrantAnswered
+#print axioms readmissionTerminalAnswered
+#print axioms readmissionNoChoice
 
 end Engine.V7.Contracts.Proofs.R12a
