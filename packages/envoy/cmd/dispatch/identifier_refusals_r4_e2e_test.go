@@ -1410,19 +1410,24 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			})
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/native/rule", r4NativeAttemptWToB(t, w, b)), name, w.obs, b.obs)
 		}
-		r4WB1RuleExpect(t, "the comment's routed creator and pending mention", true,
-			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "pending", false)+`],"event_ids":[7]}`, commentCreated))
+		// The mention sender settles the comment's mention failed, appending its receipt detached from
+		// the request, before the answer reads the attempt (r4NativeHoldMentionAnswer): the receipt is
+		// in B's window and not among the answer's events.
+		commentReceipt := wtobTestEvent(10, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})
+		r4WB1RuleExpect(t, "the comment's routed creator and settled mention", true,
+			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "failed", false)+`],"event_ids":[7]}`, commentCreated, commentReceipt))
 		r4WB1RuleExpect(t, "the message's failed attempt", true,
 			judge("message", `{"known":true,"items":[`+attempted("m-1", "failed", false)+`],"event_ids":[8,9]}`, messageCreated, receipt))
+		r4WB1RuleExpect(t, "a mention left pending, as an answer read before the mention sender's settle names it", false,
+			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "pending", false)+`],"event_ids":[7]}`, commentCreated))
 		r4WB1RuleExpect(t, "a mention queued where the case's target resolves to no session", false,
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "queued", true)+`],"event_ids":[7]}`, commentCreated))
 		r4WB1RuleExpect(t, "the creator missing", false,
-			judge("comment", `{"known":true,"items":[`+attempted("c-1", "pending", false)+`],"event_ids":[7]}`, commentCreated))
+			judge("comment", `{"known":true,"items":[`+attempted("c-1", "failed", false)+`],"event_ids":[7]}`, commentCreated, commentReceipt))
 		r4WB1RuleExpect(t, "the message's receipt missing", false,
 			judge("message", `{"known":true,"items":[`+attempted("m-1", "failed", false)+`],"event_ids":[8]}`, messageCreated))
-		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
-			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "pending", false)+`],"event_ids":[7,8]}`,
-				commentCreated, wtobTestEvent(8, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})))
+		r4WB1RuleExpect(t, "the mention's receipt among the answer's events", false,
+			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "failed", false)+`],"event_ids":[7,10]}`, commentCreated, commentReceipt))
 	})
 
 	t.Run("nested-reply", func(t *testing.T) {
@@ -1598,18 +1603,20 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 				w := r4NativeAttemptSet{obs: side(0, name, kind, id, "")}
 				return r4WB1RuleJudge(t, r4WToBForCase("r4/native/slot-d/read/ordinary", r4NativeAttemptWToB(t, w, b)), name, w.obs, b.obs)
 			}
-			r4WB1RuleExpect(t, "the comment's routed creator and pending mention to no session", true,
-				judge("comment", value(false, "7", routed, roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated))
+			r4WB1RuleExpect(t, "the comment's routed creator and settled mention to no session", true,
+				judge("comment", value(false, "7", routed, roleItem("attempted", "", attempt("c-1", "failed", ""))), commentCreated, commentReceipt))
 			r4WB1RuleExpect(t, "the message's failed attempt to no session", true,
 				judge("message", value(false, "8,9", roleItem("attempted", "", attempt("m-1", "failed", ""))), messageCreated, receipt))
+			r4WB1RuleExpect(t, "a mention left pending, as an answer read before the mention sender's settle names it", false,
+				judge("comment", value(false, "7", routed, roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated))
 			r4WB1RuleExpect(t, "a wrong state", false,
 				judge("message", value(false, "8,9", roleItem("attempted", "", attempt("m-1", "sent", ""))), messageCreated, receipt))
 			r4WB1RuleExpect(t, "an attempt pinned to the claimed holder", false,
 				judge("message", value(false, "8,9", roleItem("attempted", holder, attempt("m-1", "failed", holder))), messageCreated, receipt))
 			r4WB1RuleExpect(t, "the creator missing", false,
-				judge("comment", value(false, "7", roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated))
-			r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
-				judge("comment", value(false, "7,8", routed, roleItem("attempted", "", attempt("c-1", "pending", ""))), commentCreated, commentReceipt))
+				judge("comment", value(false, "7", roleItem("attempted", "", attempt("c-1", "failed", ""))), commentCreated, commentReceipt))
+			r4WB1RuleExpect(t, "the mention's receipt among the answer's events", false,
+				judge("comment", value(false, "7,8", routed, roleItem("attempted", "", attempt("c-1", "failed", ""))), commentCreated, commentReceipt))
 		})
 
 		// message is a post to the role whose attempt plan the case resolves to the holder, as
