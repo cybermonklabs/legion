@@ -80,7 +80,7 @@ private theorem emptyWaitCannotWake {s t : RuleRunner.State} {e : RuleRunner.Eve
   all_goals try cases seen
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try cases seen
-    have native : Original.permitsNativeGap s (.fleet label) _ := by assumption
+    obtain ⟨next, native⟩ : ∃ next, Original.permitsNativeGap s (.fleet label) next := ⟨_, by assumption⟩
     unfold RuleRunner.Rules.permitsNativeGap at native
     rw [config] at native
     unfold RuleRunner.Rules.permitsNativeFleet at native
@@ -89,7 +89,7 @@ private theorem emptyWaitCannotWake {s t : RuleRunner.State} {e : RuleRunner.Eve
     change s.fleet.fleet.engine.world.daemon.personWaits 0 = none at empty
     rw [empty] at registered
     cases registered
-  case duties => cases ‹NativeDuties.Event› <;> try cases ‹NativeDuties.Duty› <;> cases seen
+  case duties => cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> cases seen
   case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen
 
 private noncomputable def witness (merge : OpaqueMerge.State) : Runner Original where
@@ -139,17 +139,21 @@ theorem connectedAnsweredWaitActuallyWakes (merge : OpaqueMerge.State) :
   have owns : RuleRunner.nativeDeciderOwns (r.state 0).native.drain (timed (r.state 0)) WakeFirstDrain.key :=
     ⟨WakeFirstDrain.row, rfl, rfl, rfl, rfl, rfl⟩
   refine ⟨r, _, WakePositive.comesOnline merge, owns, ⟨_, rfl, rfl⟩, ?_⟩
-  obtain ⟨m, _, exactWake⟩ := recurringJointWakeSelects r 0 WakeFirstDrain.key 2
-    (WakePositive.wakeService merge) ?_ (by intro _ bad; cases bad) ?_
-  · exact ⟨m, exactWake⟩
-  · intro m _ before
+  have retained (m : Nat) (_ : 0 ≤ m)
+      (prior : ∀ j, 0 ≤ j → j < m → ¬ Seen r j (.base (.engine (.engine (.wakePersonWait 0))))) :
+      CurrentWait (r.state m) WakeFirstDrain.key 2 ∧
+      (world (r.state m)).dispatch.personAnswers 2 = some () ∧
+      (fleet (r.state m)).hasAdmittedSlot WakeFirstDrain.key ∧
+      (fleet (r.state m)).occupied = (fleet (r.state 0)).occupied := by
     cases m with
     | zero =>
       obtain ⟨waiting, answered, held, _, _⟩ := trackedAnsweredBootCut merge
       exact ⟨waiting, answered, held, rfl⟩
-    | succ m => exact (before 0 (Nat.le_refl _) (Nat.zero_lt_succ m) rfl).elim
-  · intro never
-    exact (never 0 (Nat.le_refl _) rfl).elim
+    | succ m => exact (prior 0 (Nat.le_refl _) (Nat.zero_lt_succ m) rfl).elim
+  obtain ⟨m, _, exactWake⟩ := recurringJointWakeSelects r 0 WakeFirstDrain.key 2
+    (WakePositive.wakeService merge) retained (by intro _ bad; cases bad)
+    (fun never => (never 0 (Nat.le_refl _) rfl).elim)
+  exact ⟨m, exactWake⟩
 
 #print axioms connectedAnsweredWaitActuallyWakes
 

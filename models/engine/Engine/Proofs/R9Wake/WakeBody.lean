@@ -6,7 +6,7 @@ open Engine.V6 TimedFleet WakeFirstDrain
 
 /-- The only changes to the fleet in the recurrence are its clock and the
 issue's cutover epoch. The run key, reservation and authored inputs stay put. -/
-def body (merge : OpaqueMerge.State) (clock epoch : Nat) : TimedFleet.State :=
+noncomputable def body (merge : OpaqueMerge.State) (clock epoch : Nat) : TimedFleet.State :=
   { (NativeDrain.reflect (before merge).fleet 0 row .a2 epoch) with now := clock }
 
 def rowAt (epoch : Nat) : Issue := { row with modeEpoch := epoch }
@@ -24,6 +24,11 @@ theorem otherIssueAbsent (merge : OpaqueMerge.State) (clock epoch i : Nat) (othe
 theorem bodyCurrent (merge : OpaqueMerge.State) (clock epoch : Nat) : (body merge clock epoch).current key :=
   ⟨rowAt epoch, bodyRow merge clock epoch, rfl, Or.inl rfl⟩
 
+private def replaceIssueTable (f : TimedFleet.State) (issues : Table IssueId Issue) : TimedFleet.State :=
+  let w := NativeDrain.world f
+  { f with fleet := { f.fleet with engine := { f.fleet.engine with
+    world := { w with dispatch := { w.dispatch with issues } } } } }
+
 theorem bodyAtZero (merge : OpaqueMerge.State) : body merge 0 0 = (before merge).fleet := by
   have already : (NativeDrain.world (before merge).fleet).dispatch.issues 0 = some row := rfl
   have unchanged : put (NativeDrain.world (before merge).fleet).dispatch.issues 0 (some row) =
@@ -31,10 +36,11 @@ theorem bodyAtZero (merge : OpaqueMerge.State) : body merge 0 0 = (before merge)
     funext i
     by_cases same : i = 0
     · subst i
-      simpa only [put, ite_eq_left rfl] using already.symm
+      exact already.symm
     · simp [put, same]
-  unfold body NativeDrain.reflect
-  rw [show ({ row with stepless := true, modeEpoch := 0 } : Issue) = row from rfl, unchanged] <;> rfl
+  change replaceIssueTable (before merge).fleet
+    (put (NativeDrain.world (before merge).fleet).dispatch.issues 0 (some row)) = (before merge).fleet
+  rw [unchanged] <;> rfl
 
 private theorem reflectOverwrite (f : TimedFleet.State) (clock epoch next : Nat) :
     NativeDrain.reflect { (NativeDrain.reflect f 0 row .a2 epoch) with now := clock }
@@ -43,11 +49,11 @@ private theorem reflectOverwrite (f : TimedFleet.State) (clock epoch next : Nat)
       0 (some (rowAt next)) = put (NativeDrain.world f).dispatch.issues 0 (some (rowAt next)) := by
     funext i
     by_cases same : i = 0 <;> simp [put, same]
-  simp only [NativeDrain.reflect, NativeDrain.world] at overlay ⊢
-  change _ = _
-  rw [show ({ row with stepless := true, modeEpoch := epoch } : Issue) = rowAt epoch from rfl]
-  rw [show ({ rowAt epoch with stepless := true, modeEpoch := next } : Issue) = rowAt next from rfl]
-  rw [show ({ row with stepless := true, modeEpoch := next } : Issue) = rowAt next from rfl, overlay]
+  change replaceIssueTable { f with now := clock }
+    (put (put (NativeDrain.world f).dispatch.issues 0 (some (rowAt epoch))) 0 (some (rowAt next))) =
+    replaceIssueTable { f with now := clock }
+      (put (NativeDrain.world f).dispatch.issues 0 (some (rowAt next)))
+  rw [overlay]
 
 theorem bodyReflect (merge : OpaqueMerge.State) (clock epoch next : Nat) :
     NativeDrain.reflect (body merge clock epoch) 0 (rowAt epoch) .a2 next = body merge clock next :=
