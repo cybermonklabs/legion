@@ -34,3 +34,6 @@ import Engine.Proofs.R12a.StopArrival
 import Engine.Proofs.R12b.RefusedRetry
 import Engine.Proofs.R12b.ReplayCertificate
 import Engine.Proofs.R9.OutboxMode
+import Engine.Proofs.R12b.StopRaceCertificate
+import Engine.Proofs.R12b.RankVerdict
+import Engine.Proofs.R12b.PrematureRelease
