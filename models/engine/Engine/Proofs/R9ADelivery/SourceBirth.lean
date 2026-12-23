@@ -102,6 +102,7 @@ private theorem composedPresence {s t : RuleRunner.State} {p e}
     · exact timedPresence (Audit.originalStep (by assumption)) other
     · exact presenceOfFrames rfl rfl rfl
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  case openChoice => exact (other (rfl : Part.dispatch = .dispatch)).elim
 
 private theorem sourcePresenceAt (r : Runner Original) (n : Nat) (other : r.owner n ≠ .dispatch) :
     KeepsPresence (timed (r.state n)) (timed (r.state (n + 1))) := by
