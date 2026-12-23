@@ -15,11 +15,13 @@
 --                      (delivery/attribution.go), null when none is named.
 --   attribution_source the persisted source category of the deciding rank, or 'none'.
 --   title, url         what the event or the App read said, for a reader.
---   event_at           the pull request's updated_at as the event reported it; an older event
---                      arriving after a newer one leaves the row as it is but for closed_at and
---                      opened_at (20261206090014): an older close still advances closed_at, and
---                      an older reopen opened_at, to its event time where that is later than the
---                      stored one (writeHeadLifetime).
+--   event_at           the pull request's updated_at, as the event or the read of GitHub that last
+--                      wrote the row reported it (a write that carries none keeps the stored one).
+--                      A write whose time is older than the row's, such as an event that arrives
+--                      after a newer one, leaves the row as it is but for closed_at and opened_at
+--                      (20261206090014): an older close still advances closed_at, and an older
+--                      reopen opened_at, to its event time where that is later than the stored one
+--                      (writeHeadLifetime).
 --   checked_at         when Dispatch last read the pull request from GitHub: the reconcile or a
 --                      read-through reading it through the App, or a `pull_request` event whose
 --                      own read was complete. On an open or merged row, null asks the reconcile

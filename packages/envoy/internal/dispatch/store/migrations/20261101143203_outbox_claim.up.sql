@@ -2,8 +2,11 @@
 --
 -- The outbox reads its batch through three partial indexes and writes an event once,
 -- when it records what the event came to (outbox.readBatch, outbox.recordBatch). One process
--- publishes at a time (the dispatch-outbox hold, migration 20261101143201_duty_holds), so no row is claimed any more:
--- next_attempt_at is only a back-off, or the back-off of the earlier event a later one waits on.
+-- publishes at a time (the dispatch-outbox hold, migration 20261101143201_duty_holds), so no row
+-- is claimed any more: next_attempt_at is a back-off or a hold-back. A held-back event falls due
+-- when the earliest earlier event of its owner that it waits on does, and, while a copy of it
+-- waits on a mention still being sent, at most mentionPendingDelay after its record (outbox's
+-- holdBack and settleEvent).
 --
 -- Every predicate spells "not a pending subscription command" the one way the outbox's queries
 -- spell it, (payload ->> 'pending') is distinct from 'true', because Postgres uses a partial index
@@ -11,8 +14,10 @@
 -- like this one only from the same expression. A pending command (api/subscribers.go) is never
 -- published, so none of these indexes holds one.
 --
--- events_outbox_fresh: the unpublished events never tried, in id order.
--- events_outbox_retry: the unpublished events waiting on a back-off, by when it falls due.
+-- events_outbox_fresh: the unpublished events with no back-off or hold-back set, in id order: the
+-- events never tried and the events released to be tried again at once.
+-- events_outbox_retry: the unpublished events with a back-off or a hold-back set, by when it
+-- falls due.
 -- events_outbox_owner: each owner's unpublished events in id order, the owner being the issue,
 -- the document or the project an event belongs to, as the outbox orders their sends.
 --
