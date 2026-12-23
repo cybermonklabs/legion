@@ -21,6 +21,7 @@ import { CONTROL_LABELS } from "./page-words";
 /** A child that waits on nothing and that nobody holds: the read leaves `needs` and `claim` out. */
 const child: IssueChild = {
   active_at: "2026-11-05T00:00:00Z",
+  blockers: [],
   external_links: [],
   key: "CORE-2",
   status: "in_progress",

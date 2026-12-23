@@ -889,9 +889,10 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 
 // knownSessionMemoryBound is what the records, their revision fence and the subject index of
 // 100,000 sessions may cost in memory. Each session here carries its agent subject, which no other
-// session shares, one of ten team topics, and the principal it registered as, one of ten, which is
-// the shape the store holds in production: one unique pattern per session plus a handful of shared
-// ones, and a few principals that many sessions share. The measurement on this machine
+// session shares, one of ten team topics, and the principal it registered as, one of ten, with the
+// scope that registration recorded (KnownSession.Scope), which is the shape the store holds in
+// production: one unique pattern per session plus a handful of shared ones, and a few principals
+// and token scopes that many sessions share. The measurement on this machine
 // (linux/amd64, go1.27), over the watcher's copy (kvwatch.Copy), was 89,710,800 bytes, 85.6 MiB,
 // 897 bytes a record. The bound is 128 MiB: room for the allocator's own slack and for a Go
 // release that grows a map's header, while still failing a change that makes a record or an index
@@ -902,8 +903,8 @@ const knownSessionMemoryBound = 128 << 20
 // of magnitude a publish count must answer against (~100,000 sessions in 30 days).
 const knownSessionMemoryRecords = 100_000
 
+//nolint:paralleltest // runtime.ReadMemStats reads the heap of the whole process.
 func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
-	// Not parallel: runtime.ReadMemStats reads the heap of the whole process.
 	var before, after runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&before)
@@ -912,13 +913,16 @@ func TestKnownSessionsMemoryForAHundredThousandRecords(t *testing.T) {
 	now := time.Now().UnixMilli()
 	for i := range knownSessionMemoryRecords {
 		sessionID := fmt.Sprintf("ses_%024d", i)
+		principal := fmt.Sprintf("person-%d@example.com", i%10)
 		value, err := json.Marshal(KnownSession{
-			SessionID:    sessionID,
-			Title:        fmt.Sprintf("session %d of the memory measurement", i),
-			Capabilities: []string{"aside"},
-			Topics:       []string{"notifications.agent." + sessionID, fmt.Sprintf("notifications.team.squad-%d", i%10)},
-			LastSeen:     now,
-			Principal:    fmt.Sprintf("person-%d@example.com", i%10),
+			SessionID:         sessionID,
+			Title:             fmt.Sprintf("session %d of the memory measurement", i),
+			Capabilities:      []string{"aside"},
+			Topics:            []string{"notifications.agent." + sessionID, fmt.Sprintf("notifications.team.squad-%d", i%10)},
+			LastSeen:          now,
+			Principal:         principal,
+			PrincipalRecorded: true,
+			Scope:             NewKnownScope(principal, []string{"INFRA"}),
 		})
 		if err != nil {
 			t.Fatalf("encode %s: %v", sessionID, err)

@@ -16,8 +16,9 @@ import (
 // stands keeps its mode, an operator's widening included, and one made fresh is the 0700, less
 // the umask, of the os.MkdirAll that has always made it. The row sets the umask itself, so the
 // mode a fresh directory takes is the one it reads.
+//
+//nolint:paralleltest // it sets the process umask, which every file and directory made beside it would take.
 func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *testing.T) {
-	// Not parallel: it sets the process umask, which every file and directory made beside it would take.
 	previous := syscall.Umask(0o022)
 	t.Cleanup(func() { syscall.Umask(previous) })
 	repo := ghrepo.MustParse("acme/widgets")

@@ -91,41 +91,45 @@ var designGateChangesStatement = `
 // identity is refused before the query is read, and a missing day or one that is no date is 400
 // INVALID_QUERY. It writes nothing.
 func (s *server) getDesignGateChanges(w http.ResponseWriter, r *http.Request) {
+	changes, ok := readVisibleDay[designGateChangeV2](s, w, r, v2Query[designGateChangesQuery](r).Day, designGateChangesStatement)
+	if !ok {
+		return
+	}
+	for i := range changes {
+		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
+	}
+	WriteJSON(w, http.StatusOK, designGateChangesV2{Changes: changes})
+}
+
+// readVisibleDay answers statement's rows of the UTC day dayText, each a T in column order, oldest
+// first as statement orders them: statement reads [$1, $2) of the issues whose project the viewer
+// bound at $3 sees. A caller with no identity is refused before the day is parsed, a missing day
+// or one that is no date is 400 INVALID_QUERY, and a failed read answers its error; each is
+// written to w, and ok is false.
+func readVisibleDay[T any](s *server, w http.ResponseWriter, r *http.Request, dayText, statement string) (rows []T, ok bool) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
-		return
+		return nil, false
 	}
-	query := v2Query[designGateChangesQuery](r)
-	day, err := time.Parse(time.DateOnly, query.Day)
+	day, err := time.Parse(time.DateOnly, dayText)
 	if err != nil {
-		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", query.Day))
-		return
+		writeError(w, r, apicode.InvalidQuery, fmt.Sprintf("day must be a UTC date, YYYY-MM-DD (got %q)", dayText))
+		return nil, false
 	}
-	viewer, err := s.viewerOf(r.Context(), caller)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), designGateChangesStatement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
+	viewer, err := s.viewerAt(r.Context(), caller)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil, false
 	}
-	defer rows.Close()
-	answer := designGateChangesV2{Changes: []designGateChangeV2{}}
-	for rows.Next() {
-		var change designGateChangeV2
-		if err := rows.Scan(&change.ID, &change.Issue, &change.ChangedAt); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		change.ChangedAt = change.ChangedAt.UTC()
-		answer.Changes = append(answer.Changes, change)
-	}
-	if err := rows.Err(); err != nil {
+	read, err := s.deps.Store.Pool.Query(r.Context(), statement, day, day.AddDate(0, 0, 1), access.VisibilityArgument(viewer))
+	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
+		return nil, false
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	if rows, err = pgx.CollectRows(read, pgx.RowToStructByPos[T]); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	return rows, true
 }

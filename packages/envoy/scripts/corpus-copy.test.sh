@@ -130,6 +130,13 @@ printf 'COPY public.projects (key) FROM stdin;\nACME\n' | gzip -n > "$incomplete
 bad_version="$work/bad_version"
 cp -R -- "$whole" "$bad_version"
 make_versions "$bad_version" 1 not-a-version
+forms="$work/forms"
+cp -R -- "$whole" "$forms"
+printf 'COPY public.artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length, schema_version) FROM stdin;\n%s\t\\N\t\\N\t\\N\t\\N\t\\N\t20\n\\.\n' \
+  00000000-0000-4000-8000-000000000001 | gzip -n > "$forms/artifact_version_forms.sql.gz"
+forms_partial="$work/forms_partial"
+cp -R -- "$forms" "$forms_partial"
+rm -- "$forms_partial/artifact_versions.sql.gz"
 
 status=0
 run_copy() {
@@ -173,6 +180,32 @@ pass
 case_name='omit_table hides a file of the chosen night'
 run_copy --source "$work/nights" --omit-table issues --no-textsearch
 [[ $status == 1 && ! -s $work/loads ]] && grep -Fq 'missing issues.sql.gz in night 2026-01-01' "$work/err" || fail
+pass
+
+case_name='an optional table is restored beside its listed neighbour where the night holds its file'
+run_copy --source "$forms" --no-textsearch
+[[ $status == 0 ]] && report_has '.kind == "file" and .name == "local/artifact_version_forms.sql.gz"' &&
+  grep -q '^COPY public.artifact_version_forms (version_id, ' "$work/loads" &&
+  grep -q $'^00000000-0000-4000-8000-000000000001\t' "$work/loads" &&
+  grep -q -- '--set=tables=projects,issues,artifacts,artifact_versions,artifact_version_forms,comments,' "$work/calls" || fail
+pass
+
+case_name='a night without an optional table is whole and restores every other table without it'
+run_copy --source "$whole" --no-textsearch
+[[ $status == 0 ]] && report_has '.kind == "night" and .night == "2026-01-01" and .status == "selected"' &&
+  grep -q -- '--set=tables=projects,issues,artifacts,artifact_versions,comments,' "$work/calls" &&
+  ! grep -q artifact_version_forms "$work/calls" "$work/loads" "$work/report" || fail
+pass
+
+case_name='a night that holds an optional table is still partial without a required one'
+run_copy --source "$forms_partial" --no-textsearch
+[[ $status == 1 && ! -s $work/loads ]] &&
+  report_has '.kind == "night" and .night == "local" and .status == "partial" and .missing == ["artifact_versions"]' || fail
+pass
+
+case_name='omit_table names only a required table'
+run_copy --source "$forms" --omit-table artifact_version_forms --no-textsearch
+[[ $status == 2 && ! -s $work/loads ]] && grep -Fq 'optional --omit-table' "$work/err" || fail
 pass
 
 case_name='a COPY block and its setval lines are kept, and nothing else, from the pg_dump fixture'

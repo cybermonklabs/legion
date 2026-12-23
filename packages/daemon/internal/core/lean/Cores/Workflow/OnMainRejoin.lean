@@ -88,7 +88,7 @@ its attestation and that the waiting rejoin takes, and keeps its merged work: `s
 theorem rejoins_waiting_on_main : RejoinsWaitingOnMain settlePass := by
   intro st hN ha hl j hj _ hR hok hv
   obtain ⟨m, -, hA⟩ := settle_rule st hN ha hl
-  rw [(((hA j hj).2.1 (Or.inr hR) hok).1 hv).1]
+  rw [(((hA j hj).2.1 (Rejoins.waiting hR) hok).1 hv).1]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- info: 'Workflow.OnMainRejoin.rejoins_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/

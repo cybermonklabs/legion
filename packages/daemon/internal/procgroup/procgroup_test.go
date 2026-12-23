@@ -525,7 +525,7 @@ func TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup(t *testing.T) {
 // takes a lock before reporting that it is running, removes it on SIGTERM and exits. The lock must
 // be gone when the run ends, and the grace must end without sleeping its whole span. The grace runs
 // on a held clock (holdGrace), so neither scheduling nor reaping time counts as grace, and the
-// run's end is bounded by the test binary's deadline alone rather than by a span of the grace's.
+// run's end is bounded by testwait.Receive rather than by a span of the grace's.
 func TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds(t *testing.T) {
 	dir := t.TempDir()
 	ready, lock := filepath.Join(dir, "ready"), filepath.Join(dir, "index.lock")

@@ -15,7 +15,7 @@ import (
 
 // RepositoryHoldsCommit answers whether repoFull holds sha, through the App: it mints the
 // repository's installation token, through the repositoryRead prologue askGitHubCommitOnBranch
-// and repositoryDefaultBranch share, and makes githubapp.Client.HasCommit's read.
+// and readRepository share, and makes githubapp.Client.HasCommit's read.
 //
 // A false with no error is the one 422 whose message begins `No commit found for SHA`, the
 // only answer that proves the repository does not hold the commit (githubapp.Client.HasCommit

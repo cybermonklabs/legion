@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An architect can return an acceptance that is waiting for attestations to testing at the current pull request head.
+  The task keeps its branch and plan, and old evidence still cannot start the merge.
+time: 2026-12-22T02:30:46Z
+custom:
+  Issue: INFRA-3570
