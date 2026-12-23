@@ -862,6 +862,14 @@ go_tagged_test(
     ]
 ]
 
+_FULL_MARGIN_OTHER_CASE = anchored(_FULL_MARGIN_MEMORY[1:])
+
+_FULL_MARGIN_OTHER_SECOND = _FULL_MARGIN_OTHER_CASE + "/" + anchored([
+    "empty_quotes",
+    "footnote_references",
+    "hard_breaks_of_a_backslash",
+])
+
 # keep
 go_test_part(
     name = "dispatch_full_margin_memory_other_test",
@@ -870,9 +878,26 @@ go_test_part(
     of = "dispatch_memory_test",
     args = [
         "-test.run",
-        anchored(_FULL_MARGIN_MEMORY[1:]),
+        _FULL_MARGIN_OTHER_CASE,
+        "-test.skip",
+        _FULL_MARGIN_OTHER_SECOND,
     ],
     deadline = 60,
+    shared_inner = True,
+)
+
+# keep
+go_test_part(
+    name = "dispatch_full_margin_memory_other_test_shard_2",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_full_margin_memory_other_test",
+    args = [
+        "-test.run",
+        _FULL_MARGIN_OTHER_SECOND,
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

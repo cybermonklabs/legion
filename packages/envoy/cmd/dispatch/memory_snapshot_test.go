@@ -14,7 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -105,25 +104,6 @@ func withMemorySeedRouter(database *store.Store, seed func(http.Handler) error) 
 	handler, background := routes.New(app)
 	waitBackground = background.Wait
 	return seed(handler)
-}
-
-func (h *memoryHarness) writeFixture(t *testing.T, write func(*memoryServer)) {
-	t.Helper()
-	var origin string
-	err := withMemorySeedRouter(h.database, func(handler http.Handler) error {
-		server := httptest.NewServer(handler)
-		defer server.Close()
-		origin = server.URL
-		write(&memoryServer{
-			base: origin, testName: t.Name(), waitCtx: testwait.Context(t),
-			output: new(cmdtest.LockedBuffer), writer: true,
-		})
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.drainAfterSnapshotBuild(t, origin)
 }
 
 func postMemorySeed(handler http.Handler, path, body string) *httptest.ResponseRecorder {
