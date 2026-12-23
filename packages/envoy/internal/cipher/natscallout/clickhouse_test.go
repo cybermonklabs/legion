@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -122,12 +123,8 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		// A stream's info is not.
 		require.NoError(t, nc.Publish("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", nil))
 		require.NoError(t, nc.Flush())
-		select {
-		case err := <-errs:
-			require.ErrorContains(t, err, "Permissions Violation for Publish")
-		case <-time.After(5 * time.Second):
-			t.Fatal("the hub let ClickHouse publish a stream's info, which its grant does not hold")
-		}
+		require.ErrorContains(t, testwait.Receive(t, "the hub's permissions violation for ClickHouse's publish of a stream's info, which its grant does not hold", errs),
+			"Permissions Violation for Publish")
 	})
 }
 

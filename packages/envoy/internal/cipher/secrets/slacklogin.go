@@ -43,6 +43,11 @@ type SlackLogin struct {
 	AuthTestURL string // Empty uses Slack's auth.test endpoint.
 	Now         func() time.Time
 	Retry       *Retry
+	// WaitArm bounds each attempt of a refresh in mintAttemptTimeout's place. A test of the
+	// minter's answers passes testwait.BoundArm, so a stand-in Slack that holds a refresh on a
+	// loaded runner is not taken for a Slack that never answered; a test of the bound itself passes
+	// none. nil keeps mintAttemptTimeout.
+	WaitArm WaitArm
 
 	mu      sync.Mutex
 	storing map[string]struct{}
@@ -438,7 +443,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 }
 
 func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, attempt int) ([]byte, http.Header, error) {
-	return mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
+	return mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit, m.WaitArm)
 }
 
 func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {

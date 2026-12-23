@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rollRoute is a test-owned L4 route to the cluster's rendered WSS listeners. Each dial is
@@ -507,12 +508,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 	ack, err := js.Publish(item.Topic, data, natsgo.MsgId(item.EventID))
 	require.NoError(t, err)
 	measurements.recordPublish(control.id, ack, nil)
-	var held *natsgo.Msg
-	select {
-	case held = <-control.held:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the control PubAck did not reach the WSS session")
-	}
+	held := testwait.Receive(t, "the control PubAck to reach the WSS session", control.held)
 	name, ok := bus.SessionConsumerName(control.id)
 	require.True(t, ok)
 	require.Eventually(t, func() bool {

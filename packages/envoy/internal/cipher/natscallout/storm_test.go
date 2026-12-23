@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -302,15 +303,14 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 // again and refused. The auth service's clock (Deps.Now) runs ten minutes less userLeft behind the
 // wall clock, which the server reads the user's expiry by, so those ten minutes end userLeft after
 // the decision; the client signs each proof on the service's clock, which the proof's issue time
-// is checked against. The token lives an hour, so its own expiry decides nothing here. Control: a
-// user that expires with its token keeps the connection open past userLeft, and the row fails at
-// the close.
+// is checked against. The token lives an hour, so its own expiry decides nothing here. The row
+// reads the user's expiry from the service's decision, and waits for the close with no bound of its
+// own, since how long past that expiry the close comes is nats-server's timer on a loaded machine.
+// Control: a user that expires with its token is decided an hour out, and the row fails at its
+// decision.
 func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testing.T) {
 	t.Parallel()
 	const userLeft = 5 * time.Second
-	// closeGrace is how long past the user's expiry the server's expiration timer, its close and
-	// nats.go's disconnect callback may take.
-	const closeGrace = time.Second
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
 	url := testnats.StartWithCallout(t, keys, static)
@@ -319,13 +319,23 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 	var revoked atomic.Bool
 	var askedAfterRevoke atomic.Int64
 	live := introspector(a)
+	decided := make(chan Decision, 1)
 	startService(t, url, keys, Deps{Now: serviceNow, Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		if revoked.Load() {
 			askedAfterRevoke.Add(1)
 			return oauthwire.Introspection{}, nil
 		}
 		return live(ctx, token)
-	}}, Decide)
+	}}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		decision, err := Decide(ctx, deps, services, req)
+		if err == nil {
+			select {
+			case decided <- decision:
+			default:
+			}
+		}
+		return decision, err
+	})
 
 	watcher, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
@@ -350,11 +360,16 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
-	// The decision came between the dial and Connect's return. Its user's expiry is that moment's
-	// ten minutes on the service's clock, written in whole seconds, so on the wall clock it falls
-	// no sooner than a second before dialed+userLeft and no later than expired.
+	// The decision came between the dial and Connect's return, so its user's expiry, that moment's
+	// ten minutes on the service's clock, is userLeft past it on the wall clock: no sooner than
+	// dialed+userLeft and no later than expired. The answer writes it in whole seconds, so the
+	// server's close comes no sooner than a second before dialed+userLeft.
 	expired := time.Now().Add(userLeft)
 	soonest := dialed.Add(userLeft - time.Second)
+	decision := testwait.Receive(t, "the decision that admitted ses_a's connection", decided)
+	require.False(t, decision.Expires.Before(dialed.Add(userLeft)) || decision.Expires.After(expired),
+		"ses_a's user expires at %s, outside the ten minutes on the service's clock from its decision, %s to %s on the wall clock",
+		decision.Expires, dialed.Add(userLeft), expired)
 	delivered := make(chan *nats.Msg, 8)
 	_, err = nc.ChanSubscribe(bus.DeliverSubject(a.id), delivered)
 	require.NoError(t, err)
@@ -372,12 +387,8 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 	require.Equal(t, "to ses_a, before", string(testwait.Receive(t, "the message to ses_a before its user expires", delivered).Data))
 	require.True(t, time.Now().Before(soonest), "the exchange before the user's expiry ended past its soonest moment, so it shows nothing of that expiry")
 
-	select {
-	case at := <-closed:
-		require.False(t, at.Before(soonest), "the server closed the connection at %s, before its user's ten minutes ended", at)
-	case <-time.After(time.Until(expired.Add(closeGrace))):
-		t.Fatalf("the connection was still open %s past the ten minutes from its decision", closeGrace)
-	}
+	at := testwait.Receive(t, "the server closing ses_a's connection at its user's expiry, ten minutes from its decision", closed)
+	require.False(t, at.Before(soonest), "the server closed the connection at %s, before its user's ten minutes ended", at)
 	testwait.Eventually(t, "ses_a's reconnect decided again", func() bool { return askedAfterRevoke.Load() > 0 })
 	_ = nc.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, after"))
 	require.NoError(t, watcher.Publish(bus.DeliverSubject(a.id), []byte("to ses_a, after")))

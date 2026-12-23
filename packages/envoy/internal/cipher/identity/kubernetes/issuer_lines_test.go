@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // linesAudience is the audience the tokens of these tests carry.
@@ -190,11 +191,7 @@ func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
 			}
 		})
 	}
-	select {
-	case <-ran:
-	case <-time.After(time.Minute):
-		t.Fatal("the background read of B did not succeed within a minute of B answering")
-	}
+	testwait.Receive(t, "the background read of B to succeed once B answers", ran)
 	callers.Wait()
 	if _, err := verifier.VerifyAccount(context.Background(), tokenOfB); err != nil {
 		t.Fatalf("a token of B once B is read = %v, want it verified", err)

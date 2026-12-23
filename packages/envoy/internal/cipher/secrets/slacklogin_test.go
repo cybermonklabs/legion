@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const slackSeedFixture = `{"client_id":"1601185624273.8899143856786","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
@@ -173,7 +174,7 @@ func newSlackFixture(t *testing.T) *slackFixture {
 		return server.Client().Transport.RoundTrip(clone)
 	})}
 	f.minter = &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: func() time.Time { return f.now }, HTTP: httpClient,
-		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New())}
+		AuthTestURL: server.URL + "/api/auth.test", Retry: NewRetry(metrics.New()), WaitArm: testwait.BoundArm(t)}
 	f.minter.Retry.Draw = func(time.Duration) time.Duration { return 0 }
 	return f
 }
@@ -185,7 +186,7 @@ func writeSlackPair(w http.ResponseWriter, n int) {
 func fixtureSlackDigest(token string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(token))) }
 
 func (f *slackFixture) replica() *SlackLogin {
-	return &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: f.minter.Now, HTTP: f.minter.HTTP, AuthTestURL: f.minter.AuthTestURL, Retry: f.minter.Retry}
+	return &SlackLogin{Chains: f.db, Sealer: f.sealer, Now: f.minter.Now, HTTP: f.minter.HTTP, AuthTestURL: f.minter.AuthTestURL, Retry: f.minter.Retry, WaitArm: f.minter.WaitArm}
 }
 
 func (f *slackFixture) expectMint(want string) Minted {
@@ -307,19 +308,9 @@ func (b *slackLog) lines(msg string) []map[string]any {
 	return records
 }
 
-func waitSlack(t *testing.T, bound time.Duration, check func() bool) {
+func waitSlack(t *testing.T, check func() bool) {
 	t.Helper()
-	end := time.NewTimer(bound)
-	defer end.Stop()
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	for !check() {
-		select {
-		case <-end.C:
-			t.Fatal("Slack fixture condition was not met within its bound")
-		case <-tick.C:
-		}
-	}
+	testwait.Until(t, "the Slack fixture condition to hold", func() (struct{}, bool) { return struct{}{}, check() })
 }
 
 func expectSlackError(t *testing.T, got Minted, err, kind error) {
@@ -387,11 +378,12 @@ func TestSlackLoginConcurrentMintsRefreshOnce(t *testing.T) {
 	}
 	a, b := f.minter, f.replica()
 	a.onWait, b.onWait = onWait, onWait
+	giveUp := testwait.Context(t)
 	f.serveRefresh = func(n int, w http.ResponseWriter) {
 		if n == 2 {
 			select {
 			case <-allWaiting:
-			case <-time.After(10 * time.Second):
+			case <-giveUp.Done():
 				t.Error("not all seven mints observed the marker")
 			}
 		}
@@ -438,7 +430,7 @@ func TestSlackLoginStoresBeforeAnswering(t *testing.T) {
 	f.sealer.failSeal.Store(1)
 	got, err := f.minter.Mint(t.Context(), f.req)
 	expectSlackError(t, got, err, ErrMintUpstream)
-	waitSlack(t, 3*time.Second, func() bool {
+	waitSlack(t, func() bool {
 		lines := logs.lines(SlackLoginRefreshedMessage)
 		return len(lines) == 1 && lines[0]["late"] == true
 	})
@@ -461,7 +453,7 @@ func TestSlackLoginStoreFailureOnOneBrokerKeepsOneChain(t *testing.T) {
 	if got.Value != slackAccess2 {
 		expectSlackError(t, got, err, ErrMintUpstream)
 	}
-	waitSlack(t, 3*time.Second, func() bool { return f.row().digest == fixtureSlackDigest(slackRefresh2) })
+	waitSlack(t, func() bool { return f.row().digest == fixtureSlackDigest(slackRefresh2) })
 	f.minter = b
 	f.expectMint(slackAccess2)
 	f.expectForms("xoxe-1-test", slackRefresh1)
@@ -498,7 +490,7 @@ func TestSlackLoginExpiredClaimDoesNotRetryDuringAStoreOutage(t *testing.T) {
 	got, err = b.Mint(t.Context(), f.req)
 	expectSlackError(t, got, err, ErrMintRefused)
 	aSeal.failSeal.Store(0)
-	waitSlack(t, 3*time.Second, func() bool {
+	waitSlack(t, func() bool {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return len(a.storing) == 0
@@ -523,18 +515,10 @@ func TestSlackLoginCallerCancelDoesNotAbortARefresh(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { defer close(done); _, _ = f.minter.Mint(ctx, f.req) }()
-	select {
-	case <-arrived:
-	case <-time.After(5 * time.Second):
-		t.Fatal("refresh never reached Slack")
-	}
+	testwait.Receive(t, "the refresh to reach Slack", arrived)
 	cancel()
 	release()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("mint did not finish after Slack answered")
-	}
+	testwait.Receive(t, "the mint to finish after Slack answered", done)
 	if f.row().digest != fixtureSlackDigest(slackRefresh1) {
 		t.Fatal("caller cancellation lost the pair")
 	}
@@ -641,7 +625,7 @@ func TestSlackLoginLostCommitReplyStillLogsRefreshed(t *testing.T) {
 	if row := f.row(); row.count != 1 || row.digest != fixtureSlackDigest(slackRefresh1) {
 		t.Fatal("fault did not lose the reply to a committed pair")
 	}
-	waitSlack(t, 3*time.Second, func() bool {
+	waitSlack(t, func() bool {
 		f.minter.mu.Lock()
 		defer f.minter.mu.Unlock()
 		return len(f.minter.storing) == 0
@@ -701,10 +685,13 @@ func startSlackMint(t *testing.T, minter *SlackLogin, req MintRequest) <-chan sl
 		result <- slackMintResult{value, err}
 	}()
 	t.Cleanup(func() {
-		select {
-		case <-done:
-		case <-time.After(30 * time.Second):
-			t.Error("fixture mint did not stop")
+		if !t.Failed() {
+			testwait.Receive(t, "the fixture mint to stop", done)
+			return
+		}
+		// A failed test's waits may have given up already, so its mint gets a share of the margin.
+		if _, stopped := testwait.Within(done, testwait.CleanupShare); !stopped {
+			t.Errorf("the fixture mint had not stopped %s into its failed test's cleanup", testwait.CleanupShare)
 		}
 	})
 	return result
@@ -712,14 +699,7 @@ func startSlackMint(t *testing.T, minter *SlackLogin, req MintRequest) <-chan sl
 
 func awaitSlackEvent[T any](t *testing.T, event <-chan T) T {
 	t.Helper()
-	select {
-	case value := <-event:
-		return value
-	case <-time.After(6 * time.Second):
-		t.Fatal("Slack fixture did not reach the expected step")
-		var zero T
-		return zero
-	}
+	return testwait.Receive(t, "the Slack fixture to reach the expected step", event)
 }
 
 func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing.T) {
@@ -779,7 +759,7 @@ func TestSlackLoginSupersededBackgroundStoreCannotOverwriteAnUnchangedDigest(t *
 	f.commitReplacement(key, claimID, slackRefresh1)
 	f.minter = current
 	oldSealer.failSeal.Store(0)
-	waitSlack(t, 5*time.Second, func() bool {
+	waitSlack(t, func() bool {
 		old.mu.Lock()
 		defer old.mu.Unlock()
 		return len(old.storing) == 0
@@ -1134,7 +1114,7 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			return err
 		}
 		release()
-		waitSlack(t, 5*time.Second, func() bool {
+		waitSlack(t, func() bool {
 			var blocked bool
 			if err := tx.QueryRow(ctx, `select exists (
 				select 1 from pg_locks where locktype='advisory' and not granted

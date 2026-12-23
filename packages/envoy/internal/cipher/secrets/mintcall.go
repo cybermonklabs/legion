@@ -189,7 +189,7 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	ctx := request.Context()
 	resendable := request.Body == nil || request.Body == http.NoBody || request.GetBody != nil
 	for attempt := 1; ; attempt++ {
-		body, _, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit)
+		body, _, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit, nil)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
 		if err == nil {
@@ -206,6 +206,12 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 	}
 }
 
+// WaitArm bounds one attempt of a mint call in mintAttemptTimeout's place, given the attempt's
+// context and that bound, through the upstream's answer and the read of its body. The returned
+// cancel function releases the attempt's context. An arm must keep an earlier cancellation or
+// deadline of the context it is given.
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
+
 // mintAttempt is one attempt of a mintCall, under mintAttemptTimeout within the request's own
 // context. A later attempt reads its body from the request's GetBody. A status other than want
 // carries the wait the answer names, read against now (serverWait). A call that failed says
@@ -218,9 +224,12 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 // other transport, of whatever type, owes the trace nothing, and one that forwards some hooks and
 // not others would make that reading wrong, so such a call is read by its error alone. The trace's
 // report of the write is not read: it can call a request the upstream received whole failed, or
-// come after Do has returned.
-func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64) ([]byte, http.Header, error) {
-	ctx, cancel := context.WithTimeout(request.Context(), mintAttemptTimeout)
+// come after Do has returned. A non-nil arm bounds the attempt in mintAttemptTimeout's place.
+func mintAttempt(client *http.Client, request *http.Request, attempt int, now func() time.Time, what, who string, want int, limit int64, arm WaitArm) ([]byte, http.Header, error) {
+	if arm == nil {
+		arm = context.WithTimeout
+	}
+	ctx, cancel := arm(request.Context(), mintAttemptTimeout)
 	defer cancel()
 	var askedConnection, gotConnection atomic.Bool
 	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
