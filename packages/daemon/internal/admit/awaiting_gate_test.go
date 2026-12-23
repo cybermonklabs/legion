@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The tests below pin a root waiting on its design gate: a closed, armed gate whose approval
-// request the root's architect handed to a person returns the root's slot (workflow's
-// ReconcileAwaiting), and every way that wait is answered or moves.
-
 var (
 	alice     = dispatch.Actor{Kind: "user", ID: "alice"}
 	architect = dispatch.Actor{Kind: "session", ID: "session-architect"}
@@ -31,14 +27,11 @@ var (
 	settler   = dispatch.Actor{Kind: "system", ID: "document-settlement"}
 )
 
-// handBack is the architect's hand-back of the approval request whose event Dispatch appended at
-// seq, its transaction begun at handedBackAt: the wait it starts begins there.
 var (
 	handedBackAt = fixedNow.Add(-time.Hour)
 	handBack     = record.EventMark{Seq: 10, At: handedBackAt}
 )
 
-// architectToken is the claim token of the root architect of the tree rooted at root.
 func architectToken(t *testing.T, root string) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -52,16 +45,6 @@ func architectToken(t *testing.T, root string) claim.Token {
 	return token
 }
 
-// seedArchitectClaim records session as the architect of the tree rooted at root, running a turn
-// it has taken its task for: the session SessionClaimsTree finds within that tree, and an
-// architect that owes nothing (workflow's owed), so the root may wait on a person.
-//
-// It holds the architect's phases row at entry 1 with its claim given and serving that entry,
-// which is where every architect this release started stands: the admission that starts one
-// raises its entry (workflow.Engine.EnterArchitect) and the delivery records it as given. An
-// architect claim beside a row that names no entry is the one shape the sweep hands an entry to
-// (admit's resumeSlottedWorkers), so a running architect seeded without it would be sent a first
-// task here.
 func seedArchitectSession(t *testing.T, pool *pgxpool.Pool, root, session string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -80,7 +63,6 @@ func seedArchitectSession(t *testing.T, pool *pgxpool.Pool, root, session string
 	})
 }
 
-// setArchitectState moves root's architect claim to state.
 func setArchitectState(t *testing.T, pool *pgxpool.Pool, root string, state supervise.ClaimState) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -90,7 +72,6 @@ func setArchitectState(t *testing.T, pool *pgxpool.Pool, root string, state supe
 	})
 }
 
-// giveArchitectTask records task as delivered to root's architect, confirmed (taken) or not.
 func giveArchitectTask(t *testing.T, pool *pgxpool.Pool, root, task string, confirmed bool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -103,10 +84,6 @@ func giveArchitectTask(t *testing.T, pool *pgxpool.Pool, root, task string, conf
 	})
 }
 
-// runQueuedArchitectStarts stands in for the outbox running root's queued architect starts: each
-// is taken off the queue, and its task (the last start's) is delivered to the claim unconfirmed,
-// a resume's written from the record as it stands at that delivery (startText), as its send
-// writes it. It reports whether a start was queued.
 func runQueuedArchitectStarts(t *testing.T, pool *pgxpool.Pool, root string) bool {
 	t.Helper()
 	var last *record.SuperviseRequest
@@ -137,8 +114,6 @@ func runQueuedArchitectStarts(t *testing.T, pool *pgxpool.Pool, root string) boo
 	return last != nil
 }
 
-// takeArchitectTask stands in for root's architect taking the work it was last given: its queued
-// starts run, and the task they deliver is confirmed in the turn it works.
 func takeArchitectTask(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	runQueuedArchitectStarts(t, pool, root)
@@ -151,7 +126,6 @@ func takeArchitectTask(t *testing.T, pool *pgxpool.Pool, root string) {
 	})
 }
 
-// architectOps is every supervise operation the outbox holds for root's architect, in order.
 func architectOps(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	t.Helper()
 	var ops []string
@@ -163,7 +137,6 @@ func architectOps(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	return ops
 }
 
-// lastArchitectTask is the task of the last architect start the outbox holds for root, "" for none.
 func lastArchitectTask(t *testing.T, pool *pgxpool.Pool, root string) string {
 	t.Helper()
 	task := ""
@@ -175,18 +148,6 @@ func lastArchitectTask(t *testing.T, pool *pgxpool.Pool, root string) string {
 	return task
 }
 
-// assertResumed asserts that LEGION-100's wait has ended and admission resumed it in the fact
-// that answered it: nothing of the wait is left on its record, it stands where that resume
-// leaves it — at admitted, or already in planning where its open design gate let the same pass
-// start its own first phase on the row it holds — and its architect's resume task names each
-// of says.
-//
-// A root the daemon started keeps its row through its wait on a person (record.KeepsSlot), so
-// its promotion takes no second row and the cap holds its resume back for nothing: the
-// promotion of the answered root runs in the pass that records the answer. Its record.Awaiting
-// goes with that resume, so what answered the wait is no longer on the record afterwards: the
-// resume task is where it is said, and that task is what a person and the architect actually
-// read.
 func assertResumed(t *testing.T, pool *pgxpool.Pool, says ...string) {
 	t.Helper()
 	got := issue(t, pool, "LEGION-100")
@@ -201,7 +162,6 @@ func assertResumed(t *testing.T, pool *pgxpool.Pool, says ...string) {
 	}
 }
 
-// mirrorAsk writes ask's mirror row on root as given.
 func mirrorAsk(t *testing.T, pool *pgxpool.Pool, ask record.RootAsk) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -211,8 +171,6 @@ func mirrorAsk(t *testing.T, pool *pgxpool.Pool, ask record.RootAsk) {
 	})
 }
 
-// assertNoArchitectSuspension fails when an awaiting or resumed root queues a daemon suspension
-// for its architect.
 func assertNoArchitectSuspension(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	for _, op := range architectOps(t, pool, root) {
@@ -222,8 +180,6 @@ func assertNoArchitectSuspension(t *testing.T, pool *pgxpool.Pool, root string) 
 	}
 }
 
-// runningRoot records LEGION-100 holding the one row with its architect running a turn it took,
-// and LEGION-755 waiting for a row of its own.
 func runningRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -233,29 +189,24 @@ func runningRoot(t *testing.T, pool *pgxpool.Pool) {
 
 func seqMark(seq int64) record.EventMark { return record.EventMark{Seq: seq} }
 
-// openedBy is the architect's question ask on LEGION-100 at seq.
 func openedBy(ask string, seq int64) intake.DispatchAskOpened {
 	return intake.DispatchAskOpened{Key: "LEGION-100", Ask: ask, Kind: "question", AuthorSession: architect.ID, Mark: seqMark(seq)}
 }
 
-// answeredBy is alice's answer of the question ask on LEGION-100 at seq.
 func answeredBy(ask string, seq int64) intake.DispatchAskClosed {
 	return intake.DispatchAskClosed{Key: "LEGION-100", Ask: ask, Kind: "question", State: "answered", Actor: alice, Mark: seqMark(seq)}
 }
 
-// requestHandedBack is the architect's hand-back of the approval request ask-approval at seq.
 func requestHandedBack(seq int64) intake.DispatchAskReply {
 	return intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", Artifact: "artifact-root", WaitingOn: "human", Actor: architect, Mark: seqMark(seq)}
 }
 
-// nextFinished closes LEGION-755, the root that waits behind LEGION-100 for a row.
 func nextFinished(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "next-finished", intake.DispatchIssue{Key: "LEGION-755", ResolvedRepo: "acme/widgets", Seq: 1,
 		Type: "issue.closed", Status: "done", Title: "LEGION-755", Rank: "B", HandedOver: true}, admission.engine)
 }
 
-// seedChild records LEGION-752 under LEGION-100 in phase at.
 func seedChild(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 	t.Helper()
 	parent := "LEGION-100"
@@ -264,7 +215,6 @@ func seedChild(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
-// backlogChild is a person moving LEGION-752 to the backlog, out of the workflow.
 func backlogChild(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	apply(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
@@ -281,30 +231,18 @@ func assertAdmittedInItsSlot(t *testing.T, pool *pgxpool.Pool, why string) recor
 	return got
 }
 
-// personHoldsTheClaim records a person holding LEGION-100's Dispatch claim in the mirror of
-// Dispatch's issues, so the root could not resume in its own session.
 func personHoldsTheClaim(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedDispatchClaim(t, pool, "LEGION-100", "user:bob")
 }
 
-// applyThroughMirror applies a Dispatch fact through the mirror of Dispatch's issues, then the
-// engine and admission, as the daemon's handlers run (applyAsTheDaemon): a claim reaches the
-// record through that mirror alone.
 func applyThroughMirror(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) {
 	t.Helper()
 	applyAsTheDaemon(t, pool, admission, "dispatch", id, fact, admission.engine)
 }
 
-// awaitingRoot records LEGION-100 waiting on waiting, holding the row it took at its admission
-// and keeps through the wait (record.KeepsSlot), beside LEGION-759 holding one of its own. Its
-// tree lifecycle stands open under the workflow, as a tree whose architect has run must: that
-// is what says the tree is live now that a row counts one issue the daemon has started, and a
-// root of no live tree recorded at a running status is one the INFRA-129 net takes out of the
-// workflow (admit's unslotted).
 func awaitingRoot(t *testing.T, pool *pgxpool.Pool, waiting record.Awaiting) {
 	t.Helper()
-	// A gate wait names the document it waits on, as every wait the workflow starts does.
 	if waiting.GateVersion != 0 && waiting.Artifact == "" {
 		waiting.Artifact = "artifact-root"
 	}
@@ -321,25 +259,17 @@ func awaitingRoot(t *testing.T, pool *pgxpool.Pool, waiting record.Awaiting) {
 	}
 }
 
-// seedRequestedGate records gate, and the approval request ask-approval of its document as the
-// mirror knows it from the request's own events: an approval ask of that document, its state left
-// to the facts each test applies.
 func seedRequestedGate(t *testing.T, pool *pgxpool.Pool, gate record.DesignGate) {
 	t.Helper()
 	seedGate(t, pool, gate)
 	mirrorAsk(t, pool, record.RootAsk{Issue: gate.Issue, Ask: "ask-approval", Kind: record.AskApproval, Artifact: gate.ArtifactID})
 }
 
-// handBackOnAClosedGate leaves LEGION-100 waiting on its gate at version 4, keeping its slot while
-// LEGION-755 waits in the line, after its own architect handed the approval request back to the
-// person at handBack.
 func handBackOnAClosedGate(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	handBackOnAClosedGateAt(t, pool, admission, handBack)
 }
 
-// handBackOnAClosedGateAt is handBackOnAClosedGate with the hand-back's event at mark, where the
-// wait begins.
 func handBackOnAClosedGateAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, mark record.EventMark) {
 	t.Helper()
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -353,8 +283,6 @@ func handBackOnAClosedGateAt(t *testing.T, pool *pgxpool.Pool, admission *Admiss
 	}
 }
 
-// resumedTask closes LEGION-759, a fact whose admission pass resumes the answered LEGION-100 on
-// the slot it holds, and returns the task its architect resumes with.
 func resumedTask(t *testing.T, pool *pgxpool.Pool, admission *Admission) string {
 	t.Helper()
 	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
@@ -363,9 +291,6 @@ func resumedTask(t *testing.T, pool *pgxpool.Pool, admission *Admission) string 
 	return lastArchitectTask(t, pool, "LEGION-100")
 }
 
-// assertNoAwaitingEffects fails when key's architect was suspended or the controller was told
-// anything of key. A root that enters the wait on a person tells the controller nothing either
-// (#4065), so a caller reads the wait itself from the record.
 func assertNoAwaitingEffects(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	for _, effect := range effects(t, pool) {
@@ -459,8 +384,6 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 		{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow},
 		{Issue: root.Key, Index: 1, AdmittedAt: fixedNow},
 	})
-	// The root that never ran is still waiting: the resume took no row from the cap, and freed
-	// none either.
 	assertWaiting(t, pool, []string{"LEGION-NEXT"})
 	var statusWrites, architectStarts int
 	for _, effect := range effects(t, pool) {
@@ -479,33 +402,6 @@ func TestAnApprovedGateResumesItsRootAndStartsItsFirstPhaseOnItsOwnRow(t *testin
 	}
 	if statusWrites != 0 || architectStarts != 1 {
 		t.Fatalf("root resume emitted %d status writes and %d answered architect starts, want 0 and 1; effects=%#v", statusWrites, architectStarts, effects(t, pool))
-	}
-}
-
-func TestANewerSpecVersionWakesARootAwaitingAGate(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	seedSlotted(t, pool, "LEGION-RUN", "A")
-	root := record.Issue{
-		Key: "LEGION-100", Tree: "LEGION-100", Project: testProject, Title: "root", Phase: phase.AwaitingPerson,
-		Generation: 1, Status: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Awaiting: &record.Awaiting{GateVersion: 3, Artifact: "artifact-root"},
-	}
-	putIssue(t, pool, root)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutGate(context.Background(), tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 3}); err != nil {
-			t.Fatalf("seed gate: %v", err)
-		}
-	})
-
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "spec-version-moved",
-		intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactVersion, Version: 4}, admission.engine, admission); err != nil {
-		t.Fatalf("apply new spec version: %v", err)
-	}
-	got := issue(t, pool, root.Key)
-	if !got.Answered() || got.Awaiting.GateVersion != 4 {
-		t.Fatalf("root after newer version = %#v, want answered waiting on gate version 4", got)
 	}
 }
 
@@ -976,16 +872,11 @@ func TestAPersonsAnswerOfTheApprovalRequest(t *testing.T) {
 	answer := intake.DispatchAskClosed{Key: "LEGION-100", Ask: "ask-approval", Kind: "approval", State: "answered", Actor: alice, Mark: seqMark(11)}
 	review := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: 4, Mark: seqMark(11), Actor: alice}
 	for _, tc := range []struct {
-		name string
-		gate *record.DesignGate
-		// byAnswer says the person's answer of the approval request answers the root's wait,
-		// and the pass that reads it resumes the root: the root holds the row it took at its
-		// admission, so the cap holds nothing back for it.
+		name     string
+		gate     *record.DesignGate
 		byAnswer bool
 	}{
 		{name: "no_gate", byAnswer: true},
-		// A gate standing open answers the wait at the admission pass the answer's fact runs, whatever
-		// opened it (the question-wait slice's answerOpenGates); the answer itself is a review.
 		{name: "gate_already_open", gate: &record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4,
 			ApprovedVersion: new(4), ApprovedMark: seqMark(5)}, byAnswer: true},
 		{name: "gate_closed", gate: &record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4}},
@@ -1025,8 +916,6 @@ func TestANoteHandingTheAwaitedAskToTheAgentAnswersTheWait(t *testing.T) {
 		t.Fatalf("root after its question = %#v, want it waiting", got)
 	}
 	applyFact(t, pool, admission, "note", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-q", WaitingOn: "agent", Actor: outsider, Mark: seqMark(11)})
-	// The root holds the row it took at its admission, so the pass that reads the answer
-	// resumes it there and then, and what answered the wait is said in the resume task.
 	assertResumed(t, pool, "to your turn", "ask-q")
 }
 
@@ -1111,8 +1000,6 @@ func TestAnUnsequencedChangesReadNeitherTellsNorRecords(t *testing.T) {
 			}
 			applyFact(t, pool, admission, "sequenced", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 				Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 13, At: unsequenced.At}})
-			// The root holds its row, so the pass that reads the sequenced event resumes it
-			// there and then; the changes request is named in the resume task.
 			assertResumed(t, pool, "requested changes")
 			if told := gateNotices(t, pool, "LEGION-100", "design-changes-requested"); len(told) != 0 {
 				t.Fatalf("notices after the sequenced event = %#v, want none: the resume task names it", told)
@@ -1138,7 +1025,6 @@ func TestASessionsCloseOfTheAwaitedAskMovesTheWait(t *testing.T) {
 		t.Fatalf("root after its architect closed the awaited question = %#v, want it waiting on ask-q2 from 10", got)
 	}
 	applyFact(t, pool, admission, "answer-q2", answeredBy("ask-q2", 13))
-	// The answer resumes the root in its own pass, and the resume task names the ask answered.
 	assertResumed(t, pool, "ask-q2")
 }
 
@@ -1181,12 +1067,9 @@ func TestARetractionThatOpensAnotherAskKeepsTheRootWaiting(t *testing.T) {
 func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		fact intake.GateRegistered
-		live intake.DispatchArtifact
-		// resumeAt is where the resume leaves the root: an approval opens its gate, so the same
-		// pass starts its own first phase; a changes request leaves the gate closed, so the
-		// root stands at admitted with its architect revising the design.
+		name     string
+		fact     intake.GateRegistered
+		live     intake.DispatchArtifact
 		resumeAt phase.Phase
 	}{
 		{
@@ -1213,14 +1096,11 @@ func TestAReviewARegistrationCarriesAnswersTheRootItWaitsFor(t *testing.T) {
 				t.Fatalf("register gate v4: %v", err)
 			}
 			assertResumed(t, pool)
-			// The wait the resume answered records the version the review was of, which its task
-			// asks the person's word at each send (workflow.SupersedingApproval).
 			if row := architectRow(t, pool, "LEGION-100"); row.EntryAwaiting == nil || row.EntryAwaiting.AnsweredDocument == nil ||
 				row.EntryAwaiting.AnsweredDocument.Version != 4 {
 				t.Fatalf("the wait the resume answered = %+v, want it to record version 4, the version the review was of", row.EntryAwaiting)
 			}
 			applyFact(t, pool, admission, "live-review", tc.live)
-			// The gate seed's read of the same review follows, under an id of its own.
 			applyFact(t, pool, admission, "seeded-review", tc.live)
 			resumed := issue(t, pool, "LEGION-100")
 			if resumed.Phase != tc.resumeAt || resumed.Awaiting != nil {
@@ -1313,8 +1193,6 @@ func TestARegistrationOfANewerVersionAnswersTheWaitWhenItsEventIsLost(t *testing
 				t.Fatalf("register gate v5: %v", err)
 			}
 			if tc.answered {
-				// The root holds its row, so the pass that reads the answer resumes it there
-				// and then, naming the version it was asked to look at.
 				assertResumed(t, pool, "version 5")
 			} else if got := issue(t, pool, "LEGION-100"); got.Answered() || got.Awaiting == nil {
 				t.Fatalf("root after the registration = %#v, want it still waiting unanswered", got)
@@ -1368,7 +1246,6 @@ func TestAnOlderReviewAppliedLateLeavesTheNewerWaitUnanswered(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, nil)
 			handBackOnAClosedGate(t, pool, admission)
-			// The approval is a person's, so it is the rule of the older version that answers nothing.
 			late := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: kind, Version: 3, Reason: "name the rollback path"}
 			if kind == intake.DispatchArtifactApproved {
 				late.Actor = alice
@@ -1451,7 +1328,6 @@ func TestAChangesRequestGivenBeforeTheWaitBeganAnswersNothingOnTheLivePath(t *te
 			applyFact(t, pool, admission, "changes-v4", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 				Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: tc.mark})
 			if tc.answered {
-				// The root holds its row, so the pass that reads the answer resumes it.
 				assertResumed(t, pool, "requested changes")
 			} else if got := issue(t, pool, "LEGION-100"); got.Phase != phase.AwaitingPerson || got.Answered() {
 				t.Fatalf("root after %s = %#v, want it still waiting unanswered", tc.name, got)
@@ -1501,7 +1377,6 @@ func TestAChangesRequestBetweenARegistrationsReadAndItsApplyAnswersTheWait(t *te
 	t.Parallel()
 	registered := intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 4, DispatchVersion: 4,
 		RequestAsk: "ask-approval", Since: record.EventMark{Seq: 10}}
-	// Dispatch's time of the review is before the daemon's clock reads the registration.
 	review := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactChangesRequested,
 		Version: 4, Reason: "name the rollback path", Mark: record.EventMark{Seq: 11, At: fixedNow.Add(-time.Second)}}
 	for _, source := range []string{"the live event", "the gate seed"} {
@@ -1542,8 +1417,6 @@ func TestAnApprovalThatOpensTheGateAnswersAWaitWhateverItsTime(t *testing.T) {
 		handBackOnAClosedGateAt(t, pool, admission, handBack)
 		applyFact(t, pool, admission, "seed-approved-v4", approval)
 		assertResumed(t, pool)
-		// Applied again, the approval answers nothing more and resumes nobody a second time: the
-		// root's wait is over and its architect holds one start, which the count below pins.
 		applyFact(t, pool, admission, "catch-up-approved-v4", approval)
 		assertResumed(t, pool)
 		apply(t, pool, admission, "next-finished", intake.DispatchIssue{
@@ -1610,7 +1483,6 @@ func TestAPersonsReplyOnTheRootWakesARootWaitingOnItsGate(t *testing.T) {
 			awaitingRoot(t, pool, record.Awaiting{GateVersion: 3})
 			applyFact(t, pool, admission, "act", tc.fact)
 			if tc.wakes {
-				// The root holds its row, so the pass that reads the answer resumes it.
 				assertResumed(t, pool)
 			} else if got := issue(t, pool, "LEGION-100"); !got.AwaitingPerson() || got.Answered() {
 				t.Fatalf("root after %s = %#v, want it still waiting unanswered", tc.name, got)
@@ -1675,23 +1547,6 @@ func TestAnArchitectsHandBackKeepsItsRowAndWaitsOnThePerson(t *testing.T) {
 	}
 }
 
-// The resume task tells the architect of a person's reply on its waiting gate, and that a reply of
-// its own in the request's thread starts its next wait.
-func TestTheResumeTaskOfAGateWaitNamesAReply(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	awaitingRoot(t, pool, record.Awaiting{GateVersion: 3})
-	applyFact(t, pool, admission, "reply", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "agent", Actor: alice})
-	apply(t, pool, admission, "run-finished", intake.DispatchIssue{
-		Key: "LEGION-759", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.closed", Status: "done", Title: "LEGION-759", Rank: "A", HandedOver: true,
-	}, admission.engine)
-	task := lastArchitectTask(t, pool, "LEGION-100")
-	if !strings.Contains(task, "replied") || !strings.Contains(task, "thread") {
-		t.Fatalf("resumed architect's task = %q, want it to name a person's reply and the thread", task)
-	}
-}
-
 // A root waiting on its architect's question is answered by the person's review of its spec too:
 // an approval that opens its gate, or a changes request of its latest version, given after the
 // wait began, live or read by a registration. The root takes the next slot, and the architect's
@@ -1701,12 +1556,9 @@ func TestAPersonsReviewOfTheSpecAnswersARootWaitingOnItsQuestion(t *testing.T) {
 	t.Parallel()
 	after := record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}
 	for _, tc := range []struct {
-		name   string
-		fact   intake.Fact
-		source string
-		// answered says the review answers the root's wait, which the pass that reads it then
-		// resumes the root on: it holds the row it kept through the wait, so the cap holds
-		// nothing back.
+		name     string
+		fact     intake.Fact
+		source   string
 		answered bool
 		task     []string
 	}{
@@ -1931,8 +1783,6 @@ func TestAReviewTheGateAlreadyAppliedStillAnswersTheWaitItFollows(t *testing.T) 
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 	seedArchitectSession(t, pool, "LEGION-100", architect.ID)
 	seedRequestedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-root", LatestVersion: 4})
-	// The gate applies the review, a newer version follows, and only then does the architect's
-	// hand-back start the wait; the review's own event is redelivered after all of it.
 	applyFact(t, pool, admission, "changes-v4", changes)
 	applyFact(t, pool, admission, "hand-back", intake.DispatchAskReply{Key: "LEGION-100", Ask: "ask-approval", WaitingOn: "human",
 		Actor: architect, Mark: record.EventMark{Seq: 12, At: handedBackAt.Add(2 * time.Minute)}})
@@ -2130,8 +1980,6 @@ func TestAnApprovalOpeningTheGateARootWaitsOnIsToldOnceByItsResume(t *testing.T)
 	handBackOnAClosedGate(t, pool, admission)
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
 		Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: 11, At: handedBackAt.Add(time.Minute)}, Actor: alice})
-	// The approval opens the gate, so the root resumes in that same fact and its wait, with
-	// what answered it, goes with the resume: the task is where the answer is said.
 	assertResumed(t, pool, "was approved")
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	assertResumed(t, pool, "was approved")

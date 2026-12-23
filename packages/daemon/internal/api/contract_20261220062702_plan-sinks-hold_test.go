@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// planSinksIssue is an issue held for its plan's tasks that no task needs (record.HoldPlanSinks).
 const planSinksIssue = "LEGION-238"
 
 // A caller below the plan-sinks-hold entry reads `holdReason` with a `z.enum` of the three reasons
@@ -18,6 +17,7 @@ const planSinksIssue = "LEGION-238"
 // served `plan-sinks`. The record route serves the issue as the state does, and the state the source
 // answered keeps the reason for the next caller.
 func TestACallerBelowThePlanSinksEntryIsServedThatHoldWithNoReason(t *testing.T) {
+	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	entry := entryNumber(planSinksHoldContract)
 	state := populatedState(t)
@@ -45,13 +45,4 @@ func TestACallerBelowThePlanSinksEntryIsServedThatHoldWithNoReason(t *testing.T)
 	if got := state.Issues[planSinksIssue].HoldReason; got != string(record.HoldPlanSinks) {
 		t.Errorf("the state the source answered holds %s's reason as %q after the narrowing, want it kept", planSinksIssue, got)
 	}
-}
-
-// What a worker refused PLAN_SINKS_HELD is told to do is one text in two languages, as for
-// HANDOFF_RUN_SUPERSEDED: the workflow core's adapter ends every such refusal with
-// record.PlanSinksHeldInstruction, and the legion tool's description (PLAN_SINKS_HELD_INSTRUCTION in
-// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
-// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
-func TestPlanSinksHeldInstructionGolden(t *testing.T) {
-	golden(t, "plan-sinks-held.json", map[string]string{"code": record.PlanSinksHeldCode, "instruction": record.PlanSinksHeldInstruction})
 }

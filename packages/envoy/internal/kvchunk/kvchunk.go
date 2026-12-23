@@ -57,11 +57,6 @@ import (
 // names its chunks under another prefix.
 const Prefix = "=chunk."
 
-// manifestPrefix begins a manifest: the opening of a JSON object and its first member's name, which
-// holds the layout. A record stored whole is its own JSON object, whose first member is never
-// "chunked" (each store's record type opens with session_id), so a manifest is told apart by this
-// prefix alone, and a build that does not know the member decodes the rest of the object - the
-// store's view of the record - as a record.
 var manifestPrefix = []byte(`{"chunked":`)
 
 // HeaderBytes is the room a value leaves under the server's max payload for the headers nats.go
@@ -82,9 +77,6 @@ const WriteBound = time.Minute
 // and the server's can shorten it.
 const Grace = 10 * time.Minute
 
-// readAttempts bounds the times a read from the bucket reads a record again after a rewrite
-// deleted one of its chunks under it (Read). A record is rewritten seconds apart at the most, so a
-// read is overtaken that often only by a burst of writes, past which the caller sees ErrMoved.
 const readAttempts = 5
 
 var (
@@ -95,8 +87,7 @@ var (
 	ErrDamaged = errors.New("the chunked record is damaged")
 	// ErrMoved is a read from the bucket that every rewrite of readAttempts overtook. It is not
 	// the bucket's answer about the record: the next read can succeed.
-	ErrMoved = errors.New("the chunked record was rewritten under every read of it")
-	// errMissing is a chunk a manifest names that a reader could not find.
+	ErrMoved   = errors.New("the chunked record was rewritten under every read of it")
 	errMissing = errors.New("a chunk the manifest names is not there")
 )
 
@@ -130,12 +121,6 @@ func (l Layout) key(index int) string { return Prefix + l.Generation + "." + str
 // IsChunkKey reports whether key is a chunk's, which no record's key is.
 func IsChunkKey(key string) bool { return strings.HasPrefix(key, Prefix) }
 
-// wellFormed reports whether key has the shape of a chunk key this build writes: Prefix, a
-// generation of crypto/rand.Text's length and alphabet (validGeneration), `.`, and a decimal index
-// with no sign and no leading zero. IsChunkKey reserves the whole prefix for chunks, but a key
-// under it reaches a store from whatever a writer of the bucket stored there, so only a well-formed
-// one is turned into a purge filter (PurgeMarkers), tracked for its purge (Markers) or collected
-// (Chunks.Unnamed): a key holding a wildcard would widen a purge to every chunk of the bucket.
 func wellFormed(key string) bool {
 	rest, ok := strings.CutPrefix(key, Prefix)
 	if !ok {
@@ -153,7 +138,6 @@ func wellFormed(key string) bool {
 	return true
 }
 
-// generation is the generation a chunk's key names.
 func generation(key string) string {
 	generation, _, _ := strings.Cut(strings.TrimPrefix(key, Prefix), ".")
 	return generation
@@ -173,18 +157,6 @@ func (key ReservedKey) Error() string {
 
 func (ReservedKey) Is(target error) bool { return target == bus.ErrRefused }
 
-// layOut lays record out for a bucket whose messages take at most maxPayload bytes: the value for
-// the record's key and the chunks it names. A record that fits one message with room for its
-// headers is that value itself, on a server of any max payload. A larger one is chunks under a new
-// generation, and a manifest naming them; a chunk is three quarters of that room less HeaderBytes,
-// so the answer of the leader's read of it (Read), which carries the chunk in base64 inside a JSON
-// object, fits under the max payload too, and a server that holds an answer to it - a leafnode
-// connection does - takes it. A max payload that leaves a chunk no room refuses the larger record.
-//
-// The manifest is the layout's member followed by view's members: view is called with the bytes
-// the manifest leaves it, and must answer a JSON object no longer than that, or an error (a
-// bus.ErrTooLarge when no view of the record fits), which refuses the write before anything is
-// sent. A nil view is the empty object.
 func layOut(record []byte, maxPayload int, view func(room int) ([]byte, error)) ([]byte, Layout, [][]byte, error) {
 	whole := maxPayload - HeaderBytes
 	if len(record) <= whole {
@@ -225,9 +197,6 @@ func layOut(record []byte, maxPayload int, view func(room int) ([]byte, error)) 
 	return manifest, layout, chunks, nil
 }
 
-// generationLength is the length of a generation, the 26 characters of crypto/rand.Text, from the
-// alphabet of RFC 4648 base32 (A to Z and 2 to 7), every one of them a character a KV key and a
-// subject token take.
 const generationLength = 26
 
 // ReadLayout is the layout a value under a record's key names: the zero layout for a record stored
@@ -280,11 +249,6 @@ func lowerHex(text string, size int) bool {
 	return true
 }
 
-// join joins the layout's chunks, each read by chunk, and returns the record when it is the one the
-// manifest names: its length and its SHA-256, ErrDamaged otherwise. An error chunk returns,
-// errMissing among them, is returned as it is. It allocates by the bytes the chunks hold, never by
-// the manifest's claim, and builds each chunk's key as it reads it, so a manifest that claims more
-// than its record holds ends at its first missing chunk.
 func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 	var record []byte
 	for index := range l.Chunks {
@@ -394,8 +358,6 @@ type Written struct {
 // counts the writes of this package and of bus's own deletes (bus.KeyValue.CountingSends).
 type Sent = bus.Sent
 
-// countingOn is kv counting each send on sent (bus.KeyValue.CountingSends), or kv as it is, still
-// counting on its own series, for a nil sent (Sent).
 func countingOn(kv bus.KeyValue, sent Sent) bus.KeyValue {
 	if sent == nil {
 		return kv

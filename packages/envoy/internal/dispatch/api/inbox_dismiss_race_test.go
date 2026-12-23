@@ -1,19 +1,5 @@
 package api
 
-// The windows POST /api/v1/me/inbox/dismiss can be caught in, on both halves, and the rows that
-// make them. Each window is made rather than waited for: a transaction of the test's own holds a
-// row the request's lock order takes (gateHold, api/inbox_read_test.go), or holds a write of its
-// own written and uncommitted, and the test lets the two cross where it wants them to. What the
-// rows hold is one thing - a write by somebody else that the page never drew is never buried,
-// whatever order that write and the press commit in - and each of them says which clause of the
-// route turns the press away.
-//
-// The writers are the test's own inserts rather than the routes', because no route lets a caller
-// say when its write is stamped or leaves its transaction open, and a window is made of both.
-// The lock order every gate here is a step of is markInboxReadThreads' (api/inbox_read.go), and
-// the route's ordinary rows - what one press changes, what it refuses, what it announces - are
-// api/inbox_dismiss_test.go's.
-
 import (
 	"context"
 	"fmt"
@@ -31,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// agentThreadDismissal is the caller's stored dismissal mark on one Agent thread, nil when the
-// thread is in their Inbox.
 func agentThreadDismissal(t *testing.T, database *store.Store, login, rootID string) *time.Time {
 	t.Helper()
 	var at *time.Time
@@ -44,12 +28,6 @@ func agentThreadDismissal(t *testing.T, database *store.Store, login, rootID str
 	return at
 }
 
-// writeAgentReplyInsert writes one reply into an Agent thread at a time of the test's choosing,
-// which no route lets a caller name: when a write is stamped, and what follows from it, is
-// migration 20261105093501's header's own statement, and a test of what a dismiss does to a
-// reply stamped before it began has to write both sides of that window itself. $1 is the message
-// it replies to - the root, or a reply under it - $2 the author's kind, as the Inbox reads it,
-// $3 the author and $4 the stamp.
 const writeAgentReplyInsert = `
 		insert into messages (issue_key, author, body, in_reply_to, target, created_at)
 		select null, jsonb_build_object('kind', $2::text, 'id', $3::text), 'Written at ' || $4::text,
@@ -57,8 +35,6 @@ const writeAgentReplyInsert = `
 		from messages parent where parent.id = $1
 		returning id::text`
 
-// writeAgentReply makes that write and answers the reply's id. into is the pool, or a
-// transaction the test holds open so the reply is written and not committed (holdSessionReply).
 func writeAgentReply(t *testing.T, into queryer, parent, kind, id string, at time.Time) string {
 	t.Helper()
 	var written string
@@ -69,11 +45,6 @@ func writeAgentReply(t *testing.T, into queryer, parent, kind, id string, at tim
 	return written
 }
 
-// writeAgentReplyBehind makes it off the test's own goroutine, for the one write that waits: a
-// reply whose clearing trigger takes a root a dismiss is holding (migration 20261105093507)
-// blocks there until that dismiss commits, and the test has to go on meanwhile. It answers the
-// channel the insert's own error lands on - nil once the row is written - rather than failing
-// from a goroutine the test does not own.
 func writeAgentReplyBehind(into queryer, parent, kind, id string, at time.Time) <-chan error {
 	written := make(chan error, 1)
 	go func() {
@@ -84,10 +55,6 @@ func writeAgentReplyBehind(into queryer, parent, kind, id string, at time.Time) 
 	return written
 }
 
-// writeThreadReply is the Reply half's own: one comment in a thread at a time of the test's
-// choosing, which user_threads_record stamps the other participants' rows with (p_at, migration
-// 20261105093501). into is the pool, or a transaction the test holds open, where the row and the
-// trigger that ran over it are written and not committed.
 func writeThreadReply(t *testing.T, into queryer, issue, thread, kind, id string, at time.Time) string {
 	t.Helper()
 	var written string
@@ -102,11 +69,6 @@ func writeThreadReply(t *testing.T, into queryer, issue, thread, kind, id string
 	return written
 }
 
-// databaseNow is one transaction's own now(), which is the stamp every write in it carries; when
-// a write takes that stamp, and what the Inbox's dismissal builds on that, is migration
-// 20261105093501's header's. A test that needs one write stamped before another transaction
-// began reads the two off this clock, the one that stamps them, rather than off the test
-// process's.
 func databaseNow(t *testing.T, into queryer) time.Time {
 	t.Helper()
 	var at time.Time
@@ -116,12 +78,6 @@ func databaseNow(t *testing.T, into queryer) time.Time {
 	return at
 }
 
-// awaitWaitersBehind waits until want backends queue behind a lock holder's transaction owns
-// (storetest.LockWaiters, read through holder's own connection), until the shared wait gives up.
-// Each reading first calls answeredEarly, which fails the test, named by what answered, when a
-// call the row holds behind that lock has already answered: a call that answers before it queues
-// is the row's red. what names the wait, and behind names the lock in the reading and the
-// failures.
 func awaitWaitersBehind(t *testing.T, holder pgx.Tx, want int, what, behind string, answeredEarly func()) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -159,8 +115,6 @@ func TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime(t *testing
 		t.Fatal("the dismissal wrote no mark on the agent thread")
 	}
 
-	// A reply of the caller's own, newer than the mark: the mark stays and the thread stays out
-	// of the Inbox.
 	writeAgentReply(t, database.Pool, seed.agent, "user", "alice", mark.Add(time.Minute))
 	if at := agentThreadDismissal(t, database, "alice", seed.agent); at == nil {
 		t.Fatal("the agent thread's mark is gone after a reply of the caller's own")
@@ -172,11 +126,6 @@ func TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime(t *testing
 		t.Fatalf("state=inbox = %#v, want the agent thread still out of it", inbox)
 	}
 
-	// A session reply stamped a minute before the mark, written two deep - under the reply
-	// already in the thread, which is where a follow-up lands - so the clear is the walk up
-	// in_reply_to and not a match on the root alone: the mark is gone and the thread is back,
-	// unread. A stamp older than the mark is exactly what a reply that commits after a dismiss
-	// began carries, and it comes back all the same.
 	writeAgentReply(t, database.Pool, seed.agentReply, "session", "s1", mark.Add(-time.Minute))
 	if at := agentThreadDismissal(t, database, "alice", seed.agent); at != nil {
 		t.Fatalf("the agent thread still carries the mark %s after a session replied in it", at)
@@ -192,9 +141,6 @@ func TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime(t *testing
 	}
 }
 
-// threadArtifact is the document a Reply thread hangs under, as the caller's own row names it.
-// The seed knows its threads by id and the Inbox never answers an owner, so the owner a request
-// locks is read back from the row the trigger wrote.
 func threadArtifact(t *testing.T, database *store.Store, login, thread string) string {
 	t.Helper()
 	var artifact string
@@ -206,10 +152,6 @@ func threadArtifact(t *testing.T, database *store.Store, login, thread string) s
 	return artifact
 }
 
-// holdGateDocument holds one document's owner lock the way a write to it takes it
-// (store.LockOwner), so a dismiss that locks that owner queues behind this transaction: step 1
-// of the lock order, where holdGateThread's row is step 3 (holdGateRow,
-// api/inbox_read_test.go).
 func holdGateDocument(t *testing.T, database *store.Store, document string) gateHold {
 	t.Helper()
 	hold := beginGateHold(t, database, "the gate document's owner")
@@ -219,10 +161,6 @@ func holdGateDocument(t *testing.T, database *store.Store, document string) gate
 	return hold
 }
 
-// threadLeftUnreadInTheInbox is the four checks every window below closes with: the thread
-// carries no dismissal mark, the Inbox lists it, the Dismissed view does not, and the unread
-// count holds it. Together they are where a reply nobody has read leaves a thread, which is
-// what each of those rows is about.
 func threadLeftUnreadInTheInbox(t *testing.T, handler http.Handler, thread string, at *time.Time) {
 	t.Helper()
 	if at != nil {
@@ -239,13 +177,6 @@ func threadLeftUnreadInTheInbox(t *testing.T, handler http.Handler, thread strin
 	}
 }
 
-// dismissRanAndLeftTheThread is the ending each window below closes with, which is four checks:
-// the dismiss answered 200, it changed the threads this window leaves it free to change - the
-// gate thread, which nobody wrote in, among them, so the request ran whole and what the thread
-// under test shows is this one window rather than a request lost - the gate thread carries its
-// mark, and the thread under test came out of it where a write nobody drew leaves one
-// (threadLeftUnreadInTheInbox). mark is that thread's own stored dismissal, read by the caller
-// since the two halves keep theirs in different tables.
 func dismissRanAndLeftTheThread(
 	t *testing.T, seed inboxReadSeed, response *httptest.ResponseRecorder,
 	dismissed int, thread string, mark *time.Time,
@@ -264,10 +195,6 @@ func dismissRanAndLeftTheThread(
 	threadLeftUnreadInTheInbox(t, seed.handler, thread, mark)
 }
 
-// dismissChangedNothing is the two checks every refused press closes with, here and in
-// api/inbox_dismiss_test.go: the press answered 200, since what the page drew is stale rather
-// than wrong, and it changed no thread at all. why is what that row holds the press away by,
-// which is what a red one has to say, so each row keeps its own words.
 func dismissChangedNothing(t *testing.T, response *httptest.ResponseRecorder, why string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -278,15 +205,6 @@ func dismissChangedNothing(t *testing.T, response *httptest.ResponseRecorder, wh
 	}
 }
 
-// dismissChangedNothingAndLeftTheThread is the whole of that ending, which four of the windows
-// below close with: the press changed nothing and the thread it named came out of it where a
-// write nobody has read leaves one (threadLeftUnreadInTheInbox). mark is that thread's own
-// stored dismissal, read by the caller since the two halves keep theirs in different tables.
-//
-// The fifth refused press, TestDismissRefusesAnAgentRootWhoseNewestReplyThePageNeverDrew in
-// api/inbox_dismiss_test.go, takes dismissChangedNothing alone: the person there read the
-// conversation in another page before pressing, so its thread is left in the Inbox read rather
-// than unread, which is the whole of what that row is about.
 func dismissChangedNothingAndLeftTheThread(
 	t *testing.T, handler http.Handler, response *httptest.ResponseRecorder,
 	thread string, mark *time.Time, why string,
@@ -329,14 +247,7 @@ func dismissChangedNothingAndLeftTheThread(
 // clearing trigger takes `for key share` before its delete.
 func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	t.Parallel()
-	// The two Reply rows differ in the form the request takes and in nothing else: the same
-	// session writes in the same thread, and the same row must come out of it unread. So body is
-	// all either of them spells.
 	type window struct {
-		// body is the dismiss under test, and write the reply by somebody else that commits
-		// while it waits. thread is the row that must come out of it still in the Inbox, and
-		// mark its stored dismissal, which must be none. dismissed is how many threads the
-		// request still changes, which is every thread it names or matches but that one.
 		body      func(t *testing.T, seed inboxReadSeed) map[string]any
 		write     func(t *testing.T, seed inboxReadSeed)
 		thread    func(seed inboxReadSeed) string
@@ -366,8 +277,6 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 			"kind":            []string{myReplyKindReply},
 		}
 	}
-	// The filtered form matches every Reply thread of the seed - the two on TEST, the one on
-	// OTHER and the document's - and writes all of them but the one written in since.
 	filtered.dismissed = 3
 	for name, row := range map[string]window{
 		"a named reply dismiss":    named,
@@ -395,9 +304,6 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 			t.Parallel()
 			seed := seedHeldInboxRead(t)
 			database := seed.database
-			// The body is built here rather than in the goroutine below: it reads what the page
-			// drew out of the database, and a helper that fails does it on the test's own
-			// goroutine.
 			body := row.body(t, seed)
 			held := holdGateDocument(t, database, threadArtifact(t, database, "alice", seed.document))
 			answered := make(chan *httptest.ResponseRecorder, 1)
@@ -410,17 +316,6 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	}
 }
 
-// holdSessionReply writes one session reply into an Agent thread on a transaction of the test's
-// own and leaves that transaction open: the row is written and the trigger of 20261105093507 has
-// run over it, and neither is committed. That is a reply in flight, which no route can be asked
-// for - every reply route commits before it answers - and it is what the windows below are made
-// of. hold.commit lands it; the roll back beginGateHold registered is the safety net for a round
-// that fails before that, and it never runs after a commit (gateHold, api/inbox_read_test.go).
-//
-// The reply carries the holding transaction's own now(), which is the stamp a write carries in
-// production, so a hold opened before a dismiss is sent writes a reply stamped before that
-// dismiss's mark and one opened while the dismiss waits writes a reply stamped after it - by the
-// clock that stamps them both, not by the test process's.
 func holdSessionReply(t *testing.T, database *store.Store, parent string) gateHold {
 	t.Helper()
 	hold := beginGateHold(t, database, "the reply this test holds")
@@ -467,8 +362,6 @@ func TestDismissLeavesAnAgentThreadWhoseReplyCommitsAsItWrites(t *testing.T) {
 	}
 	replying.commit(t)
 
-	// The gate thread, which nobody wrote in, is dismissed and counted, and the agent thread is
-	// neither: the request ran whole, so what the agent thread shows is this one window.
 	dismissRanAndLeftTheThread(t, seed, testwait.Receive(t, "the dismiss to answer", answered), 1, seed.agent,
 		agentThreadDismissal(t, database, "alice", seed.agent))
 }
@@ -494,8 +387,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	storetest.WaitForStatementBehind(t, database, held.tx, inboxReadLockThreads)
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() { replied <- replyTo(t, handler, seed.agent, "And another thing.") }()
-	// The held dismiss has no bound but the shared wait's either (seedHeldInboxRead's
-	// inboxStatementBound is past any run).
 	awaitWaitersBehind(t, held.tx, 2, "the dismiss and the reply to queue behind the gate row", "the gate row", func() {
 		select {
 		case response := <-answered:
@@ -508,8 +399,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply(t *testing.T) {
 	held.release()
 
 	response := testwait.Receive(t, "the dismiss to answer", answered)
-	// Both threads: the dismiss had the root first and wrote the agent thread's mark, which the
-	// reply's own trigger then deleted.
 	if reply := testwait.Receive(t, "the reply to answer", replied); reply.Code != http.StatusCreated {
 		t.Fatalf("the reply answered %d %s", reply.Code, reply.Body.String())
 	}
@@ -541,7 +430,6 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		held := holdGateThread(t, seed.database, seed.document)
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- postInboxDismiss(t, seed.handler, "alice", body) }()
-		// When Dismiss queues on the Reply mark, it already holds the Agent root.
 		storetest.WaitForStatementBehind(t, seed.database, held.tx, inboxReadLockThreads)
 		reply := startOwnAgentReply(t, seed.handler, seed.agentReply)
 		awaitWaitersBehind(t, held.tx, 2, "Dismiss and the own reply", "the Reply mark", notAnswered(t, dismiss, reply))
@@ -565,7 +453,6 @@ func TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther(t *test
 		held := holdGateRow(t, seed.database, "the session reply alice answers",
 			`select 1 from messages where id = $1 for update`, seed.agentReply)
 		reply := startOwnAgentReply(t, seed.handler, seed.agentReply)
-		// The insert's foreign key waits at the parent, after the write has locked the root.
 		awaitWaitersBehind(t, held.tx, 1, "the own reply", "its parent", notAnswered(t, nil, reply))
 		dismiss := make(chan *httptest.ResponseRecorder, 1)
 		go func() { dismiss <- postInboxDismiss(t, seed.handler, "alice", body) }()
@@ -610,8 +497,6 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot(t *testing.T)
 	seed := seedHeldInboxRead(t)
 	handler, database := seed.handler, seed.database
 	body := dismissBody(t, database, "alice", []string{inboxDismissAgentPrefix + seed.agent})
-	// The writer begins and writes before the dismiss is sent, which is what stamps its reply
-	// before the mark that dismiss will store.
 	replying := holdSessionReply(t, database, seed.agentReply)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- postInboxDismiss(t, handler, "alice", body) }()
@@ -643,8 +528,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 	body := dismissBody(t, database, "alice", []string{
 		inboxDismissReplyPrefix + seed.document, inboxDismissAgentPrefix + seed.agent,
 	})
-	// The writer's transaction begins before the dismiss is sent and takes its stamp there; it
-	// writes once the dismiss holds the root, so its insert is what waits.
 	replying := beginGateHold(t, database, "the reply this test holds")
 	stamp := databaseNow(t, replying.tx)
 	held := holdGateThread(t, database, seed.document)
@@ -652,8 +535,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 	go func() { answered <- postInboxDismiss(t, handler, "alice", body) }()
 	storetest.WaitForStatementBehind(t, database, held.tx, inboxReadLockThreads)
 	written := writeAgentReplyBehind(replying.tx, seed.agentReply, "session", "s1", stamp)
-	// The held dismiss has no bound but the shared wait's either (seedHeldInboxRead's
-	// inboxStatementBound is past any run).
 	awaitWaitersBehind(t, held.tx, 2, "the dismiss and the reply to queue behind the gate row", "the gate row", func() {
 		select {
 		case response := <-answered:
@@ -670,8 +551,6 @@ func TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply(t *testing.
 		t.Fatalf("write the reply this test held behind the root: %v", err)
 	}
 	replying.commit(t)
-	// Both threads: the dismiss had the root first and wrote the agent thread's mark, which the
-	// reply's own trigger then deleted.
 	dismissRanAndLeftTheThread(t, seed, response, 2, seed.agent,
 		agentThreadDismissal(t, database, "alice", seed.agent))
 }
@@ -759,11 +638,8 @@ func TestDismissLeavesAnAgentThreadWhoseInterleavedRepliesInvertTheirStamps(t *t
 	t.Parallel()
 	seed := seedHeldInboxRead(t)
 	handler, database := seed.handler, seed.database
-	// A: begun first, written at its own transaction's stamp, left open.
 	replying := beginGateHold(t, database, "the reply this test holds")
 	writeAgentReply(t, replying.tx, seed.agentReply, "session", "s1", databaseNow(t, replying.tx))
-	// B: begun after A and committed at once, under the newer stamp, which makes it the thread's
-	// newest reply and so the reply the page draws.
 	newest := writeAgentReply(t, database.Pool, seed.agentReply, "session", "s1", databaseNow(t, database.Pool))
 	body := dismissBody(t, database, "alice", []string{inboxDismissAgentPrefix + seed.agent})
 	drawn, _ := body["seen_replies"].(map[string]any)[inboxDismissAgentPrefix+seed.agent].(map[string]any)
@@ -796,11 +672,8 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyLandsBeforeThePress(t *testing
 	t.Parallel()
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
-	// A: begun first, written at its own transaction's stamp, left open.
 	replying := beginGateHold(t, database, "the reply this test holds")
 	older := writeAgentReply(t, replying.tx, seed.agentReply, "session", "s1", databaseNow(t, replying.tx))
-	// B: begun after A and committed at once, under the newer stamp, which makes it the thread's
-	// newest reply and so the reply the page draws.
 	newest := writeAgentReply(t, database.Pool, seed.agentReply, "session", "s1", databaseNow(t, database.Pool))
 	row := inboxDismissAgentPrefix + seed.agent
 	body := dismissBody(t, database, "alice", []string{row})
@@ -812,8 +685,6 @@ func TestDismissLeavesAnAgentThreadWhoseOlderReplyLandsBeforeThePress(t *testing
 		t.Fatalf("the page drew %v as unread, which holds the reply still in flight", unread)
 	}
 
-	// A lands, and the row the page drew is still the row the page drew in everything but what
-	// is unread in it: that is what the press is held to and all that refuses it.
 	replying.commit(t)
 	landed, _ := seenRepliesOf(t, database, "alice", []string{row})[row].(map[string]any)
 	if seen, _ := landed["newest_reply"].(string); seen != newest {
@@ -842,11 +713,8 @@ func TestDismissLeavesAReplyThreadWhoseOlderCommentLandsBeforeThePress(t *testin
 	t.Parallel()
 	seed := seedInboxRead(t)
 	handler, database := seed.handler, seed.database
-	// A: begun first, written at its own transaction's stamp, left open.
 	writing := beginGateHold(t, database, "the comment this test holds")
 	stamp := databaseNow(t, writing.tx)
-	// B: begun after A and committed at once, through the route a session writes by, under the
-	// newer stamp - which is what the row's replied_at and last_reply_id come to hold.
 	sessionComment(t, handler, "/api/v1/issues/"+seed.firstIssue+"/comments",
 		map[string]any{"body": "One more thing.", "reply_to": seed.first})
 	body := dismissBody(t, database, "alice", []string{inboxDismissReplyPrefix + seed.first})

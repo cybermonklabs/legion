@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/go:vet.bzl", "nogo_findings")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
+
+# What //bazel/go:nogo reports on the fixture package, a test helper package of internal/dispatch
+# that testsleep reads, compiled for the leg's own platform with no tag: sleep_darwin.go is a file
+# that build leaves out. Its findings fail no build.
+nogo_findings(
+    name = "fixture_findings",
+    srcs = glob(["testdata/internal/dispatch/nogotest/*.go"]),
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/nogotest",
+)
+
+# Job test-arm64: the code rules as nogo report a file the build leaves out, and honor no //nolint
+# comment (nogocheck.test.sh says each case and the patch it fails without).
+harness_test(
+    name = "nogocheck_test",
+    size = "small",
+    src = "nogocheck.test.sh",
+    args = ["$(rootpath :fixture_findings)"],
+    data = [":fixture_findings"],
+)

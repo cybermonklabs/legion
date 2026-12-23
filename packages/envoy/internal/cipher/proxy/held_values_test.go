@@ -92,8 +92,6 @@ func (b *heldBroker) machine(t *testing.T, current *policy.Current) *requests.Ma
 	m := &requests.Machine{
 		Store: b.st, Policy: current, Secrets: b.local, PendingTTL: 12 * time.Hour,
 		Audience: heldAudience, Skew: time.Minute, Replay: replayOnce(b.st),
-		// Two strings the release carries to the session unread: the session here is the rig's
-		// own client, which reaches the proxy and trusts its authority on its own.
 		AirlockProxyURL: "http://127.0.0.1:13381",
 		ProxyRoots: func() string {
 			return "-----BEGIN CERTIFICATE-----\nheld-values-airlock-ca\n-----END CERTIFICATE-----\n"
@@ -127,8 +125,6 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	b := newHeldBroker(t)
 	grantID, _, held := b.grant(t)
 	password := "airlock-" + strings.Repeat("A", 32)
-	// A newer issuer will write the compact password in this grant's own
-	// lookup table. Plant that record without changing this broker's issuer.
 	tag, err := b.st.Pool.Exec(t.Context(), `insert into airlock_placeholders
 		(placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
 		select $1, $2, id, $3, '~proxy-password', expires_at from grants where id = $4`,
@@ -139,8 +135,6 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 	const target = boundHost + ":443"
 	const header = "Proxy-Authorization: Basic "
 
-	// Python's encodebytes adds an LF after each 76 output bytes. The SDK
-	// strips the trailing LF, but any LF between chunks goes on the wire.
 	mime := func(credential string) string {
 		encoded := base64.StdEncoding.EncodeToString([]byte(credential))
 		var lines []string
@@ -170,8 +164,6 @@ func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
 		}
 	}
 
-	// A client that already holds the old password and sends it without wrapping
-	// must be able to use the grant until it ends.
 	legacy := cipheraddr.AirlockProxyUser + ":" + held
 	legacyAnswer, legacyConn, _ := b.connectRaw(target, header+base64.StdEncoding.EncodeToString([]byte(legacy))+"\r\n")
 	legacyConn.Close()

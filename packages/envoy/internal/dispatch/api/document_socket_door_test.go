@@ -19,18 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// socketDoor is GET /ws/doc/{room} on one server, for a room that server's signed-in person can
-// open, with the host name its document service named on the 101 it answered that person's
-// cookie with: the process every refusal at the door must name too (docs.ProcessHeader).
 type socketDoor struct {
-	// room is the room the door opens, path the door's path, which a DPoP proof for it is signed
-	// for, and url the address knock sends the upgrade to.
 	room, path, url string
 	process         string
 }
 
-// socketAnswer is what one upgrade was answered: whether a socket opened (101), which knock
-// closes at once, and the answer's status, headers and body.
 type socketAnswer struct {
 	opened bool
 	status int
@@ -38,12 +31,6 @@ type socketAnswer struct {
 	body   string
 }
 
-// knock sends door one upgrade that carries headers and nothing else, and answers what the
-// upgrade was answered. The upgrade is a plain request with a websocket handshake's own headers
-// (RFC 6455 Section 4.1), not gorilla's dial, which keeps only the first 1024 bytes of the body of
-// an upgrade it was refused: an approve-only token's refusal names every route of the approve list
-// in both versions (server.approveRefusal) and runs past that, and each row reads the whole body,
-// as JSON and for any credential it repeats. A socket that opens is closed at once.
 func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, door.url, nil)
@@ -56,7 +43,6 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	request.Header.Set("Connection", "Upgrade")
 	request.Header.Set("Upgrade", "websocket")
 	request.Header.Set("Sec-WebSocket-Version", "13")
-	// RFC 6455 Section 1.3's example nonce: the server checks the key's form, not its value.
 	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
 	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true}
 	defer transport.CloseIdleConnections()
@@ -75,10 +61,6 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	return socketAnswer{status: response.StatusCode, header: response.Header, body: string(body)}
 }
 
-// openedDoor is the door to artifactID's room on server, read off the 101 the server answers the
-// signed-in person's cookie with: the process the document service names there. That 101 is also
-// the control of every row sent to the door: the same server opens the same room's socket for a
-// sign-in, so a refusal there is the credential's and not the room's.
 func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
 	t.Helper()
 	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
@@ -98,8 +80,6 @@ func (door socketDoor) presenting(t *testing.T, caller *brokerCaller, token stri
 	return presentingAt(t, caller, door.room, token)
 }
 
-// credentialsIn is the text of each credential headers carries: an Authorization header's token,
-// past its scheme, a DPoP proof, and a cookie's value.
 func credentialsIn(headers http.Header) []string {
 	var credentials []string
 	for _, authorization := range headers.Values("Authorization") {
@@ -136,8 +116,6 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	ctx := context.Background()
 	const sharedBearer = "Bearer agent-token"
 
-	// The server most rows are sent to: its people sign in with a cookie, and it takes the shared
-	// bearer, personal tokens, service-account tokens and the stub broker's tokens.
 	served := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
 	served.createSpec(t)
 	door := openedDoor(t, served.server, served.artifactID, served.cookie)
@@ -146,31 +124,22 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	writer := mintPersonalToken(t, served.tokens.handler, brokerTestPerson, "a writer", []string{model.ScopePerson}).Token
 	reader := readOnlyPersonalTokens(t, served.tokens)[0].token
 	serviceAccount := served.serviceTokens.mint(t, serviceTokenAudience)
-	// The person signs out once the door is read, so their cookie is one whose session ended.
 	if err := served.sessions.RevokeSessions(ctx, documentSocketPerson); err != nil {
 		t.Fatalf("sign out: %v", err)
 	}
 	ended := http.Header{"Cookie": {served.cookie.Name + "=" + served.cookie.Value}}
 
-	// A server whose address bucket holds one introspection and refills more slowly than the row
-	// lasts.
 	limited := newDocumentSocketTokenRig(t, time.Hour, nil, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
 	}))
 	limited.createSpec(t)
 	limitedDoor := openedDoor(t, limited.server, limited.artifactID, limited.cookie)
 
-	// A server whose broker is at a port the test holds and nothing listens on.
 	refused := "http://" + testport.Refused(t)
 	unanswered := newDocumentSocketTokenRig(t, time.Hour, nil, brokerTokenOptions(func(o *ciphertoken.Options) { o.BrokerURL = refused }))
 	unanswered.createSpec(t)
 	unansweredDoor := openedDoor(t, unanswered.server, unanswered.artifactID, unanswered.cookie)
 
-	// A server whose person signed in through a sign-in pool, and which has no broker configured.
-	// Once the door is read, the person's confirmation is dated two hours back and the issuer
-	// answers no refresh, as in TestASignInIssuerOutageAnswersTheAPIAndTheDocumentSocket503AndKeepsTheSession:
-	// the cookie's lapsed confirmation cannot be renewed. Its clock is a fake no one moves, so its
-	// socket's heartbeat never comes.
 	pooled := newDocumentSocketRig(t, time.Hour, clocktest.New(time.Now()))
 	pooledDoor := openedDoor(t, pooled.server, pooled.artifactID, pooled.cookie)
 	if _, err := pooled.database.Pool.Exec(ctx, `update people set confirmed_at = now() - interval '2 hours' where email = $1`, pooled.email); err != nil {
@@ -187,21 +156,17 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	alone := func(headers http.Header) func(*testing.T) http.Header {
 		return func(*testing.T) http.Header { return headers }
 	}
-	// live is token, which the stub broker now holds live, bound to caller's key.
 	live := func(token string) string {
 		broker.Says(token, liveNamedToken(caller.jkt))
 		return token
 	}
 
 	for _, row := range []struct {
-		name string
-		door socketDoor
-		// headers is what the row's upgrade carries, built as the row runs and after any request
-		// of the row's own that its refusal rests on.
-		headers func(t *testing.T) http.Header
-		status  int
-		code    string
-		// retryAfter is the Retry-After the refusal carries; empty is a row that checks none.
+		name       string
+		door       socketDoor
+		headers    func(t *testing.T) http.Header
+		status     int
+		code       string
 		retryAfter string
 	}{
 		{name: "no credential", door: door, headers: alone(http.Header{}),
@@ -255,7 +220,6 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			return http.Header{"Authorization": {"DPoP " + live("a-live-token-with-no-proof")}}
 		}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_PROOF_INVALID"},
 		{name: "a spent proof", door: door, headers: func(t *testing.T) http.Header {
-			// The proof of an upgrade the door admitted, presented again at the same door.
 			spent := door.presenting(t, caller, live("a-token-whose-upgrade-spent-its-proof"))
 			if admitted := door.knock(t, spent); !admitted.opened {
 				t.Errorf("the upgrade whose proof the row presents again answered %d %s, want 101: only an admitted upgrade spends its proof",
@@ -273,9 +237,6 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			return door.presenting(t, caller, "a-token-the-broker-never-issued")
 		}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "a source whose bucket is empty", door: limitedDoor, headers: func(t *testing.T) http.Header {
-			// The bucket's one introspection goes on a token the broker does not hold live, which
-			// gives nothing back (Verifier.known), sent from this same address through the API, so
-			// the bucket is empty whatever the door does with a token.
 			spend, err := http.NewRequestWithContext(t.Context(), http.MethodGet, limited.server.URL+"/api/v1/whoami", nil)
 			if err != nil {
 				t.Fatalf("build the request that empties the bucket: %v", err)

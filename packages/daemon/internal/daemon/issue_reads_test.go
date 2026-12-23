@@ -540,23 +540,3 @@ func (s issueUnreadable) Issue(ctx context.Context, tx pgx.Tx, issue string) (*r
 	}
 	return s.Store.Issue(ctx, tx, issue)
 }
-
-// baseMovesBeforeItsRead is a runtime's records whose first read of pull request number's row, once
-// armed, first records a push onto its base (base_moved), as the stream's replay of that push does
-// between the start's listing and its read of the pull request; every other read is the records'
-// own.
-type baseMovesBeforeItsRead struct {
-	record.Store
-	pool   *store.Pool
-	number int
-	armed  *armedFailure
-}
-
-func (s baseMovesBeforeItsRead) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
-	if number == s.number && s.armed.fire() {
-		if _, err := s.pool.Exec(context.Background(), "update pull_requests set base_moved = 'moved' where number = $1", number); err != nil {
-			return nil, err
-		}
-	}
-	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
-}

@@ -97,6 +97,10 @@ func stopReason(ctx context.Context) string {
 }
 
 func Capture(ctx context.Context, command Command) Output {
+	return captureWithDeadline(ctx, command, context.WithDeadline)
+}
+
+func captureWithDeadline(ctx context.Context, command Command, withDeadline func(context.Context, time.Time) (context.Context, context.CancelFunc)) Output {
 	if ctx.Err() != nil {
 		return Output{Code: -1, Problem: stopReason(ctx)}
 	}
@@ -128,7 +132,7 @@ func Capture(ctx context.Context, command Command) Output {
 	if end.IsZero() {
 		end = time.Now().Add(timeout)
 	}
-	deadline, cancel := context.WithDeadline(ctx, end)
+	deadline, cancel := withDeadline(ctx, end)
 	defer cancel()
 	cmd := exec.CommandContext(deadline, path, command.Args[1:]...)
 	cmd.Args[0], cmd.Dir = command.Args[0], command.Dir

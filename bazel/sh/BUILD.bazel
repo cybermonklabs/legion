@@ -12,13 +12,28 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["test-path.sh"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 sh_binary(
     name = "test_path",
     srcs = ["test-path.sh"],
 )
 
-# test-path.sh's export of the end of the test's Bazel timeout, which bazel/bun/runner.sh ends its
-# budget by.
+sh_binary(
+    name = "test_path_ci",
+    srcs = ["test-path.sh"],
+    data = [":test_path_refuse"],
+)
+
+cc_binary(
+    name = "test_path_refuse",
+    srcs = ["test-path-refuse.c"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
 harness_test(
     name = "test_path_test",
     src = "test-path.test.sh",

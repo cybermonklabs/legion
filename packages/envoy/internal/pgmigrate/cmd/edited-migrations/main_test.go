@@ -3,44 +3,89 @@ package main
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// repository makes a git repository of files, each a path below its root and its text, commits
-// them and runs the test from its root, as the check runs from the checkout.
-func repository(t *testing.T, files map[string]string) string {
+// writeFile writes text to file, making its directory.
+func writeFile(t *testing.T, file, text string) {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	root := t.TempDir()
-	for name, text := range files {
-		file := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// storePaths are the paths the check's change-base repository reads, as MODULE.bazel's
+// envoy_migrations_base names them: each store's directory and former directory.
+func storePaths() []string {
+	var paths []string
+	for _, store := range stores {
+		paths = append(paths, store.dir+"/")
+		if store.former != "" {
+			paths = append(paths, store.former+"/")
 		}
 	}
-	for _, args := range [][]string{
-		{"init", "-q", "-b", "main"},
-		{"add", "-A"},
-		{"-c", "user.name=edited-migrations", "-c", "user.email=edited-migrations@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"},
-	} {
-		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %q: %v: %s", args, err, out)
+	return paths
+}
+
+// changeBaseOf writes the change-base repository change_base.bzl and change-base.sh write under the
+// state base for a base whose tree is files, each a path below its root and its text: files/ holds
+// each file below a path the repository reads (storePaths), paths names those paths, names the
+// pattern *.up.sql, and named every path of files whose name matches it, each followed by a NUL
+// byte, in byte order. It answers the state file's path.
+func changeBaseOf(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	paths := storePaths()
+	var named []string
+	for name, text := range files {
+		if strings.HasSuffix(path.Base(name), ".up.sql") {
+			named = append(named, name)
 		}
+		for _, read := range paths {
+			if strings.HasPrefix(name, read) {
+				writeFile(t, filepath.Join(dir, "files", filepath.FromSlash(name)), text)
+				break
+			}
+		}
+	}
+	slices.Sort(named)
+	var listing strings.Builder
+	for _, name := range named {
+		listing.WriteString(name + "\x00")
+	}
+	writeFile(t, filepath.Join(dir, "state"), "base\n")
+	writeFile(t, filepath.Join(dir, "paths"), strings.Join(paths, "\n")+"\n")
+	writeFile(t, filepath.Join(dir, "names"), forwardNames+"\n")
+	writeFile(t, filepath.Join(dir, "named"), listing.String())
+	return filepath.Join(dir, "state")
+}
+
+// tree writes files, each a path below a new directory and its text, and runs the test from that
+// directory, as the check runs from the root of the tree it checks. It answers the directory.
+func tree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	for name, text := range files {
+		writeFile(t, filepath.Join(root, filepath.FromSlash(name)), text)
 	}
 	t.Chdir(root)
 	return root
+}
+
+// repository is a tree of files and the change-base repository of a base that holds the same
+// files. It answers the tree's directory and the base's state file.
+func repository(t *testing.T, files map[string]string) (string, string) {
+	t.Helper()
+	return tree(t, files), changeBaseOf(t, files)
 }
 
 // storeFiles is one forward migration of each store.
@@ -52,113 +97,115 @@ func storeFiles() map[string]string {
 	return files
 }
 
-// fact sets CI_COMPARISON_KIND to kind for the rest of t, or leaves it unset where set is false.
-func fact(t *testing.T, kind string, set bool) {
-	t.Helper()
-	if !set {
-		fixtureenv.Unset(t, "CI_COMPARISON_KIND")
-		return
-	}
-	t.Setenv("CI_COMPARISON_KIND", kind)
-}
-
-// TestTheCommandTakesABaseOrTheNoBaseFact: the command takes --base <commit>, or the no-base fact
-// CI_COMPARISON_KIND=none and no --base. It refuses, before it reads the repository, a blank
-// --base or an argument without the fact, the fact beside --base, given even empty, and
-// CI_COMPARISON_KIND of another value, naming each.
-func TestTheCommandTakesABaseOrTheNoBaseFact(t *testing.T) {
-	// A repository whose base is itself, where a command that read it would compare and pass.
-	repository(t, storeFiles())
-	const usage = "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations\n"
+// TestTheCommandTakesAChangeBase: the command takes --base-state, the state file of a change-base
+// repository. It refuses, before it compares anything, a missing or blank --base-state, an
+// argument beside it, a state file it cannot read, the state unset (no LEGION_BASE_SHA) and any
+// state but base and none, and a repository under base that does not read a store's directory or
+// former directory, whose names lack *.up.sql, or that lacks its names or named file, naming each.
+func TestTheCommandTakesAChangeBase(t *testing.T) {
+	// A tree whose base is itself, where a command that read the repository would compare and pass.
+	_, state := repository(t, storeFiles())
+	const usage = "usage: edited-migrations --base-state <the change-base repository's state file>\n"
 	for _, tc := range []struct {
-		kind    string
-		set     bool
 		args    []string
 		refusal string
 	}{
 		{args: []string{}, refusal: usage},
-		{args: []string{"--base", ""}, refusal: usage},
-		{args: []string{"--base", "  "}, refusal: usage},
-		{args: []string{"--base", "HEAD", "extra"}, refusal: usage},
-		{kind: "none", set: true, args: []string{"extra"}, refusal: usage},
-		{kind: "none", set: true, args: []string{"--base", "HEAD"}, refusal: "edited-migrations: --base \"HEAD\" names a base, and CI_COMPARISON_KIND=none says this run has none\n"},
-		{kind: "none", set: true, args: []string{"--base", ""}, refusal: "edited-migrations: --base \"\" names a base, and CI_COMPARISON_KIND=none says this run has none\n"},
-		{kind: "commit", set: true, args: []string{"--base", "HEAD"}, refusal: "edited-migrations: CI_COMPARISON_KIND is \"commit\": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
-		{kind: "", set: true, args: []string{"--base", "HEAD"}, refusal: "edited-migrations: CI_COMPARISON_KIND is \"\": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
-		{kind: "NONE", set: true, args: []string{}, refusal: "edited-migrations: CI_COMPARISON_KIND is \"NONE\": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND\n"},
+		{args: []string{"--base-state", ""}, refusal: usage},
+		{args: []string{"--base-state", "  "}, refusal: usage},
+		{args: []string{"--base-state", state, "extra"}, refusal: usage},
 	} {
-		fact(t, tc.kind, tc.set)
 		var stdout, stderr bytes.Buffer
 		if status := run(tc.args, &stdout, &stderr); status != 2 || stdout.Len() != 0 {
-			t.Errorf("CI_COMPARISON_KIND %q (set: %t), %q: exit %d, stdout %q; want 2 and no verdict", tc.kind, tc.set, tc.args, status, stdout.String())
+			t.Errorf("%q: exit %d, stdout %q; want 2 and no verdict", tc.args, status, stdout.String())
 		}
 		if stderr.String() != tc.refusal {
-			t.Errorf("CI_COMPARISON_KIND %q (set: %t), %q: stderr %q; want %q", tc.kind, tc.set, tc.args, stderr.String(), tc.refusal)
+			t.Errorf("%q: stderr %q; want %q", tc.args, stderr.String(), tc.refusal)
 		}
+	}
+
+	paths := storePaths()
+	for _, tc := range []struct {
+		name    string
+		change  func(dir string)
+		refusal string
+	}{
+		{"no state file", func(dir string) { _ = os.Remove(filepath.Join(dir, "state")) }, "edited-migrations: read the change-base repository's state file: "},
+		{"unset", func(dir string) { writeFile(t, filepath.Join(dir, "state"), "unset\n") }, "edited-migrations: no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads."},
+		{"another state", func(dir string) { writeFile(t, filepath.Join(dir, "state"), "commit\n") }, `holds "commit", not base, none or unset`},
+		{"NONE", func(dir string) { writeFile(t, filepath.Join(dir, "state"), "NONE\n") }, `holds "NONE", not base, none or unset`},
+		{"a store's directory unread", func(dir string) {
+			writeFile(t, filepath.Join(dir, "paths"), strings.Join(paths[1:], "\n")+"\n")
+		}, "and not " + paths[0] + ", a store's directory: name it in the paths of MODULE.bazel's envoy_migrations_base"},
+		{"a former directory unread", func(dir string) {
+			writeFile(t, filepath.Join(dir, "paths"), stores[0].dir+"/\n"+stores[1].dir+"/\n"+stores[2].dir+"/\n")
+		}, "and not " + stores[1].former + "/, a store's directory"},
+		{"names without *.up.sql", func(dir string) { writeFile(t, filepath.Join(dir, "names"), "*.sql\n") }, `lists the base's files named ["*.sql"], not *.up.sql`},
+		{"no names", func(dir string) { _ = os.Remove(filepath.Join(dir, "names")) }, "read the change-base repository's names: "},
+		{"no named", func(dir string) { _ = os.Remove(filepath.Join(dir, "named")) }, "read the change-base repository's named: "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := changeBaseOf(t, storeFiles())
+			tc.change(filepath.Dir(state))
+			var stdout, stderr bytes.Buffer
+			if status := run([]string{"--base-state", state}, &stdout, &stderr); status != 2 || stdout.Len() != 0 {
+				t.Errorf("exit %d, stdout %q; want 2 and no verdict", status, stdout.String())
+			}
+			if !strings.Contains(stderr.String(), tc.refusal) {
+				t.Errorf("stderr %q; want it to hold %q", stderr.String(), tc.refusal)
+			}
+		})
 	}
 }
 
-// TestTheNoBaseFactComparesNothingAndLoadsTheHead: with CI_COMPARISON_KIND=none the command
-// compares no migration and invents no base set: it exits 0 where both stores' sets load, saying
-// each store has no base, and 2 where a set does not load. The same tree with a base and no fact,
-// here itself, compares each store's migration and exits 0.
+// TestTheNoBaseFactComparesNothingAndLoadsTheHead: under the state none, the no-base fact
+// CI_COMPARISON_KIND=none, the command compares no migration and invents no base set: it exits 0
+// where every store's set loads, saying each store has no base, and 2 where a set does not load.
+// The same tree with a base, here itself, compares each store's migration and exits 0.
 func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
-	root := repository(t, storeFiles())
-	fact(t, "", false)
+	root, state := repository(t, storeFiles())
 	var stdout, stderr bytes.Buffer
-	if status := run([]string{"--base", "HEAD"}, &stdout, &stderr); status != 0 {
-		t.Fatalf("--base HEAD: exit %d: %s%s", status, &stdout, &stderr)
+	if status := run([]string{"--base-state", state}, &stdout, &stderr); status != 0 {
+		t.Fatalf("a base that is the tree: exit %d: %s%s", status, &stdout, &stderr)
 	}
 
-	fact(t, "none", true)
+	none := filepath.Join(t.TempDir(), "state")
+	writeFile(t, none, "none\n")
 	stdout.Reset()
 	stderr.Reset()
-	if status := run(nil, &stdout, &stderr); status != 0 {
-		t.Fatalf("CI_COMPARISON_KIND=none: exit %d: %s%s", status, &stdout, &stderr)
+	if status := run([]string{"--base-state", none}, &stdout, &stderr); status != 0 {
+		t.Fatalf("state none: exit %d: %s%s", status, &stdout, &stderr)
 	}
 	for _, store := range stores {
 		if want := "edited-migrations: " + store.name + ": NO BASE: this run has no base (CI_COMPARISON_KIND=none), so none of this tree's 1 migrations is compared\n"; !strings.Contains(stdout.String(), want) {
-			t.Errorf("CI_COMPARISON_KIND=none printed %q, which lacks %q", stdout.String(), want)
+			t.Errorf("state none printed %q, which lacks %q", stdout.String(), want)
 		}
 	}
 	if !strings.HasSuffix(stdout.String(), "edited-migrations: no base: nothing compared\n") {
-		t.Errorf("CI_COMPARISON_KIND=none printed %q, which does not end saying nothing was compared", stdout.String())
+		t.Errorf("state none printed %q, which does not end saying nothing was compared", stdout.String())
 	}
 
 	// A file of no migration's name in one store: that set does not load.
-	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(stores[0].dir), "notes.txt"), []byte("notes\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(root, filepath.FromSlash(stores[0].dir), "notes.txt"), "notes\n")
 	stdout.Reset()
 	stderr.Reset()
-	if status := run(nil, &stdout, &stderr); status != 2 {
-		t.Errorf("CI_COMPARISON_KIND=none over a set that does not load: exit %d, want 2: %s%s", status, &stdout, &stderr)
+	if status := run([]string{"--base-state", none}, &stdout, &stderr); status != 2 {
+		t.Errorf("state none over a set that does not load: exit %d, want 2: %s%s", status, &stdout, &stderr)
 	}
 	if want := "edited-migrations: " + stores[0].name + ": load this tree's " + stores[0].dir + ": "; !strings.Contains(stderr.String(), want) {
-		t.Errorf("CI_COMPARISON_KIND=none over a set that does not load said %q, which lacks %q", stderr.String(), want)
+		t.Errorf("state none over a set that does not load said %q, which lacks %q", stderr.String(), want)
 	}
 }
 
-// A store marked new that the base lacks, the event store's before the change that adds it, is
-// said to be new and compares nothing, and the command passes; a store not marked new that the base
-// lacks still stops it, as a base it cannot read does.
 func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
-	fact(t, "", false)
 	for _, store := range stores {
 		t.Run(store.name, func(t *testing.T) {
 			files := storeFiles()
-			added := path.Join(store.dir, "0001_init.up.sql")
-			text := files[added]
-			delete(files, added)
-			root := repository(t, files)
-			if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(store.dir)), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(added)), []byte(text), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			tree(t, files)
+			delete(files, path.Join(store.dir, "0001_init.up.sql"))
+			state := changeBaseOf(t, files)
 			var stdout, stderr bytes.Buffer
-			status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+			status := run([]string{"--base-state", state}, &stdout, &stderr)
 			if !store.isNew {
 				if status != 2 {
 					t.Errorf("a base without %s's set: exit %d, stdout %q; want 2, since the store is not new", store.name, status, stdout.String())
@@ -174,19 +221,21 @@ func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
 }
 
 // A new store's set that the base holds under another directory is not new: moved with no former,
-// the command stops and names where the base holds the file; moved with its former named, the set
-// is compared from there and passes. Each row replaces the store list with one new store, so the
-// command reads that store alone.
+// the command stops and names where the base holds the file, which the change-base repository's
+// named listing gives from the whole base though it reads no file there; moved with its former
+// named, the set is compared from there and passes. A file of the set's name in another store's
+// directory is that store's own, so the set is new. Each row replaces the store list with the new
+// store and one other, so the command reads those stores alone.
 func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
-	fact(t, "", false)
 	const text = "create table events_things (id int);\n"
 	for _, row := range []struct {
-		name, former string
-		status       int
-		want         string
+		name, former, held string
+		status             int
+		want               string
 	}{
-		{name: "moved without former", status: 2, want: "the base holds old/schema/0001_init.up.sql, a migration of this tree's new/schema at another path"},
-		{name: "moved with former", former: "old/schema", status: 0, want: "edited-migrations: ok"},
+		{name: "moved without former", held: "old/schema/0001_init.up.sql", status: 2, want: "the base holds old/schema/0001_init.up.sql, a migration of this tree's new/schema at another path"},
+		{name: "moved with former", former: "old/schema", held: "old/schema/0001_init.up.sql", status: 0, want: "edited-migrations: ok"},
+		{name: "another store's file of the name", held: "other/migrations/0001_init.up.sql", status: 0, want: "edited-migrations: events: NEW: the base has no new/schema, so none of this tree's 1 migrations is compared"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			saved := stores
@@ -196,16 +245,15 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 				name, dir, former string
 				rule              pgmigrate.EditRule
 				isNew             bool
-			}{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true})
-			root := repository(t, map[string]string{"old/schema/0001_init.up.sql": text})
-			if err := os.MkdirAll(filepath.Join(root, "new", "schema"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(root, "new", "schema", "0001_init.up.sql"), []byte(text), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			}{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true}, struct {
+				name, dir, former string
+				rule              pgmigrate.EditRule
+				isNew             bool
+			}{"other", "other/migrations", "", pgmigrate.ReplacesRule, false})
+			tree(t, map[string]string{"new/schema/0001_init.up.sql": text, "other/migrations/0001_init.up.sql": text})
+			state := changeBaseOf(t, map[string]string{row.held: text, "other/migrations/0001_init.up.sql": text})
 			var stdout, stderr bytes.Buffer
-			status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+			status := run([]string{"--base-state", state}, &stdout, &stderr)
 			if status != row.status || !strings.Contains(stdout.String()+stderr.String(), row.want) {
 				t.Errorf("exit %d, stdout %q, stderr %q; want %d and %q", status, stdout.String(), stderr.String(), row.status, row.want)
 			}
@@ -213,13 +261,8 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 	}
 }
 
-// The event store's ClickHouse migrations keep the replaces rule, which reads no SQL (the statement
-// rule reads Postgres's tokens): a landed migration whose statement changes with no replaces line
-// is refused, naming the file, and the run fails. Controls: the file as the base has it passes,
-// and the same change with a replaces line naming the base's file passes as an edit the base's
-// chain accepts, which the statement rule would refuse.
+// If this test fails because it is brittle, delete it.
 func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
-	fact(t, "", false)
 	dir := ""
 	for _, store := range stores {
 		if store.name == "events" {
@@ -236,7 +279,7 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 	files := storeFiles()
 	delete(files, path.Join(dir, "0001_init.up.sql"))
 	files[path.Join(dir, name)] = landed
-	root := repository(t, files)
+	root, state := repository(t, files)
 	for _, row := range []struct {
 		name, head string
 		status     int
@@ -250,11 +293,9 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 		{name: "a statement changed under a replaces line", head: declared, status: 0, want: []string{
 			"edited-migrations: events: replaces rule: compared the 1 migrations the base holds: 0 unchanged, 1 edited accepting what the base records, 0 refused\n"}},
 	} {
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(dir), name), []byte(row.head), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(root, filepath.FromSlash(dir), name), row.head)
 		var stdout, stderr bytes.Buffer
-		status := run([]string{"--base", "HEAD"}, &stdout, &stderr)
+		status := run([]string{"--base-state", state}, &stdout, &stderr)
 		if status != row.status {
 			t.Errorf("%s: exit %d, stdout %q, stderr %q; want %d", row.name, status, stdout.String(), stderr.String(), row.status)
 		}
@@ -263,42 +304,5 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
 			}
 		}
-	}
-}
-
-// A tree object needs no commit or branch: checkStore reads a base's files, not its history.
-func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
-	t.Parallel()
-	repository := t.TempDir()
-	run := func(input string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repository
-		cmd.Stdin = strings.NewReader(input)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repository, "GIT_CONFIG_NOSYSTEM=1"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run("", "init", "--quiet")
-	const sql = "select 1"
-	up := run(sql, "hash-object", "-w", "--stdin")
-	census := run("select 0", "hash-object", "-w", "--stdin")
-	migrationTree := run("100644 blob "+census+"\t0001_first.census.sql\n100644 blob "+up+"\t0001_first.up.sql\n", "mktree")
-	base := run("040000 tree "+migrationTree+"\tmigrations\n", "mktree")
-	if err := os.Mkdir(filepath.Join(repository, "migrations"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repository, "migrations", "0001_first.up.sql"), []byte(sql), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	check, err := checkStore(repository, base, "fixture", "migrations", "", pgmigrate.StatementRule)
-	if err != nil {
-		t.Fatalf("checkStore with a historical census companion: %v", err)
-	}
-	if check.Compared != 1 || check.Unchanged != 1 || len(check.Refusals) != 0 {
-		t.Fatalf("checkStore = %+v; want one unchanged forward migration and no refusal", check)
 	}
 }

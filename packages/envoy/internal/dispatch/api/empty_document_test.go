@@ -10,16 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// refusedWrite is the code and sentence a refused write answers.
 type refusedWrite struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 }
 
-// blankCreatePath is the upload route of issue key.
 func blankCreatePath(key string) string { return "/api/v1/issues/" + key + "/artifacts" }
 
-// createWithNoContent posts body, which carries a name and no content, to the issue's uploads.
 func createWithNoContent(t *testing.T, handler http.Handler, key string, body map[string]any) refusedWrite {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, blankCreatePath(key), body, "alice")
@@ -108,8 +105,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		}
 	}
 
-	// A closed issue refuses the write before it reaches the document: the refusal is the
-	// issue's, not ARTIFACT_INPUT, and the document it names is untouched.
 	closedResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "TEST", "title": "A closed issue",
 	}, "alice")
@@ -131,7 +126,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		t.Fatalf("the closed issue's document after the refusal: status=%d body=%s", closedText.Code, closedText.Body.String())
 	}
 
-	// An artifact of another kind reads the kind refusal, as any upload under its name does.
 	file := multipartRequest(t, handler, path, map[string]string{"name": "report.bin"}, "report.bin", "application/octet-stream", []byte("report"), "alice")
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload report.bin: status=%d body=%s", file.Code, file.Body.String())
@@ -147,7 +141,6 @@ func TestADocumentIsMadeWithNoContent(t *testing.T) {
 		t.Fatalf("the file after the refusal = %#v with %d versions, want one version of kind file", document, len(document.Versions))
 	}
 
-	// A multipart body carries its bytes as its file part, and still needs one.
 	noFile := multipartRequest(t, handler, path, map[string]string{"name": "No file"}, "", "", nil, "alice")
 	refusal := decodeBody[refusedWrite](t, noFile)
 	if noFile.Code != http.StatusBadRequest || refusal.Code != "INVALID_ARTIFACT" {
@@ -256,20 +249,6 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		t.Fatalf("the issue's document list does not hold %s: %s", empty.Artifact.ID, list.Body.String())
 	}
 
-	// The two rows differ in what the documents hold and in nothing else. Each row is read as
-	// JSON without the columns that name it (its id, slug, name, reference key and time) and
-	// without the content: a version's markdown and the search vector built from it.
-	//
-	// Two of the render stamp's four columns carry two facts at once
-	// (20261103085452_artifact_versions_render_stamp.up.sql). Their values name the write and
-	// the document: doc_update_row is the transaction that wrote the head's doc_updates row,
-	// Postgres's xmin, and document_token hashes the tree, whose block ids are this document's
-	// own, so two rows written by two transactions never hold the same value there. Their
-	// presence says something else, because both are nullable with no default and a version its
-	// writer left unstamped reads null: whether the create path stamped the row at all. So each
-	// is compared as `set` or `null` rather than dropped, and a create that leaves the stamp
-	// null where an upload writes one fails here. The stamp's other two, head_version and
-	// renderer_version, name no row, so they are compared as values with the rest.
 	rowOf := func(what, query, id string) string {
 		t.Helper()
 		var row string

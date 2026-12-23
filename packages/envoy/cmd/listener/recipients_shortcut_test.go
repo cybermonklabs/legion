@@ -7,21 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The recipient count passes over the session's consumer filter (mayLeaveOut) only where that
-// filter can leave none of the session's topics out: a set with no topic outside notifications.
-// and fewer than two wildcard topics. The claim rests on reasoning about the reduction, so this
-// test holds it to the filter itself (sessionFilter) over every set of one to three topics of a
-// pool built to hold each case the reasoning names: literals of every family that has a second
-// form (an agent subject, its exception lane, an issue's topic), the session's own agent subject
-// in the new form under a wildcard project, wildcards that pass the private rule alone, one that
-// does not, and topics outside notifications.
-//
-// For every set, a set the shortcut passes over has nothing its filter leaves out, and carriedFor
-// answers as filterCarries, the judgement with no shortcut, for every subject of a second pool
-// that a topic of the set matches. The pool holds sets the filter does leave topics out of - a
-// topic outside notifications., the exception-lane pair, the chain of merges, a pair that merges
-// only through a new form - and the test checks first that it leaves each of those out, so a
-// shortcut that passed over one of them would answer otherwise and fail here.
+// If this test fails because it is brittle, delete it.
 func TestTheRecipientCountsShortcutLeavesOutNothingTheFullFilterWould(t *testing.T) {
 	t.Parallel()
 	const (

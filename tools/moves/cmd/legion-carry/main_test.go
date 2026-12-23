@@ -594,6 +594,9 @@ exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 		t.Fatalf("legion-carry did not send work to its bridge: %v", err)
 	}
 	defer conn.Close()
+	if len(bridgeDirs(t, tmp)) == 0 {
+		t.Fatal("the bridge acknowledged a parse without a temporary directory")
+	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}

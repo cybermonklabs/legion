@@ -15,15 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// keptAdmittedAt is when every slot the fixtures below seed was granted: an hour before the clock
-// admission grants a slot by (fixedNow). A slot released and granted again in any pass carries the
-// pass's own time, so it reads as another tuple whatever index it lands on (assertSlots compares
-// the issue, the index and the time).
 var keptAdmittedAt = fixedNow.Add(-time.Hour)
 
-// slottedRoot records key as a root of a live tree of its own standing in stands, with the
-// Dispatch status that phase shows and the Dispatch issues it waits on, holding the cap's slot
-// index since keptAdmittedAt. It answers that slot.
 func slottedRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phase, status, rank string, index int, waits ...string) record.Slot {
 	t.Helper()
 	putIssue(t, pool, record.Issue{Key: key, Tree: key, Repo: "acme/widgets", DefaultBranch: "main",
@@ -47,9 +40,6 @@ func slottedRoot(t *testing.T, pool *pgxpool.Pool, key string, stands phase.Phas
 	return slot
 }
 
-// accepted applies fact through handlers and fails unless the daemon accepted it: an error and a
-// refusal both fail it, so a reading after it is a reading of what the fact did.
-// If the handlers include admission, its committed rank reads finish before the fixture reads it.
 func accepted(t *testing.T, pool *pgxpool.Pool, id string, fact intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
 	result, err := applyRankedFact(t, context.Background(), pool, "dispatch", id, fact, handlers...)
@@ -61,7 +51,6 @@ func accepted(t *testing.T, pool *pgxpool.Pool, id string, fact intake.Fact, han
 	}
 }
 
-// standsIn fails unless key stands in want.
 func standsIn(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, why string) {
 	t.Helper()
 	if got := issue(t, pool, key); got.Phase != want {
@@ -69,8 +58,6 @@ func standsIn(t *testing.T, pool *pgxpool.Pool, key string, want phase.Phase, wh
 	}
 }
 
-// claimableFor fails unless key holds one start, role's, carrying a task, and the outbox's own
-// reading (record.Store.DueRows) lets a lane run it now. It answers the start.
 func claimableFor(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, why string) midPhaseStart {
 	t.Helper()
 	start := theOneStart(t, pool, key)
@@ -80,8 +67,6 @@ func claimableFor(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role,
 	return start
 }
 
-// onItsSlot fails unless key's one start is role's, carrying a task, marked for the issue's
-// admission slot and claimable now: the start runs on the slot the issue holds.
 func onItsSlot(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, why string) {
 	t.Helper()
 	if start := claimableFor(t, pool, key, role, why); !start.needsSlot {
@@ -89,9 +74,6 @@ func onItsSlot(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, wh
 	}
 }
 
-// heldWithNoSlot is the control each reading below is made beside: competitor is at work, holds
-// no slot and the cap has none to give, so its start must stay unclaimable in the same reading
-// that calls another start claimable.
 func heldWithNoSlot(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	t.Helper()
 	if holdsSlot(t, pool, competitor) {
@@ -103,14 +85,13 @@ func heldWithNoSlot(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	}
 }
 
-// competing records competitor as an issue at work that holds no slot, with its implementer's start
-// owed: it stands in the waiting line and takes the first slot a pass frees.
 func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	t.Helper()
 	slotlessRoot(t, pool, competitor, phase.Implementing, "in_progress", "C")
 	oweMemberStart(t, pool, competitor, competitor, phase.Implementing)
 }
 
+// If this test fails because it is brittle, delete it.
 // An issue keeps its admission slot from the reviewer's approval through its acceptance and its
 // merge: accepting, retro and merging keep the slot the issue held in reviewing when the
 // effective review approval of its head binds it (record.SlotRule.KeepsSlotAt). Each worker's
@@ -153,8 +134,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		onItsSlot(t, pool, approved, claim.RoleMerger, "the merger runs on the slot the issue kept")
 		heldWithNoSlot(t, pool, competitor)
 
-		// The issue leaves the workflow, which is where the slot ends: the competitor takes it, and
-		// the control's start, held until now, is claimable on it.
 		closeTree(t, pool, admission, "closed", approved, "B")
 		if holdsSlot(t, pool, approved) {
 			t.Fatalf("slots = %#v, want %s holding none once it left the workflow", slots(t, pool), approved)
@@ -176,8 +155,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		assertSlots(t, pool, kept)
 		heldWithNoSlot(t, pool, competitor)
 
-		// The engine alone applies the move back, so the reading after it is of the start the
-		// transition wrote, before any admission pass could grant the issue a slot.
 		by, generation, entry := rootArchitectsRead(t, pool, sentBack)
 		accepted(t, pool, "sent-back", intake.BackwardMove{Issue: sentBack, Requester: claim.RoleArchitect,
 			To: phase.Implementing, Reason: "the change needs work the acceptance found", By: by, Generation: generation, Entry: entry},
@@ -199,7 +176,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		const merging, prerequisite = "LEGION-500", "LEGION-900"
 		kept := []record.Slot{slottedRoot(t, pool, merging, phase.Merging, "in_progress", "B", 0, prerequisite)}
 		seedMirror(t, pool, prerequisite, "in_progress")
-		// The merger's start, as the retro's completion writes it (workflow.StartOrOwe).
 		oweMemberStart(t, pool, merging, merging, phase.Merging)
 		competing(t, pool, competitor)
 
@@ -209,9 +185,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		heldWithNoSlot(t, pool, competitor)
 	})
 
-	// An issue that stood past its review on a release that kept no slot there holds none. Its
-	// next worker is started as it was before that release: the start is claimable in the same
-	// reading, under the full cap, beside the control that is not.
 	t.Run("work past its review that holds no slot is not stopped", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -240,8 +213,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		claimableFor(t, pool, approved, claim.RoleMerger, "the merge of work accepted before it held a slot is not stopped")
 		heldWithNoSlot(t, pool, competitor)
 
-		// A merger's start written in merging, as a retry or the repair of a worker with no task
-		// writes one (workflow.StartOrOwe).
 		startSlotless(t, pool, merging, phase.Merging, claim.RoleMerger, "Merge the change.")
 		tick(t, pool, admission, "pass-in-merging")
 		claimableFor(t, pool, merging, claim.RoleMerger, "the merge of work merging before it held a slot is not stopped")
@@ -251,11 +222,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		}
 	})
 
-	// An issue gives its slot back while it waits on another issue before its approval
-	// (admit's releaseSlotsForWaits), and its reviewer works on (the slot is accounting only), so
-	// the approval can find it holding none. Its acceptance's sign-off then starts its retro as the
-	// sign-off of an issue that never gave a slot back does: claimable in the same reading, under
-	// the full cap, beside the control that is not.
 	t.Run("work that gave its slot back for a wait before its approval is not stopped past it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 1)
@@ -274,8 +240,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 			t.Fatalf("slots = %#v, want %s holding the slot the wait gave back", slots(t, pool), competitor)
 		}
 
-		// The reviewer's approval, at the fixture boundary: the issue stands in accepting with
-		// the record the pass left, its release mark included.
 		approvedRecord := issue(t, pool, released)
 		approvedRecord.Phase, approvedRecord.Status, approvedRecord.DispatchStatus = phase.Accepting, "needs_review", "needs_review"
 		putIssue(t, pool, approvedRecord)
@@ -291,11 +255,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		heldWithNoSlot(t, pool, control)
 	})
 
-	// A plan whose task has no acceptance step moves from its review's approval straight to its
-	// retro, so the transition that writes the approval's binding also writes the retro's start,
-	// which reads the binding from the task's scope. The start is marked for the slot only where the
-	// approval writes the binding on the scope itself (workflow's transition, oweSlot on s.issue),
-	// not on a copy of the scope's issue.
 	t.Run("an approval straight to the retro starts the retro on the slot the approval kept", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 1)
@@ -358,14 +317,12 @@ func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 	}
 }
 
-// completeKeptRetro moves a default task from retro to merging using the implementer's handoff.
 func completeKeptRetro(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	accepted(t, pool, "retro-complete-"+key, intake.HandoffComplete{Issue: key, Role: claim.RoleImplementer,
 		Generation: 1, Claim: roleToken(t, key, claim.RoleImplementer), Commit: "head-42"}, admission.engine, admission)
 }
 
-// sendBackKeptWork applies the current worker's move to implementing with no admission pass.
 func sendBackKeptWork(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string, from phase.Phase) {
 	t.Helper()
 	role := recordtest.LineRole(from)

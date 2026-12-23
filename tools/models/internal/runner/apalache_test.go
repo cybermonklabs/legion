@@ -766,7 +766,7 @@ func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) 
 			t.Fatal(err)
 		}
 		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
-			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=localhost:%d", port), "--verbosity=0", e.file},
+			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, port), "--verbosity=0", e.file},
 			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})
 		if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
 			t.Fatalf("%s on a server of its own: %+v", e.name, out)
