@@ -95,6 +95,7 @@ import {
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import { attemptOfInboxRow } from "./inbox-uuid"
 import {
+  HANDOFF_RETRY_MS,
   type InboxDrop,
   type InboxHold,
   InboxLegacyConflictError,
@@ -103,6 +104,7 @@ import {
   type InboxTakenReport,
   InboxUnansweredError,
   inboxLineUUID,
+  RECEIPTS_BACKOFF_MAX_MS,
 } from "./legion-inbox"
 import { ModRequestNotSentError, ModRequestUnansweredError, writeClass } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
@@ -128,8 +130,9 @@ const ACCEPT_TIMEOUT_MS = 10_000
 
 /**
  * How long after Dispatch's router answered a handoff record `404 NO_ROUTE` the session writes each
- * Send with no record before it asks for one again, so a Dispatch rolled forward to a build that
- * serves the route records the handoffs again within this long.
+ * Send whose record it does not owe with no record before it asks for one again, so a Dispatch
+ * rolled forward to a build that serves the route records the handoffs again within this long; and
+ * how long an owed record holds its Send while the router answers so (`recordHandoff`).
  */
 export const HANDOFF_ROUTE_RECHECK_MS = 10 * 60_000
 
@@ -557,6 +560,23 @@ function handoffRouteAbsent(error: unknown): boolean {
   )
 }
 
+/** Whether `error` is Dispatch's own refusal of a handoff record for good: the message or the
+ *  attempt is not found (`404 MESSAGE_NOT_FOUND`), or the caller is not the session that accepted
+ *  it (`403 ACCEPT_FORBIDDEN`), so no later try can be taken. The same status from something in
+ *  Dispatch's place (`DispatchGatewayError`) says nothing of the record. */
+function handoffRefusedForGood(error: unknown): boolean {
+  return (
+    error instanceof DispatchServiceError &&
+    error.fromDispatch &&
+    ((error.status === 404 && error.code === "MESSAGE_NOT_FOUND") ||
+      (error.status === 403 && error.code === "ACCEPT_FORBIDDEN"))
+  )
+}
+
+function retryWithTimer(retry: () => void, ms: number): void {
+  setTimeout(retry, ms).unref()
+}
+
 export function replyWarning(messageId: string, error: unknown): string {
   if (error instanceof ReplyNotRecordedError) return error.message
   if (writeStillRunning(error)) {
@@ -755,9 +775,24 @@ export interface UserTurnRouterOptions {
    *  cannot be told where a row does, as a turn or as a card. A session that reads none keeps such
    *  a Send's card. */
   readonly nativeSends?: () => Promise<readonly NativeSendText[]>
+  /** Calls `retry` once `ms` have passed: the wait before an owed handoff record is asked again
+   *  (`HANDOFF_RETRY_MS`). A timer that keeps no process alive, unless a test names another. */
+  readonly retryAfter?: (retry: () => void, ms: number) => void
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
+
+/** The tries of a Send's owed handoff record (`owedHandoffRecord`). */
+interface OwedHandoffRecord {
+  /** Asks Dispatch for the record once, and answers what it allows. */
+  step(): Promise<"handed" | "refused" | "held">
+  /** Waits before the next try. */
+  pause(): Promise<void>
+}
+
+/** What a frame's try of its owed handoff record answers where the record holds the frame in place
+ *  (`beginByRecords`). */
+const RECORD_HELD: unique symbol = Symbol("the handoff record holds the frame")
 
 /** The outcome of a write a Stop withdrew for `reason`: "" where the Stop held the write back
  *  itself, and otherwise the bridge's words (`UserTurnState.withdrawal`). */
@@ -1125,24 +1160,30 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const takenPosted = new Set<string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
-  /** When, on the turn state's clock, Dispatch's router last answered a handoff record `404
-   *  NO_ROUTE` with no record taken since: until `HANDOFF_ROUTE_RECHECK_MS` after it, the bridge's
-   *  handoff lines are acknowledged with no record (`recordHandoff`), and no accept asks for one
+  /** When, on the turn state's clock, a Send last went with no record on Dispatch's router's
+   *  `404 NO_ROUTE` for its handoff record, with no record taken since: until
+   *  `HANDOFF_ROUTE_RECHECK_MS` after it, the bridge's handoff lines of Sends whose record is not
+   *  owed are acknowledged with no record (`recordHandoff`), and no accept asks for one
    *  (`recordsHandoff`). In memory, so a restarted plugin asks the route again at once. */
   let handoffRouteAbsentAt: number | undefined
   /** When, on the turn state's clock, Dispatch's router first answered a handoff record `404
-   *  NO_ROUTE` with no record taken, and no Send answered with its handoff pending, since. Until
-   *  `HANDOFF_ROUTE_RECHECK_MS` after it, such an answer for an attempt Dispatch answered with its
-   *  handoff pending can come from an older replica of a rolling deploy, and holds the line; past
-   *  it, Dispatch has gone without the route longer than such a deploy lasts, as one rolled back
-   *  does, and the line goes with no record (`recordHandoff`). In memory, as
-   *  `handoffRouteAbsentAt` is: a restarted plugin holds such a line for up to that bound again. */
+   *  NO_ROUTE` with no record taken, and no Send answered with its handoff pending, since: one
+   *  clock for the whole plugin, not one for each Send. Until `HANDOFF_ROUTE_RECHECK_MS` after it,
+   *  such an answer to an owed record can come from an older replica of a rolling deploy, and holds
+   *  the Send; past it, Dispatch has gone without the route longer than such a deploy lasts, as one
+   *  rolled back does, and the Send goes with its record asked again later (`owedHandoffRecord`).
+   *  In memory, as `handoffRouteAbsentAt` is: a restarted plugin holds such a Send for up to that
+   *  bound again. */
   let handoffRouteRefusedSince: number | undefined
   /** Whether a handoff record can be asked for now: false within `HANDOFF_ROUTE_RECHECK_MS` of
    *  Dispatch's router answering one `404 NO_ROUTE`. */
   const handoffRouteServed = (): boolean =>
     handoffRouteAbsentAt === undefined ||
     state.now() - handoffRouteAbsentAt >= HANDOFF_ROUTE_RECHECK_MS
+  const retryAfter = options.retryAfter ?? retryWithTimer
+  /** The handoff record of each bridge's handoff line Dispatch has not taken yet, by attempt key,
+   *  whose tries the inbox makes (`recordHandoff`). */
+  const handoffsHeld = new Map<string, OwedHandoffRecord>()
   /** Whether an accept made now asks Dispatch to hold its Send's handoff pending until the record
    *  (`UserTurnAcceptOptions.recordsHandoff`): only beside a bridge that asks for the record, and
    *  only while one can be made, since a pending handoff no record follows would read, once the
@@ -1202,25 +1243,148 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
+  /** Asks Dispatch once to record the handoff of `attempt`, and answers its refusal, or undefined
+   *  once it holds the record, which shows it serves the route (`handoffRouteRefusedSince`).
+   *  Dispatch answers a record of a settled attempt as it stands. */
+  const askHandoffRecord = async (attempt: {
+    readonly messageId: string
+    readonly attempt: number
+  }): Promise<{ readonly refusal: unknown } | undefined> => {
+    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff")
+    const started = Date.now()
+    try {
+      await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
+        actor: { kind: "session", id: options.sessionId() },
+      })
+    } catch (refusal) {
+      return { refusal }
+    }
+    handoffRouteAbsentAt = undefined
+    handoffRouteRefusedSince = undefined
+    options.log?.(
+      `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
+    )
+    return undefined
+  }
+
+  /**
+   * The tries of the handoff record of `attempt`, of the reservation `key` where one names it, which
+   * `owed` says whether its accept owes. `step` asks Dispatch once and answers `handed` where the
+   * Send may go: Dispatch took the record; or its router answered `404 NO_ROUTE`, a Dispatch that
+   * serves no route for the record, and either the record is not owed, which no record is then
+   * asked for until `HANDOFF_ROUTE_RECHECK_MS` after that answer, or the router has answered handoff
+   * records so for `HANDOFF_ROUTE_RECHECK_MS` (`handoffRouteRefusedSince`), longer than a rolling
+   * deploy lasts, as where Dispatch is rolled back while this plugin runs. Such a Dispatch takes no
+   * record and shows the person no held line, so that owed Send goes with none, and its record is
+   * asked again on the timer, holding nothing, until Dispatch takes it or the attempt settles
+   * (`late`). It answers `refused` where Dispatch refused the record for good
+   * (`handoffRefusedForGood`): the Send is given up and never handed over. Every other failure
+   * answers `held`, a `404 NO_ROUTE` to an owed record within that bound among them: the Send waits
+   * for the record, with every line behind it, with no other bound, since a Dispatch that answers so
+   * may still take it. A frame's next try waits for `pause`, `HANDOFF_RETRY_MS` doubling to
+   * `RECEIPTS_BACKOFF_MAX_MS`, as the inbox waits before it asks again for the bridge's line, and
+   * the late tries wait for it too. stderr names a held Send once, and again once Dispatch takes
+   * its record.
+   */
+  const owedHandoffRecord = (
+    attempt: { readonly messageId: string; readonly attempt: number },
+    key: string | undefined,
+    owed: () => boolean,
+  ): OwedHandoffRecord => {
+    const send = `the Send of attempt ${attempt.attempt} of message ${attempt.messageId}`
+    let wait = HANDOFF_RETRY_MS
+    let held = false
+    const pause = (): Promise<void> => {
+      const waited = Promise.withResolvers<void>()
+      retryAfter(waited.resolve, wait)
+      wait = Math.min(wait * 2, RECEIPTS_BACKOFF_MAX_MS)
+      return waited.promise
+    }
+    const late = async (): Promise<void> => {
+      for (;;) {
+        await pause()
+        if (key === undefined || !state.canRecover(key)) return
+        const asked = await askHandoffRecord(attempt)
+        if (asked === undefined) {
+          warn(
+            `Dispatch took the handoff record of ${send} late, after it went to Claude Code with none`,
+          )
+          return
+        }
+        if (handoffRefusedForGood(asked.refusal)) {
+          warn(
+            `Dispatch refused the handoff record of ${send} for good, after it went to Claude Code with none: ${messageFor(asked.refusal)}`,
+          )
+          return
+        }
+        if (handoffRouteAbsent(asked.refusal)) handoffRouteRefusedSince ??= state.now()
+      }
+    }
+    const step = async (): Promise<"handed" | "refused" | "held"> => {
+      if (!owed() && !handoffRouteServed()) return "handed"
+      const asked = await askHandoffRecord(attempt)
+      if (asked === undefined) {
+        if (held) {
+          warn(
+            `Dispatch took the handoff record of ${send}, which waited for it: it goes to Claude Code in its order`,
+          )
+        }
+        return "handed"
+      }
+      const { refusal } = asked
+      if (handoffRefusedForGood(refusal)) {
+        warn(
+          `Dispatch refused the handoff record of ${send} for good, so that Send is given up and never goes to Claude Code, and the lines behind it go on: ${messageFor(refusal)}`,
+        )
+        return "refused"
+      }
+      if (handoffRouteAbsent(refusal)) {
+        const now = state.now()
+        handoffRouteRefusedSince ??= now
+        if (!owed()) {
+          if (handoffRouteAbsentAt === undefined) {
+            warn(
+              `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so the Legion bridge writes each person's Send whose record is not owed with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(refusal)}`,
+            )
+          }
+          handoffRouteAbsentAt = now
+          return "handed"
+        }
+        if (now - handoffRouteRefusedSince >= HANDOFF_ROUTE_RECHECK_MS) {
+          warn(
+            `Dispatch has no route for a Send's handoff record: its router has answered handoff records 404 NO_ROUTE for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes with none taken, longer than a rolling deploy lasts, as where Dispatch is rolled back, so ${send} goes to Claude Code with no record yet, as does each later Send whose record the router answers so, and its record is asked again until Dispatch takes it: ${messageFor(refusal)}`,
+          )
+          handoffRouteAbsentAt = now
+          void late().catch((error: unknown) => {
+            warn(`could not ask again for the handoff record of ${send}: ${messageFor(error)}`)
+          })
+          return "handed"
+        }
+      }
+      if (!held) {
+        held = true
+        warn(
+          `${send} waits for its handoff record, with every line behind it, until Dispatch takes it: ${messageFor(refusal)}`,
+        )
+      }
+      return "held"
+    }
+    return { step, pause }
+  }
+
   /** Records in Dispatch the handoff of the attempt `hold` names, which the bridge asks for before
    *  it writes the Send to Claude Code, so a gone session's Send reads as handed over: the reserved
    *  attempt its row id names, or, where no reservation names it, the attempt that row id itself
-   *  gives (`attemptOfInboxRow`), as for a hold the turn state restored. Dispatch answers a record
-   *  of a settled attempt as it stands. It resolves once Dispatch holds the record, and the inbox
-   *  acknowledges the bridge's line only then; a record not taken rejects, and the line comes
-   *  again. A hold whose row id names no attempt, a line of an earlier release's form, has no
-   *  record to make: it resolves at once, and stderr says so. A Dispatch whose router answers the
-   *  record `404 NO_ROUTE` serves no handoff route and could not read a record, so the line is
-   *  acknowledged with none rather than held for good: stderr says so once, and no record is asked
-   *  for until `HANDOFF_ROUTE_RECHECK_MS` after that answer. For an attempt Dispatch answered with
-   *  its handoff pending (`UserTurnState.handoffOwed`), Dispatch served the route, so the `404
-   *  NO_ROUTE` can come from an older replica of a rolling deploy: the record is asked for, and its
-   *  line held, until Dispatch takes it or until its router has answered `404 NO_ROUTE` for
-   *  `HANDOFF_ROUTE_RECHECK_MS` (`handoffRouteRefusedSince`), longer than such a deploy lasts, as
-   *  where Dispatch is rolled back while this plugin runs. Such a Dispatch takes no record and
-   *  shows the person no held line, so the line then goes with none, and stderr names the Send.
-   *  Every other refusal rejects. */
-  const recordHandoff = async (hold: InboxHold): Promise<void> => {
+   *  gives (`attemptOfInboxRow`), as for a hold the turn state restored. The record is owed where
+   *  the accept of the reservation reserved a write receipt (`UserTurnState.handoffOwed`). It asks
+   *  once (`owedHandoffRecord`), and resolves once the Send may go, and the inbox acknowledges the
+   *  bridge's line only then; `wait` where the record holds the Send, which the inbox asks again on
+   *  its timer; and `refused` where Dispatch refused the record for good, once the reservation is
+   *  retired, so no reply is owed: the inbox then has the bridge retire the line unwritten. A hold
+   *  whose row id names no attempt, a line of an earlier release's form, has no record to make: it
+   *  resolves at once, and stderr says so. */
+  const recordHandoff = async (hold: InboxHold): Promise<"refused" | "wait" | undefined> => {
     const key = heldAttempt(hold)
     const attempt =
       key === undefined
@@ -1232,43 +1396,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       warn(
         `the Legion bridge asked for the handoff record of delivery ${hold[0]}, which names no attempt this session holds; it is handed over with none`,
       )
-      return
+      return undefined
     }
-    const owed = key !== undefined && state.handoffOwed(key)
-    if (!owed && !handoffRouteServed()) return
-    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
-    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff")
-    const started = Date.now()
-    try {
-      await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
-        actor: { kind: "session", id: options.sessionId() },
-      })
-    } catch (error) {
-      if (!handoffRouteAbsent(error)) throw error
-      const now = state.now()
-      handoffRouteRefusedSince ??= now
-      if (owed && now - handoffRouteRefusedSince < HANDOFF_ROUTE_RECHECK_MS) {
-        throw new Error(
-          `Dispatch answered the accept of attempt ${attempt.attempt} of message ${attempt.messageId} with its handoff pending, so its router's 404 NO_ROUTE for the handoff record comes from an older replica during a rolling deploy, or from a Dispatch rolled back since; the Send waits for the record until Dispatch's router has answered handoff records so for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
-        )
-      }
-      if (owed) {
-        warn(
-          `Dispatch has no route for a Send's handoff record: its router has answered handoff records 404 NO_ROUTE for ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes with none taken, longer than a rolling deploy lasts, as where Dispatch is rolled back, so the Legion bridge writes the Send of attempt ${attempt.attempt} of message ${attempt.messageId}, whose accept Dispatch answered with its handoff pending, with no record, and each person's Send with none until the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
-        )
-      } else if (handoffRouteAbsentAt === undefined) {
-        warn(
-          `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so the Legion bridge writes each person's Send with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
-        )
-      }
-      handoffRouteAbsentAt = now
-      return
+    const id = handledAttemptKey(attempt.messageId, attempt.attempt)
+    const record =
+      handoffsHeld.get(id) ??
+      owedHandoffRecord(attempt, key, () => key !== undefined && state.handoffOwed(key))
+    const step = await record.step()
+    if (step === "held") {
+      handoffsHeld.set(id, record)
+      return "wait"
     }
-    handoffRouteAbsentAt = undefined
-    handoffRouteRefusedSince = undefined
-    options.log?.(
-      `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
-    )
+    handoffsHeld.delete(id)
+    if (step === "handed") return undefined
+    if (key !== undefined) await actOnAttempt(key, () => state.retireReservation(key))
+    return "refused"
   }
 
   /** Takes the bridge's `transcript_unread` receipts line of the reserved attempt `hold` names, as
@@ -2687,8 +2829,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  only these reads keep a frame under another event id from writing the Send again. A Send
      *  the record gives any answer but a hand-over meanwhile, as one whose write turned unknown by
      *  a row or answer under its message's id alone or by a guarded bridge's hold of its line, is
-     *  not written: the frame returns to the listener. The record is saved `handed` before the
-     *  Send is (`RecordTurnState.handOver`), and a save that fails rejects with nothing handed over.
+     *  not written: the frame returns to the listener. Where its handoff record is owed
+     *  (`UserTurnState.handoffOwed`), Dispatch records the handoff first (`owedHandoffRecord`), so a
+     *  record that cannot be made leaves the record reserved with nothing written. A record that
+     *  waits holds the frame in place, so no later frame overtakes it: the wait runs outside the
+     *  action, and each try reads the withdrawal and the record again. A record Dispatch refused for
+     *  good retires the reservation, owing no reply, and nothing is handed over. The record is saved
+     *  `handed` before the Send is (`RecordTurnState.handOver`), and a save that fails rejects with
+     *  nothing handed over.
      *  A Stop may withdraw the Send while that save runs, since nothing holds it yet: the
      *  withdrawal, read again once the save is done, then stands, and nothing is handed over.
      *  The write's answer is awaited once the attempt is free again, since the session takes the
@@ -2699,48 +2847,67 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     ): Promise<
       { readonly expected: AwaitedRow; readonly writing: Promise<T> } | PersonWriteOutcome
     > => {
-      const started = await actOnAttempt(key, async () => {
-        const withdrawal = state.withdrawal(key)
-        if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
-        const saved = await settleSavedByRecords(records)
-        if (saved !== undefined) return saved
-        // A card this session keeps is an attempt Dispatch accepted with no write receipt, which
-        // its frame hands over as it accepted it.
-        const frame = decisionOf(records, key).frame
-        if (frame !== "hand-over" && frame !== "card") {
-          throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+      const record = owedHandoffRecord(
+        { messageId: delivery.id, attempt: delivery.attempt },
+        key,
+        () => state.handoffOwed(key),
+      )
+      for (;;) {
+        const started = await actOnAttempt(key, async () => {
+          const withdrawal = state.withdrawal(key)
+          if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
+          const saved = await settleSavedByRecords(records)
+          if (saved !== undefined) return saved
+          // A card this session keeps is an attempt Dispatch accepted with no write receipt, which
+          // its frame hands over as it accepted it.
+          const frame = decisionOf(records, key).frame
+          if (frame !== "hand-over" && frame !== "card") {
+            throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+          }
+          if (state.handoffOwed(key)) {
+            const recorded = await record.step()
+            if (recorded === "held") return RECORD_HELD
+            if (recorded === "refused") {
+              await state.retireReservation(key)
+              return "refused" as const
+            }
+          }
+          // Where only its words tie a row to the Send, the handed record keeps their digest, so a
+          // restart still counts the Send among the Sends of those words in flight (`lateAnswered`).
+          await records.handOver(
+            key,
+            waitSince,
+            inboxRows === undefined || paneWordsTake ? wordsKey(turn.body) : undefined,
+          )
+          const withdrawnMeanwhile = state.withdrawal(key)
+          if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
+          startHandoff()
+          // Set the match before handing the message over: its transcript event may arrive before
+          // the delivery answers. A Stop can still withdraw it before this callback runs. In a
+          // pane, the bridge writes it under the line's own row id, the one the inbox notifier
+          // writes the line under (`inboxLineUUID`).
+          const expected = expectRow(
+            turn.body,
+            turn.messageId,
+            key,
+            inboxRows === undefined
+              ? undefined
+              : inboxLineUUID({ messageId: delivery.id, attempt: delivery.attempt }, inboxRows),
+            bridgeWritten,
+            waitSince,
+          )
+          const writing = start(expected)
+          void writing.catch(() => undefined)
+          return { expected, writing }
+        })
+        if (started === RECORD_HELD) {
+          await record.pause()
+          continue
         }
-        // Where only its words tie a row to the Send, the handed record keeps their digest, so a
-        // restart still counts the Send among the Sends of those words in flight (`lateAnswered`).
-        await records.handOver(
-          key,
-          waitSince,
-          inboxRows === undefined || paneWordsTake ? wordsKey(turn.body) : undefined,
-        )
-        const withdrawnMeanwhile = state.withdrawal(key)
-        if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
-        startHandoff()
-        // Set the match before handing the message over: its transcript event may arrive before
-        // the delivery answers. A Stop can still withdraw it before this callback runs. In a
-        // pane, the bridge writes it under the line's own row id, the one the inbox notifier
-        // writes the line under (`inboxLineUUID`).
-        const expected = expectRow(
-          turn.body,
-          turn.messageId,
-          key,
-          inboxRows === undefined
-            ? undefined
-            : inboxLineUUID({ messageId: delivery.id, attempt: delivery.attempt }, inboxRows),
-          bridgeWritten,
-          waitSince,
-        )
-        const writing = start(expected)
-        void writing.catch(() => undefined)
-        return { expected, writing }
-      })
-      if (started !== "written") return started
-      await savedWritten()
-      return "taken"
+        if (started !== "written") return started
+        await savedWritten()
+        return "taken"
+      }
     }
     /** Starts the write as one action on the attempt (`actOnAttempt`), which first reads this
      *  session's record of a Stop's withdrawal (`state.withdrawal`), which keeps the Send
@@ -4497,10 +4664,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (byRecord === "taken") return { handoff: startHandoff }
       if (byRecord === "cannot-tell" || byRecord === "refused") return handsNothing(startHandoff)
     }
-    // Such an answer shows Dispatch serves the handoff route (`handoffRouteRefusedSince`). It is
+    // An accept that reserved a write receipt owes its Send's handoff record beside a bridge that
+    // asks for it, whatever Dispatch's router answered before (`recordHandoff`); in a session that
+    // keeps records, only one Dispatch answered with its handoff pending does (`beginByRecords`).
+    // That answer shows Dispatch serves the handoff route (`handoffRouteRefusedSince`). The debt is
     // saved before the bridge has the line, whose handoff record it may ask for after a restart.
-    if (accept.receipt === "unwritten" && accept.handoffPending === true) {
-      handoffRouteRefusedSince = undefined
+    if (accept.receipt === "unwritten" && (receiptBridge || accept.handoffPending === true)) {
+      if (accept.handoffPending === true) handoffRouteRefusedSince = undefined
       await state.oweHandoff(key)
     }
     return plain(async () => {

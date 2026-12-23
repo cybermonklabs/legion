@@ -73,7 +73,12 @@ import {
   createChannelDelivery,
 } from "../src/envoy-channel-server"
 import { inboxAttemptUUID } from "../src/inbox-uuid"
-import { type InboxRows, InboxUnansweredError, refusal } from "../src/legion-inbox"
+import {
+  type InboxReceiptsHost,
+  type InboxRows,
+  InboxUnansweredError,
+  refusal,
+} from "../src/legion-inbox"
 import {
   ModRequestFailedError,
   ModRequestNotSentError,
@@ -97,6 +102,7 @@ import {
   commandStillRunning,
   createUserTurnRouter,
   GIVEN_UP_REPLIES,
+  HANDOFF_ROUTE_RECHECK_MS,
   modelNotSet,
   modelPicked,
   NATIVE_WRITE_REFUSED_REPLY,
@@ -11294,3 +11300,431 @@ for (const kind of ["Codex's refusal", "the interrupted answer"] as const) {
     expect(takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
   })
 }
+
+/** A Send whose line the bridge asks the handoff record of while no reservation of this session
+ *  names it, as one a Dispatch with no write receipts accepted. */
+const UNRESERVED = "66666666-6666-4666-8666-666666666666"
+/** Another Send of this session, accepted before MESSAGE's. */
+const OTHER_SEND = "77777777-7777-4777-8777-777777777777"
+/** Words of the line that names a Send held for its handoff record. */
+const HANDOFF_HELD = "waits for its handoff record"
+/** Words of the line that names a Send whose handoff record Dispatch took after it waited, or after
+ *  it went with none. */
+const HANDOFF_TAKEN = "took the handoff record"
+/** Words of the line that a Send goes with no record, as Dispatch serves no route for one. */
+const HANDOFF_FALLBACK = "has no route for a Send's handoff record"
+/** Words of the line that Dispatch refused a Send's handoff record for good. */
+const HANDOFF_REFUSED = "refused the handoff record"
+
+/** Dispatch's router's answer to a route its build does not serve (`writeNoRoute`), as a Dispatch
+ *  older than the handoff record answers that record. */
+function noHandoffRoute(): DispatchServiceError {
+  return new DispatchServiceError(
+    "NO_ROUTE",
+    404,
+    `no route for POST /api/v1/messages/${MESSAGE}/deliveries/1/handoff`,
+    { hint: "GET /api/v2 lists every route" },
+  )
+}
+
+/** What Dispatch answers a handoff record with: undefined takes it, `as it stands` takes it as
+ *  Dispatch answers the record of an attempt it holds settled, and an error refuses it. */
+type HandoffAnswer = Error | "as it stands" | undefined
+
+/**
+ * A router on a turn state of receipts on `directory`, on the clock `clock.at`, as a pane beside a
+ * bridge that takes receipts and asks for each Send's handoff record keeps one. Dispatch accepts
+ * each Send with a write receipt still to post, holding its handoff pending where `holdPending`
+ * names its message, and answers each handoff record as `answer` says: `asked` lists the message of
+ * each record asked for, and `recorded` each one taken. `accept` has the router accept a Send of the
+ * message it names, and `handedOver` asks once for the handoff record of that Send's line, as the
+ * inbox does for the bridge's handoff line (`InboxReceiptsHost.handedOver`), and answers what the
+ * router answers. The late tries of a record wait on the router's retry timer, which lists each
+ * wait in `waits` and tries again only at `tryAgain`, which resolves once that try has ended.
+ */
+async function handoffSession(directory: string, clock: { at: number }) {
+  const stateFile = userTurnStateFile(directory, SESSION)
+  const state = userTurnState(
+    stateFile,
+    await readUserTurnState(stateFile),
+    () => clock.at,
+    new Set(),
+    undefined,
+    { receiptBridge: true },
+  )
+  let answer: (messageId: string) => HandoffAnswer = () => undefined
+  let pending: readonly string[] = []
+  const asked: string[] = []
+  const recorded: string[] = []
+  const acceptOptions: unknown[] = []
+  const replies: unknown[] = []
+  const warnings: string[] = []
+  const waits: number[] = []
+  const retries: (() => void)[] = []
+  let host: InboxReceiptsHost | undefined
+  const stored = (id: string) => ({
+    message_id: id,
+    body: "ship it",
+    delivery: "steer",
+    write_receipt: "pending",
+  })
+  const noLine = async (): Promise<never> => {
+    throw new Error("this session writes no line to the bridge")
+  }
+  const router = createUserTurnRouter({
+    taken: async () => undefined,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async (
+          id: string,
+          _attempt: number,
+          _input: unknown,
+          options?: unknown,
+        ) => {
+          acceptOptions.push(options)
+          return pending.includes(id) ? { ...stored(id), handoff: "pending" } : stored(id)
+        },
+        recoverMessageDelivery: async (id: string) => stored(id),
+        recordMessageDeliveryHandoff: async (id: string) => {
+          asked.push(id)
+          const answered = answer(id)
+          if (answered instanceof Error) throw answered
+          recorded.push(id)
+          return answered === "as it stands"
+            ? { ...stored(id), write_receipt: "written", answered: true }
+            : { ...stored(id), handoff: "recorded" }
+        },
+      }) as unknown as DispatchClient,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    reply: async (target, result) => {
+      replies.push({ target, result })
+      return undefined
+    },
+    session: modSession({ link: fakeMod().link, warn: () => undefined }),
+    sessionId: () => SESSION,
+    state,
+    warn: (text) => {
+      warnings.push(text)
+    },
+    retryAfter: (retry, ms) => {
+      waits.push(ms)
+      retries.push(retry)
+    },
+    inbox: {
+      rows: "attempt",
+      notification: noLine,
+      receipts: {
+        bind: (bound) => {
+          host = bound
+        },
+        rowSeen: noLine,
+        heldThrough: () => false,
+      },
+    },
+  })
+  return {
+    state,
+    router,
+    asked,
+    recorded,
+    acceptOptions,
+    replies,
+    warnings,
+    waits,
+    answer: (next: (messageId: string) => HandoffAnswer) => {
+      answer = next
+    },
+    holdPending: (messageIds: readonly string[]) => {
+      pending = messageIds
+    },
+    accept: async (messageId: string): Promise<void> => {
+      await router.prepare(
+        frame(personSends("ship it", { messageId, eventId: `evt-${messageId}` })),
+        () => undefined,
+        () => undefined,
+      )
+    },
+    handedOver: (messageId: string) => {
+      if (host === undefined) throw new Error("the router bound no receipts host")
+      return host.handedOver([messageId, inboxAttemptUUID({ messageId, attempt: 1 })])
+    },
+    tryAgain: async (): Promise<void> => {
+      if (retries.length === 0) throw new Error("no late try of a handoff record waits")
+      const asking = asked.length
+      for (const retry of retries.splice(0)) retry()
+      await until("the record asked again", () => asked.length > asking)
+      await settled()
+    },
+  }
+}
+
+// An accept that reserved a write receipt owes its Send's handoff record whatever Dispatch's router
+// answered before. A 404 NO_ROUTE just let a Send whose record is not owed go with none, and kept
+// the accept from asking Dispatch to hold a handoff pending, but the bridge's handoff line of the
+// owed Send still has its record asked for before the ack. Control: today's code, under which only
+// a Send Dispatch answered with its handoff pending owes its record.
+test("an accept that reserved a write receipt right after Dispatch's router answered a handoff record 404 NO_ROUTE owes its record, which is asked for before the bridge hands the Send over", async () => {
+  const session = await handoffSession(turnDirectory(), { at: Date.now() })
+  session.answer(noHandoffRoute)
+  expect(await session.handedOver(UNRESERVED)).toBeUndefined()
+  expect(session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))).toHaveLength(1)
+  session.answer(() => undefined)
+  await session.accept(MESSAGE)
+  expect(session.acceptOptions).toHaveLength(1)
+  expect(session.acceptOptions[0]).not.toMatchObject({ handoff: "required" })
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  expect(session.asked).toEqual([UNRESERVED, MESSAGE])
+  expect(session.recorded).toEqual([MESSAGE])
+  await session.router.idle()
+})
+
+// Dispatch's own refusal of a handoff record for good, a message or attempt it cannot find or a
+// caller that is not the session that accepted it, can never be taken: the Send is given up, its
+// reservation retired with no reply owed, it is handed over no more, and stderr names the cause.
+// The bridge's line is answered refused, so the lines behind it go on. Control: today's retry,
+// under which every refusal rejects and the line comes again.
+for (const [refusal, error] of [
+  [
+    "404 MESSAGE_NOT_FOUND",
+    () => new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "message not found"),
+  ],
+  [
+    "403 ACCEPT_FORBIDDEN",
+    () =>
+      new DispatchServiceError(
+        "ACCEPT_FORBIDDEN",
+        403,
+        "only the session that accepted this attempt records its handoff",
+      ),
+  ],
+] as const) {
+  test(`a handoff record Dispatch refuses with its own ${refusal} gives the Send up once, unhanded and with no reply, and stderr names the cause`, async () => {
+    const session = await handoffSession(turnDirectory(), { at: Date.now() })
+    await session.accept(MESSAGE)
+    session.answer(error)
+    expect(await session.handedOver(MESSAGE)).toBe("refused")
+    expect(session.asked).toEqual([MESSAGE])
+    expect(session.waits).toEqual([])
+    expect(session.state.canRecover(`${MESSAGE}#1`)).toBe(false)
+    expect(session.replies).toEqual([])
+    const said = session.warnings.filter((line) => line.includes(HANDOFF_REFUSED))
+    expect(said).toHaveLength(1)
+    expect(said[0]).toContain(MESSAGE)
+    expect(said[0]).toContain(error().message)
+    await session.router.idle()
+  })
+}
+
+// Dispatch's 200 to the record of an attempt it holds settled answers the attempt as it stands, and
+// is a record taken like any: it ends the hold of a Send held for its record. Control: a version
+// that tries such an answer again.
+test("Dispatch's 200 to the handoff record of a Send held for it, of an attempt it holds settled, hands the Send over", async () => {
+  const session = await handoffSession(turnDirectory(), { at: Date.now() })
+  await session.accept(MESSAGE)
+  session.answer(() => new TypeError("fetch failed"))
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  session.answer(() => "as it stands")
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  expect(session.asked).toEqual([MESSAGE, MESSAGE])
+  expect(session.warnings.filter((line) => line.includes(HANDOFF_TAKEN))).toHaveLength(1)
+  await session.router.idle()
+})
+
+// So it ends the late tries of a Send handed over at the route's bound too, with no try after it.
+test("Dispatch's 200 to the late handoff record of a Send handed over at the route's bound, of an attempt it holds settled, ends the late tries", async () => {
+  const clock = { at: Date.now() }
+  const session = await handoffSession(turnDirectory(), clock)
+  await session.accept(MESSAGE)
+  session.answer(noHandoffRoute)
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at += HANDOFF_ROUTE_RECHECK_MS
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  expect(session.waits).toHaveLength(1)
+  session.answer(() => "as it stands")
+  await session.tryAgain()
+  expect(session.recorded).toEqual([MESSAGE])
+  expect(session.waits).toHaveLength(1)
+  expect(session.warnings.filter((line) => line.includes(HANDOFF_TAKEN))).toHaveLength(1)
+  await session.router.idle()
+})
+
+/** The failures of a handoff record that say nothing of whether Dispatch can take it, with the
+ *  answer each stands for. */
+const WAITING_HANDOFF_ANSWERS = [
+  [
+    "Dispatch's 429",
+    () => new DispatchServiceError("RATE_LIMITED", 429, "too many requests", {}, 1_000),
+  ],
+  [
+    "Dispatch's 401",
+    () =>
+      new DispatchServiceError("UNAUTHENTICATED", 401, "the session's credentials are not taken"),
+  ],
+  ["Dispatch's 500", () => new DispatchServiceError("INTERNAL", 500, "internal server error")],
+  ["a timeout", () => new DOMException("The operation timed out.", "TimeoutError")],
+  ["no answer from a Dispatch that is down", () => new TypeError("fetch failed")],
+  [
+    "a 404 a gateway wrote",
+    () =>
+      new DispatchGatewayError(
+        404,
+        `POST https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/handoff answered 404 Not Found with <html>404</html>, which looks like a proxy or gateway page rather than Dispatch's own answer`,
+        "asking again can reach Dispatch",
+      ),
+  ],
+  [
+    "a 403 a gateway wrote",
+    () =>
+      new DispatchGatewayError(
+        403,
+        `POST https://dispatch.test/api/v1/messages/${MESSAGE}/deliveries/1/handoff answered 403 Forbidden with <html>403</html>, which looks like a proxy or gateway page rather than Dispatch's own answer`,
+        "asking again can reach Dispatch",
+      ),
+  ],
+] as const
+
+// Every other failure of an owed record holds its Send, with no bound, until Dispatch takes the
+// record: a rate limit, an authentication failure, a 5xx, a timeout, a Dispatch that is down, and a
+// 404 or 403 that something in Dispatch's place wrote. stderr names the held Send once, and the
+// Send is handed over once when Dispatch takes the record, with no give-up. Controls: a version
+// that gives up on every refusal, and one that classes a refusal by its status alone.
+for (const [answer, error] of WAITING_HANDOFF_ANSWERS) {
+  test(`a handoff record answered with ${answer} holds its Send past the route's bound, and hands it over once when Dispatch takes it, with no give-up`, async () => {
+    const clock = { at: Date.now() }
+    const session = await handoffSession(turnDirectory(), clock)
+    await session.accept(MESSAGE)
+    session.answer(error)
+    expect(await session.handedOver(MESSAGE)).toBe("wait")
+    clock.at += HANDOFF_ROUTE_RECHECK_MS
+    expect(await session.handedOver(MESSAGE)).toBe("wait")
+    expect(await session.handedOver(MESSAGE)).toBe("wait")
+    const held = session.warnings.filter((line) => line.includes(HANDOFF_HELD))
+    expect(held).toHaveLength(1)
+    expect(held[0]).toContain(MESSAGE)
+    session.answer(() => undefined)
+    expect(await session.handedOver(MESSAGE)).toBeUndefined()
+    expect(session.recorded).toEqual([MESSAGE])
+    expect(session.state.canRecover(`${MESSAGE}#1`)).toBe(true)
+    expect(session.replies).toEqual([])
+    expect(session.waits).toEqual([])
+    expect(session.warnings.filter((line) => line.includes(HANDOFF_TAKEN))).toHaveLength(1)
+    expect(
+      session.warnings.filter(
+        (line) => line.includes(HANDOFF_FALLBACK) || line.includes(HANDOFF_REFUSED),
+      ),
+    ).toEqual([])
+    await session.router.idle()
+  })
+}
+
+// The route's bound is one clock for the whole plugin, from Dispatch's router's first 404 NO_ROUTE
+// since it last took a record or answered an accept with its handoff pending, not one for each
+// Send: a Send first held six minutes into such a run is handed over at the same ten-minute mark as
+// the run's first answer, and its record is asked again late until Dispatch takes it. Control: a
+// clock for each Send, which gives the second Send ten minutes of its own.
+test("a Send first held for its handoff record six minutes into a run of 404 NO_ROUTE answers is handed over at that run's ten-minute mark, and its record taken late", async () => {
+  const clock = { at: Date.now() }
+  const start = clock.at
+  const session = await handoffSession(turnDirectory(), clock)
+  session.answer(noHandoffRoute)
+  expect(await session.handedOver(UNRESERVED)).toBeUndefined()
+  clock.at = start + 6 * 60_000
+  await session.accept(MESSAGE)
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = start + HANDOFF_ROUTE_RECHECK_MS - 1
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = start + HANDOFF_ROUTE_RECHECK_MS
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  const fallback = session.warnings.filter((line) => line.includes(HANDOFF_FALLBACK))
+  expect(fallback).toHaveLength(2)
+  expect(fallback[1]).toContain(MESSAGE)
+  session.answer(() => undefined)
+  await session.tryAgain()
+  expect(session.recorded).toEqual([MESSAGE])
+  expect(
+    session.warnings.filter((line) => line.includes(HANDOFF_TAKEN) && line.includes(MESSAGE)),
+  ).toHaveLength(1)
+  await session.router.idle()
+})
+
+// That clock is kept in memory, so a restarted plugin counts the route's bound again from its own
+// first 404 NO_ROUTE, and the Send it holds goes ten minutes after that, its record taken late.
+// Control: a clock that outlives the process.
+test("after a plugin restart the route's bound counts from the new process's first 404 NO_ROUTE, and its held Send goes ten minutes after that", async () => {
+  const directory = turnDirectory()
+  const clock = { at: Date.now() }
+  const start = clock.at
+  const first = await handoffSession(directory, clock)
+  await first.accept(MESSAGE)
+  first.answer(noHandoffRoute)
+  expect(await first.handedOver(MESSAGE)).toBe("wait")
+  await first.router.idle()
+  const restart = start + 9 * 60_000
+  clock.at = restart
+  const second = await handoffSession(directory, clock)
+  second.answer(noHandoffRoute)
+  expect(await second.handedOver(MESSAGE)).toBe("wait")
+  clock.at = start + HANDOFF_ROUTE_RECHECK_MS
+  expect(await second.handedOver(MESSAGE)).toBe("wait")
+  clock.at = restart + HANDOFF_ROUTE_RECHECK_MS - 1
+  expect(await second.handedOver(MESSAGE)).toBe("wait")
+  clock.at = restart + HANDOFF_ROUTE_RECHECK_MS
+  expect(await second.handedOver(MESSAGE)).toBeUndefined()
+  second.answer(() => undefined)
+  await second.tryAgain()
+  expect(second.recorded).toEqual([MESSAGE])
+  await second.router.idle()
+})
+
+// A record Dispatch takes between two runs of 404 NO_ROUTE answers starts the route's bound again:
+// a Send held in the second run is handed over ten minutes after that run's first answer, not the
+// first run's. Control: a version that keeps the clock across a taken record.
+test("a handoff record Dispatch takes between two runs of 404 NO_ROUTE answers starts the route's bound again at the second run's first answer", async () => {
+  const clock = { at: Date.now() }
+  const start = clock.at
+  const session = await handoffSession(turnDirectory(), clock)
+  session.answer(noHandoffRoute)
+  expect(await session.handedOver(UNRESERVED)).toBeUndefined()
+  clock.at = start + 5 * 60_000
+  await session.accept(OTHER_SEND)
+  session.answer(() => undefined)
+  expect(await session.handedOver(OTHER_SEND)).toBeUndefined()
+  expect(session.recorded).toEqual([OTHER_SEND])
+  const second = start + 7 * 60_000
+  clock.at = second
+  await session.accept(MESSAGE)
+  session.answer(noHandoffRoute)
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = start + HANDOFF_ROUTE_RECHECK_MS
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = second + HANDOFF_ROUTE_RECHECK_MS - 1
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = second + HANDOFF_ROUTE_RECHECK_MS
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  await session.router.idle()
+})
+
+// So does an accept Dispatch answers with its handoff pending, which shows it serves the route: a
+// Send held in the next run is handed over ten minutes after that run's first answer. Control: a
+// version that keeps the clock across such an accept.
+test("an accept Dispatch answers with its handoff pending between two runs of 404 NO_ROUTE answers starts the route's bound again at the second run's first answer", async () => {
+  const clock = { at: Date.now() }
+  const start = clock.at
+  const session = await handoffSession(turnDirectory(), clock)
+  session.answer(noHandoffRoute)
+  expect(await session.handedOver(UNRESERVED)).toBeUndefined()
+  clock.at = start + 11 * 60_000
+  session.holdPending([OTHER_SEND])
+  await session.accept(OTHER_SEND)
+  expect(session.acceptOptions.at(-1)).toMatchObject({ handoff: "required" })
+  const second = start + 12 * 60_000
+  clock.at = second
+  await session.accept(MESSAGE)
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = second + HANDOFF_ROUTE_RECHECK_MS - 1
+  expect(await session.handedOver(MESSAGE)).toBe("wait")
+  clock.at = second + HANDOFF_ROUTE_RECHECK_MS
+  expect(await session.handedOver(MESSAGE)).toBeUndefined()
+  await session.router.idle()
+})
