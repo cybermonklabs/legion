@@ -4,11 +4,11 @@
 # must fail: TestNoPushConsumerReachesAnotherAccount/restart
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -367,6 +367,7 @@
+@@ -415,6 +415,7 @@
  				b.service(account, ReaderAccount(account), read, readResponse)
  			}
  		}
 +		b.service(holder(contextStream), JetStreamAccount, "$KV."+native.ContextRecordsBucket+".>", Response{})
  		for _, service := range in.ContextSourceServices {
- 			alias := ""
- 			if service.Local != service.Subject {
+ 			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
+ 		}

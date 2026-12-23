@@ -2,8 +2,8 @@
 # packages/envoy/scripts/airlock-mutants-apply.test.sh
 #
 # Every mutant patch of airlock-mutants.sh applies to this tree, checked with `git apply --check -p1`
-# from the repository root, which writes nothing: each patch of the testdata/mutants directories of
-# proxyrules, proxy, policy and requests, and each of the testdata/mutants directories of the
+# from the repository root, which writes nothing: each patch of the testdata/mutants of each
+# CIPHER_MUTANT_DIRS package, and each of the testdata/mutants directories of the
 # packages that hold nats-* mutants airlock-mutants.sh runs (its NATS_MUTANT_PACKAGES without
 # infra/routes, which holds none). In those, every file but .keep must be a nats-*.patch, since
 # airlock-mutants.sh finds only those and would leave any other out unseen. Each of those
@@ -33,8 +33,9 @@ NATS_MUTANT_PACKAGES=(
 	infra/barrierread
 )
 
-# The packages, each a directory of packages/envoy, whose testdata/mutants hold the mutants of the
-# airlock's model, proxy, policy and requests: every *.patch there is one, whatever its prefix.
+# The packages, each a directory of packages/envoy, whose testdata/mutants airlock-mutants.sh runs
+# whole: every *.patch there is a mutant, whatever its prefix, since there a prefix names the
+# mutant's kind.
 CIPHER_MUTANT_DIRS=(
 	internal/cipher/proxyrules
 	internal/cipher/proxy

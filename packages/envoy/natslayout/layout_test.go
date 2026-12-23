@@ -126,8 +126,7 @@ func holderOf(l Layout, stream string) string {
 }
 
 // Each step places every occupant where the reviewed list says: at the first hold the global
-// account holds none, and no user but the notification stream's operator user sits in JETSTREAM,
-// since no retirement window is open in a declaration.
+// account holds none, and no user but the notification stream's operator user sits in JETSTREAM.
 func TestEachStepPlacesEveryOccupantAsTheReviewedListSays(t *testing.T) {
 	t.Parallel()
 	for _, step := range declaredSteps {
@@ -726,7 +725,7 @@ func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 // same, and a row whose alias holds a token that is no one subject token, are refused where
 // topologyInputs converts the rows, so a fault of topology's own rows never reaches a declaration,
 // whose builder refuses an export with two responses and whose verifier refuses such an alias.
-// Each row's sound twin, a row of another subject under a well-formed alias, converts.
+// Each row's sound twin, the row under another subject and a well-formed alias, converts.
 func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
 	t.Parallel()
 	info := fixtureContextRows.Services[0]
@@ -734,38 +733,26 @@ func TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias(t *testing.T) {
 		other      = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
 		otherLocal = "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
 	)
+	with := func(service topology.ServiceCrossingRow) topology.ContextSourceRows {
+		return topology.ContextSourceRows{Services: append(slices.Clone(fixtureContextRows.Services), service), Streams: fixtureContextRows.Streams}
+	}
+	twin := func(fault topology.ServiceCrossingRow) topology.ServiceCrossingRow {
+		fault.Subject, fault.Local = other, otherLocal
+		return fault
+	}
 	for _, row := range []struct {
-		name         string
-		sound, fault topology.ServiceCrossingRow
+		name  string
+		fault topology.ServiceCrossingRow
 	}{
-		{
-			"two-responses",
-			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: topology.ResponseStream},
-			topology.ServiceCrossingRow{Subject: info.Subject, Local: info.Local, Response: topology.ResponseStream},
-		},
-		{"named-twice", topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response}, info},
-		{
-			"alias-token-space",
-			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response},
-			topology.ServiceCrossingRow{Subject: other, Local: "$JS.envoy ctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response},
-		},
-		{
-			"alias-token-empty",
-			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response},
-			topology.ServiceCrossingRow{Subject: other, Local: "$JS..API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response},
-		},
-		{
-			"alias-token-wildcard",
-			topology.ServiceCrossingRow{Subject: other, Local: otherLocal, Response: info.Response},
-			topology.ServiceCrossingRow{Subject: other, Local: "$JS.*.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response},
-		},
+		{"two-responses", topology.ServiceCrossingRow{Subject: info.Subject, Local: info.Local, Response: topology.ResponseStream}},
+		{"named-twice", info},
+		{"alias-token-space", topology.ServiceCrossingRow{Subject: other, Local: "$JS.envoy ctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response}},
+		{"alias-token-empty", topology.ServiceCrossingRow{Subject: other, Local: "$JS..API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response}},
+		{"alias-token-wildcard", topology.ServiceCrossingRow{Subject: other, Local: "$JS.*.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2", Response: info.Response}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			with := func(service topology.ServiceCrossingRow) topology.ContextSourceRows {
-				return topology.ContextSourceRows{Services: append(slices.Clone(fixtureContextRows.Services), service), Streams: fixtureContextRows.Streams}
-			}
-			_, err := topologyInputs(nil, with(row.sound), nil)
+			_, err := topologyInputs(nil, with(twin(row.fault)), nil)
 			require.NoError(t, err, "the sound twin must convert for the row's refusal to mean anything")
 			in, err := topologyInputs(nil, with(row.fault), nil)
 			require.Error(t, err)
@@ -802,6 +789,41 @@ func TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded(t *testing.T) {
 					declared(t, step, in)
 					row.fault(&in)
 					_, err = Declared(step, in)
+					require.Error(t, err)
+				})
+			}
+		})
+	}
+}
+
+// Declared refuses, at each step, a context-source service row whose alias holds a token past its
+// alias token that natsgrant.SessionToken refuses, a space or an empty token, when a caller hands
+// it to Declared directly rather than through topologyInputs: the verifier's jsapi-alias rule
+// judges the alias token alone. Each row's sound twin, the same row under the alias the fixture's
+// info row takes for its own epoch, is declared.
+func TestDeclaredRefusesAMalformedAliasItIsHanded(t *testing.T) {
+	t.Parallel()
+	const (
+		subject = "$JS.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
+		sound   = "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-2"
+	)
+	for _, row := range []struct{ name, alias string }{
+		{"alias-late-token-space", "$JS.envoyctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx epoch-2"},
+		{"alias-late-token-empty", "$JS.envoyctx.API.CONSUMER.INFO..ctx-epoch-2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			for _, step := range declaredSteps {
+				t.Run(string(step), func(t *testing.T) {
+					t.Parallel()
+					with := func(alias string) Inputs {
+						in, err := topologyInputs(nil, fixtureContextRows, []string{"m1"})
+						require.NoError(t, err)
+						in.ContextSourceServices = append(in.ContextSourceServices, ContextService{Subject: subject, Local: alias, Response: Response{Type: topology.ResponseSingleton}})
+						return in
+					}
+					declared(t, step, with(sound))
+					_, err := Declared(step, with(row.alias))
 					require.Error(t, err)
 				})
 			}

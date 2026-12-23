@@ -14,7 +14,7 @@
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -930,22 +930,10 @@
+@@ -940,19 +940,10 @@
  	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
  	for _, row := range rows.Services {
  		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
@@ -23,9 +23,6 @@
 -		}
 -		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
 -			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
--		}
--		if service.Local != service.Subject && slices.ContainsFunc(strings.Split(service.Local, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
--			return Inputs{}, fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", service.Subject, service.Local)
 -		}
  		in.ContextSourceServices = append(in.ContextSourceServices, service)
  	}
@@ -37,7 +34,7 @@
  		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
  	}
  	streams := fanoutReaderStreams()
-@@ -955,9 +943,6 @@
+@@ -962,9 +953,6 @@
  		}
  		for _, consumer := range s.Consumers {
  			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}

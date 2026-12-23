@@ -1,0 +1,21 @@
+# nats-context-alias-tokens-unchecked: checkContextService holds no token of a service's alias to natsgrant.SessionToken, so Declared takes a row whose alias holds a space or an empty token past its alias token, and topologyInputs a row whose alias token is a space, empty or a wildcard.
+# package: ./natslayout/
+# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-space/first-hold
+# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-space/containment
+# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-empty/first-hold
+# must fail: TestDeclaredRefusesAMalformedAliasItIsHanded/alias-late-token-empty/containment
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-space
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-empty
+# must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -775,9 +775,6 @@
+ 	case s.Response.Type != topology.ResponseSingleton && s.Response.Type != topology.ResponseStream:
+ 		return fmt.Errorf("natslayout: the context-source service row %s names no response type", s.Subject)
+ 	}
+-	if alias := s.alias(); alias != "" && slices.ContainsFunc(strings.Split(alias, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
+-		return fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", s.Subject, alias)
+-	}
+ 	return nil
+ }
+ 

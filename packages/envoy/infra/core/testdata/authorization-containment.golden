@@ -188,7 +188,7 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge.roleclaims.>"}
     ]
   }
-  # The CI state bucket and the merge-state bucket, which the webhook listener opens beside it, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of either.
+  # The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.
   CISTATE {
     jetstream: enabled
     exports: [

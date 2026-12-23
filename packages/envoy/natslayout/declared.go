@@ -155,7 +155,7 @@ var whys = map[string]string{
 	MailboxesAccount:      "The mailbox stream alone, so no consumer creator of another store can aim a delivery at a subject it captures.",
 	LegacyAccount:         "The interest, session, known-session, Legion agent and spent-proof buckets, whose consumer creators, the listeners, write every family they capture.",
 	RoleClaimsAccount:     "The role claims alone, which decide each role's holder, so no consumer creator of another store reaches a subject they capture.",
-	CIStateAccount:        "The CI state bucket and the merge-state bucket, which the webhook listener opens beside it, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of either.",
+	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the listeners' session stores, so a consumer created on a session store reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
 	RoleSuccessionAccount: "The role service's succession records alone, apart from its leases, so a consumer creator of one reaches no subject of the other.",
 	PresenceAccount:       "The sessions' presence alone, which fan-out reads through its provisioned readers and no other store's consumer creator reaches.",
@@ -416,11 +416,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			}
 		}
 		for _, service := range in.ContextSourceServices {
-			alias := ""
-			if service.Local != service.Subject {
-				alias = service.Local
-			}
-			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, alias, service.Response)
+			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
 		}
 		for _, source := range in.ContextSourceStreams {
 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
@@ -730,9 +726,12 @@ func CheckEdgeMachines(ids []string) error {
 // checkInputs refuses an input a declaration cannot take, naming it: an edge machine id
 // CheckEdgeMachines refuses; a malformed context-source row; a reader that is no provisioned
 // reader of the presence or position bucket named by one durable token; an empty live subject; and
-// catch-up's storage calls and stream subjects checkCatchupStorage refuses. It checks again the
-// rows topologyInputs checks, since Declared also takes inputs a caller builds itself, and it alone
-// checks a reader's stream, since topologyInputs takes readers from those two buckets alone.
+// catch-up's storage calls and stream subjects checkCatchupStorage refuses. Since Declared also
+// takes inputs a caller builds itself, it checks again the rows topologyInputs checks, but one: it
+// leaves a service row whose subject an earlier row names to the builder, which refuses it as an
+// export with two responses, and at one response to the verifier, which refuses it as a double
+// delivery. It alone checks a reader's stream, since topologyInputs takes readers from those two
+// buckets alone.
 func checkInputs(in Inputs) error {
 	if err := CheckEdgeMachines(in.EdgeMachines); err != nil {
 		return err
@@ -764,8 +763,9 @@ func checkInputs(in Inputs) error {
 	return checkCatchupStorage(in)
 }
 
-// checkContextService refuses a context-source service row with no subject, no local subject or
-// no response type, naming its subject.
+// checkContextService refuses a context-source service row with no subject, no local subject or no
+// response type, or whose alias holds a token natsgrant.SessionToken refuses, one that is empty or
+// holds a wildcard, whitespace or a control character, naming its subject.
 func checkContextService(s ContextService) error {
 	switch {
 	case s.Subject == "":
@@ -775,7 +775,18 @@ func checkContextService(s ContextService) error {
 	case s.Response.Type != topology.ResponseSingleton && s.Response.Type != topology.ResponseStream:
 		return fmt.Errorf("natslayout: the context-source service row %s names no response type", s.Subject)
 	}
+	if alias := s.alias(); alias != "" && slices.ContainsFunc(strings.Split(alias, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
+		return fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", s.Subject, alias)
+	}
 	return nil
+}
+
+// alias is the subject s crosses under in Notifications, "" when it crosses under its own name.
+func (s ContextService) alias() string {
+	if s.Local == s.Subject {
+		return ""
+	}
+	return s.Local
 }
 
 // checkContextStream refuses a context-source stream row with no subject.
@@ -922,10 +933,9 @@ func TopologyInputs(edgeMachines []string) (Inputs, error) {
 // with its local subject and response, each stream row into a ContextStream, and each consumer the
 // table declares on the presence or position bucket into one of fan-out's readers, by its stream
 // and durable. It refuses a row the declaration cannot take, naming it, so a caller tells a fault
-// of the rows from one Declared finds in the inputs it is handed: beside the rows checkInputs
-// refuses, a service row whose subject an earlier row names, which the declaration would export
-// with two responses or import twice, and an alias holding a token that is no one subject token,
-// which the verifier refuses.
+// of the rows from one Declared finds in the inputs it is handed: each row checkInputs refuses,
+// through checkContextService, checkContextStream and checkReader, and a service row whose subject
+// an earlier row names, which the declaration would export with two responses or import twice.
 func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, edgeMachines []string) (Inputs, error) {
 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
 	for _, row := range rows.Services {
@@ -935,9 +945,6 @@ func topologyInputs(stores []topology.Store, rows topology.ContextSourceRows, ed
 		}
 		if slices.ContainsFunc(in.ContextSourceServices, func(s ContextService) bool { return s.Subject == service.Subject }) {
 			return Inputs{}, fmt.Errorf("natslayout: two context-source service rows name %s", service.Subject)
-		}
-		if service.Local != service.Subject && slices.ContainsFunc(strings.Split(service.Local, "."), func(token string) bool { return !natsgrant.SessionToken(token) }) {
-			return Inputs{}, fmt.Errorf("natslayout: the context-source service row %s takes the alias %q, which holds a token that is no one subject token", service.Subject, service.Local)
 		}
 		in.ContextSourceServices = append(in.ContextSourceServices, service)
 	}
