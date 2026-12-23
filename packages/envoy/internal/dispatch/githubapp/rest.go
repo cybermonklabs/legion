@@ -391,8 +391,6 @@ func (c *Client) countRefused(ctx context.Context, scope, authorization, resourc
 	c.rate.Refused(ctx, authorization, resource)
 }
 
-// The rate resources of GitHub's REST searches (GitHub's "Rate limits for the REST API"), beside
-// githubrate.Core.
 const (
 	searchResource     = "search"
 	codeSearchResource = "code_search"

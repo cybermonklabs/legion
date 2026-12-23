@@ -140,18 +140,10 @@ type Limit struct {
 	Wait time.Duration
 	// Strikes counts the limits Strike recorded with no Clear and no StrikeReset of quiet in
 	// between: the run the doubling wait is taken from.
-	Strikes int
-	// Cause is why the hold Until ends was set, and empty for a row an older build wrote.
-	Cause Cause
-	// StartedAt is when the hold Until ends began, by the database's clock: the write that set its
-	// end on a row with no live hold of its cause. A row an older build wrote and this build has not
-	// written since has none, and reads the zero time.
+	Strikes   int
+	Cause     Cause
 	StartedAt time.Time
-	// RESTOnly is whether the hold Until ends holds the scope's REST calls alone: a REST call's
-	// primary limit (RecordRESTPrimary) that ends after the part of the hold that holds every
-	// transport, which a GraphQL query waits for (SharedWait). It is false for a row read with that
-	// part's end (SharedInForce, Strike, Record).
-	RESTOnly bool
+	RESTOnly  bool
 	// updatedAt is the database's now() at the row's last write (every write of a limit), which
 	// Wait answers as the limit's identity.
 	updatedAt time.Time
@@ -167,18 +159,8 @@ const columns = `scope, until, extract(epoch from until - now()), strikes, coale
 // 20261222194400): until on a row whose shared_until no write has set.
 const sharedEnd = `coalesce(shared_until, until)`
 
-// restOnly is whether a row's until ends after the part of its hold that holds every transport:
-// the row holds a REST call's primary limit past that part.
 const restOnly = `until > ` + sharedEnd
 
-// sharedCause and sharedStarted are the cause and the start of the part of a row's hold that
-// holds every transport. On a row a REST call's primary limit holds past it (restOnly), that part
-// is a secondary limit, the one limit that moves shared_until on a row a REST primary limit holds:
-// a REST call's secondary limit (Record) or a query's (Strike) under the same scope. Its start is
-// shared_started_at (migration 20261223003600), and none, the zero time, where no write of this
-// build has set it: a build before that column moves shared_until and writes no start, and the
-// row's own start is the REST hold's, another hold's. On every other row it is the row's one hold,
-// with the row's cause and start.
 const (
 	sharedCause   = `case when ` + restOnly + ` then '` + string(githubrate.CauseSecondaryLimit) + `' else cause end`
 	sharedStarted = `case when ` + restOnly + ` then shared_started_at else started_at end`
@@ -280,8 +262,6 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // row as it was, so l.until is the end recorded before the write.
 func setsEnd(newUntil string) string { return newUntil + ` >= l.until or l.cause is null` }
 
-// The end, the cause and the start of the part of the row's hold that holds every transport, as
-// the row held them before a write: sharedEnd, sharedCause and sharedStarted of the row as it was.
 const (
 	oldRESTOnly      = `l.until > coalesce(l.shared_until, l.until)`
 	oldSharedEnd     = `coalesce(l.shared_until, l.until)`
@@ -289,25 +269,12 @@ const (
 	oldSharedStarted = `case when ` + oldRESTOnly + ` then l.shared_started_at else l.started_at end`
 )
 
-// sharedStart is the start of the part of the row's hold that holds every transport after a write
-// whose own end of it is newEnd: kept while the write extends a live hold of the same cause, or
-// leaves an end already recorded later, and now() where the write sets the end of a new hold: on
-// a row whose hold has ended, or one of another cause, or one an older build wrote, which names
-// no cause. So one continuous hold keeps the start its first write gave it, whichever process
-// extends it. A hold with no start of its own (sharedStarted), which a build before
-// shared_started_at set inside a REST-only hold, is taken as a new hold that starts at this write.
 func sharedStart(newEnd string) string {
 	return `case when (` + newEnd + ` >= ` + oldSharedEnd + ` or (` + oldSharedCause + `) is null)
 			and not (` + oldSharedEnd + ` > now() and (` + oldSharedCause + `) is not distinct from excluded.cause)
 			then now() else coalesce(` + oldSharedStarted + `, now()) end`
 }
 
-// heldBy is the update of the row's cause, set_by, started_at and shared_started_at by a write that
-// moves both ends to newEnd or leaves later ends already recorded, Record's and Strike's. Where it
-// sets until (setsEnd) the row holds one hold after it, the hold of every transport, so the row
-// takes the write's cause and process and that hold's start (sharedStart); where it leaves a later
-// until, the REST hold keeps its own. shared_started_at holds that hold's start where a REST call's
-// primary limit still holds past it, and is null where the row holds one hold.
 func heldBy(newEnd string) string {
 	start := sharedStart(newEnd)
 	return `cause = case when ` + setsEnd(newEnd) + ` then excluded.cause else l.cause end,
@@ -316,12 +283,6 @@ func heldBy(newEnd string) string {
 		shared_started_at = case when l.until > greatest(` + oldSharedEnd + `, ` + newEnd + `) then ` + start + ` end`
 }
 
-// heldByREST is heldBy for a REST call's primary limit, which moves until alone (RecordRESTPrimary):
-// the row takes the write's cause and process where it sets until, and its start where it begins a
-// new REST hold: on a row whose hold has ended, or one of another cause, or one an older build
-// wrote. The part of the hold that holds every transport stays where it was, and where the REST
-// hold now ends after it, shared_started_at keeps that part's start, which the row's start named
-// while the two were one hold.
 func heldByREST(newUntil string) string {
 	return `cause = case when ` + setsEnd(newUntil) + ` then excluded.cause else l.cause end,
 		set_by = case when ` + setsEnd(newUntil) + ` then excluded.set_by else l.set_by end,
@@ -431,8 +392,6 @@ const StrikeReset = time.Hour
 //
 // A strike is a secondary limit, which holds every transport for at least its own wait
 // (strikeEnd): shared_until and until each move to it, or stay at a later end already recorded.
-// It answers the hold that holds every transport, the one it set or extended, with the write's
-// cause and process where it sets the end (heldBy).
 var strike = `
 	insert into github_rate_limits as l (scope, until, shared_until_writes, strikes, struck_at, updated_at, cause, set_by, started_at)
 	values ($1, now() + greatest(make_interval(secs => $2), interval '1 minute'), 1, 1, now(), now(), $4, $5, now())

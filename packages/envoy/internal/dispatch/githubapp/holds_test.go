@@ -102,8 +102,6 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	if cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-a/1" {
 		t.Fatalf("the row of installation 7 holds cause %s and set_by %s, want primary_limit set by dispatch-a/1", cause, setBy)
 	}
-	// A REST call's primary limit holds the installation's REST calls alone, so its hold is
-	// reported for each REST rate resource it stops (wantRESTOnlyHolds).
 	restResources := []string{githubrate.Core, "search", "code_search"}
 	wantRESTOnlyHolds(t, fromA, InstallationScope(7), "7", started, until, githubrate.CausePrimaryLimit, restResources)
 
@@ -243,10 +241,8 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 		id              string
 		stops           githubrate.Stops
 		stopsName       string
-		// restResources, where a REST call's primary limit holds the installation's REST calls
-		// alone, are the rate resources the hold stops, each reported as a hold of its own.
-		restResources []string
-		cause         githubrate.Cause
+		restResources   []string
+		cause           githubrate.Cause
 	}{{
 		name: "a REST read with no request remaining",
 		answer: func(w http.ResponseWriter, _ *http.Request) {
@@ -423,10 +419,6 @@ func TestTwoHoldsOfOneAppScopeThatStartInOneMillisecondHaveTwoIDs(t *testing.T) 
 	}
 }
 
-// wantRESTOnlyHolds holds got, the holds a message carries of one REST-only hold on an
-// installation's scope, to one hold for each REST rate resource the hold stops: stops resource and
-// that resource, the hold's start, end and cause, and an id of the scope, the resource and the
-// start, <scope>/<resource>@<start>, since the event store keeps one row for each hold id.
 func wantRESTOnlyHolds(t *testing.T, got []githubrate.Hold, scope, id string, started, until time.Time, cause githubrate.Cause, resources []string) {
 	t.Helper()
 	byName := map[string]githubrate.Hold{}
