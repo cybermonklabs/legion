@@ -83,9 +83,7 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	release := lockArtifacts(t, rig.database)
 	checked, started, answered := rig.served.heartbeatChecks.Load(), rig.served.roomReadsStarted.Load(), rig.served.roomReadsAnswered.Load()
 	fake.Set(next)
-	waitUntil(t, "the three sockets' checks after the access writes to return, their project reads held", func() bool {
-		return rig.served.heartbeatChecks.Load() >= checked+3
-	})
+	checksReturnAlone(t, rig.served, "the three sockets' checks after the access writes to return, their project reads held", checked, 3)
 	if reads := rig.served.roomReadsStarted.Load() - started; reads != 3 {
 		t.Fatalf("the check after the access writes started %d project reads, want one for each of the three sockets", reads)
 	}
@@ -195,9 +193,7 @@ func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 		t.Helper()
 		checked := rig.served.heartbeatChecks.Load()
 		next := driveHeartbeats(t, fake, at, 1, check, 1)
-		waitUntil(t, fmt.Sprintf("the socket's check %s after the upgrade to return", at.Sub(opened)), func() bool {
-			return rig.served.heartbeatChecks.Load() > checked
-		})
+		checksReturnAlone(t, rig.served, fmt.Sprintf("the socket's check %s after the upgrade to return", at.Sub(opened)), checked, 1)
 		return next
 	}
 	next := checkAt(read)

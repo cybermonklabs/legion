@@ -1797,9 +1797,7 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringACheckIsCheckedAtOnceOnce(t *test
 	if ended(socket.ctx.Done()) {
 		t.Fatalf("the live socket ended (%v) at its kept end, want it open on the broker's fresh answer", context.Cause(socket.ctx))
 	}
-	waitUntil(t, "the held check and the one at the kept end to return", func() bool {
-		return rig.served.heartbeatChecks.Load() >= checked+2
-	})
+	checksReturnAlone(t, rig.served, "the held check and the one at the kept end to return", checked, 2)
 	awaitArmedAt(t, fake, "the check one check after the kept end", kept.Add(check))
 	if got := rig.served.heartbeatChecks.Load() - checked; got != 2 {
 		t.Fatalf("%d checks returned with the clock at the kept end, want 2: the held one and one at once after it", got)
@@ -1872,21 +1870,29 @@ func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *tes
 	}
 }
 
-// holdViewerGate holds the live socket's sight gate in its viewer read: an ACCESS EXCLUSIVE lock
-// on project_access, which the read's statement names (access.Resolve's VisibleProjectsSQL, through
+// holdViewerGate holds the live socket's sight gate in its viewer read (holdLiveUpgradeRead) on
+// project_access, which the read's statement names (access.Resolve's VisibleProjectsSQL, through
 // accessrule.PersonSeesProjectSQL) and which nothing else the gate's rows run reads or writes: not
 // the resolution of a sign-in or a broker token, not a broker token's session tie
-// (access.TieSession), not a sign-out's writes and not a check's reads. It answers once a backend of
-// the test's own database waits on a lock (lockWaiters), which is that read, and the release.
+// (access.TieSession), not a sign-out's writes and not a check's reads.
 func holdViewerGate(t *testing.T, database *store.Store, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
 	t.Helper()
-	release := holdLock(t, database, `lock table project_access in access exclusive mode`)
+	return holdLiveUpgradeRead(t, database, "project_access", "viewer read", upgrade)
+}
+
+// holdLiveUpgradeRead holds the live upgrade that upgrade dials in its read of table, under an
+// ACCESS EXCLUSIVE lock on table; read is what its waits call that read. It answers once a backend
+// of the test's own database waits on a lock (lockWaiters), which is that read where nothing else
+// reads or writes table while the lock is held, and the release.
+func holdLiveUpgradeRead(t *testing.T, database *store.Store, table, read string, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
+	t.Helper()
+	release := holdLock(t, database, "lock table "+table+" in access exclusive mode")
 	held := upgrade()
-	waitUntil(t, "the live upgrade's viewer read to wait on the lock of project_access", func() bool {
+	waitUntil(t, "the live upgrade's "+read+" to wait on the lock of "+table, func() bool {
 		return ended(held.answered) || lockWaiters(t, database) > 0
 	})
 	if ended(held.answered) {
-		t.Fatalf("the live upgrade was answered (%v) before its viewer read waited on the lock", held.err)
+		t.Fatalf("the live upgrade was answered (%v) before its %s waited on the lock", held.err, read)
 	}
 	return held, release
 }
@@ -1975,6 +1981,40 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 	socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, nil, "the revoked token's live upgrade")
 	pair.b.clock.Set(next)
 	testwait.Receive(t, "the upgrade's answer while its viewer read waits on the lock", upgrade.answered)
+	requireUpgradeRefused(t, pair.b.served, upgrade, http.StatusUnauthorized, "TOKEN_REVOKED", "the revoked personal token's live upgrade")
+	release()
+}
+
+// A personal token's live upgrade is checked while it waits in its read of whether its page's
+// build is retired (serveLiveSocket's retiredBuild), as while its viewer gate's read waits. The
+// fleet serves one dashboard build, whose entry chunk the page names, so the read reaches
+// dashboard_builds, which nothing else reads or writes while the row holds it, and waits there
+// (holdLiveUpgradeRead). The token is revoked through A, B's clock moves a check at a time to the
+// end of B's entry for the token, whose check refuses it and cancels the read, and the upgrade is
+// refused 401 TOKEN_REVOKED, what a request with the token is answered, never 101.
+//
+// Control: serveLiveSocket upgrading whatever ended the read, without its socketCheckEndOf case,
+// answers 101, and the row fails at its refusal.
+func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsBuildReadWaits(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	pair := newCheckPair(t, check)
+	id, secret := pair.mint(t, map[string]any{"name": "the build read's token", "scopes": []string{model.ScopePerson}})
+	const entry = "/assets/index-live.js"
+	publishBuild(t, pair.database, "build-live", entry)
+	registerProcess(t, pair.database, "build-live", 0)
+	opened := pair.b.clock.Now()
+	upgrade, release := holdLiveUpgradeRead(t, pair.database, "dashboard_builds", "read of its page's build", func() *heldUpgrade {
+		return dialHeld(t, pair.b.wsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"="+entry), withBearer(secret))
+	})
+	awaitArmedAt(t, pair.b.clock, "the upgrade's first check while its build read waits", opened.Add(check))
+	if response := pair.a.serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.cookie); response.Code != http.StatusNoContent {
+		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
+	}
+	next := opened.Add(identity.IdentityCacheTTL)
+	socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, nil, "the revoked token's live upgrade")
+	pair.b.clock.Set(next)
+	testwait.Receive(t, "the upgrade's answer while its build read waits on the lock", upgrade.answered)
 	requireUpgradeRefused(t, pair.b.served, upgrade, http.StatusUnauthorized, "TOKEN_REVOKED", "the revoked personal token's live upgrade")
 	release()
 }
@@ -2140,15 +2180,17 @@ func (s *heldProofStore) holdNext(t *testing.T) (release func()) {
 	return release
 }
 
-// A broker token's live upgrade whose kept answer ends while it spends its proof is admitted on
-// the broker's fresh answer: the upgrade's verification read the answer the broker gave it, kept
-// until U, and the socket keeps that end, passed by the time the upgrade has resolved its caller,
-// so the sight gate asks the broker afresh before it answers (brokerTokenLiveAtUpgrade), waiting a
-// whole check for that answer however long before then U passed, and a sound token is admitted.
-// The verifier's clock moves to U, or to two checks past U, while the proof store holds the
-// upgrade's spend (heldProofStore); let go, the upgrade is answered 101 once one introspection has
-// asked the broker, whose fresh answer has moved the socket's kept end five seconds on, and the
-// socket's first check is armed one check after the upgrade.
+// A broker token's live upgrade whose kept answer ends while it spends its proof is checked at once,
+// by the broker's fresh answer before the 101, and admitted on that answer; its socket's first check
+// falls one check after the upgrade. The upgrade's verification read the answer the broker gave it,
+// kept until U, which has passed by the time the upgrade has resolved its caller, so the sight gate
+// asks the broker afresh before it answers (brokerTokenLiveAtUpgrade), and waits a whole check for
+// that answer however long before then U passed. The verifier's clock moves to U, or to two checks
+// past U, while the proof store holds the upgrade's spend (heldProofStore); let go, the upgrade is
+// answered 101 after one introspection since the spend, the socket opens with its kept end at the
+// end of the broker's fresh answer, five seconds past the upgrade, and its first check is armed one
+// check after the upgrade. The server's bound on a check (socketCheckBound), which also bounds the
+// fresh ask on the real clock (startBoundedCheck), is an hour, since the row does not measure it.
 //
 // Control: brokerTokenActor setting the socket's kept end to the zero time, as a read of the
 // verifier's cache after the spend finds when the answer has ended there, admits both upgrades
@@ -2173,6 +2215,7 @@ func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t
 			opened := fake.Now()
 			spends := newHeldProofStore()
 			rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) { o.Replay = spends }))
+			rig.served.socketCheckBound = time.Hour
 			caller := newBrokerCaller(t)
 			const token = "a-token-whose-kept-answer-ends-during-its-upgrades-spend"
 			rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
