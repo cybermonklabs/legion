@@ -458,7 +458,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the experiment variants of %s: %w", c.Token, err)
 		}
-		spec.Variants, spec.Prompt.VariantInstructionsPaths = arms.Variants, arms.Instructions
+		spec.Variants, spec.Prompt.VariantInstructions = arms.Variants, arms.Instructions
 	}
 	// The claim's own identity is the six variables its commits carry (GitIdentity.Env), and a
 	// failed mint of it fails the launch. Every role's — Legion's six and each role the deployment
@@ -1137,6 +1137,9 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		fragment += fmt.Sprintf(" Legion's role instructions changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
 			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+
 			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
+	case supervise.SessionLossBackendChanged, supervise.SessionLossClaudeRoleChanged:
+		fragment += fmt.Sprintf(" The previous session %q does not match this backend or Claude Code role. "+
+			"This is a new session, and the old transcript was not deleted. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossResumeDirectoryUnknown:
 		fragment += fmt.Sprintf(" The pod you run in, which an earlier release made on another worker image, cannot show that its Oh My Pi resumes a session in its launch directory, "+
 			"so the session %q this claim recorded was not resumed: it could have run in the directory it was saved in rather than this workspace. "+
