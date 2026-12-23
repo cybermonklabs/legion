@@ -252,8 +252,8 @@ def run(args):
     # The receipt carries the private packet's case IDs and revisions.
     os.umask(0o077)
     try:
-        # A receipt that cannot be written, or that the report would not find, must stop the export
-        # before the packet exists: the report reads only `*.json` receipts.
+        # Check the receipt path before the packet exists: it must end in .json, the only receipts
+        # the report reads, and must not exist yet, not even as a dangling link.
         if args.receipt.suffix != '.json':
             raise ValueError('--receipt must end in .json')
         if os.path.lexists(args.receipt):
