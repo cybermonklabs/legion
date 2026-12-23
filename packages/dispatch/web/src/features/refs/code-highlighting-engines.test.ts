@@ -3,6 +3,7 @@ import { bundledLanguages } from "shiki";
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import { createOnigurumaEngine } from "shiki/engine/oniguruma";
+import { ONIGURUMA_LANGUAGES } from "./code-highlighting-languages";
 import type { CodeLanguage } from "./code-languages";
 
 const corpus = {
@@ -60,13 +61,21 @@ for (const language of Object.keys(corpus) as CodeLanguage[]) {
       // Both reference themes must actually highlight the fixture.
       for (const lines of reference)
         expect(new Set(lines.flat().map((token) => token[1])).size).toBeGreaterThan(1);
-      const candidate = themes.map((theme) =>
-        tokens(javascript, process.env.SHIKI_THEME_CONTROL === "1" ? themes[1] : theme)
-      );
+      const candidate = themes.map((theme) => tokens(javascript, theme));
+      const fallback = ONIGURUMA_LANGUAGES.includes(language);
       expect(
         Bun.deepEquals(candidate, reference),
         `${language} token content, colour and font style`
-      ).toBe(true);
+      ).toBe(!fallback);
+      if (process.env.SHIKI_THEME_CONTROL === "1") {
+        const selected = fallback ? oniguruma : javascript;
+        expect(
+          Bun.deepEquals(
+            themes.map(() => tokens(selected, themes[1])),
+            reference
+          )
+        ).toBe(true);
+      }
     } finally {
       javascript.dispose();
       oniguruma.dispose();

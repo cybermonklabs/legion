@@ -1,6 +1,7 @@
 import type { CodeToken } from "@legion/proof-editor";
 import { createHighlighterCore, type HighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import { ONIGURUMA_LANGUAGES } from "./code-highlighting-languages";
 import type { CodeLanguage } from "./code-languages";
 import type { WorkerReply } from "./worker-queue";
 
@@ -32,20 +33,31 @@ const grammars = {
   coq: () => import("shiki/langs/coq.mjs"),
 } satisfies Record<CodeLanguage, () => Promise<unknown>>;
 
-let engine: Promise<HighlighterCore> | undefined;
-function highlighter(): Promise<HighlighterCore> {
-  engine ??= createHighlighterCore({
-    engine: createJavaScriptRegexEngine(),
+const engines = new Map<"javascript" | "oniguruma", Promise<HighlighterCore>>();
+
+function highlighter(language: CodeLanguage): Promise<HighlighterCore> {
+  const name = ONIGURUMA_LANGUAGES.includes(language) ? "oniguruma" : "javascript";
+  const existing = engines.get(name);
+  if (existing !== undefined) return existing;
+  const engine =
+    name === "oniguruma"
+      ? import("shiki/engine/oniguruma").then(({ createOnigurumaEngine }) =>
+          createOnigurumaEngine(import("shiki/wasm"))
+        )
+      : createJavaScriptRegexEngine();
+  const created = createHighlighterCore({
+    engine,
     langs: [],
     themes: [
       import("shiki/themes/github-light-high-contrast.mjs"),
       import("shiki/themes/github-dark-default.mjs"),
     ],
   }).catch((error: unknown) => {
-    engine = undefined;
+    engines.delete(name);
     throw error;
   });
-  return engine;
+  engines.set(name, created);
+  return created;
 }
 const loading = new Map<CodeLanguage, Promise<void>>();
 
@@ -55,7 +67,7 @@ function reply(answer: HighlightReply): void {
 
 self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
   try {
-    const highlighterReady = await highlighter();
+    const highlighterReady = await highlighter(data.language);
     const load = grammars[data.language];
     let ready = loading.get(data.language);
     if (ready === undefined) {

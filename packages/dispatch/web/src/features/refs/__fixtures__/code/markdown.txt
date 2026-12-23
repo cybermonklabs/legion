@@ -42,3 +42,19 @@ A **bold** label and *emphasis*, with [a link](https://example.com/).
 - [ ] waiting
 
 `counter_5` is literal.
+
+[[a[a[a[a[az]]]]]](https://example.com)
+
+[[a[a[a[a[a[az]]]]]]](https://example.com)
+
+[[a[a[a[a[a[a[a[az]]]]]]]]](https://example.com)
+
+[[a[a[a[a[a[a[a[a[a[a[a[az]]]]]]]]]]]]](https://example.com)
+
+[link](http://x.example/(((((hello))))))
+
+[link](http://x.example/((((((hello)))))))
+
+[link](http://x.example/((((((((hello)))))))))
+
+[link](http://x.example/((((((((((((hello)))))))))))))

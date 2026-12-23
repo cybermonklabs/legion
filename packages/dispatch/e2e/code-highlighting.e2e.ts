@@ -581,7 +581,7 @@ test("every known block is coloured when the highlighter's first load is slow", 
   }
 });
 
-test("JavaScript and SQL code blocks are coloured without downloading WebAssembly", async ({
+test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", async ({
   page,
   context,
 }) => {
@@ -614,6 +614,16 @@ test("JavaScript and SQL code blocks are coloured without downloading WebAssembl
     .poll(() => tokenColourCount(sql.locator('pre[data-language="sql"] > code')))
     .toBeGreaterThan(1);
   expect(engineRequests).toHaveLength(0);
+
+  const go = await openConversationBody(
+    page,
+    issue.key,
+    "comment",
+    "```go\npackage demo\nfunc f() { F[A[A[A[A[A[int]]]]]](0) }\n```"
+  );
+  const nested = go.locator('pre[data-language="go"] > code');
+  await expect.poll(() => tokenColourCount(nested)).toBeGreaterThan(1);
+  expect(engineRequests).toHaveLength(1);
 });
 
 const wideCode = `widths = [${Array.from({ length: 120 }, (_, index) => index).join(", ")}]`;

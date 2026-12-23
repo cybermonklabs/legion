@@ -47,3 +47,15 @@ func firstMatch5(rows []int) (int, bool) {
     }
     return 0, false
 }
+
+package demo
+func f() { F[A[A[A[A[A[int]]]]]](0) }
+
+package demo
+func f() { F[A[A[A[A[A[A[int]]]]]]](0) }
+
+package demo
+func f() { F[A[A[A[A[A[A[A[A[int]]]]]]]]](0) }
+
+package demo
+func f() { F[A[A[A[A[A[A[A[A[A[A[A[A[int]]]]]]]]]]]]](0) }

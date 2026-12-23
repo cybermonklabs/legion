@@ -42,3 +42,7 @@ constexpr auto lookup_5(const std::vector<T>& rows) -> std::optional<T> {
   }
   return std::nullopt;
 }
+
+std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<int>>>>>>>> function_name() { return {}; }
+
+std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<std::vector<int>>>>>>>>>>>> function_name() { return {}; }
