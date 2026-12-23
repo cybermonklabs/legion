@@ -3849,7 +3849,10 @@ test.each([
       expect((tool.parameters as z.ZodType).parse(parameters)).toEqual(parameters);
     }
     expect(posted).toEqual(
-      selectors.map((selector) => [route, { grantId: "controller-grant-1", ...target, ...selector }])
+      selectors.map((selector) => [
+        route,
+        { grantId: "controller-grant-1", ...target, ...selector },
+      ])
     );
   }
 );
