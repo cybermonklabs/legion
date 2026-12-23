@@ -46,26 +46,36 @@ debian_image_debs = repository_rule(
     },
 )
 
+_MERGED_USR = "bin sbin lib lib32 lib64 libx32"
+
 def _merged_usr_layer_impl(ctx):
     tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
     layer = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
         command = r"""
 set -euo pipefail
+listing=$("$1" --format=mtree --options='!all,!use-set,type,link' -cf - "@$2")
 rewrite=()
-for dir in bin sbin lib lib32 lib64 libx32; do
-    rewrite+=(
-        -s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S"
-        -s "|^\(\./\)\{0,1\}$dir$|\1usr/$dir|S"
-    )
+for dir in $4; do
+    top=$(printf '%s\n' "$listing" | awk -v name="./$dir" '$1 == name')
+    if [ -z "$top" ] || [[ "$top" == *" type=dir"* ]]; then
+        exact=(-s "|^\(\./\)\{0,1\}$dir$|\1usr/$dir|S")
+    elif [[ "$top" == *" type=link"* && "$top " == *" link=usr/$dir "* ]]; then
+        exact=(-s "|^\(\./\)\{0,1\}$dir$||S")
+    else
+        echo "$2: $top is neither a directory nor the base's usr/$dir link" >&2
+        exit 1
+    fi
+    # A hard link's target is a member name, which -s rewrites too, so the link follows it.
+    rewrite+=(-s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S" "${exact[@]}")
 done
 "$1" -cf "$3" "${rewrite[@]}" "@$2"
 """,
-        arguments = [tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
+        arguments = [tar.tarinfo.binary.path, ctx.file.packages.path, layer.path, _MERGED_USR],
         inputs = [ctx.file.packages],
         tools = tar.default.files,
         outputs = [layer],
-        env = tar.tarinfo.default_env,
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
         mnemonic = "DebianMergedUsrLayer",
     )
     return [DefaultInfo(files = depset([layer]))]
@@ -74,6 +84,34 @@ _merged_usr_layer = rule(
     implementation = _merged_usr_layer_impl,
     attrs = {"packages": attr.label(allow_single_file = [".tar"], mandatory = True)},
     toolchains = ["@tar.bzl//tar/toolchain:type"],
+)
+
+def _merged_usr_test_impl(ctx):
+    tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
+    run = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        output = run,
+        content = "#!/usr/bin/env bash\nexec bash %s %s '%s' %s %s\n" % (
+            ctx.file._check.short_path,
+            tar.tarinfo.binary.short_path,
+            _MERGED_USR,
+            ctx.file.packages.short_path,
+            " ".join([layer.short_path for layer in ctx.files.layers]),
+        ),
+        is_executable = True,
+    )
+    runfiles = ctx.runfiles(files = [ctx.file._check, ctx.file.packages] + ctx.files.layers, transitive_files = tar.default.files)
+    return [DefaultInfo(executable = run, runfiles = runfiles)]
+
+_merged_usr_test = rule(
+    implementation = _merged_usr_test_impl,
+    attrs = {
+        "layers": attr.label_list(allow_files = True, mandatory = True),
+        "packages": attr.label(allow_single_file = [".tar"], mandatory = True),
+        "_check": attr.label(default = "//bazel/images:merged-usr-check.sh", allow_single_file = True),
+    },
+    toolchains = ["@tar.bzl//tar/toolchain:type"],
+    test = True,
 )
 
 def debian_layers(name, base, repos):
@@ -118,4 +156,11 @@ def debian_layers(name, base, repos):
         mode = "0644",
         create_parents = False,
     )
-    return [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]
+    layers = [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]
+    _merged_usr_test(
+        name = name + "_merged_usr_test",
+        size = "small",
+        layers = layers,
+        packages = ":" + name + "_packages_unmapped",
+    )
+    return layers
