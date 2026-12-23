@@ -133,8 +133,8 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 // client named after instance), with the whole of its failure path: a start that failed writes the
 // line that ends it (startFailureLine, naming environment's credential when the start met a refusal
 // of it) to lines, and calls exit with 1. main passes the log package's logger and exitListener,
-// so the line is the last the start writes, as log.Fatal wrote it, and the process writes what its
-// event Log still queues and ends 1 after it. A failed connect leaves no connection to close: each
+// so the line is the last the start writes, as log.Fatal wrote it, and the process ends 1 after it
+// at once. A failed connect leaves no connection to close: each
 // of its tries closed its own client before it returned. The error returns only when exit does, as
 // a test's exit does, so a test runs the step's whole failure on the start's held clock
 // (heldStart) without ending its process.

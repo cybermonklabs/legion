@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,8 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"os"
-	"os/exec"
 	"regexp"
 	"runtime"
 	"slices"
@@ -26,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -535,37 +533,49 @@ func TestTheStoppingRecordFollowsAProcessRecordInProgress(t *testing.T) {
 	}
 }
 
-// A registration record keeps at most censusSuppliedBytes of each string its client supplies,
-// cut at a character boundary, and none of the memory the body was decoded into: with the
-// process's Log installed and its output held, so the records wait in its queue, registrations
-// whose session id, plugin and version run to a megabyte each, and registrations whose short
-// session id is trimmed out of a megabyte of spaces, grow the heap by a few records' worth while
-// they wait, where keeping what they supplied would hold megabytes. Once the output takes them
-// again each record names the cut strings. The route refuses each for its reserved session id,
-// after it noted the body.
+// A registration keeps none of the memory its body was decoded into, wherever the listener keeps
+// what it supplied: its census record keeps at most censusSuppliedBytes of each string its client
+// supplies, cut at a character boundary, and its trimmed session id is a string of its own in its
+// session start line and in every registry that holds the session. With the process's Log
+// installed and its output held, so the records and lines wait in its queue, registrations whose
+// session id, plugin and version run to a megabyte each, which the route refuses for their
+// reserved session id after it noted the body, and registrations it accepts whose session id is
+// trimmed out of spaces that bring the body near its limit grow the heap by less than the queue's
+// byte bound while they wait, where keeping what they supplied would hold megabytes for each. Once
+// the output takes them again each record names the cut strings and each start line the trimmed
+// session id.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log, and the test reads the heap, which tests beside it would grow.
-func TestARegistrationRecordKeepsABoundOfEachSuppliedString(t *testing.T) {
+func TestARegistrationKeepsNoneOfTheMemoryItsBodyWasDecodedInto(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "census-supplied", time.Hour)
 	sink := &heldSink{}
 	c := newTestCensusRecords(t, sink)
-	route := c.registrationRoute(subscribeHandler(&listenerDeps{records: c}, "census-supplied", logging.NewWithWriter("census-supplied", io.Discard)))
-	const megabyte = 1 << 20
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	deps := onStillClock(&listenerDeps{records: c, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
+	route := c.registrationRoute(subscribeHandler(deps, "census-supplied", logging.NewWithWriter("census-supplied", io.Discard)))
+	// queueBytes is eventline's bound on the bytes its queue holds.
+	const megabyte, queueBytes = 1 << 20, 4 << 20
 	// The cut at censusSuppliedBytes falls inside the session id's two-byte é, so the record
 	// keeps the bytes before it.
 	longKept := contracts.TaskSubagentPrefix + strings.Repeat("s", censusSuppliedBytes-len(contracts.TaskSubagentPrefix)-1)
 	long := marshalled(t, map[string]string{
 		"session_id": longKept + "é" + strings.Repeat("s", megabyte), "plugin": strings.Repeat("p", megabyte), "plugin_version": strings.Repeat("v", megabyte),
 	})
-	paddedKept := contracts.TaskSubagentPrefix + "padded"
-	padded := marshalled(t, map[string]string{"session_id": paddedKept + strings.Repeat(" ", megabyte), "plugin": "pi-envoy", "plugin_version": "1.2.3"})
-	register := func(body string) {
+	paddedID := func(i int) string { return fmt.Sprintf("ses_census_padded_%02d", i) }
+	// Each padded body is made where it is sent, so the test itself holds none of it.
+	padded := func(i int) string {
+		return marshalled(t, map[string]any{
+			"session_id": paddedID(i) + strings.Repeat(" ", apiBodyLimit-4<<10), "topics": []string{}, "self_subscribed": true,
+			"delivery": map[string]any{"consumer": true, "epoch": "e"}, "plugin": "pi-envoy", "plugin_version": "1.2.3",
+		})
+	}
+	register := func(body string, want int) {
 		request := httptest.NewRequest(http.MethodPost, subscribeRoute, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		answer := httptest.NewRecorder()
 		route.ServeHTTP(answer, request)
-		if answer.Code != http.StatusBadRequest {
-			t.Fatalf("the registration answered %d %s, want the 400 of its reserved session id", answer.Code, answer.Body)
+		if answer.Code != want {
+			t.Fatalf("the registration answered %d %.400s, want %d", answer.Code, answer.Body, want)
 		}
 	}
 	heap := func() int64 {
@@ -575,85 +585,48 @@ func TestARegistrationRecordKeepsABoundOfEachSuppliedString(t *testing.T) {
 		return int64(stats.HeapAlloc)
 	}
 	blocked, release := sink.holdNext()
-	register(padded)
+	register(long, http.StatusBadRequest)
 	testwait.Receive(t, "the first registration record's write to wait in the sink", blocked)
 	before := heap()
 	const each = 8
-	for range each {
-		register(long)
-		register(padded)
+	for i := range each {
+		register(padded(i), http.StatusOK)
+		register(long, http.StatusBadRequest)
 	}
-	// Kept whole, what the registrations supplied would hold at least a megabyte for each of them:
-	// the megabyte of spaces each trimmed session id was cut out of.
-	if grown := heap() - before; grown > 4*megabyte {
-		t.Fatalf("while %d registration records wait in the queue the heap grew %d bytes, want a few records' worth, under %d", 2*each, grown, 4*megabyte)
+	// Kept whole, what the registrations supplied would hold at least a megabyte for each of them,
+	// and four for each accepted one: the spaces its trimmed session id was cut out of.
+	if grown := heap() - before; grown > queueBytes {
+		t.Fatalf("while %d registration records and %d session start lines wait in the queue the heap grew %d bytes, want under the queue's bound, %d", 2*each, each, grown, queueBytes)
 	}
 	release()
-	// Bytes returns once the Log's writer has written its queue, the records among it.
-	lines.Bytes()
+	// Entries returns once the Log's writer has written its queue, the records among it.
+	var started []string
+	for _, entry := range lines.Entries(t) {
+		if entry["event"] == "envoy.session_start" {
+			started = append(started, fmt.Sprint(entry["session"]))
+		}
+	}
+	var wantStarted []string
+	for i := range each {
+		wantStarted = append(wantStarted, paddedID(i))
+	}
+	if !slices.Equal(started, wantStarted) {
+		t.Fatalf("the accepted registrations wrote session start lines for %.200q, want %q", started, wantStarted)
+	}
 	records := censusRecordsOf(t, sink.String())
 	if len(records) != 1+2*each {
 		t.Fatalf("the registrations wrote %d census records, want %d", len(records), 1+2*each)
 	}
 	for i, record := range records {
-		want := map[string]any{"session_id": paddedKept, "plugin": "pi-envoy", "plugin_version": "1.2.3"}
+		want := map[string]any{"session_id": longKept, "plugin": strings.Repeat("p", censusSuppliedBytes), "plugin_version": strings.Repeat("v", censusSuppliedBytes)}
 		if i%2 == 1 {
-			want = map[string]any{"session_id": longKept, "plugin": strings.Repeat("p", censusSuppliedBytes), "plugin_version": strings.Repeat("v", censusSuppliedBytes)}
+			want = map[string]any{"session_id": paddedID(i / 2), "plugin": "pi-envoy", "plugin_version": "1.2.3"}
 		}
 		for key, value := range want {
 			if record[key] != value {
 				t.Fatalf("record %d's %s is %.80q (%d bytes), want %.80q (%d bytes)", i+1, key, record[key], len(fmt.Sprint(record[key])), value, len(fmt.Sprint(value)))
 			}
 		}
-	}
-}
-
-// exitCopyEnv marks the copy of this test binary that TestAnExitAfterTheLogsStartWritesWhatWasQueued
-// starts, which queues census records and exits through exitListener with exitCopyCode.
-const (
-	exitCopyEnv  = "ENVOY_LISTENER_EXIT_COPY"
-	exitCopyCode = 3
-)
-
-// slowSink writes each write to w after pause, as a standard error that takes its lines slowly.
-type slowSink struct {
-	w     io.Writer
-	pause time.Duration
-}
-
-func (s slowSink) Write(p []byte) (int, error) {
-	time.Sleep(s.pause)
-	return s.w.Write(p)
-}
-
-// An exit after the Log's start writes what was queued before it (exitListener): a copy of this
-// test binary installs a Log, queues three process records and the stopping record for a standard
-// error that takes each write 100 ms after it is given, and exits through exitListener. The copy
-// ends with exitListener's code, and its standard error holds all four records, numbered from 1,
-// the stopping record last, where os.Exit alone would end it with them still queued.
-func TestAnExitAfterTheLogsStartWritesWhatWasQueued(t *testing.T) {
-	t.Parallel()
-	if os.Getenv(exitCopyEnv) != "" {
-		// The copy runs this test alone, so the Log it installs is no other test's.
-		eventlinetest.Install(t, eventline.Listener, "exit-copy", time.Hour)
-		c := newCensusRecords(logging.NewWithWriter("exit-copy", slowSink{w: os.Stderr, pause: 100 * time.Millisecond}), metrics.NewProcessIdentity(), "exit-copy", time.Hour)
-		for range 3 {
-			c.write(censusRecordProcess)
-		}
-		c.stopping(nil, nil)
-		exitListener(exitCopyCode)
-		t.Fatal("exitListener returned")
-	}
-	// The copy runs for about half a second, its four slow writes, so a minute only guards
-	// against a hang.
-	stdout, stderr, err := testwait.RunChild(t, os.Args[0], time.Minute, "^TestAnExitAfterTheLogsStartWritesWhatWasQueued$", exitCopyEnv+"=1")
-	var exited *exec.ExitError
-	if !errors.As(err, &exited) || exited.ExitCode() != exitCopyCode {
-		t.Fatalf("the copy ended %v, want exit status %d from exitListener\nstdout:\n%s\nstderr:\n%s", err, exitCopyCode, stdout, stderr)
-	}
-	records := censusRecordsOf(t, stderr)
-	if seqs := censusRecordSeqs(records); !slices.Equal(seqs, []uint64{1, 2, 3, 4}) || records[3]["kind"] != censusRecordStopping {
-		t.Fatalf("the copy's standard error holds the records %v, want 1 to 4, the stopping record last:\n%s", seqs, stderr)
 	}
 }
 

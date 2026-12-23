@@ -1459,16 +1459,137 @@ var listenerCISummaryTick = listenerBuildDuration("ciSummaryTickBuild", ciSummar
 // is empty in every other build, which keeps eventline's interval.
 var eventMarkIntervalBuild string
 
+// eventQueueLengthBuild is a test build's count of entries the event Log's queue holds
+// (eventline.QueueLength), which a test that runs the listener's binary sets with -ldflags
+// "-X main.eventQueueLengthBuild=<n>" so that a few lines and records fill it. It is empty in every
+// other build, which keeps eventline's length.
+var eventQueueLengthBuild string
+
 // listenerEventLineOptions is how main starts the process's event Log: its first mark awaits the
-// listener's count of the roles it holds (eventline.RegisterRolesHeld), and it marks every
-// eventMarkIntervalBuild where a build set that. A value that is no positive duration stops the
-// binary.
+// listener's count of the roles it holds (eventline.RegisterRolesHeld), it marks every
+// eventMarkIntervalBuild, and its queue holds eventQueueLengthBuild entries, each where a build
+// set it. A value that is no positive duration or no positive count stops the binary.
 func listenerEventLineOptions() []eventline.Option {
 	options := []eventline.Option{eventline.AwaitRolesHeld()}
 	if interval := listenerBuildDuration("eventMarkIntervalBuild", eventMarkIntervalBuild, 0); interval > 0 {
 		options = append(options, eventline.MarkEvery(interval))
 	}
+	if eventQueueLengthBuild != "" {
+		entries, err := strconv.Atoi(eventQueueLengthBuild)
+		if err != nil || entries <= 0 {
+			panic("main.eventQueueLengthBuild is " + strconv.Quote(eventQueueLengthBuild) + ", which is no positive count")
+		}
+		options = append(options, eventline.QueueLength(entries))
+	}
 	return options
+}
+
+// eventLinesHeldBuild is a test build's hold of the event Log's writer, which a test that runs the
+// listener's binary sets with -ldflags "-X main.eventLinesHeldBuild=<mode>" (startHeldLines): the
+// writer writes nothing, as for a standard error that takes nothing, while the listener's own log
+// goes on. With 1 the hold begins at the Log's start and ends when the process receives SIGUSR2.
+// With heldLinesOnSignal it begins at the first SIGUSR2 and ends at the next; once the writer is
+// held, the listener writes eventLinesHeldLine on standard error, apart from the Log. It is empty
+// in every other build, and a build that set it to anything else stops.
+var eventLinesHeldBuild string
+
+// heldLinesOnSignal is the mode of eventLinesHeldBuild whose hold a signal begins.
+const heldLinesOnSignal = "signal"
+
+// eventLinesHeldLine is the line a build whose hold a signal begins writes on standard error once
+// the event Log's writer is held, so the test writes the lines it wants queued only after it.
+const eventLinesHeldLine = "envoy-listener event lines held"
+
+// startHeldLines hands the started Log, where the build holds its writer (eventLinesHeldBuild), a
+// record whose write waits for SIGUSR2 and then writes nothing: at once, or at the first SIGUSR2.
+func startHeldLines() {
+	switch eventLinesHeldBuild {
+	case "":
+	case "1":
+		released := make(chan os.Signal, 1)
+		signal.Notify(released, syscall.SIGUSR2)
+		eventline.Hand(heldLineHandler{released: released}, slog.Record{})
+	case heldLinesOnSignal:
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGUSR2)
+		go func() {
+			<-signals
+			eventline.Hand(heldLineHandler{released: signals, announces: true}, slog.Record{})
+		}()
+	default:
+		panic("main.eventLinesHeldBuild is " + strconv.Quote(eventLinesHeldBuild) + ", want 1 or " + heldLinesOnSignal)
+	}
+}
+
+// heldLineHandler is the handler of startHeldLines's record; announces writes eventLinesHeldLine
+// once the writer reaches the record.
+type heldLineHandler struct {
+	released  <-chan os.Signal
+	announces bool
+}
+
+func (heldLineHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h heldLineHandler) Handle(context.Context, slog.Record) error {
+	if h.announces {
+		_, _ = fmt.Fprintln(os.Stderr, eventLinesHeldLine)
+	}
+	<-h.released
+	return nil
+}
+
+func (h heldLineHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h heldLineHandler) WithGroup(string) slog.Handler      { return h }
+
+// heldExitsBuild is a test build's hold of the ordered stop's exit at the start of the event Log's
+// last write, which a test that runs the listener's binary sets with -ldflags
+// "-X main.heldExitsBuild=1" (startHeldExits): the stop writes exitHeldLine on standard error and
+// waits for SIGUSR1 (holdExit), so the test reads what the process still holds open before the
+// write begins, and a POST to serveErrorRoute ends /v1's Serve with an error. It is empty in every
+// other build, and a build that set it to anything but 1 stops.
+var heldExitsBuild string
+
+// serveErrorRoute closes the socket /v1 is served on, in a build that holds its exits, so Serve
+// returns that close's error, as for a socket that fails.
+const serveErrorRoute = "/test/serve-error"
+
+// exitHeldLine is the line a build that holds its exit writes on standard error at the hold.
+const exitHeldLine = "envoy-listener exit held"
+
+// exitReleases takes the SIGUSR1 that releases a held exit; nil in a build that holds none.
+var exitReleases chan os.Signal
+
+// startHeldExits takes SIGUSR1 from the Log's start on, where the build holds its exits
+// (heldExitsBuild).
+func startHeldExits() {
+	switch heldExitsBuild {
+	case "":
+	case "1":
+		exitReleases = make(chan os.Signal, 1)
+		signal.Notify(exitReleases, syscall.SIGUSR1)
+	default:
+		panic("main.heldExitsBuild is " + strconv.Quote(heldExitsBuild) + ", want 1")
+	}
+}
+
+// handleServeError serves serveErrorRoute on mux, closing ln, in a build that holds its exits.
+func handleServeError(mux *http.ServeMux, ln net.Listener) {
+	if exitReleases == nil {
+		return
+	}
+	mux.HandleFunc(http.MethodPost+" "+serveErrorRoute, func(w http.ResponseWriter, _ *http.Request) {
+		_ = ln.Close()
+		w.WriteHeader(http.StatusNoContent)
+	})
+}
+
+// holdExit holds the ordered stop's exit, in a build that holds it, until SIGUSR1.
+func holdExit() {
+	if exitReleases == nil {
+		return
+	}
+	_, _ = fmt.Fprintln(os.Stderr, exitHeldLine)
+	<-exitReleases
 }
 
 // listenerBuildDuration is value, a build variable named name, as time.ParseDuration reads it, or
@@ -1590,12 +1711,15 @@ func main() {
 		log.Fatal(err)
 	}
 	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
+	startHeldLines()
+	startHeldExits()
 	// The binary's one command besides serving, read off its first argument before anything of
 	// the listener's own start but its Log, config.Load included: envoy-listener
 	// raise-holder-epochs (runRaiseHolderEpochs). It connects to NATS, so its JetStream answers
-	// write their lines through this Log. The Log awaits a count of roles held the raise never
-	// registers, so it writes no mark: a listener's mark carries the roles its copy of the claims
-	// holds, and the raise keeps no copy.
+	// queue their lines in this Log, which the Log's writer takes while the raise runs; it exits
+	// through exitListener, which writes nothing still queued. The Log awaits a count of roles held
+	// the raise never registers, so it writes no mark: a listener's mark carries the roles its copy
+	// of the claims holds, and the raise keeps no copy.
 	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
 		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -1909,6 +2033,7 @@ func main() {
 	// is down takes none until it is back (readyzHandler). /healthz stays as it is for the probes
 	// that read it.
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
+	handleServeError(mux, ln)
 
 	// Phase 4: Both ports share the same server, routes, auth and shutdown.
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
@@ -1947,8 +2072,8 @@ func main() {
 	// reads "connect to NATS and reconcile the ... stream: "), and names the credential the hub
 	// refused, an nkey user by its public key, which is what an operator looks for in the hub's
 	// authorization (startFailureLine). main hands the step the log package's logger and
-	// exitListener, so the line is the last the start writes, and the process writes what its Log
-	// still queues and exits 1 after it.
+	// exitListener, so the line is the last the start writes, and the process exits 1 after it at
+	// once.
 	client, _ := openListenerBus(cfg, edge, instance, start, log.Default(), os.LookupEnv, exitListener)
 	startingClient.Store(client)
 	// starting is the context the bucket opens below run under, and it is context.Background() on
@@ -3200,15 +3325,17 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 	deadline := time.Now().Add(listenerStopBudget())
 	stopListener(logger, parts, loops)
 	parts.records.testHooks().exiting()
+	holdExit()
 	eventline.StopBy(deadline)
 	os.Exit(1)
 }
 
 // exitListener ends the process with code on every exit after eventline.Start but the ordered
-// shutdown's (shutdownListener): it first stops the event Log, which writes the lines and census
-// records still queued, waiting at most eventline.Stop's bound, since os.Exit alone loses them.
+// shutdown's (shutdownListener), at once and with nothing still queued written, as a kill ends a
+// process: the lines and census records still queued are lost, and the readings take that
+// lifetime as a killed one's, while a write here would hold a failed start, or a store found
+// converted, for as long as a standard error that takes nothing lets it.
 func exitListener(code int) {
-	eventline.Stop()
 	os.Exit(code)
 }
 

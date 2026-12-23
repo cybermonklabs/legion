@@ -115,17 +115,6 @@ func TestListenerPodGracesCoverTheStopBudget(t *testing.T) {
 	}
 }
 
-// The ordered shutdown's exit writes the event Log's queue until listenerStopBudget after the stop
-// began (shutdownListener), and in a build that sets none of a test build's durations, as every
-// deployed build is, that is stopBudget, the budget TestListenerPodGracesCoverTheStopBudget holds
-// every pod's grace to: the drain adds no wait the grace does not count.
-func TestTheShutdownsDrainEndsWithinTheStopBudget(t *testing.T) {
-	t.Parallel()
-	if got := listenerStopBudget(); got != stopBudget {
-		t.Fatalf("the ordered shutdown drains its event Log until %s after the stop began, want stopBudget, %s, which every pod's grace covers with listenerGraceMargin to spare", got, stopBudget)
-	}
-}
-
 // readListenerPodGrace reads out of the golden at read the termination grace period of the pod it
 // records and the seconds container's pre-stop hook spends before SIGTERM. Each field it reads is
 // one the component is required to render, so a missing one fails here; path names the golden

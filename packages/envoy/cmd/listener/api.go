@@ -5027,7 +5027,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if !decodeRegistrationBody(w, r, refusals, &body) {
 			return
 		}
-		body.SessionID = strings.TrimSpace(body.SessionID)
+		body.SessionID = strings.Clone(strings.TrimSpace(body.SessionID)) // trimmed, it would hold the whole decoded string wherever it is kept
 		noteRegistrationBody(w, body)
 		d.records.testHooks().registrationDecoded()
 		if body.SessionID == "" {
