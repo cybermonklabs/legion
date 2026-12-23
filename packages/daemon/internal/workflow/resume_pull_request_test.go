@@ -181,10 +181,9 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 // Every read and write is the real store's.
 type pullReads struct {
 	record.Store
-	key      string
-	reads    int
-	byNumber []int
-	started  bool
+	key     string
+	reads   int
+	started bool
 }
 
 // read counts a read of issue's pull requests, where issue is s's and no start of it was written.
@@ -215,15 +214,6 @@ func (s *pullReads) PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task 
 func (s *pullReads) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task record.TaskID) (*record.PullRequest, error) {
 	s.read(task.Issue())
 	return s.Store.PullRequestRowOfTask(ctx, tx, task)
-}
-
-// A native terminal wait reads its saved selection by identity, after reading task standing.
-func (s *pullReads) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
-	pr, err := s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
-	if !s.started && pr != nil && pr.Issue == s.key {
-		s.byNumber = append(s.byNumber, number)
-	}
-	return pr, err
 }
 
 func (s *pullReads) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (*record.PullRequest, error) {
@@ -292,10 +282,9 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 // A start reads the pull request of its task once in its transaction, up to the start it writes:
 // a handler that judged its move on that row hands it on (readPull), and the started step's task
 // names that row (Standing.pull) with no read of its own; a start whose handler read none reads it
-// once where its standing is composed (standingPart). Exercise a review transition, an
-// operator's resend of a textless entry, and a person's todo restarting its owner-stopped
-// task. A saved terminal wait separately reads the task's standing and its saved pull request
-// by identity. It must not select another pull request when it renders the start.
+// once where its standing is composed (standingPart). Exercise a review transition, the tester's
+// pass of an issue with no plan rows, an operator's resend of a textless entry, and a person's todo
+// restarting its owner-stopped task. Each start names the row it read, once.
 func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 	t.Parallel()
 	readsOnce := func(t *testing.T, who string, reads *pullReads, task string, number int) {
