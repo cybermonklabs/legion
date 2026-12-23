@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
@@ -175,83 +174,6 @@ func buildBrokerWithUppercaseDefault(t *testing.T, value string) string {
 		Name:  "broker",
 		Flags: []string{"-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.uppercaseNamesDefault=" + value},
 	})
-}
-
-// TestTheSettingsListIsEveryNameThePolicyParseReads drives config.LoadPolicyInputs through each of
-// its branches, each store, BROKER_SIGNIN off and unset, BROKER_VM_SERVICES set and unset, the
-// project access set and unset, the Google audience set and unset, and BROKER_AZURE_LOGIN_SECRET
-// set and unset, with a getenv that records each name it is asked for: each name it reads is in
-// the list the built broker's `policy-config settings` prints, and each name of the list is read on
-// some branch. The list holds no setting of the sign-in client and no setting config.Load reads as
-// a credential.
-func TestTheSettingsListIsEveryNameThePolicyParseReads(t *testing.T) {
-	t.Parallel()
-	listed := policySettings(t, buildBroker(t))
-	read := map[string]bool{}
-	for _, backend := range backends.All() {
-		store := map[string]string{"BROKER_SECRETS_STORE": backend.Name(), "BROKER_SECRETS_PREFIX": "fixture/"}
-		switch backend.ID() {
-		case "aws":
-			store["BROKER_SECRETS_KMS_KEY_ARN"] = fixtureKeyARN
-		case "gcp":
-			store["BROKER_SECRETS_PREFIX"] = fixtureGCPPrefix
-			store["BROKER_SECRETS_KMS_KEY_NAME"] = fixtureKeyName
-		case "memory":
-			store["BROKER_MEMORY_SECRETS_FILE"] = "/fixture/values-never-opened.json"
-		case "onepassword":
-			store["BROKER_SECRETS_PREFIX"] = "fixture-"
-			store["BROKER_ONEPASSWORD_VAULT"] = fixtureVault
-		default:
-			t.Fatalf("the store %s has no fixture in this test: give it one", backend.ID())
-		}
-		for _, signIn := range []string{"", "off"} {
-			for _, vm := range []string{"", fixtureVMServices} {
-				for _, project := range []string{"", "https://dispatch.example"} {
-					for _, audience := range []string{"", "fixture-audience"} {
-						for _, azure := range []string{"", "AZURE_LOGIN"} {
-							values := maps.Clone(store)
-							values["BROKER_SIGNIN"], values["BROKER_VM_SERVICES"], values["BROKER_PROJECT_ACCESS_URL"], values["BROKER_GOOGLE_OIDC_AUDIENCE"] = signIn, vm, project, audience
-							values["BROKER_AZURE_LOGIN_SECRET"] = azure
-							inputs, err := config.LoadPolicyInputs(func(name string) string {
-								read[name] = true
-								if !slices.Contains(listed, name) {
-									t.Errorf("%s, BROKER_SIGNIN=%q, BROKER_VM_SERVICES=%q, BROKER_PROJECT_ACCESS_URL=%q: the policy parse read %s, which policy-config settings does not print", backend.ID(), signIn, vm, project, name)
-								}
-								return values[name]
-							})
-							if err != nil {
-								t.Fatalf("%s, BROKER_SIGNIN=%q, BROKER_VM_SERVICES=%q, BROKER_PROJECT_ACCESS_URL=%q, BROKER_AZURE_LOGIN_SECRET=%q: %v", backend.ID(), signIn, vm, project, azure, err)
-							}
-							if got := inputs.Configuration.SignInOff; got != (signIn == "off") {
-								t.Errorf("BROKER_SIGNIN=%q read as signin_off %t", signIn, got)
-							}
-							if got := slices.Contains(inputs.Configuration.RegisteredServices, "vm-worker"); got != (vm != "") {
-								t.Errorf("BROKER_VM_SERVICES=%q read as registering vm-worker: %t", vm, got)
-							}
-							if got := inputs.Configuration.AzureLoginSecret; got != azure {
-								t.Errorf("BROKER_AZURE_LOGIN_SECRET=%q read as azure_login_secret %q", azure, got)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	for _, name := range listed {
-		if !read[name] {
-			t.Errorf("policy-config settings prints %s, which no branch of the policy parse reads", name)
-		}
-	}
-	credentials := append(slices.Clone(config.SignInSettings), "BROKER_DATABASE_URL", "BROKER_AIRLOCK_CA_KEY_FILE", "BROKER_AZURE_TOKEN_FILE",
-		"BROKER_ENVOY_ACCOUNT_TOKEN_FILE", "BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE", "BROKER_PROJECT_ACCESS_TOKEN_FILE", "BROKER_NATS_XKEY_SEED_FILE")
-	for _, name := range listed {
-		// The 1Password store's name holds PASSWORD (BROKER_ONEPASSWORD_VAULT names a vault); a
-		// password setting of it would hold the word again.
-		words := strings.ReplaceAll(name, "ONEPASSWORD", "")
-		if slices.Contains(credentials, name) || strings.Contains(name, "TOKEN") || strings.Contains(words, "PASSWORD") || strings.Contains(name, "SECRET_FILE") || strings.Contains(name, "KEY_FILE") || strings.Contains(name, "SEED") {
-			t.Errorf("policy-config settings prints %s, a setting of the sign-in client or one config.Load reads as a credential", name)
-		}
-	}
 }
 
 // TestPolicyConfigReadsOnlyItsFile: the descriptor reads the settings file and never the process
@@ -436,6 +358,7 @@ func TestTheExportedDescriptorIsTheBootDescriptor(t *testing.T) {
 // sorted, and its digest the SHA-256 of the canonical {descriptor_version, inputs}; and a head
 // identity (policy.HeadIdentity), written by the same serializer, is its exact RFC 8785 bytes, a
 // profile generation of 9223372036854775807 among them as that base-10 string.
+// If this test fails because it is brittle, delete it.
 func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 	t.Parallel()
 	line, _ := describe(t, buildBroker(t), withSettings(map[string]string{

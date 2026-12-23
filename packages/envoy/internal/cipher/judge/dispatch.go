@@ -58,10 +58,6 @@ type Issue struct {
 // that is no document, leave HasSpec false and are no error at all.
 func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	base := issueURL(d.BaseURL, key)
-	// Only these three fields of the issue read are decoded. The route answers the whole
-	// issue with its artifacts, children and open asks (api.issueDetail), and the judge reads
-	// none of that, nor the assignee, which Assignee decodes on its own so the shape of one
-	// cannot break the other's read.
 	var row struct {
 		Key    string `json:"key"`
 		Title  string `json:"title"`
@@ -84,10 +80,6 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 		}
 		issue.Spec, issue.HasSpec = *doc.Markdown, true
 	case status == http.StatusNotFound, status == http.StatusBadRequest:
-		// The issue holds no document under that name (404), or what it holds is no
-		// document at all or names more than one (400, the route's NOT_DOCUMENT and
-		// ARTIFACT_REFERENCE_AMBIGUOUS). Either way there is no markdown to show the
-		// model, and an issue with no spec is still an issue the judge decides on.
 	default:
 		return Issue{}, fmt.Errorf("dispatch answered %d for the spec of issue %s", status, key)
 	}
@@ -152,9 +144,6 @@ type Ask struct {
 // request to its person.
 func (d Dispatch) Ask(ctx context.Context, id string) (Ask, error) {
 	endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v1/asks/" + url.PathEscape(id)
-	// Only these fields of the ask are decoded. The route answers the ask with its replies,
-	// its edits, its followers and where its anchor stands (api.askRead), and the judge reads
-	// none of that: an answer is the person's decision, and a thread under it is not.
 	var row struct {
 		Ask struct {
 			ID       string  `json:"id"`
@@ -219,8 +208,6 @@ func (d Dispatch) get(ctx context.Context, endpoint string, into any) (int, erro
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode != http.StatusOK {
-		// A refusal's body says nothing a run acts on. It is drained to the same bound
-		// rather than read, so the connection goes back to the pool.
 		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, maxDispatchAnswer))
 		return answer.StatusCode, nil
 	}

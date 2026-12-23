@@ -250,10 +250,6 @@ func New(c Config) (*Provider, error) {
 		reads:    make(map[string]ReadEntry, len(c.Reads)),
 	}
 	if len(c.Issuers) > 0 {
-		// A key set whose read failed is read again at most once in DefaultKeysFailureSpacing.
-		// The token login gives a token answered 503 its address's request back, so while an
-		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
-		// of the issuer's tokens to one read of its key set in 5 seconds.
 		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing, oidc.WithWaitArm(c.WaitArm)), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
@@ -358,9 +354,6 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	}
 	return p.pod(ctx, trade.Token, trade.Subject, trade.Session, trade.Projects)
 }
-
-// This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades
-// write no launcher subject, and the registry reads none from it.
 
 // Principal is the principal of a service account.
 func (p *Provider) Principal(address string) string { return Principal(address) }
