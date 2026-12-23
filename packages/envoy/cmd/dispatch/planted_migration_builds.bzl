@@ -41,6 +41,10 @@ while [ "$#" -gt 0 ]; do
 done
 """
 
+# checkout_builds.bzl's reservation, whose action also runs go builds of envoy-dispatch.
+def _planted_migration_builds_resources(_os, _inputs_size):
+    return {"cpu": 2, "memory": 5800}
+
 def _dispatch_planted_migration_builds_impl(ctx):
     if not ctx.attr.plants:
         fail("%s: name at least one migration to plant" % ctx.label)
@@ -63,6 +67,7 @@ def _dispatch_planted_migration_builds_impl(ctx):
         # No requires-network: the modules come from the declared tree alone.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchPlantedMigrationBuilds",
+        resource_set = _planted_migration_builds_resources,
         progress_message = "Building this tree with each planted migration for %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]

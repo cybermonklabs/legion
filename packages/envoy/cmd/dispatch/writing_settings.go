@@ -323,7 +323,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 		return cfg
 	}
 	spec := rewriteDefineModelSpec
-	cfg.RewriteDefineModel = resolveModelGroup(env, spec.prefix, spec.whose, "", standIn, problems)
+	cfg.RewriteDefineModel = resolveModelGroup(env, spec.prefix, spec.whose, "", false, standIn, problems)
 	if problems.stop() {
 		return cfg
 	}
@@ -342,12 +342,14 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 		if problems.stop() {
 			return cfg
 		}
-		// Every fix of the kind is anthropic, so config check and migrate read the group as
-		// anthropic, to name what that fix refuses.
+		// Every fix of the kind is anthropic or unset, which a group of anthropic alone reads as
+		// anthropic (soleKind), so config check and migrate read the group with its kind unset:
+		// anthropic, to name what that fix refuses, and with the refused kind counted toward no
+		// partial set.
 		kindRefused = true
-		asGroup[spec.prefix+"KIND"] = settingValue{value: modelKindAnthropic, set: true}
+		asGroup[spec.prefix+"KIND"] = settingValue{}
 	}
-	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
+	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, false, standIn, problems)
 	if kindRefused {
 		// A group whose kind is refused keeps what resolveModelGroup's refusedGroup keeps: its
 		// ceiling, its endpoint and its deployment, and no kind and no credential.
@@ -476,22 +478,22 @@ func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) 
 }
 
 // signInHasNoReader refuses the shared Azure sign-in set where nothing reads it: neither the
-// embedder (embedderPlace) nor any model group is azure (modelGroupsReadSignIn, which reads the
+// embedder (embedder.Place) nor any model group is azure (modelGroupsReadSignIn, which reads the
 // test models of DISPATCH_TEST_MODELS as the boot reads them or, in config check and migrate, as
 // whatever the list is fixed to would read them, with or without the test hooks,
 // testHooksEnabled). It is checked once the embedder is resolved, since either reads it. Where a
-// refused embedder setting leaves open whether a fix makes the embedder azure, embedderPlace "",
+// refused embedder setting leaves open whether a fix makes the embedder azure, embedder.Place "",
 // a set row of the sign-in is refused where every fix leaves an Azure embedding key
-// (azureEmbedKey) and no model group reads the sign-in, since every fix refuses it then: the
-// azure place takes one credential, and every other place reads no sign-in. It reads a file only
-// there, the key file.
-func signInHasNoReader(env settingValues, embedderPlace string, testHooksEnabled bool, problems *settingProblems) {
+// (azureEmbedKey, from the key resolveEmbedder read) and no model group reads the sign-in, since
+// every fix refuses it then: the azure place takes one credential, and every other place reads no
+// sign-in.
+func signInHasNoReader(env settingValues, embedder embedderConfig, testHooksEnabled bool, problems *settingProblems) {
 	var unread string
 	switch {
-	case embedderPlace != "" && embedderPlace != embed.PlaceAzure:
+	case embedder.Place != "" && embedder.Place != embed.PlaceAzure:
 		unread = "DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group"
-	case embedderPlace == "":
-		if _, keySet := azureEmbedKey(env); keySet {
+	case embedder.Place == "" && embedder.key != nil:
+		if _, keySet := azureEmbedKey(env, embedder.key); keySet {
 			unread = "a refused embedder setting leaves the embedder's place open and no model group's kind is azure: DISPATCH_EMBEDDER=azure takes the sign-in or " + azureKeyNames + " alone, and no other place reads it"
 		}
 	}
@@ -562,15 +564,18 @@ var modelKinds = map[string]struct {
 // resolveModelGroup reads the model group whose settings begin with prefix. A group none of whose
 // settings is set is unset, which is no model. A set group is refused, naming the settings, when
 // its kind is neither azure nor anthropic; when it is missing a setting it needs (its kind, its
-// endpoint, its deployment, its tokens-per-minute ceiling, and an anthropic group's key file);
-// when it sets one its kind does not read (an azure group's key file, an anthropic group's
-// api-version or scope); when its endpoint or its ceiling is malformed, or its endpoint is http
-// on a host outside the cluster (embed.ClusterLocalHost); and when an azure group finds the shared
-// Azure sign-in unset or set in part. Beside a stand-in model (standIn.URL), the stand-in takes
-// the place of the group's endpoint and credential: the group needs neither, refuses its endpoint,
-// key file and scope, and reads no sign-in. Beside a stand-in that is unknown (standIn.Unknown),
-// which a fix may set or leave unset, the group needs no endpoint and no key file, refuses none of
-// them as set beside the stand-in, and reads no sign-in; it judges its endpoint by the rules that
+// endpoint, its deployment, its tokens-per-minute ceiling, and an anthropic group's key file)
+// beside a set one whose own value it takes, or whatever its set ones hold where listed: a list
+// that names the group (DISPATCH_TEST_MODELS) needs it, so no fix of a refused setting leaves it
+// unset; when it sets one its kind does not read (an azure group's key file, an anthropic group's
+// api-version or scope); when its endpoint or its ceiling
+// is malformed, or its endpoint is http on a host outside the cluster (embed.ClusterLocalHost);
+// and when an azure group finds the shared Azure sign-in unset or set in part. Beside a stand-in
+// model (standIn.URL), the stand-in takes the place of the group's endpoint and credential: the
+// group needs neither, refuses its endpoint, key file and scope, and reads no sign-in. Beside a
+// stand-in that is unknown (standIn.Unknown), which a fix may set or leave unset, the group needs
+// no endpoint and no key file, refuses none of them as set beside the stand-in, and reads no
+// sign-in; it judges its endpoint by the rules that
 // judge it unset, since a stand-in refuses any endpoint, so that what it refuses holds under both
 // fixes. Beside a kind it does not know, or none, it reads on unless it stops at the first
 // refusal, and refuses what both kinds would: a setting both need missing, a malformed ceiling, a
@@ -578,7 +583,7 @@ var modelKinds = map[string]struct {
 // take every endpoint azure's take. Only a kind it knows reads a key file, a scope or the sign-in.
 // A group that takes one kind alone (soleKind, empty for a group that takes either) and sets no
 // kind needs what that kind needs beside its kind, since every fix of the missing kind is that kind.
-func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standIn standInModel, problems *settingProblems) modelGroup {
+func resolveModelGroup(env settingValues, prefix, whose, soleKind string, listed bool, standIn standInModel, problems *settingProblems) modelGroup {
 	set := settingsSet(env, prefix)
 	if len(set) == 0 {
 		return modelGroup{}
@@ -615,35 +620,6 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			return refusedGroup()
 		}
 	}
-	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
-	switch {
-	case standIn.URL != "" || standIn.Unknown:
-		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
-	case cmp.Or(group.Kind, soleKind) == modelKindAnthropic:
-		needed = append(needed, "KEY_FILE")
-	}
-	var missing []string
-	for _, field := range needed {
-		if value(field) == "" {
-			missing = append(missing, prefix+field)
-		}
-	}
-	if len(missing) > 0 {
-		problems.group("required", fmt.Errorf("%s set, but %s missing: %s model group is set whole or not at all", strings.Join(set, ", "), strings.Join(missing, ", "), whose), missing...)
-		if problems.stop() {
-			return refusedGroup()
-		}
-	}
-	for _, field := range kind.notRead {
-		if value(field) != "" {
-			problems.add(prefix+field, "conflict", fmt.Errorf("%s%s set, but %sKIND is %s: %s", prefix, field, prefix, group.Kind, kind.why))
-		}
-	}
-	if value("TOKENS_PER_MINUTE") != "" {
-		var err error
-		group.TokensPerMinute, err = positiveSetting(env, prefix+"TOKENS_PER_MINUTE")
-		problems.invalid(prefix+"TOKENS_PER_MINUTE", err)
-	}
 	// Past a kind refused or missing, which only config check and migrate read on beside, the
 	// endpoint is judged by anthropic's rules: they take every endpoint azure's take, so what they
 	// refuse both kinds refuse.
@@ -665,6 +641,52 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 				prefix, redact.URL(endpoint), whose)
 		}
 		return nil
+	}
+	// A set setting whose own value the group refuses, or that it refuses whatever it holds,
+	// counts toward no partial set: its fix to unset may leave the group unset, which needs nothing.
+	takes := func(name string) bool {
+		field := strings.TrimPrefix(name, prefix)
+		switch {
+		case field == "KIND":
+			return known
+		case field == "ENDPOINT":
+			return standIn.URL == "" && endpointRefusal(value(field)) == nil
+		case field == "TOKENS_PER_MINUTE":
+			_, err := positiveSetting(env, name)
+			return err == nil
+		case standIn.URL != "" && (field == "KEY_FILE" || field == "SCOPE"):
+			return false
+		}
+		return !slices.Contains(kind.notRead, field)
+	}
+	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
+	switch {
+	case standIn.URL != "" || standIn.Unknown:
+		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
+	case cmp.Or(group.Kind, soleKind) == modelKindAnthropic:
+		needed = append(needed, "KEY_FILE")
+	}
+	var missing []string
+	for _, field := range needed {
+		if value(field) == "" {
+			missing = append(missing, prefix+field)
+		}
+	}
+	if len(missing) > 0 && (listed || slices.ContainsFunc(set, takes)) {
+		problems.group("required", fmt.Errorf("%s set, but %s missing: %s model group is set whole or not at all", strings.Join(set, ", "), strings.Join(missing, ", "), whose), missing...)
+		if problems.stop() {
+			return refusedGroup()
+		}
+	}
+	for _, field := range kind.notRead {
+		if value(field) != "" {
+			problems.add(prefix+field, "conflict", fmt.Errorf("%s%s set, but %sKIND is %s: %s", prefix, field, prefix, group.Kind, kind.why))
+		}
+	}
+	if value("TOKENS_PER_MINUTE") != "" {
+		var err error
+		group.TokensPerMinute, err = positiveSetting(env, prefix+"TOKENS_PER_MINUTE")
+		problems.invalid(prefix+"TOKENS_PER_MINUTE", err)
 	}
 	switch {
 	case standIn.Unknown:
@@ -902,7 +924,7 @@ func resolveTestModelKind(env settingValues, prefix, kind string, standIn standI
 	}
 	asGroup[prefix+"KIND"] = settingValue{value: kind, set: true}
 	asGroup[prefix+"DEPLOYMENT"] = settingValue{value: testModelsSetting, set: true}
-	return resolveModelGroup(asGroup, prefix, whose, kind, standIn, problems)
+	return resolveModelGroup(asGroup, prefix, whose, kind, true, standIn, problems)
 }
 
 // deploymentQuotasSetting gives each deployment's tokens-per-minute quota, by the deployment's

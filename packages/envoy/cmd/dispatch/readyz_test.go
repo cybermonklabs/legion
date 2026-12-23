@@ -69,14 +69,20 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
 	p.WaitForOutput(t, p.listeningLine())
-	testwait.Until(t, "readyz to report the expected prerequisites", func() (withOutput[readyzObservation], bool) {
+	var last readyzObservation
+	defer func() {
+		if !last.matches(missing) {
+			t.Logf("/readyz last answered %+v; Dispatch wrote:\n%s", last, p.Output)
+		}
+	}()
+	testwait.Eventually(t, "readyz to report the expected prerequisites", func() bool {
 		select {
 		case <-p.Exited:
-			t.Fatalf("Dispatch exited while waiting for /readyz to report %v:\n%s", missing, p.Output)
+			t.Fatalf("Dispatch exited while waiting for /readyz to report %v", missing)
 		default:
 		}
-		got := readReadyz(t, p.url(""), 2*time.Second)
-		return readWith(got, p.Output), got.matches(missing)
+		last = readReadyz(t, p.url(""), 2*time.Second)
+		return last.matches(missing)
 	})
 }
 

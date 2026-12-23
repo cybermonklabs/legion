@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -582,10 +583,12 @@ func TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills(t *testing.T) {
 // routes.New), signing in the people of example.com through a fake issuer in Google's place, with
 // one identity cache that its cookie identity, its membership, its API and its sign-in routes
 // share, on a clock that stands still: every entry stands for the whole row, so only a drop ends
-// one.
+// one. membership is the cookie identity's, whose sign-in rule a row may wrap before its first
+// request.
 type revocationProcess struct {
 	*cacheProcess
-	issuer *oidctest.Issuer
+	issuer     *oidctest.Issuer
+	membership *identity.Membership
 }
 
 // revokedPerson is the person every row of the state table signs in.
@@ -598,10 +601,11 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret", "http://dispatch.test/auth/callback")
 	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "client-secret", "example.com", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rule := identity.DomainRule{Domain: "example.com"}
-	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: &identity.Membership{
+	membership := &identity.Membership{
 		People: process.people, Sessions: process.sessions, SignIn: flow, Rule: rule, Cache: process.cache,
 		Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
-	}}
+	}
+	person := identity.CookieIdentity{SigningKey: cacheSigningKey, Sessions: process.sessions, Cache: process.cache, Membership: membership}
 	broker := events.NewBroker()
 	appCtx, err := routes.BuildAppContext(routes.AppContextOptions{
 		SigningKey: cacheSigningKey, People: process.people, Sessions: process.sessions, Identity: person, IdentityCache: process.cache,
@@ -614,7 +618,7 @@ func newRevocationProcess(t *testing.T) *revocationProcess {
 	handler, background := routes.New(appCtx)
 	testcleanup.Add(t, background.Wait)
 	process.handler = handler
-	return &revocationProcess{cacheProcess: process, issuer: issuer}
+	return &revocationProcess{cacheProcess: process, issuer: issuer, membership: membership}
 }
 
 // signIn signs revokedPerson in on the process with the Google account subject, as a browser
@@ -704,6 +708,12 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //   - A retirement of a refresh token an earlier release stored in plain text
 //     (PgPeopleStore.RetirePlainRefreshTokens: PgPeopleStore.retire), as the leased boot repair
 //     runs it on a process that serves, beside a confirmation of that release within the hour.
+//   - The same retirement while a refresh of the cookie's lapsed confirmation is held after its
+//     write (SignInRule.WriteConfirm) and before it returns. This row keeps no entry: the request
+//     after the retirement reads through, finds the refresh token gone, and is refused, rather
+//     than joining the held refresh and taking the answer from before the retirement
+//     (Membership.Confirm). The row lets the refresh return once that request is answered or
+//     waits on it (waitsOnARefresh).
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
 //     /api/v1/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
@@ -728,6 +738,46 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				t.Fatalf("revoke the token: status=%d body=%s, want 204", response.Code, response.Body.String())
 			}
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
+		}
+	}
+	// heldRefresh holds a cookie's refresh once it has written the person's confirmation, retires
+	// the refresh token while it is held, and sends a second request: the one that began after the
+	// retirement is refused, and the held one, whose refresh confirmed the person first, is answered.
+	// Both requests read path, which reads the person and then the person's viewer (requestViewerOf).
+	heldRefresh := func(path string) func(t *testing.T, p *revocationProcess) {
+		request := func(cookie *http.Cookie) *http.Request {
+			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+			request.AddCookie(cookie)
+			return request
+		}
+		return func(t *testing.T, p *revocationProcess) {
+			cookie := p.signIn(t, "google-subject-a")
+			if _, err := p.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
+				t.Fatalf("date the confirmation two hours back: %v", err)
+			}
+			held := &heldConfirmation{SignInRule: p.membership.Rule, wrote: make(chan struct{}), letGo: make(chan struct{})}
+			p.membership.Rule = held
+			release := sync.OnceFunc(func() { close(held.letGo) })
+			testcleanup.Add(t, release)
+			confirmed := make(chan *httptest.ResponseRecorder, 1)
+			go func() { confirmed <- p.serve(request(cookie)) }()
+			testwait.Receive(t, "the cookie's request to write its refresh's confirmation", held.wrote)
+			p.retireAnEarlierReleasesToken(t)
+			ids, answered := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				ids <- goroutinetest.ID()
+				answered <- p.serve(request(cookie))
+			}()
+			after := testwait.Receive(t, "the request after the retirement to start", ids)
+			testwait.Until(t, "the request after the retirement to be answered or to wait on the held refresh", func() (bool, bool) {
+				settled := len(answered) > 0 || waitsOnARefresh(after)
+				return settled, settled
+			})
+			release()
+			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
+			if response := testwait.Receive(t, "the held request to be answered", confirmed); response.Code != http.StatusOK {
+				t.Errorf("the request whose refresh was held: status=%d body=%s, want 200: its refresh confirmed the person before the retirement", response.Code, response.Body.String())
+			}
 		}
 	}
 	for _, row := range []struct {
@@ -782,17 +832,11 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		{"a retirement of a refresh token stored in plain text", func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
 			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
-			// An earlier release's confirmation of the same person as it leaves the row during a roll:
-			// the refresh token in plain text beside the confirmation it writes.
-			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
-				t.Fatalf("store the refresh token in plain text: %v", err)
-			}
-			people := peoplestore.NewPgPeopleStore(p.raw.Pool, cacheSigningKey, revokesEveryToken{})
-			if retired, failed, err := people.RetirePlainRefreshTokens(t.Context(), p.cache.ForgetLogin); err != nil || retired != 1 || failed != 0 {
-				t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
-			}
+			p.retireAnEarlierReleasesToken(t)
 			refused(t, "the cookie's next request after the retirement", p.serve(withCookie(cookie)), "NO_IDENTITY")
 		}},
+		{"a retirement while a refresh of the cookie's confirmation is held", heldRefresh("/api/v1/whoami")},
+		{"a retirement while a refresh of the cookie's confirmation is held, on GET /api/v2/me", heldRefresh("/api/v2/me")},
 		{"a revoke of a personal token that writes", tokenRevoke([]string{model.ScopePerson})},
 		{"a revoke of a read-only personal token", tokenRevoke([]string{model.ScopeRead, model.ScopePerson})},
 		{"a change of a personal token's scopes", func(t *testing.T, p *revocationProcess) {
@@ -832,8 +876,78 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	}
 }
 
+// retireAnEarlierReleasesToken writes what an earlier release's confirmation of revokedPerson
+// leaves in the row during a roll, the refresh token in plain text beside the confirmation, and
+// retires it on the process (PgPeopleStore.RetirePlainRefreshTokens), which drops the person's
+// entries from its cache.
+func (p *revocationProcess) retireAnEarlierReleasesToken(t *testing.T) {
+	t.Helper()
+	if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
+		t.Fatalf("store the refresh token in plain text: %v", err)
+	}
+	people := peoplestore.NewPgPeopleStore(p.raw.Pool, cacheSigningKey, revokesEveryToken{})
+	if retired, failed, err := people.RetirePlainRefreshTokens(t.Context(), p.cache.ForgetLogin); err != nil || retired != 1 || failed != 0 {
+		t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
+	}
+}
+
 // revokesEveryToken is a sign-in pool that revokes every refresh token it is sent, for the
-// retirement row, whose process signs in through an issuer that serves no revocation.
+// retirement rows, whose process signs in through an issuer that serves no revocation.
 type revokesEveryToken struct{}
 
 func (revokesEveryToken) Revoke(context.Context, string) error { return nil }
+
+// heldConfirmation is a sign-in rule whose first confirmation holds the refresh that writes it:
+// once the write has returned it closes wrote, and the refresh returns only once letGo closes.
+type heldConfirmation struct {
+	identity.SignInRule
+	once         sync.Once
+	wrote, letGo chan struct{}
+}
+
+func (r *heldConfirmation) WriteConfirm(ctx context.Context, people auth.PeopleStore, email, subject, refreshToken string) error {
+	err := r.SignInRule.WriteConfirm(ctx, people, email, subject, refreshToken)
+	r.once.Do(func() {
+		close(r.wrote)
+		<-r.letGo
+	})
+	return err
+}
+
+// refreshWait is a run of frames in the trace of a goroutine that waits on a refresh another
+// request started, each frame's function as the trace names it: Membership.Confirm joined to the
+// person's refresh in flight, in singleflight's Do, waiting on the WaitGroup that the refresh's
+// return releases. The goroutine that runs the refresh calls Confirm from Do too, but runs the
+// refresh from it rather than waiting.
+var refreshWait = []string{
+	"sync.(*WaitGroup).Wait",
+	"golang.org/x/sync/singleflight.(*Group).Do",
+	"github.com/sjawhar/envoy/internal/dispatch/identity.(*Membership).Confirm",
+}
+
+// waitsOnARefresh reports whether a goroutine that the goroutine whose id is parent started waits
+// on a refresh another request started (refreshWait), read from one dump of every goroutine. A
+// cookie is read on a goroutine the cache starts for the request (Cache.join), so parent is the
+// request's own, and another test's request waiting the same way is never taken for this one. No
+// state the row can read shows that wait: the request's last statement before it is its read of
+// the membership, which comes before the join.
+func waitsOnARefresh(parent uint64) bool {
+	createdIn := fmt.Sprintf(" in goroutine %d\n", parent)
+	for _, trace := range goroutinetest.Traces() {
+		var functions []string
+		started := false
+		for line := range strings.Lines(trace) {
+			if strings.HasPrefix(line, "created by ") {
+				started = strings.HasSuffix(line, createdIn)
+			} else if open := strings.LastIndex(line, "("); open > 0 && !strings.HasPrefix(line, "\t") {
+				functions = append(functions, line[:open])
+			}
+		}
+		for i := 0; started && i+len(refreshWait) <= len(functions); i++ {
+			if slices.Equal(functions[i:i+len(refreshWait)], refreshWait) {
+				return true
+			}
+		}
+	}
+	return false
+}

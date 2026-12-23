@@ -1086,8 +1086,8 @@ sh_binary(
 # The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
 # directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
 # release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
-# first-rollout release, the keyed-write rollback build, the rank-first build, the rollback floor and
-# the base release.
+# first-rollout release, the keyed-write rollback build, the rank-first build, the include-parent
+# build, the rollback floor and the base release.
 # Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
 # one action that reads the network), and refused there unless it is a commit of main at or after
 # the floor release (FLOOR_COMMIT), then built from that alone with no network

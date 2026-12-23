@@ -473,7 +473,7 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
+//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, /readyz must answer within requireReadyz's one second, and a held read must end at /readyz's one-second bound (readyzTimeout) inside requireReadyz's two seconds: wall-clock bounds load could make a correct product miss.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -508,7 +508,9 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		})
 	}
 	// A step-off server serves before it builds the optional indexes (store.MigrateDeferredIndexes),
-	// so its /readyz names an optional index's migration until that build records it.
+	// so its /readyz names an optional index's migration until that build records it, at each read
+	// until one finds it built. After its first 200 it reads no prerequisite again, so a migration
+	// unrecorded later leaves it ready.
 	t.Run("optional index pending", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)
@@ -541,10 +543,41 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
 			return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
 		})
+		requireReadyz(t, p.url(""), 2*time.Second, pending...)
 		if err := snapshot.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
 		waitReadyz(t, p)
+		removeMiddleMigration(t, db)
+		requireReadyz(t, p.url(""), time.Second)
+	})
+	// Until a read finds its prerequisites done, a step-off server's /readyz reads them, and a read
+	// that fails names the database, though the database answers a ping; the next read reads them
+	// again.
+	t.Run("read error before ready", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		db := storetest.Open(t)
+		env := stepEnvironment(t, db)
+		delete(env, "DISPATCH_MIGRATE_STEP")
+		p := stepProcess(t, db, env)
+		p.WaitForOutput(t, p.listeningLine())
+		// The read of the document search fill waits on this lock until the handler's bound ends it.
+		lock, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lock.Rollback(context.Background()) }()
+		if _, err := lock.Exec(ctx, `lock table document_search_backfill in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		requireReadyz(t, p.url(""), 2*time.Second, "database")
+		missing := removeMiddleMigration(t, db)
+		if err := lock.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Eventually(t, "/readyz to name the migration unrecorded after its failed read", func() bool {
+			return readReadyz(t, p.url(""), 2*time.Second).matches([]string{missing})
+		})
 	})
 }
 

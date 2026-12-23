@@ -8,7 +8,8 @@ var _ = declareSettingGroup(settingGroup{
 				" Different processes can use different embedder settings during a release. Only processes configured " +
 				"for the active embedder identity run the embedding queue. If the model service or Entra does not " +
 				"answer, Dispatch still starts. Search returns keyword results and marks the fallback. The embedding " +
-				"queue retries."},
+				"queue retries. The server embeds everything it holds by itself, beginning at its start, and " +
+				"`GET /api/v2/search-coverage` shows how far it has got."},
 		{Name: "DISPATCH_AZURE_EMBED_ENDPOINT", Required: "when `DISPATCH_EMBEDDER` is `azure`",
 			Description: "The base URL the embeddings route is appended to, such as `https://<resource>.services.ai.azure.com/models`: an absolute https URL with a host and no query or fragment. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AZURE_EMBED_DEPLOYMENT", Default: "`embed-v-4-0`", Required: "no",

@@ -4,9 +4,14 @@ package main
 
 import (
 	"cmp"
+	"encoding/binary"
+	"io"
 	"maps"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -67,8 +72,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if err := hold.QueryRow(ctx, job.lock).Scan(&blocker); err != nil {
 				t.Fatalf("hold the later unit: %v", err)
 			}
+			relays := map[string]*backendRelay{}
 			start := func(name string) *dispatchProcess {
-				return startDispatchProcessWith(t, releaseDSN(t, dsn, "application_name", name), dispatchOptions{
+				relays[name] = startBackendRelay(t, releaseDSN(t, dsn, "application_name", name))
+				return startDispatchProcessWith(t, relays[name].url, dispatchOptions{
 					Env: env, SigningKey: multiprocessSigningKey,
 				})
 			}
@@ -83,35 +90,45 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			for _, p := range processes {
 				waitReadyz(t, p)
 			}
-			// Identify the process by both its lease and the write waiting on the test's row. Only a
-			// row lock's wait counts: a create index concurrently of the same process also waits
-			// behind the test's open transaction (Lock/virtualxid), and can do so while the first
-			// unit is still in flight. The write carries the process's name, or job.writer's where
-			// the job writes under another; the lease, which only the job's runner holds, then names
-			// the process.
+			// Identify the process by its lease and the write waiting on the test's row. The lease,
+			// which only the job's runner holds, names the process whose relay carries its backend,
+			// and the write must be another of that process's backends, since an issue write shows
+			// job.writer's name in either process. The write must also carry the process's name, or
+			// job.writer's where the job writes under another, since other work of that process can
+			// wait on the same row. Only a row lock's wait counts: a create index concurrently of
+			// the same process also waits behind the test's open transaction (Lock/virtualxid), and
+			// can do so while the first unit is still in flight.
 			holderNow := func() string {
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50) // duty.leaseNamespace
-				return migrateRead[string](t, db, `
-					select coalesce((select owner.application_name
+				owner := migrateRead[int32](t, db, `
+					select coalesce((select l.pid
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
 						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
-						  and owner.datname = current_database()
-						  and owner.application_name in ('repair-a', 'repair-b')
-						  and exists (select from pg_stat_activity writer
-						    where writer.datname = current_database()
-						      and writer.application_name = coalesce(nullif($4, ''), owner.application_name)
-						      and `+lockwaittest.WaitingOn("transactionid")+`
-						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
-					leaseNamespace, job.name, blocker, job.writer)
+						  and owner.datname = current_database()), 0)`,
+					leaseNamespace, job.name)
+				for name, relay := range relays {
+					backends := relay.backends()
+					if slices.Contains(backends, owner) && migrateRead[bool](t, db, `
+						select exists (select from pg_stat_activity writer
+							where writer.datname = current_database() and writer.pid = any($1)
+							  and writer.application_name = $2
+							  and `+lockwaittest.WaitingOn("transactionid")+`
+							  and $3 = any(pg_blocking_pids(writer.pid)))`,
+						backends, cmp.Or(job.writer, name), blocker) {
+						return name
+					}
+				}
+				return ""
 			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
-			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
-				holder := holderNow()
-				return holder, holder != ""
+			var holder string
+			testwait.Eventually(t, job.name+" holder to wait on the later unit", func() bool {
+				holder = holderNow()
+				return holder != ""
 			})
 			for name, process := range processes {
 				if name != holder {
@@ -127,13 +144,12 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if issuer != nil && !slices.Equal(issuer.RevocationRequests(), []string{"plain-a", "plain-b"}) {
 				t.Fatalf("before kill issuer revocations = %v; want both requests, but only the first clear committed", issuer.RevocationRequests())
 			}
-			// The holder's write waiting on the test's row may carry job.writer's name
-			// (holderNow); it is taken by that name and its row wait before the kill, so a later
-			// wait of the survivor's on that row, or an index build's virtualxid wait, is not taken
-			// with it.
+			// The holder's backends waiting on the test's row are taken by its relay and their row
+			// wait before the kill, so a later wait of the survivor's on that row, or an index
+			// build's virtualxid wait, is not taken with them.
 			stuck := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
-				where datname = current_database() and application_name = $2 and $1 = any(pg_blocking_pids(pid))
-				  and `+lockwaittest.WaitingOn("transactionid"), blocker, cmp.Or(job.writer, holder))
+				where datname = current_database() and pid = any($2) and $1 = any(pg_blocking_pids(pid))
+				  and `+lockwaittest.WaitingOn("transactionid"), blocker, relays[holder].backends())
 			processes[holder].kill(t)
 			// Stand in for Postgres noticing the dead client. A backend blocked on a row
 			// lock can keep running after SIGKILL until the lock is released, and could
@@ -173,6 +189,88 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			}
 		})
 	}
+}
+
+// backendRelay carries one process's connections to Postgres and holds the backend process id the
+// server names for each of them (BackendKeyData) while it is open, so a row can tell which
+// process a backend serves. pg_stat_activity cannot say (connectionRelay): an issue write's
+// transaction shows api.IssuePatchApplicationName in either process.
+type backendRelay struct {
+	url  string
+	mu   sync.Mutex
+	pids map[int32]struct{}
+}
+
+// startBackendRelay starts a relay to the database databaseURL names, until the test ends, and
+// returns it with url, the same URL through the relay.
+func startBackendRelay(t *testing.T, databaseURL string) *backendRelay {
+	t.Helper()
+	target, err := url.Parse(databaseURL)
+	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the database URL does not parse")
+	}
+	relay := &backendRelay{pids: make(map[int32]struct{})}
+	through := *target
+	through.Host = listenPostgresProxy(t, func(client net.Conn) { relay.serve(client, target.Host) })
+	relay.url = through.String()
+	return relay
+}
+
+// serve forwards one connection. It forwards the server's messages one at a time up to the first
+// ReadyForQuery, holding the backend's id from BackendKeyData before the client can send a query,
+// then copies both ways until either side closes, and drops the id. restoreStartup answers an
+// SSLRequest with 'N', so the messages it reads are never encrypted.
+func (r *backendRelay) serve(client net.Conn, upstream string) {
+	defer func() { _ = client.Close() }()
+	startup, _, err := restoreStartup(client)
+	if err != nil {
+		return
+	}
+	server, err := net.Dial("tcp", upstream)
+	if err != nil {
+		return
+	}
+	defer func() { _ = server.Close() }()
+	if _, err := server.Write(startup); err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(server, client)
+		_ = server.Close()
+	}()
+	var pid int32
+	defer func() {
+		r.mu.Lock()
+		delete(r.pids, pid)
+		r.mu.Unlock()
+	}()
+	for {
+		frame, err := restoreFrame(server)
+		if err != nil {
+			return
+		}
+		if frame[0] == 'K' && len(frame) >= 9 {
+			pid = int32(binary.BigEndian.Uint32(frame[5:9]))
+			r.mu.Lock()
+			r.pids[pid] = struct{}{}
+			r.mu.Unlock()
+		}
+		if _, err := client.Write(frame); err != nil {
+			return
+		}
+		if frame[0] == 'Z' {
+			break
+		}
+	}
+	_, _ = io.Copy(client, server)
+}
+
+// backends is the id of each backend whose connection the relay holds open.
+func (r *backendRelay) backends() []int32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Collect(maps.Keys(r.pids))
 }
 
 // bootRepairUpdateWitness counts each row's updates by the process that wrote them: the name its

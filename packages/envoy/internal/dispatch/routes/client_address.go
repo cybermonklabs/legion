@@ -21,8 +21,9 @@ const forwardedForRefusal = "Dispatch reads the address of a caller behind a tru
 // A request from a trusted proxy whose header that proxy could not have written is answered 400
 // FORWARDED_FOR_INVALID here, before any credential is read, and writes its own access-log line,
 // whose address is the connection's (accesslog.Refused): reading an address out of that header
-// would let the caller pick the key its requests are bounded and logged by. /healthz, /livez and
-// /metrics are served above the router (cmd/dispatch's dispatchHandler) and read no caller address.
+// would let the caller pick the key its requests are bounded and logged by. /healthz, /livez,
+// /readyz and /metrics are served above the router (cmd/dispatch's dispatchHandler) and read no
+// caller address.
 func (r *router) resolveClientAddress(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		address, err := auth.ResolveForwardedAddress(req, r.ctx.trustedProxies)

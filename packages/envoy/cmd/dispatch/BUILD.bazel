@@ -1186,9 +1186,11 @@ go_source_tree(
 # PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
 # rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
 # TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback, the rank-first build
-# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go and the rollback floor
-# (ROLLBACK_FLOOR_COMMIT) for the step rows that run a release older than the migrate step
-# (twobuild_migrate_step_test.go, and forEachEarlierBuild's rows in twobuild_step_test.go).
+# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go, the include-parent
+# build (INCLUDE_PARENT_COMMIT) for TestIncludeParentPatchAcrossTwoBuilds
+# (twobuild_include_parent_test.go) and the rollback floor (ROLLBACK_FLOOR_COMMIT) for the step rows
+# that run a release older than the migrate step (twobuild_migrate_step_test.go, and
+# forEachEarlierBuild's rows in twobuild_step_test.go).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",

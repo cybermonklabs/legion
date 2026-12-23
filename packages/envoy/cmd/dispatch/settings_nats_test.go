@@ -143,9 +143,11 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err == nil || !strings.Contains(err.Error(), "NATS_SERVICE_TOKEN_FILE names a service token file that could not be read: open: no such file or directory") || strings.Contains(err.Error(), missing) {
 			t.Errorf("NATS_SERVICE_TOKEN_FILE: err = %v, want the missing token file refused by its variable and reason, not its path", err)
 		}
+		// A seed its own reader refuses is named alone beside a token file: unsetting the seed
+		// leaves the token file, which the boot takes.
 		token := writeFile(t, "token", "a.b.c\n")
-		if err := natsConnect(map[string]string{"NATS_SERVICE_TOKEN_FILE": token, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_SERVICE_TOKEN_FILE and NATS_NKEY_SEED are both set") {
-			t.Errorf("beside a seed: err = %v, want both named", err)
+		if err := natsConnect(map[string]string{"NATS_SERVICE_TOKEN_FILE": token, "NATS_NKEY_SEED": "not a seed"}, localNATS); err == nil || !strings.Contains(err.Error(), "NATS_NKEY_SEED does not hold a valid nkey seed") || strings.Contains(err.Error(), "NATS_SERVICE_TOKEN_FILE") {
+			t.Errorf("beside a refused seed: err = %v, want the seed alone named", err)
 		}
 	},
 	"NATS_SERVICE_GOOGLE_AUDIENCE": func(t *testing.T) {

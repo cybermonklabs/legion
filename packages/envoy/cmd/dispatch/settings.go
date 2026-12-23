@@ -474,11 +474,13 @@ var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANC
 // cancelApp is the merge-group cancel's own App as the boot takes it from the DISPATCH_CANCEL_APP_*
 // settings: nil where none is set, and nil beside each refusal it files in problems. A list that
 // names an entry beside none of them is refused under DISPATCH_MERGE_GROUP_CANCELS, and a partial
-// set under each setting left unset. The ID must be a positive decimal number: it names the scope
-// the shared rate limits hold the App's own calls under (githubapp.AppIDScope). The key is read as
-// DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value. The
-// ID and the key are each judged whenever set, in a partial set as well, so config check names
-// every one that is wrong; a partial set's refusal comes first, so the boot names it.
+// set under each setting left unset, beside a set one whose own value is taken: beside set ones
+// that are all refused, the fix that unsets them leaves no App, which needs none of the others. The
+// ID must be a positive decimal number: it names the scope the shared rate limits hold the App's
+// own calls under (githubapp.AppIDScope). The key is read as DISPATCH_APP_PEM_B64's is
+// (auth.AppKey), a refusal naming the variable and never the value. The ID and the key are each
+// judged whenever set, in a partial set as well, so config check names every one that is wrong; a
+// partial set's refusal comes first, so the boot names it.
 func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
 	var unset []string
 	for _, name := range cancelAppSettings {
@@ -486,32 +488,35 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 			unset = append(unset, name)
 		}
 	}
-	switch {
-	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
+	if len(unset) == len(cancelAppSettings) {
+		if len(cancels) > 0 {
+			problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
+		}
 		return nil
-	case len(unset) == len(cancelAppSettings):
-		problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
-		return nil
-	case len(unset) > 0:
+	}
+	var id int64
+	var idErr error
+	rawID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
+	if rawID != "" {
+		if id, idErr = strconv.ParseInt(rawID, 10, 64); idErr != nil || id <= 0 {
+			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", rawID)
+		}
+	}
+	var pem string
+	var pemErr error
+	rawPEM := env.get("DISPATCH_CANCEL_APP_PEM_B64")
+	if strings.TrimSpace(rawPEM) != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", rawPEM)
+	}
+	taken := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")) != "" || (rawID != "" && idErr == nil) || (strings.TrimSpace(rawPEM) != "" && pemErr == nil)
+	if taken && len(unset) > 0 {
 		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
 		for _, name := range unset {
 			problems.invalid(name, err)
 		}
 	}
-	var id int64
-	var idErr error
-	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
-		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
-			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
-		}
-		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
-	}
-	var pem string
-	var pemErr error
-	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {
-		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
-		problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
-	}
+	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
+	problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
 	if len(unset) > 0 || idErr != nil || pemErr != nil {
 		return nil
 	}

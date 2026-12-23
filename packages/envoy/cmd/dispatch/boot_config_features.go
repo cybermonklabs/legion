@@ -267,7 +267,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
-	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
+	signInHasNoReader(env, boot.Embedder, boot.TestHooksEnabled, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {
@@ -300,11 +300,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 
 // clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no
 // ClickHouse; a URL, which must be an absolute http(s) URL naming no credential, with the schema
-// user beside it. Each setting that is missing or malformed is a problem of its own. The read
-// user, beside the URL alone, is the login Dispatch's reads of the store's views run as; a URL
-// with no read user runs the migrations and reads nothing (telemetry.Config.Reads). The passwords
-// and the read user are read once, here (fileSetting). A refusal names settings, never their
-// values.
+// user beside it. Each setting that is missing or malformed is a problem of its own; the schema
+// user is missing only beside a URL httpURLSetting takes, since a refused URL's fix to unset reads
+// no user. The read user, beside the URL alone, is the login Dispatch's reads of the store's views
+// run as; a URL with no read user runs the migrations and reads nothing (telemetry.Config.Reads).
+// The passwords and the read user are read once, here (fileSetting). A refusal names settings,
+// never their values.
 func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Config {
 	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL"))
 	user := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER"))
@@ -324,7 +325,7 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 	base, urlErr := httpURLSetting("DISPATCH_CLICKHOUSE_URL", "ClickHouse's HTTP interface", raw)
 	problems.invalid("DISPATCH_CLICKHOUSE_URL", urlErr)
 	var userErr error
-	if user == "" {
+	if user == "" && urlErr == nil {
 		userErr = errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
 		problems.add("DISPATCH_CLICKHOUSE_SCHEMA_USER", "required", userErr)
 	}
@@ -469,7 +470,7 @@ func devSignInFence(boot bootConfig, env settingValues, problems *settingProblem
 		problems.add("DISPATCH_IDENTITY", "conflict", errors.New("DISPATCH_DEV_SIGNIN=1 mints session cookies, so DISPATCH_IDENTITY must be cookie"))
 	}
 	if boot.SignInIssuer != "" {
-		err := errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so DISPATCH_SIGNIN_* must be unset: a loopback server holds no sign-in client secret")
+		err := errors.New("DISPATCH_DEV_SIGNIN=1 signs people in without the sign-in issuer, so every DISPATCH_SIGNIN_* setting but DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset: a loopback server holds no sign-in client secret")
 		for _, setting := range signInSettings(boot) {
 			if setting.value != "" && !problems.has(setting.name) {
 				problems.add(setting.name, "conflict", err)

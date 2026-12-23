@@ -28,11 +28,11 @@ var _ = declareSettingGroup(settingGroup{
 				"gives the cutoff in `error`, and points to `GET /api/v2` in `hint` and the successor `Link`. Set the " +
 				"cutoff only after all deployment clients stop calling v1."},
 		{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
-			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
+			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting but `DISPATCH_SIGNIN_WORKSPACE_DOMAINS`, `DISPATCH_SIGNIN_DOMAIN` included." +
 				" The local sign-in route is `GET /auth/_dev/signin`. The `login` parameter gives the email. The " +
 				"optional `next` parameter gives the return path on the same origin. " +
 				"Dispatch exits with status 1 if any of these startup requirements are not met. " +
-				"`DISPATCH_IDENTITY` must be `cookie` and all `DISPATCH_SIGNIN_*` settings must be unset. " +
+				"`DISPATCH_IDENTITY` must be `cookie` and every `DISPATCH_SIGNIN_*` setting but `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` must be unset. " +
 				"The listen address from `DISPATCH_LISTEN_HOST` or `DISPATCH_LISTEN_FD` must use a loopback IP literal. " +
 				"The dashboard origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) must name `localhost` or a loopback IP literal such as `127.0.0.1` or `[::1]`. " +
 				"Every `DATABASE_URL` host must be loopback or a Unix socket. `DISPATCH_SIGNING_KEY` must be unset. " +

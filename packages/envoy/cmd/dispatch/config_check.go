@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -138,14 +138,17 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	}
 	boot := collectBootConfig(env, &problems)
 	for _, row := range settings() {
-		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.Place == embed.PlaceAzure) {
-			continue // The Azure parser already read its key when that place is selected.
+		if !row.File || (row.Name == "DISPATCH_AZURE_EMBED_KEY" && boot.Embedder.key != nil) {
+			continue // resolveEmbedder read the key, and named its file's refusal, where a place reads it.
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD" && strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" {
 			continue // clickHouseConfig already read the password beside a URL.
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
 			continue // clickHouseConfig reads the read user whatever else is set.
+		}
+		if row.Name == natscred.NkeySeedEnvVar && !boot.NATSDisabled {
+			continue // collectNATSSettings reads the seed file once, and names its refusal.
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue // clickHouseConfig already read the read password beside a URL and a read user.
@@ -316,27 +319,43 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 			}
 		}
 	}
-	var credentials []string
-	services := 0
-	for _, name := range [...]string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar} {
-		if _, set := env.lookup(name); set {
-			credentials = append(credentials, name)
-			if name == natscred.ServiceTokenFileEnvVar || name == natscred.ServiceGoogleAudienceEnvVar {
-				services++
+	// A credential whose own value is refused is named alone: unsetting it may leave one
+	// credential. The conflict names the credentials whose own values are taken, when two or more
+	// remain. Credentials reads the credential files but builds nothing, and no description holding
+	// a path is printed. The seed file is read here alone (collectConfig leaves it to this read),
+	// and a file that cannot be read or is empty is classed as fileSetting classes a file row's.
+	var seedRead []byte
+	var seedReadErr error
+	seedFileRead := false
+	credentials := natscred.Credentials(env.lookup, func(path string) ([]byte, error) {
+		seedFileRead = true
+		seedRead, seedReadErr = os.ReadFile(path)
+		return seedRead, seedReadErr
+	})
+	var taken []string
+	takenCredentials := 0
+	for _, credential := range credentials {
+		if credential.Err == nil {
+			taken = append(taken, credential.Variables...)
+			takenCredentials++
+			continue
+		}
+		name := credential.Variables[0]
+		if problems.has(name) {
+			continue
+		}
+		class := "invalid"
+		if name == natscred.NkeySeedFileEnvVar && seedFileRead {
+			switch {
+			case seedReadErr != nil:
+				class = fileerr.Class(seedReadErr)
+			case strings.TrimSpace(string(seedRead)) == "":
+				class = "empty"
 			}
 		}
+		problems.add(name, class, errors.New("unusable NATS credential"))
 	}
-	if len(credentials) == 0 {
-		return
-	}
-	if services > 0 && len(credentials) > 1 {
-		problems.group("conflict", fmt.Errorf("NATS credentials are mutually exclusive"), credentials...)
-		return
-	}
-	// CredentialName uses the connection's real parser. It constructs an option but never connects or
-	// asks a token issuer for a credential. The descriptions holding a path are not printed.
-	name := credentials[0]
-	if !problems.has(name) && strings.HasPrefix(natscred.CredentialName(env.lookup), "an unusable credential (") {
-		problems.invalid(name, fmt.Errorf("unusable NATS credential"))
+	if takenCredentials > 1 {
+		problems.group("conflict", errors.New("NATS credentials are mutually exclusive"), taken...)
 	}
 }

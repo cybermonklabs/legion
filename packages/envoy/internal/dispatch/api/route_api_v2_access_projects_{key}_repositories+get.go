@@ -40,7 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the access answers if DISPATCH_ACCESS_ACCOUNTS lists it too: every other route of the API, public ones " +
 			"and the test hooks included, and the live socket answer it " +
 			"401 UNAUTHORIZED before anything is read; the paths that read no credential (/healthz, /livez, " +
-			"/metrics, /auth/*, the dashboard's files) answer it as they answer any request.",
+			"/readyz, /metrics, /auth/*, the dashboard's files) answer it as they answer any request.",
 		Handler:  s.getProjectRepositories,
 		Resource: "repositories", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: projectRepositories{}},

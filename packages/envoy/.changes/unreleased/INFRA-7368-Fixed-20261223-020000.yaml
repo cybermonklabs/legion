@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    `config check` and `migrate` name a setting missing from a Google sign-in, a model group or the ClickHouse settings only beside a set one whose own value they take: beside a sign-in issuer, a model group's endpoint or `DISPATCH_CLICKHOUSE_URL` they refuse, set alone, they name that setting and no other, where they also named the others as required.
+    A NATS credential variable whose own value is refused (a token or seed file that cannot be read or is empty, a blank audience, a seed of no form) is named alone, by `config check`, `migrate` and the start of every process that connects to NATS, where it was named with another credential variable set beside it as both set; two credentials whose own values are taken, one of them a service's, are refused as before, naming both.
+time: 2026-12-23T02:00:00Z
+custom:
+    Issue: INFRA-7368
