@@ -75,19 +75,10 @@ const (
 	// driverBindStatements is the file of the statements asof.Bind's tests and BenchmarkBind
 	// bind; its first lines say how a line holds a statement.
 	driverBindStatements = "../dispatch/asof/testdata/bind-statements.txt"
-	// driverAlphabetDepth is how many pieces of driverAlphabet a text holds at most, so the
-	// texts number about 44,000.
+	// driverAlphabetDepth is how many pieces of alphabet a text holds at most, so the texts number
+	// about 44,000.
 	driverAlphabetDepth = 3
 )
-
-// driverAlphabet builds every quote, prefix, escape and refusal scan.l reads apart: the pieces
-// FuzzRedactedQuery seeds with, among them a {param} whose number no int32 holds and a quarter of
-// NAMEDATALEN bytes of {op_chars}, four of which {operator} refuses.
-var driverAlphabet = []string{
-	"'", "''", `\`, `\'`, `"`, "--", "/*", "*/", "\n", " ", "$t$", "$", "1", ",",
-	"B'", "X'", "N'", "E'", "U&'", "a", ".", "..", "e", "_", "\r", `\xff`,
-	`\ud83d`, `\udc00`, `\udc00'`, `\u0000`, "0x", "0o", "0b", "$9999999999", strings.Repeat("@", 16),
-}
 
 // The driver asks the rules of a state only where the byte at the scan position begins their
 // pattern (lexCandidates), and of those only the ones that can still win (lexCandidate.mayWin),
@@ -95,7 +86,7 @@ var driverAlphabet = []string{
 // texts are every *.up.sql and *.down.sql file of Dispatch's store migrations and of the secrets
 // broker's (internal/cipher/store/migrations),
 // every statement of asof's bind-statements.txt, which asof.Bind's tests and BenchmarkBind bind,
-// and every text of up to driverAlphabetDepth pieces of driverAlphabet. Each is read with
+// and every text of up to driverAlphabetDepth pieces of alphabet. Each is read with
 // standard_conforming_strings on and off, and the two drivers give the same tokens - kind, span
 // and a quoted identifier's name - and the same byte scan.l refused the text on. A failure names
 // the text and the first token that differs.
@@ -204,7 +195,7 @@ func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alph
 		if len(pieces) == driverAlphabetDepth {
 			return
 		}
-		for _, piece := range driverAlphabet {
+		for _, piece := range alphabet {
 			pieces = append(pieces, piece)
 			build()
 			pieces = pieces[:len(pieces)-1]

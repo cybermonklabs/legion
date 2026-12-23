@@ -32,9 +32,9 @@ type lexer struct {
 	pos    int
 	start  int
 	kind   sqlTokenKind
-	before lexState // yyextra->state_before_str_stop
-	depth  int      // yyextra->xcdepth
-	dolq   string   // yyextra->dolqstart
+	before lexState
+	depth  int
+	dolq   string
 
 	// litFrom, litTo and lit are yyextra->literalbuf, which startlit() empties and addlit() and
 	// addlitchar() fill. While the literal is one run of the text, it is text[litFrom:litTo] and
@@ -193,7 +193,7 @@ func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken), ho
 }
 
 // step reads at the scan position, which is before the end of the text, as flex reads there: it
-// takes the action of the rule with the longest match, the earliest rule of the file in a tie.
+// takes the action of the rule with the longest match, the earliest rule of scan.l in a tie.
 // It asks only the rules of the state that can begin with the byte there (lexCandidates), and of
 // those only the ones that can still win (lexCandidate.mayWin), which is what makes it cheap: a
 // letter is read by asking {identifier} alone rather than every rule of INITIAL, and the dot of
@@ -226,7 +226,7 @@ func (l *lexer) step() {
 	length := 0
 	candidates := lexCandidates[l.state][l.text[at]]
 	for i := range candidates {
-		// flex takes the longest match, and the earliest rule of the file in a tie.
+		// flex takes the longest match, and the earliest rule of scan.l in a tie.
 		if candidate := &candidates[i]; candidate.mayWin(length, next) {
 			// By name first, as step's comment says.
 			var n int
@@ -985,7 +985,7 @@ func runUntilByte(text string, i int, stop byte) int {
 	return j - i
 }
 
-// lexMatcher is one pattern of lexRules: a definition of the definitions section above, or a
+// lexMatcher is one pattern of lexRules: a definition of scan.l's definitions section, or a
 // pattern the rules section spells out (<xc>\*+, <xeu>\n and the dot of <xe>, <xeu> and
 // <xdolq>). Its match calls the matcher written above for it by name rather than through a func
 // value, as do lexAction's act and its action: a call through a func value is one the compiler

@@ -17,12 +17,16 @@ import (
 const marker = "zqz"
 const markerReplacement = ")))"
 
+// alphabet builds every quote, prefix, escape and refusal scan.l reads apart, among them a {param}
+// whose number no int32 holds and a quarter of NAMEDATALEN bytes of {op_chars}, four of which
+// {operator} refuses.
+var alphabet = []string{
+	"'", "''", `\`, `\'`, `"`, "--", "/*", "*/", "\n", " ", "$t$", "$", "1", ",",
+	"B'", "X'", "N'", "E'", "U&'", "a", ".", "..", "e", "_", "\r", `\xff`,
+	`\ud83d`, `\udc00`, `\udc00'`, `\u0000`, "0x", "0o", "0b", "$9999999999", strings.Repeat("@", 16),
+}
+
 func FuzzRedactedQuery(f *testing.F) {
-	alphabet := []string{
-		"'", "''", `\`, `\'`, `"`, "--", "/*", "*/", "\n", " ", "$t$", "$", "1", ",",
-		"B'", "X'", "N'", "E'", "U&'", "a", ".", "..", "e", "_", "\r", `\xff`,
-		`\ud83d`, `\udc00`, `\udc00'`, `\u0000`, "0x", "0o", "0b", "$9999999999", strings.Repeat("@", 16),
-	}
 	f.Add("select ", "")
 	for _, before := range alphabet {
 		f.Add(before, "")

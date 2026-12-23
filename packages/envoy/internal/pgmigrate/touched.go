@@ -70,7 +70,7 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // EXCLUSIVE holder. It reads the statements the migration runs, as readMigration gives them, and
 // lowercases and strips a public. qualifier and quotes. The forms are the ones
 // the repository's migrations use. It is not the runner's first lock, which FirstLockTables
-// answers from the same touches; firstLockNames says what the first lock leaves out and adds.
+// answers from the same touches (firstLockNames).
 func TouchedTables(sql string) []string {
 	return tableNames(sql, func(touch) bool { return true }, nil)
 }

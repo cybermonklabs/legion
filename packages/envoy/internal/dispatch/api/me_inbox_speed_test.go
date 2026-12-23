@@ -386,7 +386,7 @@ func openInboxSpeedClone(t *testing.T, dsn, scale string) *store.Store {
 		len(config.Fallbacks) != 0 || len(config.RuntimeParams) != 1 || config.RuntimeParams["jit"] != "off" {
 		t.Fatal("the PostgreSQL configuration must name dispatch_press_trace on 127.0.0.1, with no fallbacks or extra startup parameters")
 	}
-	database, err := store.Open(t.Context(), dsn)
+	database, readGate, err := openWithItsHistoryGate(t.Context(), dsn)
 	if err != nil {
 		t.Fatalf("open the clone: %v", err)
 	}
@@ -406,6 +406,9 @@ func openInboxSpeedClone(t *testing.T, dsn, scale string) *store.Store {
 	}
 	if !versions.OK() || len(versions.Pending) != 0 || len(versions.Backfills) != 0 {
 		t.Fatal("the clone must already be migrated for this build")
+	}
+	if err := readGate(t.Context()); err != nil {
+		t.Fatalf("read the clone's history fills: %v", err)
 	}
 	return database
 }

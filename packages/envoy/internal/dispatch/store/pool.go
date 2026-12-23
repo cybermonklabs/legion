@@ -276,14 +276,15 @@ type Purpose struct {
 // PurposePool is a purpose pool (Purpose) beside a shared pool, on its database: opened on demand,
 // at its first Open, from a copy of the shared pool's configuration, and closed by its owner: the
 // caller that made it, or the one it hands the pool to (LeaseCallers). The copy keeps the shared
-// pool's tracer and its AfterConnect, so the pool's connections give back a large statement's
-// arguments on release (argumentReleaser) and carry sessionSettings, as the shared pool's do, and
-// keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared pool
-// (WithMaxConnIdleTime). A purpose pool is outside the shared pool's nested-acquire guard
-// (poolguard.ErrNestedAcquire): a connection that belongs to no shared-pool caller cannot close the
-// cycle the guard prevents. A statement sent on it goes through none of the shared pool's
-// decorators; a user that serves under them wraps the opened pool in NewPool with
-// WithSameDecorators.
+// pool's tracer, its AfterConnect and its runtime parameters, so the pool's connections give back a
+// large statement's arguments on release (argumentReleaser), scan timestamps in UTC and carry
+// sessionSettings, as the shared pool's do, and keeps any MaxConnIdleTime and HealthCheckPeriod
+// configured on the shared pool (WithMaxConnIdleTime). A statement sent on the opened pool goes
+// through neither the shared pool's nested-acquire guard (poolguard.ErrNestedAcquire), since a
+// connection that belongs to no shared-pool caller cannot close the cycle the guard prevents, nor
+// its decorators. A user that serves under them either wraps the opened pool in NewPool with
+// WithSameDecorators or serves it through a route of the shared pool (Route), whose calls have
+// passed the guard and every decorator below the route.
 type PurposePool struct {
 	base *Pool
 	spec Purpose
@@ -367,7 +368,8 @@ func (p *PurposePool) Close() {
 	ClosePurposePools(p)
 }
 
-// ClosePurposePools closes pools and returns once every connection of each in use has come back.
+// ClosePurposePools closes pools and returns once every connection in use of each pool it marked has
+// come back; a pool an earlier close marked is that close's to wait for.
 // It marks every pool closed before it waits on any, so Open answers ErrPoolClosed for each of them
 // from then on, also while an Open of one is still under way. Then each pool closes on its own,
 // all at once: it takes the pool an Open made, once that Open has returned, and closes it,

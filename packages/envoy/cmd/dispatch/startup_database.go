@@ -56,8 +56,7 @@ const listenPoolSize = 1
 var listenPurpose = store.Purpose{Name: "listener", Size: listenPoolSize}
 
 // listenerConnections is how many connections the listener pool (listenPurpose) dials and hands off
-// at once in production: the events outbox's LISTEN on dispatch_events and dispatch_duty_holds
-// (outbox/lease.go) and the document rooms' two (store.Dedicated) - the shared listener hub that
+// at once in production: the events outbox's LISTEN (outbox/lease.go) and the document rooms' two (store.Dedicated) - the shared listener hub that
 // room sync and the woken background loops are registered on, and the NOTIFY sender, which opens at
 // the first send and then stays open - each held for the life of the process, and the delivery
 // hub's and the event stream relay's, each held only while something subscribes to them. A process
@@ -249,7 +248,7 @@ func (startup *startupState) openDatabase() {
 	// reservations (openLeasePool), and the two GitHub GraphQL lanes' (ratelimit.GraphQLLanes), which
 	// every GitHub client of the process takes its slots through. The document service opens its own
 	// three (docs.RoomsPurpose and the others), the events outbox's (outbox.PoolPurpose) and the
-	// delivery relay's (outbox.RelayPurpose, which relayRoute serves) are opened where the outbox is
+	// delivery relay's (outbox.RelayPurpose, which relayRoute serves) are opened before the outbox is
 	// built (openOutboxPools), and the display tree fill's (texttreefill.PoolPurpose) inside its Run,
 	// which closes it. Shutdown closes the others (closePool): the health pool last, once the
 	// shared pool has closed.

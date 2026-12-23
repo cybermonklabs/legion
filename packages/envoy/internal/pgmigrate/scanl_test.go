@@ -5,6 +5,7 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestOperatorRunLexingIsLinear(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
