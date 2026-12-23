@@ -40,7 +40,8 @@ private theorem attachedLegacyCutFrame {s t : RuleRunner.State} {p e limits}
         s.native.dutyDrain.legacyWorkerCuts (query, era, duty) := by
       simpa [Original, RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
         active, configured] using changed
-    obtain ⟨rfl, rfl⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ _ cut
+    obtain ⟨sameIssue, sameEra⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ _ cut
+    subst query era
     obtain ⟨row, found, stamp, _⟩ := observes
     refine ⟨⟨row, found, stamp⟩, { row with modeEpoch := s.mode.epoch+1, stepless := false }, ?_, rfl⟩
     change put (world s).dispatch.issues issue (((world s).dispatch.issues issue).map _) issue = _
@@ -68,7 +69,8 @@ private theorem nativeLegacyCutFrame {s t : RuleRunner.State} {p e limits}
         s.native.dutyDrain.legacyWorkerCuts (query, era, duty) := by
       simpa [Original, RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain,
         active, epoch, configured] using changed
-    obtain ⟨rfl, rfl⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ _ cut
+    obtain ⟨sameIssue, sameEra⟩ := legacyFenceChangesOnlyScope _ _ _ _ _ _ _ _ cut
+    subst query era
     exact ⟨⟨x, found, rfl⟩, { x with modeEpoch := x.modeEpoch+1, stepless := decide (old = .a2) },
       by simp [NativeDrain.reflect, NativeDrain.world, put], rfl⟩
   case finishSwitch | abortSwitch =>
@@ -192,13 +194,55 @@ theorem todoLegacyFenceCutEmpty (s : NativeDutyDrain.State) (f : TimedFleet.Stat
             decide (row.key issue = source.key ∧ row.active)))
     have changeAt : (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, .work id) =
         (s.legacyWorkerCuts (issue, epoch, .work id)).orElse (fun _ => (s.workerNudges (issue, id)).filter keep) := by
-      simp [NativeDutyDrain.State.fence, keep]
+      simp only [NativeDutyDrain.State.fence, if_pos (And.intro rfl rfl)] <;> rfl
     rw [changeAt, empty]
-    cases saved : s.workerNudges (issue, id) <;>
-      simp [saved, keep, found, todo, Issue.active]
+    cases s.workerNudges (issue, id) <;> simp [keep, found, todo, Issue.active]
   | refusal _ | parent _ => simp [NativeDutyDrain.State.fence, empty]
 
 #print axioms legacyCutsStayThroughLaterEpoch
 #print axioms todoLegacyFenceCutEmpty
+
+/-- A real A1 fence of a todo row creates no legacy worker debt, and the
+old cut stays empty throughout the addressed subsequent drain. -/
+theorem todoLegacyDrainIsCovered (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (config : ∀ n, (r.state n).native.limits = some limits) (fence issue : Nat) (target : Mode)
+    (row : Issue) (found : (world (r.state fence)).dispatch.issues issue = some row)
+    (todo : row.row.status = .todo) (selected : IssueFenceAt r issue row.modeEpoch fence .a1 target)
+    (rows : ∀ m ≥ fence+1, ∃ next, (world (r.state m)).dispatch.issues issue = some next ∧ next.modeEpoch = row.modeEpoch+1) :
+    ∀ m ≥ fence+1, (r.state m).native.dutyDrain.covered (timed (r.state m)) issue .a1 row.modeEpoch := by
+  obtain ⟨active, epoch, route⟩ := selected
+  have original : r.policy fence = Original := by simp [Runner.policy]
+  have wrote : (r.state (fence+1)).native.dutyDrain = (r.state fence).native.dutyDrain.fence
+      (timed (r.state fence)) issue .a1 row.modeEpoch := by
+    rcases route with native | ⟨bound, attached⟩
+    · have actual := r.nativeStepAt fence _ native (by intro _ impossible; cases impossible)
+      rw [original] at actual
+      rw [nativeDutyWrite (issue := issue) rfl actual]
+      simp [Original, RuleRunner.Rules.afterNativeDutyDrain, RuleRunner.Rules.afterDutyDrain, config, active, epoch]
+    · have actual := r.nativeStepAt fence _ attached (by intro _ impossible; cases impossible)
+      rw [original] at actual
+      have aligned := actual.attachedControlAgreesAtPhaseEdge (config fence) bound rfl
+      rw [attachedDutyWrite bound actual]
+      simp [Original, RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain, config,
+        aligned.1.symm.trans active, aligned.2.1.symm.trans epoch]
+  intro m after duty entry present
+  have blank : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, row.modeEpoch, duty) = none := by
+    cases saved : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, row.modeEpoch, duty) with
+    | none => rfl
+    | some record =>
+      obtain ⟨other, visible, older⟩ := legacyCutHasOlderModeEpoch r boot limits (config 0) fence issue row.modeEpoch duty record saved
+      have same := Option.some.inj (visible.symm.trans found)
+      subst other
+      exact (Nat.lt_irrefl _ older).elim
+  have empty := todoLegacyFenceCutEmpty (r.state fence).native.dutyDrain (timed (r.state fence))
+    issue row.modeEpoch duty row found todo blank
+  have stays := legacyCutsStayThroughLaterEpoch r limits config (fence+1) m issue row.modeEpoch duty after (by
+    intro k later _
+    obtain ⟨other, visible, stamp⟩ := rows k later
+    exact ⟨other, visible, by omega⟩)
+  rw [stays, wrote, empty] at present
+  cases present
+
+#print axioms todoLegacyDrainIsCovered
 
 end Engine.V7.Contracts.Proofs.R9BSilent

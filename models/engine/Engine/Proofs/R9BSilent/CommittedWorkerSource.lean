@@ -18,7 +18,7 @@ private theorem capturedAnswerHadCurrentKey {s t : WorkState} {transport owed : 
     (fresh : s.engine.world.dispatch.decided owed = none) (done : t.engine.world.dispatch.decided owed = some d.work) :
     ∃ row, s.engine.world.dispatch.issues d.key.issue = some row ∧ d.key = row.key d.key.issue ∧ row.active := by
   cases move with
-  | execute s id duty next sent _ applied =>
+  | execute s duty next sent _ applied =>
     have same := Option.some.inj (sent.symm.trans request)
     subst duty
     exact appliedDecisionHasCurrentRow applied
@@ -26,10 +26,16 @@ private theorem capturedAnswerHadCurrentKey {s t : WorkState} {transport owed : 
     change s.engine.world.dispatch.decided owed = some d.work at done
     rw [fresh] at done
     cases done
-  | refuse s id duty sent _ _ _ =>
+  | refuse s duty sent _ _ _ =>
     have same := Option.some.inj (sent.symm.trans request)
     subst duty
     simp [WorkState.refuse, fresh] at done
+
+private theorem exactWorkAnswerFleet {s t : Fleet.State} {p transport}
+    (move : Fleet.Step s p (.work (.answer transport)) t) :
+    WorkStep s.work p (.answer transport) t.work := by
+  cases move
+  assumption
 
 private theorem capturedNativeAnswerHadCurrentKey {s t : TimedFleet.State} {p transport owed} {d : AuthoredDecision}
     (move : TimedFleet.Step s p (.base (.work (.answer transport))) t)
@@ -45,11 +51,11 @@ private theorem capturedNativeAnswerHadCurrentKey {s t : TimedFleet.State} {p tr
         (NativeDrain.world t).dispatch.decided owed = some d.work) = true := by
       simpa only [NativeDrain.captureCommit, request] using commit
     exact (of_decide_eq_true observed).2.2.2
-  cases actual
-  exact capturedAnswerHadCurrentKey (by assumption) request wrote.1 wrote.2
+  exact capturedAnswerHadCurrentKey (exactWorkAnswerFleet actual) request wrote.1 wrote.2
 
 private theorem newWorkerCapture {s : NativeDrain.State} {f g : TimedFleet.State} {p event}
-    (move : TimedFleet.Step f p event g) (w : NativeDrain.CommittedWorker)
+    (move : ∀ id, event = .base (.work (.answer id)) → TimedFleet.Step f p (.base (.work (.answer id))) g)
+    (w : NativeDrain.CommittedWorker)
     (present : w ∈ (s.afterFleet f event g).committedWorkers) :
     w ∈ s.committedWorkers ∨ f.current w.decision.key := by
   cases event <;> try exact Or.inl present
@@ -62,7 +68,7 @@ private theorem newWorkerCapture {s : NativeDrain.State} {f g : TimedFleet.State
           | some (.commit owed decision) =>
             if NativeDrain.captureCommit f g (.base (.work (.answer id))) decision.key.issue (.workDecision, owed) &&
                 decide ((s.rows decision.key.issue).effects (.workDecision, owed) =
-                  some ⟨owed, .workDecision, .a2, decision.modeEpoch⟩) then
+                  some (⟨owed, .workDecision, .a2, decision.modeEpoch⟩ : OpaqueModeDrain.Effect)) then
               ((NativeDrain.world f).dispatch.obligations owed).map
                 (fun clock => (⟨owed, decision, clock, (NativeDrain.world f).daemon.nudged owed⟩ : NativeDrain.CommittedWorker))
             else none
@@ -84,31 +90,34 @@ private theorem newWorkerCapture {s : NativeDrain.State} {f g : TimedFleet.State
                       NativeDrain.CommittedWorker) :: s.committedWorkers := by
                     simpa [fresh, request, commit, stamp, stored] using present
                   rcases List.mem_cons.mp member with rfl | old
-                  · exact Or.inr (capturedNativeAnswerHadCurrentKey move request commit)
+                  · exact Or.inr (capturedNativeAnswerHadCurrentKey (move id rfl) request commit)
                   · exact Or.inl old
               · exact Or.inl (by simpa [fresh, request, stamp, commit] using present)
             · exact Or.inl (by simpa [fresh, request, commit] using present)
 
-private theorem timedWorkerCapture {s t : RuleRunner.State} {p e}
-    (move : RuleRunner.Step Original s p (.fleet e) t) (limits : Limits)
-    (configured : s.native.limits = some limits) (worker : NativeDrain.CommittedWorker)
-    (present : worker ∈ t.native.drain.committedWorkers) :
-    worker ∈ s.native.drain.committedWorkers ∨ s.fleet.current worker.decision.key := by
-  cases move with
-  | fleet =>
-    apply newWorkerCapture (Audit.originalStep (by assumption)) worker
-    simpa [RuleRunner.NativeState.captureFleet, configured] using present
-  | admission =>
-    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-    | exact newWorkerCapture (by assumption) worker (by simpa [RuleRunner.NativeState.captureFleet, configured] using present)
-    | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact Or.inl (by
-        simpa [RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet] using present))
-    | (expose_names; cases mutant)
-  | parent =>
+private theorem capturedWorkAnswer {s t : RuleRunner.State} {p e transport}
+    (move : RuleRunner.Step Original s p e t)
+    (captured : e.capturedFleet = some (.base (.work (.answer transport)))) :
+    TimedFleet.Step s.fleet p (.base (.work (.answer transport))) t.fleet := by
+  cases move <;> simp [RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event,
+    ParentCapacityControls.enqueueEvent] at captured
+  case fleet =>
+    subst_vars
+    exact Audit.originalStep (by assumption)
+  case admission =>
+    subst_vars
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first | assumption |
+      (cases ‹AdmissionControls.DispatchObservation _ _ _›) | contradiction
+  case parent =>
+    subst_vars
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observation⟩
-    · exact newWorkerCapture actual worker (by simpa [RuleRunner.NativeState.captureFleet, configured] using present)
-    · cases observation <;> exact Or.inl (by
-        simpa [RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet] using present)
+    · exact actual
+    · cases observation
+  case gap =>
+    cases ‹GapControls.Event› <;> simp at captured
+    subst_vars
+    cases ‹GapControls.Step _ _ _ _ _›
+    assumption
 
 private theorem attachedDoesNotAddCommittedWorker (s : RuleRunner.NativeState) (f : TimedFleet.State)
     (i : Nat) (next : OpaqueModeDrain.State) (e : OpaqueModeDrain.Event) :
@@ -116,8 +125,7 @@ private theorem attachedDoesNotAddCommittedWorker (s : RuleRunner.NativeState) (
   unfold RuleRunner.NativeState.afterAttachedMode
   split
   · unfold NativeDrain.State.followAttached
-    split <;> try rfl
-    cases e <;> try rfl
+    split <;> cases e <;> try rfl
     all_goals unfold NativeDrain.State.switchAttachedGrants; cases next.phase <;> rfl
   · rfl
 
@@ -126,26 +134,21 @@ private theorem stepWorkerCapture {s t : RuleRunner.State} {p e}
     (configured : s.native.limits = some limits) (worker : NativeDrain.CommittedWorker)
     (present : worker ∈ t.native.drain.committedWorkers) :
     worker ∈ s.native.drain.committedWorkers ∨ s.fleet.current worker.decision.key := by
-  by_cases replay : ∃ event, e = .fleet event
-  · obtain ⟨event, rfl⟩ := replay
-    exact timedWorkerCapture move limits configured worker present
-  cases move <;> try exact Or.inl present
-  case fleet | admission | parent => exact (replay ⟨_, rfl⟩).elim
-  case mode => exact Or.inl (attachedDoesNotAddCommittedWorker _ _ _ _ _ ▸ present)
-  case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> first | exact Or.inl (by simpa [RuleRunner.NativeState.captureGap, configured] using present) |
-      exact newWorkerCapture (by assumption) worker (by simpa [RuleRunner.NativeState.captureGap,
-        RuleRunner.NativeState.captureFleet, configured] using present)
-  case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd at present; split at present <;> exact Or.inl present
-  case ingress => cases ‹RuleRunner.Ingress› <;> exact Or.inl present
-  case acceptReady | recoverReady => exact Or.inl (by
-    simpa [RuleRunner.NativeState.captureFleet, configured, NativeDrain.State.afterFleet] using present)
-  case eligibility =>
-    expose_names
-    rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
-    · exact newWorkerCapture (Audit.originalStep publish) worker (by
-        simpa [RuleRunner.NativeState.captureFleet, configured] using present)
-    · exact Or.inl present
+  cases captured : e.capturedFleet with
+  | some e' =>
+    have enabled : s.native.limits.isSome = true := by rw [configured]; rfl
+    have after := move.captureEdge enabled captured
+    rw [after.2.1] at present
+    exact newWorkerCapture (fun _ label => capturedWorkAnswer move (captured.trans (congrArg some label))) worker present
+  | none =>
+    apply Or.inl
+    cases move <;> try exact present <;> simp [RuleRunner.Event.capturedFleet] at captured
+    case mode => exact attachedDoesNotAddCommittedWorker _ _ _ _ _ ▸ present
+    case gap =>
+      cases ‹GapControls.Event› <;> simp at captured <;>
+        simpa [RuleRunner.NativeState.captureGap, configured] using present
+    case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd at present; split at present <;> exact present
+    case ingress => cases ‹RuleRunner.Ingress› <;> exact present
 
 /-- Every captured committed worker has an actual work answer authorized on
 its exact active run, not just a transport reply or a replay. -/
