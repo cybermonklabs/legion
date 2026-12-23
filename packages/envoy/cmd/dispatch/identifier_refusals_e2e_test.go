@@ -12549,12 +12549,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						target.openWindow(t, "W before "+id+"/"+form)
 						before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 					}
-					ans, _, win, logLines, wClocks := target.sendBuiltWitnessed(t, req)
+					ans, wTE, win, logLines, wClocks := target.sendBuiltWitnessed(t, req)
 					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
 					if err != nil {
 						t.Fatalf("parse W logs: %v", err)
 					}
-					wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, BuiltCommit: target.Input.DispatchCommit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
+					wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, TransferEncoding: wTE, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, BuiltCommit: target.Input.DispatchCommit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
 					wObs.RequestEffects = req.inventoryEffects
 					if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
 						wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
@@ -12753,7 +12753,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									h.presentFreshBrokerToken(&baseReq, id, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, _, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
+									ansBase, baseTE, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									var basePairedGET *identifierObservedAnswer
 									if strings.EqualFold(baseReq.Method, http.MethodHead) {
 										basePairedGET = targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, baseWindow, baseClocks)
@@ -12773,7 +12773,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if baseReq.AfterBaseWrite != nil {
 										baseReq.AfterBaseWrite(t, targetBase, ansBase)
 									}
-									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
+									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, TransferEncoding: baseTE, Body: ansBase.body, Window: baseWindow, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}, targetBase)
 								}
 
 							case formClassCompat:
@@ -12781,7 +12781,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								req.inventoryEffects = &identifierRequestEffectDelta{}
 								h.presentFreshBrokerToken(&req, id, form)
-								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
+								ansHead, headTE, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ansHead.status != spec.Compat.Status {
 									t.Errorf("%s %s (%s, compat): status=%d, want %d", req.Method, req.Path, form, ansHead.status, spec.Compat.Status)
@@ -12800,7 +12800,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 								assertCompatEffectSnapshot(t, targetHead.Role+" "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, TransferEncoding: headTE, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
 								identifierLeakScan(t, id+"/"+form+"/compat", req, ansHead, logLines, req.SideTokens)
 
 								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
@@ -12809,7 +12809,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									h.presentFreshBrokerToken(&baseReq, id, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
+									ansBase, baseTE, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
 									if ansBase.status != spec.Compat.Status {
 										t.Errorf("B %s (%s, compat): status=%d, want %d", id, form, ansBase.status, spec.Compat.Status)
@@ -12827,7 +12827,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
 									bindFixtureTokenRows(t, targetBase, targetHead, binder)
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, TransferEncoding: baseTE, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s, compat) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
@@ -12842,7 +12842,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							case formClassOrdinary, formClassLineEndings:
 								req.inventoryEffects = &identifierRequestEffectDelta{}
 								h.presentFreshBrokerToken(&req, id, form)
-								ansHead, _, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
+								ansHead, headTE, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
 									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
 								}
@@ -12854,14 +12854,14 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								}
 
 								headPairedGET := targetHead.sendPairedGETWitnessed(t, targetHead.Role+" "+id+"/"+form, req, ansHead, winHead, headClocks)
-								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
+								headObs := identifierObservedAnswer{Method: req.Method, Status: ansHead.status, Header: ansHead.header, TransferEncoding: headTE, Body: ansHead.body, Window: winHead, BuildCommit: targetHead.Health.Commit, BuiltCommit: targetHead.Input.DispatchCommit, PairedGET: headPairedGET, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: headClocks, Sent: targetHead.sentRequest(req, entry.Pattern)}
 								if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									h.presentFreshBrokerToken(&baseReq, id, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
-									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
+									ansBase, baseTE, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
 									if spec.Class == formClassOrdinary && ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s (%s): status=%d, want %d", id, form, ansBase.status, spec.WarningStatus)
@@ -12880,7 +12880,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									bindWriteRecipientRows(&req, targetBase, targetHead, ansBase, ansHead, winBase, winHead, binder)
 									bindFixtureTokenRows(t, targetBase, targetHead, binder)
-									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
+									baseObs := identifierObservedAnswer{Method: baseReq.Method, Status: ansBase.status, Header: ansBase.header, TransferEncoding: baseTE, Body: ansBase.body, Window: winBase, BuildCommit: targetBase.Health.Commit, BuiltCommit: targetBase.Input.DispatchCommit, PairedGET: basePairedGET, HeadVolatileTimestamps: baseReq.HeadVolatileTimestamps, Clocks: baseClocks, Sent: targetBase.sentRequest(baseReq, entry.Pattern)}
 									cmpRes := identifierRefusalBuildBToH(baseObs, headObs, baseReq, req, binder, h.effectConfig(t, req))
 									if !cmpRes.Equal {
 										t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", id, form, strings.Join(cmpRes.Differences, "\n  "))
