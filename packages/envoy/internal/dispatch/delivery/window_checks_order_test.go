@@ -210,6 +210,25 @@ func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
 			t.Errorf("folded an undated pass as %q, want no usable conclusion", got)
 		}
 	})
+	t.Run("lone_undated_unmarked_pass", func(t *testing.T) {
+		passed := record("o", "r", "success", "", 20)
+		run := passed.Checks[name]
+		run.Verification = false
+		passed.Checks[name] = run
+		for _, readMarks := range []bool{false, true} {
+			summary := cistore.SummaryOf(passed, readMarks)
+			if !slices.Contains(summary.Passed.Checks, name) {
+				t.Fatalf("unmarked result left the ordinary CI pass group: %+v", summary.Passed)
+			}
+			view := reduceWindowChecks(nil, summary)
+			if got := windowPullRequestCheckRuns(view); len(got) != 1 || got[0].Conclusion != "" {
+				t.Errorf("undated unmarked pass with readMarks=%t: got %+v, want no usable result", readMarks, got)
+			}
+			if _, ordinaryPassed, _, _ := windowCheckResults(view); !slices.Contains(ordinaryPassed, name) {
+				t.Errorf("pinned projection changed the ordinary CI result: %v", ordinaryPassed)
+			}
+		}
+	})
 	for _, word := range []string{"neutral", "skipped"} {
 		checkFailure := func(t *testing.T, candidate, failed cistore.State) {
 			t.Helper()
@@ -299,6 +318,18 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 		datedSuccess := record("R", "success", "2026-11-22T00:10:00Z", 2, 31)
 		check(t, "success", "o/R", undatedFailure, datedSuccess)
 		check(t, "success", "o/R", datedSuccess, undatedFailure)
+	})
+	t.Run("same_generation_dated_correction", func(t *testing.T) {
+		undated := record("R", "failure", "", 1, 30)
+		corrected := record("R", "failure", "2026-11-22T00:10:00Z", 1, 12)
+		later := record("r", "success", "2026-11-22T00:20:00Z", 1, 22)
+		for _, states := range [][3]cistore.State{
+			{undated, corrected, later}, {undated, later, corrected},
+			{corrected, undated, later}, {corrected, later, undated},
+			{later, undated, corrected}, {later, corrected, undated},
+		} {
+			check(t, "success", "o/r", states[:]...)
+		}
 	})
 	t.Run("earlier_spelling", func(t *testing.T) {
 		losingFailure := record("R", "failure", "2026-11-22T00:10:00Z", 2, 12)
