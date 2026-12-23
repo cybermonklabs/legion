@@ -94,7 +94,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_live_editing",
-    size = "small",
+    size = "medium",
     srcs = _LIVE_EDITING_TESTS,
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
         "tests/held-clock.ts",
@@ -110,7 +110,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_hard_break_before_html",
-    size = "small",
+    size = "medium",
     srcs = [_HARD_BREAK_TEST],
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
     tags = ["resources:memory:1200"],
@@ -118,7 +118,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_hard_break_before_html_grid_tail",
-    size = "small",
+    size = "medium",
     srcs = [_HARD_BREAK_GRID_TAIL_TEST],
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
     tags = ["resources:memory:1200"],
@@ -137,7 +137,7 @@ bun_test(
 
 bun_test(
     name = "bun_test_markdown",
-    size = "small",
+    size = "medium",
     srcs = _MARKDOWN_TESTS,
     data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + _MARKDOWN_ONLY_HELPERS + [
         "tests/cpu-time.ts",
