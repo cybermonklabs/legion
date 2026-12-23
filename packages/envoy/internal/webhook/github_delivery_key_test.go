@@ -138,8 +138,10 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	})
 
 	// Raw CI copies are off in these handlers and have their own delivery-key test. Event
-	// Streams come from cipher, not the webhook route.
-	covered := map[string]bool{contracts.GithubCIKind: true, contracts.GithubEventStreamsKind: true}
+	// Streams come from cipher, not the webhook route. The readiness subject is published only for
+	// the status App's webhook (TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest,
+	// TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy), which these handlers do not name.
+	covered := map[string]bool{contracts.GithubCIKind: true, contracts.GithubEventStreamsKind: true, contracts.GithubReadinessKind: true}
 	for _, topic := range published {
 		for _, token := range strings.Split(topic, ".")[4:] {
 			covered[token] = true
