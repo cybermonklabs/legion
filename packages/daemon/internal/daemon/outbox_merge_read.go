@@ -178,9 +178,6 @@ func (r *outbox) mergeRead(ctx context.Context, row record.OutboxRow, payload re
 		return errors.Join(r.saveMergeRead(ctx, row, payload, progress, now), mergeReadLimit(sendErr))
 	}
 	progress = applyMergeAnswer(payload.Issue, recorded, progress, request, answer)
-	if err := judgeCandidateBase(ctx, r.pool, r.engine, issue.Key, issue.DefaultBranch, &progress, request); err != nil {
-		return fmt.Errorf("judge the base of a merge candidate of %s: %w", row.Issue, err)
-	}
 	if _, merge, done := nextMergeRequest(payload.Issue, recorded, history.Evidence, &progress); done && merge.Merged() {
 		return r.answerMergeRead(ctx, row, payload, merge, progress, now)
 	}
@@ -437,28 +434,6 @@ func newestMerge(issue string, progress record.MergeReadProgress) (record.Merge,
 		}
 	}
 	return newest, newest.Merged()
-}
-
-func judgeCandidateBase(ctx context.Context, pool *store.Pool, engine *workflow.Engine, issue, defaultBranch string,
-	progress *record.MergeReadProgress, request mergeRequest) error {
-	if request.stage != mergeStageCandidates && request.stage != mergeStageMetadata {
-		return nil
-	}
-	candidate := progress.Candidates[request.candidate]
-	answer := candidate.Answer
-	if answer == nil || !answer.Merged || !answer.Names {
-		return nil
-	}
-	if engine == nil {
-		return errors.New("the merge read has no workflow engine to judge the base")
-	}
-	return store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		base, err := engine.OtherIssueBase(ctx, tx, defaultBranch, &record.PullRequest{Issue: issue, Repo: candidate.Repo, Base: answer.Base})
-		if err == nil && base != nil {
-			answer.Names = false
-		}
-		return err
-	})
 }
 
 func (m mergeReader) send(ctx context.Context, issue string, progress record.MergeReadProgress, request mergeRequest) (mergeReadAnswer, error) {

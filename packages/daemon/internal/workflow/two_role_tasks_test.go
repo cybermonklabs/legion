@@ -489,7 +489,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
+func TestAHookOnATaskOfSeveralPromptsThePlanRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)

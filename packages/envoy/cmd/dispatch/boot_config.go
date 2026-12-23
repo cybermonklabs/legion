@@ -60,6 +60,7 @@ type bootConfig struct {
 	NATSDisabled               bool
 	NATSReplicas               int
 	TestHooksEnabled           bool
+	TestCutoverHoldDirectory   string
 	BlockIndexTestWake         bool
 	CursorFillBatchSize        int
 	SettleDelay                time.Duration
@@ -130,6 +131,7 @@ type bootConfig struct {
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
 	ProjectRepositoryReaders  []api.ServiceSubject
+	SessionMoveConsumers      []api.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
