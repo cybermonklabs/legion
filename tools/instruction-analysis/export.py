@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from labels import weekly_batch
-from sources import SourceError, WITHHELD_FIELD, read_rows, redact_credentials, utc
+from sources import SourceError, WITHHELD_FIELD, read_rows, redact_credentials, utc, write_json
 
 
 RUBRIC = {
@@ -230,9 +230,19 @@ def write_packet(output, packet):
         os.link(path, output)
 
 
+def review_receipt(packet, week_start, seed):
+    # What the report reads to know which page dataset is a review batch and which cases it holds
+    # (labels.read_review_cases): a label counts only on a case exported into its own dataset.
+    return {'dataset': packet['eval']['dataset']['name'], 'week_start': week_start.isoformat(), 'seed': seed,
+            'cases': [{'case_id': sample['id'], 'sample_commit': sample['metadata']['sample_commit']}
+                      for sample in packet['samples']]}
+
+
 def configure(parser):
     parser.add_argument('--input', type=Path, required=True, help='Private diagnosis output directory')
     parser.add_argument('--output', type=Path, required=True, help='New .eval file')
+    parser.add_argument('--receipt', type=Path, required=True,
+                        help='New review-batch receipt; publish it where --review-batches reads receipts')
     parser.add_argument('--dataset', required=True, help='Dataset slug')
     parser.add_argument('--week-start', type=date.fromisoformat, required=True, help='UTC Monday, YYYY-MM-DD')
     parser.add_argument('--seed', type=int, required=True, help='Persisted sampling seed for the batch')
@@ -244,7 +254,11 @@ def run(args):
                              args.week_start, seed=args.seed)
         packet = build_packet(batch, args.dataset)
         packet['eval']['metadata']['review_batch'] = {'week_start': args.week_start.isoformat(), 'seed': args.seed}
+        receipt = review_receipt(packet, args.week_start, args.seed)
+        if args.receipt.exists():
+            raise ValueError(f'{args.receipt} exists')
         write_packet(args.output, packet)
+        write_json(args.receipt, receipt)
     except (ValueError, OSError, SourceError) as exc:
         print(f'export: {exc}', file=sys.stderr)
         return 2

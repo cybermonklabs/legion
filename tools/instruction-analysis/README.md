@@ -129,17 +129,20 @@ Run `export` with the finished diagnosis directory, a UTC Monday and the batch's
 
 ```sh
 python3 tools/instruction-analysis/instruction_analysis.py export \
-  --input "$ANALYSIS_OUTPUT" --output "$REVIEW_PACKET" \
+  --input "$ANALYSIS_OUTPUT" --output "$REVIEW_PACKET" --receipt "$REVIEW_RECEIPT" \
   --dataset review-week --week-start 2026-01-05 --seed 42
 ```
 
 The output is a new `.eval` file. Publish it to the review page's log prefix.
+The receipt names the dataset, the week, the seed and each exported case with its revision.
+Publish it to the deployment's review-batch receipt prefix, which `--review-batches` reads.
 The sample covers up to 20 distinct classified episodes; an episode can have more than one proposed kind.
 Each review case keeps the classifier's case ID and proposal revision.
 Each exported turn shows its source line, so reviewers can find the evidence cited by the classifier.
 Export fails rather than silently withholding evidence that the credential filter cannot scan.
 
-Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER"` to apply signed reviews.
+Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER" --review-batches "$RECEIPTS"` to apply signed reviews.
 A disagreement removes the matching proposal from the reported counts; it does not overwrite classifier evidence.
-Reviews of older revisions and other identities do not change the counts.
+A label counts only on a case its own dataset's receipts list, with that revision; reviews of older revisions and other identities do not change the counts.
+Labels in any dataset no receipt lists, such as the page's `planted-check` self-check, count only in their own exclusion row.
 Two disagreements on distinct cases of the same kind in a UTC week mark its definition for reopening in the report and run receipt.
