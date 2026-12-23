@@ -2316,12 +2316,10 @@ async function bridgeHoldingAccept(waiting: string) {
 // Dispatch takes a Stop's answer only until its request + 5 s + 60 s and drops a later one in
 // silence, so a Stop answers only before its switch point, a margin before that cutoff. Here the
 // Stop's records are on disk only past it: the Stop sends no answer, and each Send it withdrew gets
-// the Stop's error reply once, the waiting Send's from its frame and the reply of the Send whose
-// line the bridge withdrew from that line's answer, while the Send whose line is still on its way,
-// which the Stop only covered, gets none and goes on as its line's answer says. No Send is handed
-// over again. Controls: a Stop that answers whenever its records land (`answers-past-switch`); a
-// withdrawal a Stop recorded whose line the bridge answered withdrawn getting the bridge's reason
-// (`bridge-reason-past-switch`).
+// the Stop's error reply once, whether its frame or the recovery pass the Stop starts posts it,
+// while the Send whose line is still on its way, which the Stop only covered, gets none and goes
+// on as its line's answer says. No Send is handed over again. Control: a Stop that answers
+// whenever its records land (`answers-past-switch`).
 test("a Stop whose records are on disk only past its switch point sends no answer, and each Send it withdrew gets the Stop's error reply once, the covered Send none", async () => {
   const covered = messageId(321)
   const atBridge = messageId(322)
@@ -2402,6 +2400,44 @@ test("a Stop whose records are on disk before its switch point answers naming ea
     expect(rig.requests).toHaveLength(2)
   } finally {
     release()
+    rig.close()
+  }
+})
+
+// The bridge answers a stop and the lines it withdrew on separate connections. Here the withdrawn
+// line of the Send the Stop withdrew comes while the Stop's records are not on disk, and they land
+// only past its switch point: the Stop sends no answer, and the frame, which first waits for its
+// own record of the withdrawal, posts the Stop's error reply, not the bridge's reason, since a Stop
+// of this server recorded that withdrawal. Without write receipts no recovery pass owes that
+// reply, so the frame alone posts it. Controls: a Stop that answers whenever its records land
+// (`answers-past-switch`); the bridge's reason for a withdrawal a Stop recorded
+// (`bridge-reason-past-switch`).
+test("past a Stop's switch point, the bridge's withdrawn line of a Send the Stop recorded gets the Stop's error reply, not the bridge's reason", async () => {
+  const atBridge = messageId(329)
+  const reason = `withdrawn by a stop of turn ${TURN}`
+  const rig = await bridge()
+  try {
+    const sent = rig.delivery.enqueue(send(329), openDelivery)
+    const line = await rig.next(0)
+    const stopped = watched(rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN))
+    const stop = await rig.next(1)
+    const allowSaves = refuseSaves(rig.stateFile)
+    stop.answer({ ok: true, outcome: "stopped", withdrawn: [atBridge] })
+    line.answer({ ok: false, code: "withdrawn", error: reason })
+    await until(
+      "the Stop's answer or its failed save",
+      () => stopped.answered() || stopSaveFailed(rig.logs),
+    )
+    expect(stopped.answered()).toBe(false)
+    rig.passSwitch(0)
+    await allowSaves()
+    expect(await stopped.outcome).toEqual({ outcome: "late" })
+    expect(await sent).toBe("refused")
+    expect(rig.replies).toEqual([
+      expect.objectContaining({ id: atBridge, error: STOP_WITHDREW_SEND }),
+    ])
+    expect(rig.requests).toHaveLength(2)
+  } finally {
     rig.close()
   }
 })
