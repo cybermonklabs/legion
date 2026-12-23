@@ -5,9 +5,6 @@ import sys
 
 from workloads import KUBE_TOKEN_DIR, MARKER, account, configmap, environment, mount, obj, pod, projected, token
 
-POSTGRES = "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
-
-
 def secret(name, resource):
     return {"name": name, "secret": {"secretName": resource}}
 
@@ -24,7 +21,7 @@ def service(ns, name, labels, port, target):
     return obj("Service", name, ns, spec={"selector": labels, "ports": [{"port": port, "targetPort": target}]})
 
 
-def backends(ns, image):
+def backends(ns, image, postgres_image):
     labels = {MARKER: "true", "app": "fence-proof-services"}
     trust = mount("trust", "/fixture-trust")
     broker = container(image, "cipherd", ["/bin/sh", "-ec", '''
@@ -40,7 +37,7 @@ def backends(ns, image):
         exec /fixture/dispatch
     '''], [trust, mount("password", "/fixture-db"), mount("dispatch-data", "/fixture-data", True)],
        env_from="fence-proof-dispatch-env")
-    postgres = {"name": "postgres", "image": POSTGRES, "imagePullPolicy": "IfNotPresent",
+    postgres = {"name": "postgres", "image": postgres_image, "imagePullPolicy": "Never",
                 "env": environment({"POSTGRES_PASSWORD_FILE": "/fixture-db/password", "PGDATA": "/var/lib/postgresql/fixture/pgdata"}),
                 "volumeMounts": [mount("password", "/fixture-db"), mount("postgres-data", "/var/lib/postgresql/fixture", True),
                                  mount("init", "/docker-entrypoint-initdb.d")]}
@@ -91,4 +88,5 @@ if __name__ == "__main__":
     part, namespace, tree = sys.argv[1:]
     base = "listener-fence-fixture:" + tree
     render, image = {"backends": (backends, base), "fault": (fault, "listener-fence-proxy:" + tree), "actors": (actors, base)}[part]
-    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": render(namespace, image)}))
+    inputs = (namespace, image, "listener-fence-postgres:" + tree) if part == "backends" else (namespace, image)
+    print(json.dumps({"apiVersion": "v1", "kind": "List", "items": render(*inputs)}))

@@ -69,6 +69,7 @@ openssl x509 -in "$row/kube-ca.pem" -noout
 stage load-fixture-images
 "$kind" load docker-image "listener-fence-fixture:$tree" --name "$cluster"
 "$kind" load docker-image "listener-fence-proxy:$tree" --name "$cluster"
+"$kind" load docker-image "listener-fence-postgres:$tree" --name "$cluster"
 stage render-hub
 "$bins/listenerfence-hub" render "$row/nats"
 openssl rand -hex 32 >"$row/pg-password"

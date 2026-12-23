@@ -156,6 +156,11 @@ fi
 run_private fixture-image docker build --tag "listener-fence-fixture:$tree" --build-arg "BASE_IMAGE=$kind_busybox" \
   -f "$kit/Dockerfile" "$work/bin"
 run_private proxy-image docker build --tag "listener-fence-proxy:$tree" -f "$kit/Dockerfile.proxy" "$kit"
+fixture_postgres=ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+if ! docker image inspect "$fixture_postgres" >/dev/null 2>&1; then
+  run_private postgres-image docker pull "$fixture_postgres"
+fi
+run_private postgres-tag docker tag "$fixture_postgres" "listener-fence-postgres:$tree"
 (cd -- "$work/bin" && sha256sum cipherd dispatch listener listener-fence listener-fence-fixture listenerfence-hub listenerfence-fixture nats-server mounted) >"$evidence/binaries.sha256"
 docker image inspect --format '{{.Id}}' "listener-fence-fixture:$tree" "listener-fence-proxy:$tree" >"$evidence/fixture-image-id.txt"
 status control wire pass
@@ -195,7 +200,7 @@ for transport in "${transports[@]}"; do
           local stage=unknown
           if [ -r "$row/proof-stage" ]; then stage=$(<"$row/proof-stage"); fi
           case "$stage" in
-            kind-create|kind-api|fixture-identity|namespace|load-fixture-images|render-hub|hub-ready|hub-provision|issuer-discovery|backends|publishers|actors|front-door|preflight|mounted-test) ;;
+            kind-create|kind-api|fixture-identity|namespace|load-fixture-images|render-hub|hub-ready|hub-provision|issuer-discovery|backends|backend-trust|backend-secrets|backend-config|backend-issuer-access|backend-pods|backend-readiness|backend-forwards|backend-health|backend-seed|backend-front-door|publishers|actors|front-door|preflight|mounted-test) ;;
             *) stage=unknown ;;
           esac
           printf 'Hosted fixture stopped: stage=%s exit=%s\n' "$stage" "$rc" >&2
@@ -205,6 +210,25 @@ for transport in "${transports[@]}"; do
             if [[ $origin =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]]; then
               printf 'Preparation line and exit: %s\n' "$origin" >&2
             fi
+          fi
+          if [[ "$stage" == backend-* ]] && [ -r "$case_log" ]; then
+            if grep -Fq 'timed out waiting for the condition' "$case_log"; then
+              printf 'Backend Kubernetes command: readiness timeout\n' >&2
+            elif grep -Fq 'Error from server (Invalid)' "$case_log"; then
+              printf 'Backend Kubernetes command: invalid object\n' >&2
+            elif grep -Fq 'Error from server (Forbidden)' "$case_log"; then
+              printf 'Backend Kubernetes command: forbidden\n' >&2
+            elif grep -Fq 'Error from server (NotFound)' "$case_log"; then
+              printf 'Backend Kubernetes command: not found\n' >&2
+            fi
+          fi
+          if [ -s "$row/backend-status.tsv" ]; then
+            while IFS=$'\t' read -r container state detail; do
+              case "$container" in postgres|cipherd|dispatch|tls-broker|tls-dispatch|proxy) ;; *) continue ;; esac
+              case "$state" in ready|unready|waiting|terminated|missing) ;; *) continue ;; esac
+              case "$detail" in -|ImagePullBackOff|ErrImagePull|ErrImageNeverPull|CreateContainerConfigError|CreateContainerError|CrashLoopBackOff|ContainerCreating|PodInitializing|Error|Completed|OOMKilled|other) ;; *) continue ;; esac
+              printf 'Backend container: %s %s %s\n' "$container" "$state" "$detail" >&2
+            done <"$row/backend-status.tsv"
           fi
           if [ "$stage" = kind-create ]; then
             local kind_log=$work/kind-$transport-$scenario.log

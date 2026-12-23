@@ -9,13 +9,28 @@ wait_fixture_health() {
   fail "backend $origin did not reach real /healthz"
 }
 
+record_backend_status() {
+  kf get pod fence-proof-services fence-proof-proxy -o json 2>/dev/null |
+    jq -r '
+      .items[] | . as $pod | .spec.containers[] | .name as $name
+      | ([ $pod.status.containerStatuses[]? | select(.name == $name) ][0] // null) as $status
+      | if $status == null then [$name, "missing", "-"]
+        elif $status.state.waiting then [$name, "waiting", $status.state.waiting.reason]
+        elif $status.state.terminated then [$name, "terminated", $status.state.terminated.reason]
+        elif $status.ready then [$name, "ready", "-"]
+        else [$name, "unready", "-"] end
+      | @tsv' >"$row/backend-status.tsv"
+}
+
 start_fence_backends() {
   local service section
+  stage backend-trust
   openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fence-proof-local-ca \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
     -keyout "$row/ca.key" -out "$row/service-ca.pem" >/dev/null 2>&1
   cat "$row/service-ca.pem" "$row/kube-ca.pem" >"$row/fixture-ca.pem"
   kf create configmap fence-proof-trust --from-file="ca.pem=$row/fixture-ca.pem" >/dev/null
+  stage backend-secrets
   for service in broker dispatch proxy; do
     openssl req -new -newkey rsa:2048 -nodes -subj "/CN=fence-proof-$service" \
       -keyout "$row/$service.key" -out "$row/$service.csr" >/dev/null 2>&1
@@ -33,6 +48,7 @@ start_fence_backends() {
   kf create configmap fence-proof-broker-store --from-file="$row/secrets.json" >/dev/null
   printf 'create database proof_broker;\ncreate database proof_dispatch;\n' >"$row/init.sql"
   kf create configmap fence-proof-postgres-init --from-file="$row/init.sql" >/dev/null
+  stage backend-config
   for section in broker dispatch; do
     jq -er --arg section "$section" '.[$section] | to_entries[] | "\(.key)=\(.value)"' "$row/backend-env.json" >"$row/$section.env"
     kf create configmap "fence-proof-$section-env" --from-env-file="$row/$section.env" >/dev/null
@@ -40,19 +56,28 @@ start_fence_backends() {
 
   # Both verifiers read public discovery using normal HTTPS, without an API
   # bearer. Expose only the genuine public API documents on this new kind.
+  stage backend-issuer-access
   k create clusterrole fence-proof-discovery --verb=get \
     --non-resource-url=/.well-known/openid-configuration --non-resource-url=/openid/v1/jwks >/dev/null
   k create clusterrolebinding fence-proof-discovery --clusterrole=fence-proof-discovery --user=system:anonymous >/dev/null
+  stage backend-pods
   python3 "$kit/backend-workloads.py" backends "$ns" "$tree" | k create -f - >/dev/null
   python3 "$kit/backend-workloads.py" fault "$ns" "$tree" | k create -f - >/dev/null
-  kf wait --for=condition=Ready pod/fence-proof-services pod/fence-proof-proxy --timeout=150s
+  stage backend-readiness
+  if ! kf wait --for=condition=Ready pod/fence-proof-services pod/fence-proof-proxy --timeout=150s; then
+    record_backend_status || true
+    fail 'backend Pods did not become ready'
+  fi
+  stage backend-forwards
   forward pod/fence-proof-services 18380 4341
   forward pod/fence-proof-services 18443 4342
   forward pod/fence-proof-services 18777 18777
   forward pod/fence-proof-services 15432 5432
   forward pod/fence-proof-proxy 18444 4340
+  stage backend-health
   wait_fixture_health https://127.0.0.1:18380
   wait_fixture_health https://127.0.0.1:18443
+  stage backend-seed
   local database
   for database in proof_broker proof_dispatch; do
     [ "$(pg -d "$database" -c 'select current_database()')" = "$database" ] || fail 'connected to the wrong database'
@@ -64,6 +89,7 @@ insert into projects (key, name, default_assignee, owner) values
   ('PP', 'Fixture P', 'fence-proof@example.invalid', 'fence-proof@example.invalid'),
   ('QQ', 'Fixture Q', 'fence-proof@example.invalid', 'fence-proof@example.invalid');
 SQL
+  stage backend-front-door
   # A host-forward client and the listeners use only the TLS front door. Verify
   # the unauthenticated sign-in and the mint are not mounted on that door.
   for route in '/auth/_dev/signin?login=fence-proof@example.invalid' '/api/v1/me/agent-tokens'; do
