@@ -139,26 +139,19 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
+func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
-		return "", nil
+		return ""
 	}
 	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return "", err
-		}
-		text += findingsClause(topic)
-	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text, nil
+	return text
 }
 
 func sentence(s string) string {

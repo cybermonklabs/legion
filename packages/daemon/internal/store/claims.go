@@ -71,6 +71,12 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
+func (s *Store) NextRetirementMark(ctx context.Context) (int64, error) {
+	var mark int64
+	err := s.pool.QueryRow(ctx, "select nextval('outbox_write_mark_seq')").Scan(&mark)
+	return mark, err
+}
+
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -429,7 +435,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
-		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
+		case when $11 = 'retired' then coalesce(nullif($97::bigint, 0), nextval('outbox_write_mark_seq')) else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb, $95, $96)
@@ -459,10 +465,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
-		-- The number outbox_write_mark_seq hands this write, taken on the transition into
-		-- retired and left alone by every other write (this function's doc).
+		-- Keep the request's original cutoff when the claim is written again.
 		retired_at_write_mark = case when excluded.state = 'retired' and claims.state <> 'retired'
-			then nextval('outbox_write_mark_seq') else claims.retired_at_write_mark end,
+			then excluded.retired_at_write_mark else claims.retired_at_write_mark end,
 		-- When the claim stopped, for a suspended or a retired claim (record.HolderClaim.StoppedAt):
 		-- this write's own time on the move into either from a state that is neither, the moment
 		-- already held on a move between the two, and nothing once it runs again (this function's
@@ -609,7 +614,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
-		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
+		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration), c.RetirementMark,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)

@@ -247,7 +247,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := unheardRootTask(t, held)
-			if err := h.m.StartedBy(h.ctx, 15, c.task); err != nil {
+			if err := h.m.StartedBy(h.ctx, 15, c.task, nil); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -320,7 +320,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := unheardRootTask(t, wake)
-			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task); err != nil {
+			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task, nil); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)

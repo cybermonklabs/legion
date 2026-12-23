@@ -232,7 +232,7 @@ func (r *outbox) parkedWait(turn time.Time, text string) error {
 
 func (r *outbox) logRefusedByOpenResume(issue string, role claim.Role, detail string, wake store.DeliveryWake) {
 	if wake.OpenResumePause != 0 {
-		r.log.Info("wake: a released role's open resume is its pause's held wake; this wake resumes the role through the wake pacing",
+		r.log.Info("wake: a released role's open resume is its pause's held wake; this wake resumes the role",
 			"issue", issue, "role", role, "detail", detail, "pause", wake.OpenResumePause)
 		return
 	}

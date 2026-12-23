@@ -4044,8 +4044,9 @@ type outboxClaimStore struct {
 	claims     map[claim.Token]supervise.Claim
 	deliveries map[claim.Token]supervise.Delivery
 	supervisetest.Holds
-	refused error
-	onPut   func(supervise.Claim)
+	refused        error
+	onPut          func(supervise.Claim)
+	retirementMark int64
 }
 
 func (s *outboxClaimStore) afterPut(hook func(supervise.Claim)) {
@@ -4058,6 +4059,13 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = err
+}
+
+func (s *outboxClaimStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
 }
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,7 +50,7 @@ const (
 	freshSessionOperatorToken = "operator-token"
 )
 
-func newFreshSessionRig(t *testing.T) *freshSessionRig {
+func newFreshSessionRig(t *testing.T, claimWrites *switchStore) *freshSessionRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -67,6 +68,11 @@ func newFreshSessionRig(t *testing.T) *freshSessionRig {
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	rig := &freshSessionRig{t: t, pool: pool, records: records, issue: issue, sup: sup, rt: rt, engine: engine}
 	trees := outboxTreeStore(t, pool, issue.Key)
+	if claimWrites != nil {
+		onTheClaimsStore(sup, trees, true)
+		claimWrites.use(trees)
+		sup.deps.Store = claimWrites
+	}
 	workspaceDir := t.TempDir()
 	rig.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
 		stateDir: t.TempDir(), tokens: outboxTokens{}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, now: time.Now,
@@ -250,7 +256,7 @@ func (r *freshSessionRig) wantsTheWorkerDiedAlone() {
 // refused-turn report supplies the HTTP status that fails the claim and reaches worker-died.
 func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
-	rig := newFreshSessionRig(t)
+	rig := newFreshSessionRig(t, nil)
 
 	rig.refuseTurns(1)
 
@@ -273,7 +279,7 @@ func TestARefusal400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 // claim on a 400, after the preceding card's successful turn has settled.
 func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testing.T) {
 	t.Parallel()
-	rig := newFreshSessionRig(t)
+	rig := newFreshSessionRig(t, nil)
 	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	pending := rig.machine.Claim().Pending
 	if pending == nil {
@@ -308,7 +314,7 @@ func TestAPluginTurnRefused400FailsTheClaimAndLeavesTheIssueInItsPhase(t *testin
 // it still owes; opening a new session requires a separate choice.
 func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *testing.T) {
 	t.Parallel()
-	rig := newFreshSessionRig(t)
+	rig := newFreshSessionRig(t, nil)
 	ctx := context.Background()
 	limit := rig.sup.deps.Limits.LaunchFailures
 
@@ -349,9 +355,47 @@ func TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask(t *te
 	}
 }
 
+func TestTheOperatorsRetryAfterAnOwedStopStillStartsItsPhase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	writes := &switchStore{}
+	rig := newFreshSessionRig(t, writes)
+	route := "/legion/v1/operator/claims/" + string(rig.implementer)
+
+	func() {
+		healthy := writes.now()
+		writes.use(refusing(healthy, rig.implementer, errors.New("the database did not answer the claim's write")))
+		defer writes.use(healthy)
+		if response := rig.operator(http.MethodPost, route+"/stop", nil); response.Code != http.StatusInternalServerError {
+			t.Fatalf("stop with a failed retirement write: status %d; body %s", response.Code, response.Body)
+		}
+		if got := rig.machine.Claim().State; got != supervise.StateRetired {
+			t.Fatalf("after stop: machine state %s, want retired", got)
+		}
+		if response := rig.operator(http.MethodPost, route+"/retry", nil); response.Code != http.StatusAccepted {
+			t.Fatalf("retry before the retirement write lands: status %d; body %s", response.Code, response.Body)
+		}
+		stored, found, err := rig.sup.store.ReadClaim(ctx, rig.implementer)
+		if err != nil || !found || stored.State == supervise.StateRetired {
+			t.Fatalf("after the retry was queued: state %s, found=%t, err=%v; want the stop's write still owed", stored.State, found, err)
+		}
+		if rows, resumes := outboxRowsOfKind(t, rig.pool, rig.issue.Key, record.OutboxKindSupervise), len(resumesOf(rig.rt, rig.implementer)); rows == 0 || resumes != 0 {
+			t.Fatalf("before repairing the stop: %d rows, %d resumptions; want the start queued without a launch", rows, resumes)
+		}
+	}()
+	for range 3 {
+		if err := rig.runner.RunOnce(ctx); err != nil {
+			t.Fatalf("run what the operator's retry queued: %v", err)
+		}
+	}
+	if got, resumes := rig.machine.Claim().State, len(resumesOf(rig.rt, rig.implementer)); got != supervise.StateLaunching || resumes != 1 {
+		t.Fatalf("after the operator's retry: state %s, %d resumptions; want the recorded session launched once", got, resumes)
+	}
+}
+
 func TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask(t *testing.T) {
 	t.Parallel()
-	rig := newFreshSessionRig(t)
+	rig := newFreshSessionRig(t, nil)
 	ctx := context.Background()
 	route := "/legion/v1/operator/claims/" + string(rig.implementer)
 
