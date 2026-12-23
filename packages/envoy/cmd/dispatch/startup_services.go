@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -157,14 +158,14 @@ func (startup *startupState) configureRuntime() {
 	// calls to an installation, since its /user read spends the person's own limit and its token
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
-	gitHubCalls := newDispatchGitHubCounter(serverLogs())
+	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	// What the process's github_rate messages carry (githubRatePass): every call the counter counts
 	// and every 304 it leaves out, by installation, caller kind, resource and status class, set
 	// before the first GitHub client is built so no call escapes it. Dispatch's holds come from its
 	// ledger of limits (ratelimit.Store), not from the counter's secondary-limit notes.
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(serverLogs(), nil)), time.Now)
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	// Per-process worker.
 	go receipts.Run(ctx)

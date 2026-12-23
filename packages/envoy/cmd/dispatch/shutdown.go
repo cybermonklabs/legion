@@ -25,19 +25,15 @@ import (
 // HTTP drain. Waits that a stalled NATS write can hold end by that deadline. Dispatch then
 // waits at most 2 s each for the agent-stream connection and the publisher to close, in that
 // order, leaving 1 s for process exit. Each close that reaches its bound logs the client name.
-// The process's Log, stopped last (stopLines), writes what it still holds queued until
-// exitAfterLines before stopGrace has passed since the signal, so the exit keeps that much of the
-// second.
+// The process's Log, stopped last (stopLines), writes what it still holds queued until half a
+// second before stopGrace has passed since the signal (eventline.StopBefore), so the exit keeps
+// that much of the second.
 const stopGrace = 30 * time.Second
 
 const natsExitCloseBound = 2 * time.Second
 
 // shutdownExitReserve leaves time for both NATS closes and 1 s for exit.
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
-
-// exitAfterLines is how much of stopGrace the exit keeps after the Log's stop gives up: half the
-// second shutdownExitReserve leaves for the exit.
-const exitAfterLines = 500 * time.Millisecond
 
 // closeNATSOnExit lets a healthy client flush as it closes, but does not wait past the bound
 // for a write holding nats.go's connection lock. The process exit closes any socket left open.

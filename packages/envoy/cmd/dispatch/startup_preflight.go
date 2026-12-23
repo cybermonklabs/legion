@@ -18,15 +18,15 @@ import (
 )
 
 func prepareStartup() *startupState {
-	marks, limits, linesGrace, err := buildSettings()
+	build, err := buildSettings()
 	if err != nil {
 		slog.Error("dispatch: read the build's settings", "error", err)
 		os.Exit(1)
 	}
 	if len(os.Args) > 1 {
-		os.Exit(subcommandMain(os.Args[1:], marks))
+		os.Exit(subcommandMain(os.Args[1:], build.marks))
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(serverLogs(), nil)))
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	env := processSettings()
 	boot, err := resolveBootConfig(env)
 	if err != nil {
@@ -112,16 +112,17 @@ func prepareStartup() *startupState {
 		appCfg:       appCfg,
 		signals:      signals,
 		stopSignals:  stopSignals,
-		marks:        marks,
-		linesGrace:   linesGrace,
+		grace:        build.grace,
+		marks:        build.marks,
+		holdLines:    build.holdLines,
 		ctx:          ctx,
 		cancel:       cancel,
-		intakeLimits: limits,
+		intakeLimits: build.limits,
 		// One registry from the start: a step-on process's starting handler serves /metrics from
 		// it (listenWhileStarting) before the parts that count on it are built.
 		met: metrics.New(),
 	}
-	context.AfterFunc(signals, func() { state.signalledAt() })
+	context.AfterFunc(signals, func() { state.killAt() })
 	return state
 }
 

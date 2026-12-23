@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"os"
 	"slices"
 	"time"
 
@@ -239,7 +240,7 @@ func (startup *startupState) startGitHubLoops() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(serverLogs(), nil))
+	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
 	// whether a scheduled pass may skip a synced source.
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
@@ -255,7 +256,7 @@ func (startup *startupState) startGitHubLoops() {
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 		// Timer that stays.
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(serverLogs(), nil)),
+		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")

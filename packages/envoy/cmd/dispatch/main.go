@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -25,60 +24,64 @@ var (
 	// (delivery.IntakeLimits).
 	headWriteMaxDeliveriesBuild  string
 	headWriteRedeliverAfterBuild string
-	// serverLogsBuild, set to stdout, sends every log the server writes besides the Log's lines to
-	// standard output (serverLogs), so that a test that holds standard error holds the Log alone.
-	serverLogsBuild string
-	// stopGraceBuild, a duration under stopGrace, is the budget the Log's drain keeps within after
-	// a signal (stopLines), so that a test sees the drain give up by it without waiting out
-	// stopGrace.
+	// holdLinesBuild, set to on, holds the Log's writer from its first mark on and never lets it
+	// go (eventline.HoldWriter), as a standard error that takes nothing would, so that a test sees
+	// the Log's drain end by the stop's budget while every other log still reaches standard error.
+	holdLinesBuild string
+	// stopGraceBuild, a duration under stopGrace, stands in for stopGrace as the runtime's grace
+	// after a signal (startupState.grace), so that a test sees the Log's drain end by it without
+	// waiting out stopGrace.
 	stopGraceBuild string
 )
 
-// buildSettings is what the build's settings ask for: the options of the process's Log, the
-// delivery intake's limits and the budget of the Log's drain after a signal, zero for stopGrace,
-// or why a setting does not parse.
-func buildSettings() (marks []eventline.Option, limits delivery.IntakeLimits, linesGrace time.Duration, err error) {
+// buildOptions are what the build's settings ask of the process: the options of its Log, whether
+// its writer is held (holdLinesBuild), the delivery intake's limits, and the runtime's grace after
+// a signal, stopGrace unless the build sets stopGraceBuild.
+type buildOptions struct {
+	marks     []eventline.Option
+	holdLines bool
+	limits    delivery.IntakeLimits
+	grace     time.Duration
+}
+
+// buildSettings is what the build's settings ask for, or why a setting does not parse.
+func buildSettings() (buildOptions, error) {
+	build := buildOptions{grace: stopGrace}
 	if eventMarkIntervalBuild != "" {
 		every, err := time.ParseDuration(eventMarkIntervalBuild)
 		if err != nil || every <= 0 {
-			return nil, limits, 0, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
+			return buildOptions{}, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
 		}
-		marks = append(marks, eventline.MarkEvery(every))
+		build.marks = append(build.marks, eventline.MarkEvery(every))
 	}
 	if headWriteMaxDeliveriesBuild != "" {
 		deliveries, err := strconv.ParseUint(headWriteMaxDeliveriesBuild, 10, 64)
 		if err != nil || deliveries == 0 {
-			return nil, limits, 0, fmt.Errorf("main.headWriteMaxDeliveriesBuild=%q is no count above zero", headWriteMaxDeliveriesBuild)
+			return buildOptions{}, fmt.Errorf("main.headWriteMaxDeliveriesBuild=%q is no count above zero", headWriteMaxDeliveriesBuild)
 		}
-		limits.HeadWriteMaxDeliveries = deliveries
+		build.limits.HeadWriteMaxDeliveries = deliveries
 	}
 	if headWriteRedeliverAfterBuild != "" {
 		after, err := time.ParseDuration(headWriteRedeliverAfterBuild)
 		if err != nil || after <= 0 {
-			return nil, limits, 0, fmt.Errorf("main.headWriteRedeliverAfterBuild=%q is no duration above zero", headWriteRedeliverAfterBuild)
+			return buildOptions{}, fmt.Errorf("main.headWriteRedeliverAfterBuild=%q is no duration above zero", headWriteRedeliverAfterBuild)
 		}
-		limits.HeadWriteRedeliverAfter = after
+		build.limits.HeadWriteRedeliverAfter = after
 	}
-	if serverLogsBuild != "" && serverLogsBuild != "stdout" {
-		return nil, limits, 0, fmt.Errorf("main.serverLogsBuild=%q is not stdout", serverLogsBuild)
+	if holdLinesBuild != "" {
+		if holdLinesBuild != "on" {
+			return buildOptions{}, fmt.Errorf("main.holdLinesBuild=%q is not on", holdLinesBuild)
+		}
+		build.holdLines = true
 	}
 	if stopGraceBuild != "" {
 		grace, err := time.ParseDuration(stopGraceBuild)
-		if err != nil || grace <= exitAfterLines || grace >= stopGrace {
-			return nil, limits, 0, fmt.Errorf("main.stopGraceBuild=%q is no duration above exitAfterLines (%s) and under stopGrace (%s)", stopGraceBuild, exitAfterLines, stopGrace)
+		if err != nil || grace <= 0 || grace >= stopGrace {
+			return buildOptions{}, fmt.Errorf("main.stopGraceBuild=%q is no duration above zero and under stopGrace (%s)", stopGraceBuild, stopGrace)
 		}
-		linesGrace = grace
+		build.grace = grace
 	}
-	return marks, limits, linesGrace, nil
-}
-
-// serverLogs is where the server writes every log but the Log's lines: standard error, or
-// standard output in a build that sets serverLogsBuild.
-func serverLogs() *os.File {
-	if serverLogsBuild == "stdout" {
-		return os.Stdout
-	}
-	return os.Stderr
+	return build, nil
 }
 
 // Background work is classified at each start in this command. Woken loops run on a wake,
@@ -92,6 +95,9 @@ func serverLogs() *os.File {
 func main() {
 	startup := prepareStartup()
 	startLines(startup.marks)
+	if startup.holdLines {
+		eventline.HoldWriter(nil, nil)
+	}
 	defer startup.stopLines()
 	runDispatch(startup)
 }
@@ -121,16 +127,10 @@ func startLines(marks []eventline.Option) {
 	eventline.Start(eventline.Dispatch, replica, marks...)
 }
 
-// stopLines stops the server's Log, writing what it still holds queued (eventline.StopBy). On a
-// stop that a signal began it gives up exitAfterLines before stopGrace (a test build's
-// linesGrace) has passed since the signal, so the exit still comes before the runtime's kill; on
-// any other exit it waits as long as eventline.Stop does.
+// stopLines stops the server's Log before the runtime's kill (eventline.StopBefore), writing what
+// it still holds queued.
 func (state *startupState) stopLines() {
-	if signalled := state.signalledAt(); !signalled.IsZero() {
-		eventline.StopBy(signalled.Add(cmp.Or(state.linesGrace, stopGrace) - exitAfterLines))
-		return
-	}
-	eventline.Stop()
+	eventline.StopBefore(state.killAt())
 }
 
 // exit stops the server's Log (stopLines) and exits with code. Each exit of the server after its
@@ -140,19 +140,19 @@ func (state *startupState) exit(code int) {
 	os.Exit(code)
 }
 
-// signalledAt is when a signal stopped the process, which starts the stop's budget (stopGrace),
-// and zero where none did. The first call after the signal takes the time, and prepareStartup
+// killAt is when the runtime kills the process a signal stopped, grace after the signal, and zero
+// where no signal stopped it. The first call after the signal takes the time, and prepareStartup
 // makes one as the signal ends signals (context.AfterFunc), so every later call reads that time
 // and not its own.
-func (state *startupState) signalledAt() time.Time {
+func (state *startupState) killAt() time.Time {
 	// By identity: stopSignals leaves context.Canceled itself as the cause, and a signal leaves
 	// os/signal's error, which errors.Is also reports as context.Canceled.
 	if cause := context.Cause(state.signals); cause == nil || cause == context.Canceled {
 		return time.Time{}
 	}
-	now := time.Now()
-	state.signalled.CompareAndSwap(nil, &now)
-	return *state.signalled.Load()
+	kill := time.Now().Add(state.grace)
+	state.kill.CompareAndSwap(nil, &kill)
+	return *state.kill.Load()
 }
 
 // runDispatch serves Dispatch from startup, the state prepareStartup resolved, until it stops:

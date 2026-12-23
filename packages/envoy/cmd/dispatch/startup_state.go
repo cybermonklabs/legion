@@ -54,15 +54,16 @@ type startupState struct {
 	// at every exit of the boot, so only signals says whether a signal stopped the process.
 	signals     context.Context
 	stopSignals context.CancelFunc
-	// signalled is when the signal came (signalledAt), nil before it.
-	signalled atomic.Pointer[time.Time]
-	// marks are the options of the process's Log, which main starts (startLines), and linesGrace
-	// the budget its drain keeps within after a signal (stopLines): zero, stopGrace, unless a test
-	// build sets stopGraceBuild (buildSettings).
-	marks      []eventline.Option
-	linesGrace time.Duration
-	ctx        context.Context
-	cancel     context.CancelFunc
+	// kill is when the runtime kills the process a signal stopped (killAt), nil before the signal;
+	// grace is how long after the signal that comes: stopGrace, or a test build's stopGraceBuild.
+	kill  atomic.Pointer[time.Time]
+	grace time.Duration
+	// marks are the options of the process's Log, which main starts (startLines) and whose writer
+	// it holds where holdLines is set (holdLinesBuild).
+	marks     []eventline.Option
+	holdLines bool
+	ctx       context.Context
+	cancel    context.CancelFunc
 
 	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
 	// server, its request observer and the readiness gate after the publisher's stream check, and

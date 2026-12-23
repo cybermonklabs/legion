@@ -117,12 +117,13 @@ _EVENT_LINES = {
 }
 
 # The build of envoy-dispatch TestASignalledStopExitsByItsBudgetWithStandardErrorHeld asks cmdtest
-# for (log_exit_test.go, heldLinesCommand), by the main variables it sets with -X: the server's own
-# logs on standard output, so standard error carries the Log's lines alone, and the Log's drain
-# budget after a signal.
+# for (log_exit_test.go, heldLinesCommand), by the main variables it sets with -X: a short mark
+# interval, the Log's writer held from the first mark on, and the runtime's grace in stopGrace's
+# place.
 # keep
 _HELD_LINES = {
-    "main.serverLogsBuild": "stdout",
+    "main.eventMarkIntervalBuild": "100ms",
+    "main.holdLinesBuild": "on",
     "main.stopGraceBuild": "4s",
 }
 

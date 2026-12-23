@@ -100,7 +100,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		// slog's text handler quotes the error and escapes the double quotes of the command it
 		// ends with, so the command copied from that line would not run: print it as written too.
-		fmt.Fprintln(serverLogs(), err)
+		fmt.Fprintln(os.Stderr, err)
 		startup.exitBoot()
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
