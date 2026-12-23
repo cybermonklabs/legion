@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
 
-// The keys of execlog's TestInputKeyGolden, which these rows must carry.
 const (
 	passKey   = "4c61ed773506cf981b7a22d2be97be76dafed1bd13c0e6fc747cc80df79f31ba"
 	failKey   = "869d302189cca94bcc86fdff996cda67892c41be43472481f93599d1946f008c"
@@ -26,7 +25,6 @@ func shapeDir(shape string) string {
 	return filepath.Join("..", "testdata", "bazel", shape)
 }
 
-// streams reads a captured shape's build events and compact log with bep.ReadNative.
 func streams(t *testing.T, shape string) (*bep.Stream, *execlog.Log) {
 	t.Helper()
 	events, err := os.Open(filepath.Join(shapeDir(shape), "bep.json"))
@@ -46,8 +44,6 @@ func streams(t *testing.T, shape string) (*bep.Stream, *execlog.Log) {
 	return s, log
 }
 
-// read reads a captured shape's directory as a leg's run directory: its build events, its compact
-// log and the copies of its reports under testlogs/, where the shape has them.
 func read(t *testing.T, shape string) *results.Invocation {
 	t.Helper()
 	inv, err := results.ReadDir(shapeDir(shape))
@@ -98,8 +94,6 @@ func TestARowHoldsItsTargetsSizeTagsLimitAndConfiguration(t *testing.T) {
 	if r.Size != "medium" || r.TimeoutSeconds != 300 || r.CPU != "k8" {
 		t.Errorf("flaky_test: size %q, limit %d s, cpu %q; want medium, 300 s and k8", r.Size, r.TimeoutSeconds, r.CPU)
 	}
-	// Bazel 8.9.0 writes a target's tags in its TargetCompleted event (completed.tag of the captured
-	// bep.json), and none in TargetConfigured.
 	if want := []string{"medium", "moderate", "noflaky", "nolocal"}; !slices.Equal(r.Tags, want) {
 		t.Errorf("flaky_test's tags %v, want %v, its TargetCompleted tags", r.Tags, want)
 	}
@@ -144,8 +138,6 @@ func TestEachShardTakesTheKeyOfItsOwnSpawn(t *testing.T) {
 	if a, b := row(t, inv, "//:sharded_test", 1, 1).Key, row(t, inv, "//:sharded_test", 2, 1).Key; a != shard0Key || b != shard1Key {
 		t.Fatalf("shard keys %s and %s, want %s and %s", a, b, shard0Key, shard1Key)
 	}
-	// A reader that matched results to spawns by their place in the log would swap the two keys
-	// when the log lists the shards the other way round.
 	s, log := streams(t, "sharded")
 	slices.Reverse(log.Spawns)
 	reversed := results.FromStreams(s, log, "")
@@ -197,7 +189,6 @@ func TestAResultWithNoSingleKeyIsUnknownWithItsReason(t *testing.T) {
 				}
 			}
 		}, "different keys"},
-		// Each shard's spawn names another shard in TEST_SHARD_INDEX than its directory does.
 		{"a shard index of another shard", "sharded", func(_ *bep.Stream, log *execlog.Log) {
 			for i := range log.Spawns {
 				for j := range log.Spawns[i].Env {

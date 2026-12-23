@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}
@@ -40,8 +41,6 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("two-document summary = %q, %v", summary, err)
 	}
-	// The release before the documents list rewords such a request to name its first document
-	// alone; the summary still parses back out, so a move or a hand-back after it keeps working.
 	ask.Question = ApprovalQuestion(documents[:1], "Both describe the live sync.")
 	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("summary after an older release reworded the question = %q, %v", summary, err)
@@ -65,8 +64,6 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 		t.Fatalf("encode the approval: %v", err)
 	}
 	question := ApprovalQuestion(documents, "The first cut.")
-	// The request belongs to the document's issue, as every ask on an issue's document does; the
-	// document it asks about is the artifact its approval names.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into asks (issue_key, author, question, kind, approval)
 		values ('DOC-1', '{"kind":"session","id":"planner"}', $1, 'approval', $2)
@@ -84,8 +81,6 @@ func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing
 		t.Fatalf("read the open approval request = %v, %v", ask, err)
 	}
 	mover := model.Actor{Kind: "user", ID: "alice"}
-	// What a version move would reword the request to: its one document at a second version,
-	// with the version its agent last handed to the human unchanged.
 	moved := []model.AskApprovalDocument{{ArtifactID: artifactID, Name: "document.md", Version: 2, RequestedVersion: 1}}
 	if err := RewriteApprovalAsk(ctx, tx, events.NewBroker(), ask, mover, moved, "The second cut.", testOrigins); !errors.Is(err, errUnjoined) {
 		t.Fatalf("rewording an approval request with no ledger = %v, want errUnjoined", err)
