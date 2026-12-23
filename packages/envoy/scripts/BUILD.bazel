@@ -240,12 +240,14 @@ _FORCED_ORDER_LINKED = [
     "./internal/bus",
     "./consumernames",
     "./cmd/listener",
+    "./cmd/dispatch",
     "./internal/dispatch/legion",
 ]
 
 _FORCED_ORDER_LINKED_SOURCES = [
     ":forced_order_linked_go_srcs",
     "//:go_work",
+    "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/consumernames:all_files",
     "//packages/envoy/internal/bus:all_files",
@@ -328,7 +330,11 @@ with_tools_test(
         "//bazel/go:test2json",
     ],
     deadline = 900,
-    env = {"GO_TEST_TIMEOUT": "10m"},
+    env = {
+        # The purge test opens the standard template but needs neither filled Dispatch template.
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "GO_TEST_TIMEOUT": "10m",
+    },
     services = ["postgres"],
     shard_count = 8,
     tags = [
@@ -385,6 +391,7 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
+        "//packages/envoy/cmd/dispatch:dispatch_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",

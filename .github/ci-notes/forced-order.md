@@ -4,7 +4,7 @@
 
 Five targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_daemon_test` and `forced_order_intake_test` the daemon module's.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
+`forced_order_linked_test` builds and runs the forced-order tests in `./internal/bus`, `./consumernames`, `./cmd/listener`, `./cmd/dispatch` and `./internal/dispatch/legion` against the hooked nats-server version the workspace links.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
 Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
@@ -18,13 +18,14 @@ The linked target is the runner for the three tests in `internal/dispatch/legion
 
 They hold `stream.signal` after a publish is acknowledged and before the intake's durable counts the message.
 They check that neither `quiet`, `judgedOrWaiting` nor the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reports completion while that signal is held, then release it and check the settled cursor and phase.
-The file requires `odatrace`; an ordinary `legion_test` run does not execute these tests.
-`forced-order.sh` applies the server hooks and runs `go test -tags odatrace -race -run '^TestForcedOrder'`.
-It fails a package whose forced-order tests all skip.
+These tests require `odatrace`; the ordinary Go test targets do not execute them.
+The linked target uses `forced-order.sh` to compile race-test binaries with the server hooks and `odatrace`. `forced-order-run.sh` lists the `TestForcedOrder` tests, assigns each to one shard, and fails if a scheduled test does not pass.
 
-The linked target declares the Legion package's `all_files` so its tagged test source is an input even when the default Go configuration excludes it.
-`forced_order_linked_go_srcs` also depends on `legion_test`, whose visibility admits the scripts package, to declare the tests' transitive Go sources and embedded files.
-The rig opens its database through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
+The Dispatch test `TestForcedOrderCIPurgeRecordsTheStoredCopyBeforeItsConsumerCountsIt` holds the same `stream.signal` checkpoint. It requires the purge to record the gap for the stored copy even though the consumer has not counted it yet.
+
+The linked target declares both packages' `all_files` so their tagged tests are inputs even when the default Go configuration excludes them.
+`forced_order_linked_go_srcs` takes their Go test targets to declare transitive Go sources and embedded files.
+The tests open their databases through `storetest.Open`, using the Postgres server the target starts (`services = ["postgres"]`).
 The service gives it `DISPATCH_TEST_DATABASE_URL` and waits until the server is ready before the tests run.
 An absent database must not turn this proof into skipped tests.
 

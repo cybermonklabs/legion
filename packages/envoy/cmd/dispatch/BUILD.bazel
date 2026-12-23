@@ -12,6 +12,7 @@ load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # k
 # gazelle:build_tags e2e
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
+# gazelle:build_tags odatrace
 # gazelle:build_tags taskprogressroll
 # gazelle:build_tags twobuild
 
@@ -375,9 +376,12 @@ go_test(
         "jq",
         "source_tree_git",
     ],  # keep
-    # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
-    # the browser suite's signed-IAP server.
-    visibility = ["//packages/envoy:__pkg__"],  # keep
+    # The browser suite builds this binary as its signed-IAP server.
+    # The hooked-broker lane reads its Go sources and compiles with odatrace.
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/checknames",
