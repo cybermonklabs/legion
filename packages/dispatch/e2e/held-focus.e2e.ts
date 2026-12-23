@@ -1320,18 +1320,44 @@ test("Margin issue Retry keeps keyboard focus and says it is busy while retrying
 }) => {
   const title = "Margin with no document";
   const issue = await seedIssue(title);
+  await sql(
+    `UPDATE artifacts SET is_primary = false WHERE issue_key = ${sqlLiteral(issue.key)} AND is_primary`
+  );
+  const read = issueURL(issue.key);
+  const issueRead = page.waitForResponse(
+    (response) => response.request().method() === "GET" && read.test(response.url())
+  );
+  const live = Promise.withResolvers<void>();
+  page.on("websocket", (socket) => {
+    if (new URL(socket.url()).pathname !== "/ws/live") return;
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(String(payload)) as { readonly type?: string };
+      if (frame.type === "events_start") live.resolve();
+    });
+  });
   await page.goto(`/issues/${issue.key}`);
+  const response = await issueRead;
+  expect(response.status(), "Margin issue Retry: the initial issue read succeeds").toBe(200);
+  const loaded = await response.json();
+  expect(
+    loaded.primary_artifact_id ?? "",
+    "Margin issue Retry: the server returns no primary artifact id"
+  ).toBe("");
+  expect(
+    loaded.artifacts ?? [],
+    "Margin issue Retry: the issue has no visible primary artifact"
+  ).not.toContainEqual(expect.objectContaining({ id: loaded.primary_artifact_id }));
   const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
   await expect(heading).toBeVisible();
   const sheet = page.getByTestId("margin-sheet");
   await expect(sheet, "Margin issue Retry: the issue page draws its margin").toBeVisible();
-  const read = issueURL(issue.key);
   const refuse = async (route: Route) => {
     if (route.request().method() !== "GET") return route.fallback();
     await route.fulfill({ json: { code: "UNAVAILABLE", error: "Dispatch is down." }, status: 503 });
   };
   await page.route(read, refuse);
   await untilRoutesSeeRequests(page);
+  await live.promise;
   await patchIssue(issue.key, { title: `${title}, renamed` });
   await expect(
     sheet.getByText("Could not load this issue's margin."),

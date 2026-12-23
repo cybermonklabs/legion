@@ -350,7 +350,7 @@ test("an arrival that throws leaves nothing aria-busy: the margin's error bounda
 
 const UNAVAILABLE = new ApiError(503, { code: "UNAVAILABLE", error: "down" });
 
-const noDocument: IssueDetails = { ...issue, artifacts: [], primary_artifact_id: null };
+const noDocument: IssueDetails = { ...issue, artifacts: [], primary_artifact_id: "" };
 
 test("the margin's Retry of its issue read keeps the focus, refuses a second press and says it is busy while the read runs", async () => {
   const queryClient = threadsUnread();
