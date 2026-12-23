@@ -153,7 +153,7 @@ private theorem sameEpochStepWindow {rules : Rules} {s t : RuleRunner.State} {p 
     · subst i
       exact nativeOwnerKeepsActiveWindow move identified address mode active known stored sameEpoch
     · obtain ⟨ledger, rowEq⟩ := nativeCutoverFramesOtherIssue move identified thisOne
-      have found := rowEq.symm.trans known
+      have found := rowEq.trans known
       have eq := Option.some.inj (stored.symm.trans found)
       subst y
       exact ⟨⟨congrArg (fun l : NativeDrain.Ledger => l.phase) ledger,
