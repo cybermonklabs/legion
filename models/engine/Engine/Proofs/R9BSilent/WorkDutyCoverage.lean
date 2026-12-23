@@ -96,7 +96,7 @@ theorem frozenWorkDutyAdmitsExactDisposition (r : Runner Original) (boot : Boots
     rw [stays, sameNudge m later, ← stored]
     exact source
   have found : (r.state m).native.dutyDrain.cut (timed (r.state m)) issue .a2 epoch (.work id) = some debt :=
-    (NativeDutyDrain.State.frozenCut (bootedTypedCutIsFrozen r boot limits m issue epoch)).trans snapshot
+    (NativeDutyDrain.State.frozenCut (bootedTypedCutIsFrozen r boot m issue epoch)).trans snapshot
   exact exactStoredWorkCanRecord _ _ issue epoch id debt belongs found sameSource (same.symm ▸ current m later)
 
 #print axioms frozenWorkDutyAdmitsExactDisposition

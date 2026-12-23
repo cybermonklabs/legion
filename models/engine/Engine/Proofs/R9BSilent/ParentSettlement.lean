@@ -20,28 +20,24 @@ private theorem engineKeepsSettlement {s t : V7.State} {part label} (move : V7.S
     expose_names
     by_cases same : asked = key
     · exact ⟨fun _ => Or.inl (by simp [put, same]), fun _ _ => by simp [put, same]⟩
-    · simpa [KeepsSettlement, Settled, AppliedHasDecision, put, same] using
-        (show KeepsSettlement s s asked from ⟨id, id⟩)
+    · simp [KeepsSettlement, Settled, AppliedHasDecision, put, same]
   case stopForChild =>
     expose_names
     by_cases same : asked = key
     · exact ⟨fun _ => Or.inl (by simp [State.recordParentStop, put, same]),
         fun _ _ => by simp [State.recordParentStop, put, same]⟩
-    · simpa [KeepsSettlement, Settled, AppliedHasDecision, State.recordParentStop, put, same] using
-        (show KeepsSettlement s s asked from ⟨id, id⟩)
+    · simp [KeepsSettlement, Settled, AppliedHasDecision, State.recordParentStop, put, same]
   case cancelParentChoice =>
     expose_names
     by_cases same : asked = key
     · exact ⟨fun _ => Or.inr (by simp [put, same]), id⟩
-    · simpa [KeepsSettlement, Settled, AppliedHasDecision, put, same] using
-        (show KeepsSettlement s s asked from ⟨id, id⟩)
+    · simp [KeepsSettlement, Settled, AppliedHasDecision, put, same]
   case commitParentEffect =>
     expose_names
     by_cases same : asked = key
     · subst asked
       exact ⟨id, fun _ _ => by rw [decided]; intro bad; cases bad⟩
-    · simpa [KeepsSettlement, Settled, AppliedHasDecision, put, same] using
-        (show KeepsSettlement s s asked from ⟨id, id⟩)
+    · simp [KeepsSettlement, Settled, AppliedHasDecision, put, same]
 
 private theorem fleetKeepsSettlement {s t : Fleet.State} {part label} (move : Fleet.Step s part label t)
     (key : ParentDutyKey) : KeepsSettlement s.engine t.engine key := by
@@ -68,7 +64,10 @@ private theorem dutyKeepsSettlement {s t : NativeDuties.State} {f g z z' p e}
     KeepsSettlement f.fleet.engine g.fleet.engine key := by
   cases step <;> try exact ⟨id, id⟩
   case delivery => cases ‹NativeDuties.Duty› <;> exact ⟨id, id⟩
-  case finalized => exact finalKeepsSettlement (by assumption) key
+  case finalized =>
+    expose_names
+    have frame := finalKeepsSettlement recorded key
+    exact frame
 
 private theorem observedKeepsSettlement {f g : TimedFleet.State} {e}
     (step : AdmissionControls.DispatchObservation f e g) (key : ParentDutyKey) :
@@ -97,7 +96,7 @@ private theorem nativeKeepsSettlement {s t : RuleRunner.State} {p e}
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact ⟨id, id⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact ⟨id, id⟩
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _ _› <;> try first | exact ⟨id, id⟩ | exact timedKeepsSettlement (by assumption) key
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first | exact ⟨id, id⟩ | exact timedKeepsSettlement (by assumption) key
     case cancelWorkerReservation => cases ‹Option Nat› <;> exact ⟨id, id⟩
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first | exact ⟨id, id⟩ | exact dutyKeepsSettlement (by assumption) key
@@ -129,6 +128,7 @@ theorem parentChoiceSettlementPersists (r : Runner Original) (n m : Nat) (key : 
       (fleet (r.state n)).engine.cancelledChoices key ≠ none) :
     (fleet (r.state m)).engine.decisions key ≠ none ∨ (fleet (r.state m)).engine.cancelledChoices key ≠ none := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le past
+  clear past
   induction k with
   | zero => exact settled
   | succ k prior => exact (settlementAtNext r (n+k) key).1 prior

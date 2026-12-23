@@ -7,16 +7,14 @@ open Engine.V6 TimedFleet
 private theorem quietStepChangesWorld {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) (quiet : s.native.pendingInput = none) :
     t.native.pendingInput = none ∨ world t = world s := by
-  cases move <;> try exact Or.inl quiet <;> try exact Or.inl rfl <;> try exact Or.inr rfl
-  case gap =>
+  cases move <;> try solve | exact Or.inl quiet | left; rfl | right; rfl
+  all_goals
     left
-    unfold RuleRunner.NativeState.captureGap
-    split <;> try exact quiet
-    cases ‹GapControls.Event› <;> exact quiet
-  case releaseEndInput =>
-    left
-    unfold RuleRunner.NativeState.recordReleaseEnd
-    split <;> exact quiet
+    first
+    | unfold RuleRunner.NativeState.afterAttachedMode; split <;> exact quiet
+    | unfold RuleRunner.NativeState.captureGap; split <;>
+        first | exact quiet | cases ‹GapControls.Event› <;> exact quiet
+    | unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact quiet
 
 private theorem consumedExit {rules : RuleRunner.Rules} {s t : RuleRunner.State} {p event input}
     (move : RuleRunner.Step rules s p event t) (handles : RuleRunner.NativeUrgency.handles input event) :
