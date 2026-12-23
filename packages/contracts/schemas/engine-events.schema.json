@@ -102,7 +102,15 @@
       "required": ["condition", "ref"],
       "properties": {
         "condition": {
-          "enum": ["check", "after_merge", "delivery_set", "delivery", "defect", "request", "open_child"]
+          "enum": [
+            "check",
+            "after_merge",
+            "delivery_set",
+            "delivery",
+            "defect",
+            "request",
+            "open_child"
+          ]
         },
         "ref": { "$ref": "#/$defs/RecordKey" }
       }
@@ -675,7 +683,9 @@
           "properties": {
             "holds": { "type": "boolean" },
             "basis_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+            "verification_version": {
+              "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+            }
           }
         }
       }
@@ -722,7 +732,9 @@
             "basis_revision": { "type": "integer", "minimum": 0 },
             "unmet": { "type": "array", "items": { "$ref": "#/$defs/EngineCloseCondition" } },
             "work_record_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
+            "verification_version": {
+              "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }]
+            }
           }
         }
       }
