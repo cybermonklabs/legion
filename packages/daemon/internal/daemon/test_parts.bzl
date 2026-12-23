@@ -170,10 +170,7 @@ def daemon_test_parts(daemon_test_env):
 
     bun_output(
         name = "daemon_step_models_chain_plugins",
-        srcs = plugin_sources + [
-            "//:bazel_pins",
-            "//packages/claude-envoy:tree",
-        ],
+        srcs = plugin_sources + ["//packages/claude-envoy:tree"],
         command = [
             "bash",
             "-ec",
@@ -203,6 +200,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             ":daemon_step_models_chain_test_inner",
             ":daemon_step_models_chain_plugins",
             ":test_files",
+            "//:bazel_pins",
             "//:go_work",
             "//packages/daemon/cmd/legion",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
