@@ -122,7 +122,7 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
-// Leave room in Oh My Pi's 30 s session_start handler for the rest of boot or shutdown.
+// Leave room in Oh My Pi's 30 s session_start handler for the exit pass (HOST_STOP_GRACE_MS).
 const REGISTER_RETRY_BUDGET_MS = 20_000;
 
 async function registerWhileDaemonStarts(
