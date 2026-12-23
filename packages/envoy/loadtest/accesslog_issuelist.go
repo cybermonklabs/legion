@@ -74,8 +74,11 @@ const (
 // dispatchSharedPool is how many connections Dispatch's shared pool holds, the pool every request
 // reads through and a streamed listing holds one connection of while it streams (store's
 // sharedPoolSize, internal/dispatch/store/pool.go): the budget the most streams held at one time
-// are reported beside.
-const dispatchSharedPool = 56
+// are reported beside. The store keeps its production pool sizes private (sharedPoolSize,
+// productionPoolSizes), so this is a copy, and
+// TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds it equal to the store's
+// production shared pool.
+const dispatchSharedPool = 55
 
 // unmeasured is the failure of a row the log holds no line of: a row with nothing to judge fails,
 // and is never a pass.

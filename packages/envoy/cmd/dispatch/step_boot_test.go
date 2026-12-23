@@ -596,9 +596,12 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	// Only the decisions receipt tells A from B: B's version-counts fill has nothing to fill after A's.
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
-		t.Fatal(err)
+	// Only the decisions receipt tells A from B: B's issue_last_event and version-counts fills have
+	// nothing to fill after A's.
+	for _, pass := range []string{readiness.PassIssueLastEventFill, readiness.PassVersionCountsFill} {
+		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	unlock := holdServingRegistry(t, db)

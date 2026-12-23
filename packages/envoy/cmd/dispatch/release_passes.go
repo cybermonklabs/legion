@@ -47,6 +47,7 @@ type releasePassEnv struct {
 const (
 	documentSearchReleasePass = iota
 	sessionTitlesReleasePass
+	issueLastEventReleasePass
 	versionCountsReleasePass
 	issueSessionsReleasePass
 	decisionsReleasePass
@@ -95,6 +96,28 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 			}
 			return err
+		},
+	},
+	// issue_last_event (migration 20261203094524) holds each issue's largest events.id, one row
+	// for each issue with an event, 20261203094525's triggers keep it in step for every writer,
+	// events.Broker writes it in the statement that appends an event, and this writes the row of
+	// each issue whose events were stored before the triggers went live, in committed batches. The
+	// release before never reads the table, and the triggers keep it while its processes write, so
+	// they serve while this runs. A failure fails the release: with the table unfilled,
+	// /api/v2/issues?changed_after= would miss earlier issues that have no row. No read of the
+	// table can say the fill is done without a scan of every issue, so the pass records its end for
+	// this release build (release_pass_receipts), which readiness reads.
+	issueLastEventReleasePass: {
+		Name: readiness.PassIssueLastEventFill,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+			if err != nil {
+				return err
+			}
+			if filled > 0 {
+				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+			}
+			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
 		},
 	},
 	// artifact_version_counts (migration 20261203071000) holds each artifact's version count, kept

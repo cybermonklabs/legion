@@ -27,9 +27,9 @@
 #                           reply chains' comments.reply_to in one SQL statement before seed-finish.
 #                           --corpus dispatch-seed first fills the database with cmd/dispatch-seed
 #                           --scale 1 --no-migrate, from the tree the Dispatch build was made from,
-#                           once that build has migrated it, and runs loadgen seed-lists after
+#                           once that build's boot has migrated it, and runs loadgen seed-lists after
 #                           seed-refs; --corpus issue-lists first writes the issue list's corpus
-#                           (loadgen seed-issue-lists) on the database that build migrated,
+#                           (loadgen seed-issue-lists) on the database that build's boot migrated,
 #                           and runs loadgen seed-tokens after seed-refs (common.sh seed_writes); a
 #                           seed of another corpus is refused unless --force.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
@@ -48,7 +48,7 @@
 #                           start Dispatch, which is not running (a step's end stops it), as reset starts
 #                           it after its clone, on the database stack.json records it last ran on
 #                           (dispatch_db) as that database stands: no clone, and NATS and the listener
-#                           keep running; its log to LOG, with the same migration and readiness checks.
+#                           keep running; its log to LOG, with reset's migration and readiness checks.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
 #                           ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
@@ -99,8 +99,7 @@
 # cmd/dispatch/zz_loadtest_pprof.go, which serves pprof on LOADTEST_DISPATCH_PPROF_PORT. Every
 # Dispatch binary has a <binary>.json beside it: dispatch_commit, dispatch_tree, dispatch_src (the
 # packages/envoy tree it was built from), build_dirty, patch, patch_sha256, dispatch_pprof_overlay,
-# dispatch_binary_sha256, go_version, newest_migration, migrations (every version in that tree) and
-# migrate_step (whether that tree has the migrate subcommand).
+# dispatch_binary_sha256, go_version, newest_migration and migrations (every version in that tree).
 #
 # Environment: LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest); LOADTEST_SRC (default: the
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
@@ -1188,8 +1187,7 @@ seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=
 seed_step() {
   case $1 in
     start-dispatch)
-      # It migrates the database the seed builds: the migrate step before a build that has one,
-      # an older build's boot otherwise.
+      # Its boot migrates the database the seed builds.
       LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
       ;;
     seed)
@@ -1222,7 +1220,7 @@ seed_step() {
     seed-issue-lists)
       # The issue list's corpus (issuelistseed.Production, or the profile
       # LOADTEST_ISSUE_LIST_PROFILE names: tenfold for the issue list's Job's v2-explain) by SQL on
-      # the database Dispatch serves, which its build migrated, before the stack's own seed; it keeps
+      # the database Dispatch serves, which its boot migrated, before the stack's own seed; it keeps
       # the corpus in $ROOT/issue-list-corpus.json, which the issue list's route mix reads.
       note "writing the issue list's corpus; log $LOGS/seed-issue-lists.log"
       loadgen seed-issue-lists ${LOADTEST_ISSUE_LIST_PROFILE:+-profile "$LOADTEST_ISSUE_LIST_PROFILE"} 2>&1 | tee "$LOGS/seed-issue-lists.log" >&2
@@ -1414,10 +1412,10 @@ cmd_restart_dispatch() {
 
 # cmd_start_dispatch [LOG] starts Dispatch, which must not be running, as cmd_reset starts it after
 # its clone (start_dispatch: the stack's build, the Postgres path LOADTEST_PG_DIRECT names, the
-# listener path LOADTEST_ENVOY_RTT names, and the same migration and readiness checks), on the
-# database stack.json records as the one Dispatch last ran on (dispatch_db) as that database
-# stands: no clone, and NATS and the listener, with the sessions they hold, keep running. Its log
-# is LOG, $LOGS/dispatch.log by default, as reset's.
+# listener path LOADTEST_ENVOY_RTT names, and the same migrate step on a build that has one and the
+# same /readyz and /healthz waits), on the database stack.json records as the one Dispatch last ran
+# on (dispatch_db) as that database stands: no clone, and NATS and the listener, with the sessions
+# they hold, keep running. Its log is LOG, $LOGS/dispatch.log by default, as reset's.
 cmd_start_dispatch() {
   [ $# -le 1 ] || die "start-dispatch takes at most one argument, its LOG; got $#"
   local log=${1:-$LOGS/dispatch.log} db

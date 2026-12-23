@@ -990,7 +990,7 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, the build's record, whose `dispatch_src` names the `packages/envoy` tree the build was made from and whose `migrate_step` says whether that tree supports `migrate`. Builds `nats-server` at the version that `packages/envoy/go.mod` pins, from nats-server's own module. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`. Writes `bin/envoy-dispatch.json`, the build's record, whose `dispatch_src` names the `packages/envoy` tree the build was made from and whose `migrate_step` says whether the built tree supports `migrate`. Builds `nats-server` at the version that `packages/envoy/go.mod` pins, from nats-server's own module. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed\|issue-lists]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). `--corpus dispatch-seed` seeds the ten-times corpus beneath the stack's own seed, and the list seed with the people's tokens (The ten-times corpus and the list seed, below); `--corpus issue-lists` seeds the issue list's corpus beneath the stack's own seed, and the people's tokens (The issue list's corpus, below); an existing seed of no corpus, or of another, is refused naming both until `--force`, while a call with no `--corpus` (`run-step.sh`'s) takes whichever seed the template holds. |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
@@ -1163,7 +1163,7 @@ artifact versions and 10,004 events.
 with the lists at the sizes its page tests bound, so `stack.sh seed --corpus dispatch-seed`
 writes, on the database the seed builds, in this order (`common.sh` `seed_writes`):
 
-1. Dispatch starts on the new database, which the selected build migrates first (`envoy-dispatch migrate`, or the boot of a build that has no `migrate`); then it stops.
+1. Dispatch starts on the new database, and its own boot migrates it; then it stops.
 2. `cmd/dispatch-seed --scale 1 --no-migrate`, run with `go run` from the tree the Dispatch build was
    made from (`bin/envoy-dispatch.json`'s `dispatch_src`: the checkout, or the export of
    `LOADTEST_DISPATCH_COMMIT`, run as it was built, with `GOWORK=off GOTOOLCHAIN=local`), with no
@@ -1209,7 +1209,7 @@ while a step runs (the template and the step's clone), so `LOADTEST_ROOT` needs 
 trees and priorities at their sizes of 2026-12-03, so `stack.sh seed --corpus issue-lists`
 writes, on the database the seed builds, in this order (`common.sh` `seed_writes`):
 
-1. Dispatch starts on the new database, which the selected build migrates first (`envoy-dispatch migrate`, or the boot of a build that has no `migrate`).
+1. Dispatch starts on the new database, and its own boot migrates it.
 2. `loadgen seed-issue-lists` (log `$LOADTEST_ROOT/logs/seed-issue-lists.log`), while that
    Dispatch serves the database: the issue list's corpus
    (`internal/dispatch/store/storetest/issuelistseed`, the one body the issue list's tests seed,
@@ -4326,7 +4326,7 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      lines in proportion, since a request's class is known only from its answer;
   4. each form of the mix, by its User-Agent;
   5. the streams' cost: the most streamed answers that held a connection of Dispatch's shared
-     pool at one time, beside its 56 connections, each line's hold running from its request's
+     pool at one time, beside its 55 connections, each line's hold running from its request's
      start (its `time` less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; the
      longest `stream_hold_ms`; and, with `-samples`, the stack's Postgres cores over the window,
      their mean and their highest mean over a whole minute, from the step's `samples.json`.
