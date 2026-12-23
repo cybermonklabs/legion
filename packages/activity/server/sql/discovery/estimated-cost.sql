@@ -1,7 +1,7 @@
 SELECT concat(host,'/',session_id, ':', toString(hour)) AS episode_key,
   'Hourly transcript cost estimate increased' AS title,
-  concat('Estimated $',toString(round(estimate,2)),' in one UTC hour versus $',toString(round(previous,2)),
-    ' in the preceding hour. This is a transcript estimate, not a bill.') AS reason,
+  concat('Estimated transcript cost: $',toString(round(estimate,2)),' in one UTC hour, up from $',
+    toString(round(previous,2)),'.') AS reason,
   last_usage AS occurred_at, concat('agent/',session_id) AS evidence
 FROM (
   SELECT host,session_id,toStartOfHour(ts) AS hour,max(ts) AS last_usage,sum(cost_usd) AS estimate,

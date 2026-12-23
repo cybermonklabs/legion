@@ -1,6 +1,6 @@
 SELECT concat(repository,'/',toString(run_id),'/',toString(attempt)) AS episode_key,
   concat(name, ': gap between recorded attempts') AS title,
-  concat(toString(dateDiff('minute',previous_end,started)), ' minutes between the prior attempt’s completion and the next start on the same revision. The gap does not prove a hold.') AS reason,
+  concat(name, ': ', toString(dateDiff('minute',previous_end,started)), ' min between attempts on the same revision.') AS reason,
   started AS occurred_at, concat('https://github.com/',repository,'/actions/runs/',toString(run_id),'/attempts/',toString(attempt)) AS evidence,
   concat('https://github.com/',repository,'/actions/runs/',toString(run_id),'/attempts/',toString(attempt-1)) AS other_evidence
 FROM (

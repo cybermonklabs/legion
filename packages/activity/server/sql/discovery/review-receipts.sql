@@ -1,6 +1,6 @@
 SELECT concat(repository,'#',toString(number)) AS episode_key,
   concat(repository,' #',toString(number), ': concentrated review activity') AS title,
-  concat(toString(uniqExact(JSONExtractUInt(payload,'review_id'))),' distinct GitHub reviews recorded in 24 hours. Compare the revisions before interpreting them as repeated work.') AS reason,
+  concat(toString(uniqExact(JSONExtractUInt(payload,'review_id'))),' GitHub reviews in 24 h.') AS reason,
   max(received_at) AS occurred_at, argMax(JSONExtractString(payload,'url'),received_at) AS evidence,
   argMin(JSONExtractString(payload,'url'),received_at) AS other_evidence
 FROM events.github_deliveries_public

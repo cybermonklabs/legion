@@ -242,12 +242,18 @@ function AnswerMessage() {
   );
 }
 
-function StarterQuestions({ rootKey }: { rootKey: string }) {
+function StarterQuestions({ tree }: Pick<ViewProps, "tree">) {
   const aui = useAui();
+  const roots = [tree.root, ...tree.relatedRoots];
+  const selection =
+    roots.length > 2
+      ? `the ${tree.root} tree and ${tree.relatedRoots.length} related trees`
+      : `the ${roots.join(" and ")} ${roots.length === 1 ? "tree" : "trees"}`;
+  const demonstrative = roots.length === 1 ? "this tree" : "these trees";
   const starter = [
-    `Which pull requests merged in the ${rootKey} tree?`,
-    "Which issues in this tree are in progress?",
-    "Which Legion stages started in this tree?",
+    `Which pull requests merged in ${selection}?`,
+    `Which issues in ${demonstrative} are in progress?`,
+    `Which Legion stages started in ${demonstrative}?`,
   ];
   return (
     <ThreadPrimitive.Empty>
@@ -386,7 +392,7 @@ export function AskView({ tree, rootKey }: ViewProps) {
             </ThreadPrimitive.If>
           </ThreadPrimitive.Viewport>
           <Composer />
-          <StarterQuestions rootKey={rootKey} />
+          <StarterQuestions tree={tree} />
         </ThreadPrimitive.Root>
       </AssistantRuntimeProvider>
     </section>

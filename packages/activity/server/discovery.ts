@@ -91,7 +91,7 @@ async function propose(deps: AskDependencies, from: string, to: string): Promise
   const schema = await deps.schema();
   const answer = await deps.complete(
     `${evidenceGuide}\n${sqlGuide}\nPublic schema:\n${schema}`,
-    `Propose exactly two focused exploratory reads for the time window [${from}, ${to}). Look for unusual, actionable activity, not diagnosed problems. Do not repeat reviews per PR, CI rerun gaps, asks answered vs waits, cost increases, or sessions without recent ties. JSON {"checks":[{"question": "…", "sql": "…"}]}. SQL rows must have String episode_key (stable native ID, not a date window), String title, String reason (with the actual observation, no diagnoses), occurred_at (UTC time within window), and String evidence (existing GitHub PR/review/run URL or Dispatch issue key/ask path, derived from the row); optional String other_evidence. Return at most ${perCheck} rows. No raw transcript bodies or review bodies.`
+    `Propose exactly two focused exploratory reads for the time window [${from}, ${to}). Look for unusual, actionable activity, not diagnosed problems. Do not repeat reviews per PR, CI rerun gaps, asks answered vs waits, cost increases, or sessions without recent ties. JSON {"checks":[{"question":"…","sql":"…"}]}. SQL rows must have String episode_key (stable native ID), String title, String reason (one short recorded fact, with its source attribution when reported rather than measured), occurred_at (UTC time within the window), and String evidence (existing GitHub PR/review/run URL or Dispatch issue or ask path, derived from the row); optional String other_evidence. Return at most ${perCheck} rows. No raw transcript or review bodies.`
   );
   if (
     !answer ||
