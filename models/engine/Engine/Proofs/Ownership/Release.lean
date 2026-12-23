@@ -102,6 +102,101 @@ theorem routeNotice (r : Runner Original) : RouteNotice r := by
   · have sizes := congrArg List.length (stable.symm.trans fabricated)
     simp at sizes
 
+private def OlderEnded (s : RuleRunner.State) (key : EscalationKey) : Prop :=
+  ∀ id a, (world s).daemon.attempts id = some a → a.key.issue = key.issue →
+    a.key.epoch < key.epoch → a.phase = .ended
+
+private def EpochGuard (s : RuleRunner.State) : TimedFleet.Event → Prop
+  | .start key _ | .worker key _ => OlderEnded s key
+  | .send id | .connected id =>
+    ∀ a, (world s).daemon.attempts id = some a → s.fleet.current a.key ∧ OlderEnded s a.key
+  | _ => True
+
+private theorem originalEndsOlder {s : RuleRunner.State} {key : EscalationKey}
+    (allowed : Original.permitsEpoch s.fleet key) : OlderEnded s key :=
+  allowed.resolve_right (by intro mutant; cases mutant)
+
+private theorem directEpochGuard {s : RuleRunner.State} {t : TimedFleet.State} {limits : Limits}
+    {e : TimedFleet.Event} (configured : s.native.limits = some limits)
+    (guard : Original.permitsNativeFleet s e t) : EpochGuard s e := by
+  simp only [RuleRunner.Rules.permitsNativeFleet, configured] at guard
+  cases e <;> try exact trivial
+  case start => exact originalEndsOlder guard.2.2
+  case worker => exact originalEndsOlder guard.2.2
+  case send =>
+    intro a found
+    obtain ⟨current, older⟩ := guard.2.2 a found
+    exact ⟨current.resolve_right (by intro mutant; cases mutant.1), originalEndsOlder older⟩
+  case connected => exact guard.2.elim
+
+private theorem composedEpochGuard {s t : RuleRunner.State} {p e event limits}
+    (edge : RuleRunner.Step Original s p event t) (seen : timedEvent event = some e)
+    (configured : s.native.limits = some limits) : EpochGuard s e := by
+  cases edge <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
+  case acceptReady =>
+    subst e
+    expose_names
+    intro a found
+    obtain rfl := Option.some.inj (found.symm.trans pending.2.2)
+    exact ⟨current.1.resolve_right (by intro mutant; cases mutant.1),
+      originalEndsOlder (current.2.resolve_left (by intro no; rw [configured] at no; cases no))⟩
+  case gap =>
+    cases ‹GapControls.Event› <;> simp at seen
+    subst e
+    exact directEpochGuard configured
+      (by simpa only [RuleRunner.Rules.permitsNativeGap, configured] using
+        (‹Original.permitsNativeGap s _ _›))
+  case eligibility =>
+    simp [RuleRunner.EligibilityVerdict.event] at seen
+    subst e
+    trivial
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> simp at seen
+    subst e
+    trivial
+  case duties =>
+    cases ‹NativeDuties.Event› <;> simp [NativeDuties.Event.timedEvent] at seen
+    case delivery =>
+      cases ‹NativeDuties.Duty› <;> simp at seen
+      subst e
+      trivial
+    all_goals subst e; trivial
+  case creditWrongDelivery => simp [NativeDuties.Event.timedEvent] at seen
+  case dropFinalization => simp [NativeDuties.Event.timedEvent] at seen
+  all_goals subst e; exact directEpochGuard configured (by assumption)
+
+private theorem epochGuardAt (r : Runner Original) (n : Nat) (e : TimedFleet.Event)
+    (seen : Seen r n e) (configured : (r.state n).native.limits = some limits) :
+    EpochGuard (r.state n) e := by
+  have step := r.nativeStepAt n _ rfl (by intro a bad; unfold Seen at seen; rw [bad] at seen; cases seen)
+  have plain : r.policy n = Original := by simp [Runner.policy]
+  rw [plain] at step
+  exact composedEpochGuard step seen configured
+
+private theorem architectCurrent {s t : TimedFleet.State} {p key id}
+    (edge : TimedFleet.Step s p (.start key id) t) : s.current key := by
+  cases edge
+  cases ‹Fleet.Step _ _ _ _›
+  cases ‹V7.Step _ _ _ _›
+  exact ⟨_, by assumption, by assumption, by assumption⟩
+
+private theorem workerCurrent {s t : TimedFleet.State} {p key id}
+    (edge : TimedFleet.Step s p (.worker key id) t) : s.current key := by
+  cases edge
+  cases ‹Fleet.Step _ _ _ _›
+  cases ‹V7.Step _ _ _ _›
+  exact ⟨_, by assumption, by assumption, by assumption⟩
+
+theorem epochSafe (r : Runner Original) (limits : Limits)
+    (configured : ∀ n, (r.state n).native.limits = some limits) : EpochSafe r := by
+  intro n key id reason
+  rcases reason with start | worker | ⟨⟨a, found, rfl⟩, send | receive⟩
+  · exact ⟨architectCurrent (releaseAt r n _ start trivial), epochGuardAt r n _ start (configured n)⟩
+  · exact ⟨workerCurrent (releaseAt r n _ worker trivial), epochGuardAt r n _ worker (configured n)⟩
+  · exact epochGuardAt r n _ send (configured n) a found
+  · exact epochGuardAt r n _ receive (configured n) a found
+
+#print axioms epochSafe
 #print axioms routeNotice
 #print axioms releaseSafe
 
