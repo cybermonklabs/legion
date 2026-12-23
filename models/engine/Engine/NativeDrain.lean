@@ -488,6 +488,11 @@ def Open (s : State) (i : IssueId) (a : Addr) (e : Effect) : Prop :=
 def Uncommitted (s : State) (i : IssueId) (a : Addr) (e : Effect) : Prop :=
   Open s i a e ∧ (s.rows i).receipts a = none
 
+/-- Generic dispositions must leave a matching pending start to the authorized
+daemon cancellation path. Other kinds at the same numeric ID are independent. -/
+abbrev NoLiveStart (f : TimedFleet.State) (i : IssueId) (a : Addr) : Prop :=
+  a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i
+
 /-- These are the owned mode changes and the lift of a real timed fleet edge.
 An external train outcome takes neither path and leaves this ledger alone. -/
 inductive Step : State → TimedFleet.State → Part → Event → State → TimedFleet.State → Prop where
@@ -518,7 +523,7 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
         (s.setRows i ((s.rows i).dispose (.start, id) .cancelled)) (retireStart f id ticket)
   | cancel (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect)
       (draining : InDrain s f i) (openRow : Uncommitted s i a effect)
-      (noLiveStart : a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i)
+      (noLiveStart : NoLiveStart f i a)
       (noHeldGrant : ∀ generation, a.1 = .admissionGrant generation → ¬ HeldPendingGrant f i a.2) :
       Step s f .dispatch (.cancel i a) (s.setRows i ((s.rows i).dispose a .cancelled)) f
   | complete (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect) (stamp : Nat)
@@ -532,6 +537,7 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
       (distinct : id ≠ effect.id) (fresh : (world f).dispatch.obligations id = none)
       (undecided : (world f).dispatch.decided id = none)
       (deadline : ∀ d, effect.kind.deadline = some d → due = d)
+      (noLiveStart : NoLiveStart f i a)
       (noHeldGrant : ∀ generation, a.1 = .admissionGrant generation → ¬ HeldPendingGrant f i a.2) :
       Step s f .dispatch (.transfer i a id)
         (s.setRows i { (s.rows i).dispose a (.transferred effect.kind.deadline) with
@@ -684,6 +690,14 @@ theorem Step.transferredExactly {s f p i a id next t}
     by assumption, by assumption, by simp [State.setRows, Rows.dispose, put],
     by simp [writeObligation, world, put], rfl, by assumption⟩
 
+theorem Step.transferRejectsPendingStart {s : State} {f : TimedFleet.State}
+    {p i id owed next t} {ticket : TimedFleet.StartClock}
+    (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i) :
+    ¬ Step s f p (.transfer i (.start, id) owed) next t := by
+  intro step
+  cases step
+  exact (show NoLiveStart f i (.start, id) from by assumption) rfl ticket pending sameIssue
+
 private def fixtureIssue : Issue := { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }
 private def fixtureFleet : TimedFleet.State := { fleet := { engine := { world := { dispatch := {
   issues := fun i => if i = 0 ∨ i = 1 then some fixtureIssue else none } } } } }
@@ -735,7 +749,8 @@ theorem twoIssueInterleave :
   refine ⟨.fence _ _ 0 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
     .fence _ _ 1 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
     .transfer _ _ 1 waitAddr waitEffect 8 { fixtureIssue with modeEpoch := 1 } 42
-      live1 open1 rfl (by decide) rfl rfl preserveDue (by intro _ wrong; cases wrong),
+      live1 open1 rfl (by decide) rfl rfl preserveDue
+      (by intro wrong; cases wrong) (by intro _ wrong; cases wrong),
     .finishSwitch _ _ 1 { fixtureIssue with modeEpoch := 1 } .a2 .a1 1
       rfl (by decide) rfl rfl rfl (moved1.coveredAtSwitchOfNoneHeld _ _ _ covered1 noneHeld),
     ?_, ?_, ?_, ?_, rfl⟩ <;> simp [switched1, handed] <;> rfl
