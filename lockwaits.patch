@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/planted_lock_wait.go b/packages/envoy/internal/dispatch/api/planted_lock_wait.go
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/planted_lock_wait.go
+@@ -0,0 +1,12 @@
++package api
++
++import (
++	"context"
++
++	"github.com/jackc/pgx/v5"
++)
++
++func plantedTableLock(ctx context.Context, tx pgx.Tx) error {
++	_, err := tx.Exec(ctx, "lock table issue_facts_cursor in share row exclusive mode")
++	return err
++}

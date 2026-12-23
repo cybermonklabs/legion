@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/docs/copied_asks.go b/packages/envoy/internal/dispatch/docs/copied_asks.go
+--- a/packages/envoy/internal/dispatch/docs/copied_asks.go
++++ b/packages/envoy/internal/dispatch/docs/copied_asks.go
+@@ -576,3 +576,10 @@
+ 	}
+ 	return histories, nil
+ }
++
++func plantedCopiedAskSources(ctx context.Context, tx pgx.Tx, ledger *Ledger, owner artifactOwner) error {
++	if err := ledger.Commit(ctx); err != nil {
++		return err
++	}
++	return lockProjectCopies(ctx, tx, owner)
++}

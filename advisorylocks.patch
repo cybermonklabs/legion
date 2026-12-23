@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/planted_advisory_lock.go b/packages/envoy/internal/dispatch/api/planted_advisory_lock.go
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/api/planted_advisory_lock.go
+@@ -0,0 +1,7 @@
++package api
++
++import "net/http"
++
++func (s *server) plantedAdvisoryLock(w http.ResponseWriter, r *http.Request) {
++	_, _ = s.deps.Store.Pool.Exec(r.Context(), "select pg_advisory_xact_lock(hashtext($1))", r.PathValue("id"))
++}
