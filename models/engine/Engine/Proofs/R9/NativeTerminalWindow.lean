@@ -95,8 +95,7 @@ theorem nativeOwnerKeepsActiveWindow {s t : NativeDrain.State} {f g : TimedFleet
   | cancelWorkerReservation =>
     expose_names
     cases Option.some.inj own
-    obtain ⟨_, _, draining⟩ := allowed.1.2
-    exact (activeNotDraining active draining).elim
+    exact (activeNotDraining active allowed.1).elim
   | cancel =>
     expose_names
     have exactIssue := Option.some.inj own
