@@ -876,7 +876,6 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 				endChild(t, cmd, waited)
 				_ = tty.Close()
 				_ = controller.Close()
-				// A failed test's waits may have given up already, so its capture gets a share of the margin.
 				if !t.Failed() {
 					testwait.Receive(t, "the terminal capture to end after its files closed", captured)
 					return

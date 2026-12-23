@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -464,7 +465,7 @@ func TestSlackLoginInFlightElsewhereAnswersWithoutACall(t *testing.T) {
 	f.expectMint(slackAccess1)
 	f.now = f.now.Add(11*time.Hour + time.Minute)
 	f.setMarker(false)
-	f.minter.waitFor = time.Second
+	f.minter.WaitArm, f.minter.waitFor = nil, time.Second
 	start := time.Now()
 	got, err := f.minter.Mint(t.Context(), f.req)
 	expectSlackError(t, got, err, ErrMintUpstream)
@@ -697,11 +698,6 @@ func startSlackMint(t *testing.T, minter *SlackLogin, req MintRequest) <-chan sl
 	return result
 }
 
-func awaitSlackEvent[T any](t *testing.T, event <-chan T) T {
-	t.Helper()
-	return testwait.Receive(t, "the Slack fixture to reach the expected step", event)
-}
-
 func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing.T) {
 	for _, refuses := range []bool{false, true} {
 		t.Run(map[bool]string{false: "store", true: "settle"}[refuses], func(t *testing.T) {
@@ -723,10 +719,10 @@ func TestSlackLoginSupersededClaimCannotSettleOrStoreOverItsSuccessor(t *testing
 			f.expectMint(slackAccess1)
 			f.now = f.now.Add(11*time.Hour + time.Minute)
 			old := startSlackMint(t, f.minter, f.req)
-			awaitSlackEvent(t, arrived)
+			testwait.Receive(t, "the Slack fixture to reach the expected step", arrived)
 			key, claimID := f.replaceClaim()
 			releaseOld()
-			result := awaitSlackEvent(t, old)
+			result := testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 			expectSlackError(t, result.value, result.err, ErrMintUpstream)
 			if row := f.row(); !row.marker || row.refused != "" || row.digest != fixtureSlackDigest(slackRefresh1) {
 				t.Fatal("expired claim changed the live successor's state")
@@ -792,7 +788,7 @@ func TestSlackLoginOverlappingSeedsKeepTheNewerChain(t *testing.T) {
 				writeSlackPair(w, n)
 			}
 			old := startSlackMint(t, f.minter, f.req)
-			if awaitSlackEvent(t, arrived) != 1 {
+			if testwait.Receive(t, "the Slack fixture to reach the expected step", arrived) != 1 {
 				t.Fatal("old seed did not refresh")
 			}
 			current := f.replica()
@@ -800,21 +796,21 @@ func TestSlackLoginOverlappingSeedsKeepTheNewerChain(t *testing.T) {
 			newReq := f.req
 			newReq.Value = strings.ReplaceAll(newReq.Value, "xoxe-1-test", "xoxe-1-other")
 			newer := startSlackMint(t, current, newReq)
-			if awaitSlackEvent(t, arrived) != 2 {
+			if testwait.Receive(t, "the Slack fixture to reach the expected step", arrived) != 2 {
 				t.Fatal("new seed did not refresh")
 			}
 			if oldFirst {
 				releaseOld()
-				_ = awaitSlackEvent(t, old)
+				_ = testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 			}
 			releaseNew()
-			result := awaitSlackEvent(t, newer)
+			result := testwait.Receive(t, "the Slack fixture to reach the expected step", newer)
 			if result.err != nil || result.value.Value != slackAccess2 {
 				t.Fatalf("new seed could not save its first pair: %v", result.err)
 			}
 			if !oldFirst {
 				releaseOld()
-				result := awaitSlackEvent(t, old)
+				result := testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 				expectSlackError(t, result.value, result.err, ErrMintUpstream)
 			}
 			if row := f.row(); row.count != 1 || row.digest != fixtureSlackDigest(slackRefresh2) {
@@ -849,14 +845,14 @@ func TestSlackLoginWaiterChecksTheTokenStoredByAnotherReplica(t *testing.T) {
 		return original.RoundTrip(r)
 	})}
 	aResult := startSlackMint(t, f.minter, f.req)
-	awaitSlackEvent(t, arrived)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", arrived)
 	bResult := startSlackMint(t, b, f.req)
-	awaitSlackEvent(t, waiting)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", waiting)
 	release()
-	if got := awaitSlackEvent(t, aResult); got.err != nil || got.value.Value != slackAccess2 {
+	if got := testwait.Receive(t, "the Slack fixture to reach the expected step", aResult); got.err != nil || got.value.Value != slackAccess2 {
 		t.Fatalf("first replica failed to store its pair: %v", got.err)
 	}
-	if got := awaitSlackEvent(t, bResult); got.err != nil || got.value.Value != slackAccess3 {
+	if got := testwait.Receive(t, "the Slack fixture to reach the expected step", bResult); got.err != nil || got.value.Value != slackAccess3 {
 		t.Fatalf("waiter did not replace the revoked token: %v", got.err)
 	}
 	f.expectForms("xoxe-1-test", slackRefresh1, slackRefresh2)
@@ -872,7 +868,7 @@ func TestSlackLoginWaiterDoesNotRecreateADeletedSeed(t *testing.T) {
 	defer release()
 	f.minter.onWait = func() { close(waiting); <-resume }
 	old := startSlackMint(t, f.minter, f.req)
-	awaitSlackEvent(t, waiting)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", waiting)
 	current := f.replica()
 	current.Sealer = &slackTestSealer{AEAD: f.sealer.AEAD, wantAAD: "slack-login-chain\x00fixture/slack\x00" + fixtureSlackDigest("xoxe-1-other")}
 	newReq := f.req
@@ -881,7 +877,7 @@ func TestSlackLoginWaiterDoesNotRecreateADeletedSeed(t *testing.T) {
 		t.Fatalf("replacement did not commit: %v", err)
 	}
 	release()
-	result := awaitSlackEvent(t, old)
+	result := testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
 	f.expectForms("xoxe-1-test", "xoxe-1-other")
 	if row := f.row(); row.digest != fixtureSlackDigest(slackRefresh2) {
@@ -909,7 +905,7 @@ func TestSlackLoginFirstReadDoesNotRecreateARetiredSeed(t *testing.T) {
 	stale := f.replica()
 	stale.Chains = &slackBeforeFirstTx{Database: f.db, wait: func() { close(waiting); <-resume }}
 	old := startSlackMint(t, stale, f.req)
-	awaitSlackEvent(t, waiting)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", waiting)
 
 	current := f.replica()
 	current.Sealer = &slackTestSealer{AEAD: f.sealer.AEAD, wantAAD: "slack-login-chain\x00fixture/slack\x00" + fixtureSlackDigest("xoxe-1-other")}
@@ -923,7 +919,7 @@ func TestSlackLoginFirstReadDoesNotRecreateARetiredSeed(t *testing.T) {
 	}
 
 	release()
-	result := awaitSlackEvent(t, old)
+	result := testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
 	f.expectForms("xoxe-1-test", "xoxe-1-other")
 	if row := f.row(); row.digest != fixtureSlackDigest(slackRefresh2) {
@@ -946,12 +942,12 @@ func TestSlackLoginSupersededWriterDoesNotReleaseARevokedToken(t *testing.T) {
 		writeSlackPair(w, n)
 	}
 	old := startSlackMint(t, f.minter, f.req)
-	awaitSlackEvent(t, arrived)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", arrived)
 	key, claimID := f.replaceClaim()
 	f.commitReplacement(key, claimID, slackRefresh3)
 	f.authCode.Store(1)
 	release()
-	result := awaitSlackEvent(t, old)
+	result := testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
 	f.expectForms("xoxe-1-test", slackRefresh1)
 }
@@ -1073,15 +1069,31 @@ func TestSlackLoginRetriesOnlyExplicitRateLimitAfterNamedWait(t *testing.T) {
 	}
 }
 
+// fakeDeadline is a context a clocktest.Fake's WithTimeout made, reporting the deadline it ends at
+// on the fake. The fake's context reports its parent's deadline instead, and the refresh decides a
+// retry by ctx.Deadline() against Retry.Now (retryFits), so without this it would see no deadline.
+type fakeDeadline struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c fakeDeadline) Deadline() (time.Time, bool) { return c.deadline, true }
+
 func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing.T) {
 	f := newSlackFixture(t)
-	var budgetSpent atomic.Bool
-	f.minter.Retry.Now = func() time.Time {
-		if budgetSpent.Load() {
-			return time.Now().Add(23 * time.Second)
-		}
-		return time.Now()
+	// The refresh's 25 s, the budget this test measures, runs on a fake the test moves, as the
+	// retry's clock does, so the time the test's steps take cannot end the refresh or eat into what
+	// it leaves. The fake stands a day ahead of the wall clock because the deadline fakeDeadline
+	// reports also reaches pgx and the dialer, which read it on the wall clock: a day ahead, it ends
+	// none of their calls during the test.
+	fake := clocktest.New(time.Now().Add(24 * time.Hour))
+	start := fake.Now()
+	f.minter.WaitArm = func(ctx context.Context, span time.Duration) (context.Context, context.CancelFunc) {
+		armed, cancel := fake.WithTimeout(ctx, span)
+		return fakeDeadline{armed, fake.Now().Add(span)}, cancel
 	}
+	f.minter.Retry.Now = fake.Now
+	var budgetSpent atomic.Bool
 	f.serveRefresh = func(n int, w http.ResponseWriter) {
 		if n == 1 {
 			w.Header().Set("Retry-After", "1")
@@ -1106,9 +1118,10 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 		}
 	}
 	mint := startSlackMint(t, f.minter, f.req)
-	awaitSlackEvent(t, waiting)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", waiting)
 
 	ctx := t.Context()
+	var armed []time.Time
 	if err := f.db.InTx(ctx, func(tx secretstore.Tx) error {
 		if err := lockSlackSource(ctx, tx, f.req.Source); err != nil {
 			return err
@@ -1124,15 +1137,21 @@ func TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget(t *testing
 			}
 			return blocked
 		})
-		// Advance only after PostgreSQL sees the retry waiting for this transaction.
+		// Once PostgreSQL sees the retry waiting for this transaction, the wait has used 23 s of the
+		// refresh's 25 s, and the 2 s left hold no whole attempt.
+		armed = fake.Armed()
 		budgetSpent.Store(true)
+		fake.Advance(23 * time.Second)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	result := awaitSlackEvent(t, mint)
+	result := testwait.Receive(t, "the Slack fixture to reach the expected step", mint)
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
+	if want := start.Add(25 * time.Second); len(armed) != 1 || !armed[0].Equal(want) {
+		t.Fatalf("the fake held %v while the retry waited for the source lock; want the refresh's bound alone, 25 s after it began, at %v", armed, want)
+	}
 	f.expectForms("xoxe-1-test")
 	if row := f.row(); row.marker || row.refused != "" || row.count != 0 {
 		t.Fatal("a retry skipped for lack of time did not leave an unclaimed chain")
@@ -1168,7 +1187,7 @@ func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
 		writeSlackPair(w, n)
 	}
 	old := startSlackMint(t, f.minter, f.req)
-	awaitSlackEvent(t, waiting)
+	testwait.Receive(t, "the Slack fixture to reach the expected step", waiting)
 
 	current := f.replica()
 	current.Sealer = &slackTestSealer{AEAD: f.sealer.AEAD, wantAAD: "slack-login-chain\x00fixture/slack\x00" + fixtureSlackDigest("xoxe-1-other")}
@@ -1182,7 +1201,7 @@ func TestSlackLoginRetiredSeedDoesNotRetryHTTP429(t *testing.T) {
 	}
 
 	release()
-	result := awaitSlackEvent(t, old)
+	result := testwait.Receive(t, "the Slack fixture to reach the expected step", old)
 	expectSlackError(t, result.value, result.err, ErrMintUpstream)
 	f.expectForms("xoxe-1-test", slackRefresh1, "xoxe-1-other")
 }

@@ -147,21 +147,6 @@ type githubGraphQL struct {
 	// and tokens are its.
 	read      bool
 	attempted bool
-	steps     *readSteps
-}
-
-// readSteps counts the steps of three reads of a GraphQL body, its tokens (graphQLTokens), its
-// argument lists (graphQLArguments) and the names it spells (githubNames), so a test can bound
-// their cost by the body's size whatever the machine's speed. A step is one turn of one of their
-// loops, or one look at a set of names held; a library call in them that walks past the token or
-// list at hand, such as a search of the rest of the document or a copy of another list's lists, is
-// one step for each byte or item it walks. Production reads with a nil count, which counts nothing.
-type readSteps struct{ taken int }
-
-func (s *readSteps) take(n int) {
-	if s != nil {
-		s.taken += n
-	}
 }
 
 // readGitHubGraphQL parses an API GraphQL POST without consuming its forwarded body.
@@ -206,20 +191,14 @@ func readBoundedBody(r *http.Request) ([]byte, bool) {
 // rest of the request's variables, so a name in any other variable names nothing GitHub acts on,
 // and no reader of the request sees it.
 func parseGitHubGraphQL(body []byte) githubGraphQL {
-	return parseCountedGitHubGraphQL(body, nil)
-}
-
-// parseCountedGitHubGraphQL is parseGitHubGraphQL with the steps of its read of the document's
-// tokens, and of each later read of the body it answers, counted in steps.
-func parseCountedGitHubGraphQL(body []byte, steps *readSteps) githubGraphQL {
-	graphql := githubGraphQL{body: body, steps: steps}
+	graphql := githubGraphQL{body: body}
 	var fields map[string]json.RawMessage
 	if len(body) == 0 || json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["query"], &graphql.document) != nil {
 		return githubGraphQL{body: body}
 	}
 	_ = json.Unmarshal(fields["variables"], &graphql.variables)
 	_ = json.Unmarshal(fields["operationName"], &graphql.operationName)
-	graphql.tokens, graphql.read = graphQLTokens(graphql.document, steps), true
+	graphql.tokens, graphql.read = graphQLTokens(graphql.document), true
 	named := map[string]bool{}
 	for i := 0; i+1 < len(graphql.tokens); i++ {
 		if graphql.tokens[i].kind == 'p' && graphql.tokens[i].text == "$" && graphql.tokens[i+1].kind == 'n' {
@@ -317,7 +296,7 @@ var githubRepositoryHeader = http.CanonicalHeaderKey(proxyrules.CipherRepository
 // namedAccounts reads a request's repository header, path, GraphQL names and search
 // qualifiers in that order. A malformed repository header is refused.
 func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL) ([]githubName, *accountRefusal) {
-	names := githubNames{steps: graphql.steps}
+	var names githubNames
 	// On create the parsed resource is the repository we will record, not a routing hint.
 	if eventSubscriptionCreate(r, host, apiHost) {
 		name, refusal := resourceURLName(r)
@@ -353,9 +332,8 @@ func namedAccounts(r *http.Request, host, apiHost string, graphql githubGraphQL)
 // githubNames is names each held once, in the order they were first read, with the set of those
 // held, so a name already held is found in one look, however many came before it.
 type githubNames struct {
-	list  []githubName
-	held  map[githubNameKey]bool
-	steps *readSteps
+	list []githubName
+	held map[githubNameKey]bool
 }
 
 // githubNameKey is what makes two names one: the account, the repository and the repository id.
@@ -367,7 +345,6 @@ type githubNameKey struct {
 
 // add holds name, unless a name of the same key is held already.
 func (n *githubNames) add(name githubName) {
-	n.steps.take(1)
 	key := githubNameKey{name.account, name.repository, name.repositoryID}
 	if n.held[key] {
 		return
@@ -449,8 +426,9 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 		s, _ := v.(string)
 		return s
 	}
-	names := githubNames{steps: graphql.steps}
-	for _, arguments := range graphQLArguments(graphql.tokens, graphql.steps) {
+	var names githubNames
+	var searched map[string]bool
+	for _, arguments := range graphQLArguments(graphql.tokens) {
 		value := func(key string) string {
 			if variable, isVariable := strings.CutPrefix(arguments[key], "$"); isVariable {
 				return text(variables[variable])
@@ -463,8 +441,16 @@ func graphQLNames(graphql githubGraphQL) []githubName {
 		if login := value("login"); login != "" {
 			names.add(githubName{account: fold.ASCII(login), source: sourceGraphQL})
 		}
-		for _, name := range searchNames(value("query")) {
-			names.add(name)
+		// A query that many lists give, as many aliases of one search over a variable do, names
+		// the accounts it named at the first of them, so each query is scanned once.
+		if query, given := arguments["query"]; given && !searched[query] {
+			if searched == nil {
+				searched = map[string]bool{}
+			}
+			searched[query] = true
+			for _, name := range searchNames(value("query")) {
+				names.add(name)
+			}
 		}
 	}
 	for _, key := range []string{"repo", "repository"} {
@@ -498,15 +484,13 @@ type graphQLToken struct {
 // graphQLTokens is document's tokens as GraphQL's grammar reads them: white space, commas and
 // comments are ignored, a string is read with its escapes and a block string ("""…""") with its
 // one, and a document cut off inside a string ends with what that string held.
-func graphQLTokens(document string, steps *readSteps) []graphQLToken {
+func graphQLTokens(document string) []graphQLToken {
 	var tokens []graphQLToken
 	for i := 0; i < len(document); {
-		steps.take(1)
 		c := document[i]
 		switch {
 		case c == '#':
 			for i < len(document) && document[i] != '\n' && document[i] != '\r' {
-				steps.take(1)
 				i++
 			}
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
@@ -518,7 +502,6 @@ func graphQLTokens(document string, steps *readSteps) []graphQLToken {
 			// seconds of the pod's time.
 			end := i + 3
 			for end < len(document) && !strings.HasPrefix(document[end:], `"""`) {
-				steps.take(1)
 				if strings.HasPrefix(document[end:], `\"""`) {
 					end += 4
 				} else {
@@ -530,7 +513,6 @@ func graphQLTokens(document string, steps *readSteps) []graphQLToken {
 		case c == '"':
 			end := i + 1
 			for end < len(document) && document[end] != '"' && document[end] != '\n' {
-				steps.take(1)
 				if document[end] == '\\' {
 					end++
 				}
@@ -546,7 +528,6 @@ func graphQLTokens(document string, steps *readSteps) []graphQLToken {
 		case c == '_' || (c|0x20 >= 'a' && c|0x20 <= 'z'):
 			end := i + 1
 			for end < len(document) && (document[end] == '_' || (document[end]|0x20 >= 'a' && document[end]|0x20 <= 'z') || (document[end] >= '0' && document[end] <= '9')) {
-				steps.take(1)
 				end++
 			}
 			tokens = append(tokens, graphQLToken{'n', document[i:end]})
@@ -557,7 +538,6 @@ func graphQLTokens(document string, steps *readSteps) []graphQLToken {
 		default:
 			end := i + 1
 			for end < len(document) && strings.IndexByte("!$&()[]{}:=@|\"#, \t\r\n", document[end]) < 0 {
-				steps.take(1)
 				end++
 			}
 			tokens = append(tokens, graphQLToken{'o', document[i:end]})
@@ -577,7 +557,7 @@ func graphQLTokens(document string, steps *readSteps) []graphQLToken {
 // It is one walk of the tokens, with the lists open held on a stack of its own: a list nested in
 // a list costs one entry, where a call per list that answered its nested lists to the one around
 // it, which copied them on, would cost the square of the depth, up to the mebibyte the proxy reads.
-func graphQLArguments(tokens []graphQLToken, steps *readSteps) []map[string]string {
+func graphQLArguments(tokens []graphQLToken) []map[string]string {
 	type list struct {
 		closing string
 		fields  map[string]string
@@ -585,7 +565,6 @@ func graphQLArguments(tokens []graphQLToken, steps *readSteps) []map[string]stri
 	var lists []map[string]string
 	var open []list
 	for i := 0; i < len(tokens); i++ {
-		steps.take(1)
 		token := tokens[i]
 		closing := ""
 		if token.kind == 'p' {
@@ -640,7 +619,7 @@ func graphQLArguments(tokens []graphQLToken, steps *readSteps) []map[string]stri
 // every string of its variables, at any depth, and in every string literal of its document, in
 // that order. It stops one past maxNodeRepositories, which is all the refusal of too many needs.
 func nodeIDNames(graphql githubGraphQL) []githubName {
-	names := githubNames{steps: graphql.steps}
+	var names githubNames
 	visitGraphQLStrings(graphql, func(text string) bool {
 		if id, holds := repositoryIDOfNodeID(text); holds {
 			names.add(githubName{repositoryID: id, source: sourceNodeID})

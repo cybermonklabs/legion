@@ -4,13 +4,13 @@
 # Applied with patch -p1 from a copy.
 
 diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
-index 6383af3..fb6992f 100644
+index cedc84b..a429644 100644
 --- a/packages/envoy/internal/cipher/proxy/github_account.go
 +++ b/packages/envoy/internal/cipher/proxy/github_account.go
-@@ -578,62 +578,57 @@ func graphQLTokens(document string, steps *readSteps) []graphQLToken {
+@@ -558,61 +558,53 @@ func graphQLTokens(document string) []graphQLToken {
  // a list costs one entry, where a call per list that answered its nested lists to the one around
  // it, which copied them on, would cost the square of the depth, up to the mebibyte the proxy reads.
- func graphQLArguments(tokens []graphQLToken, steps *readSteps) []map[string]string {
+ func graphQLArguments(tokens []graphQLToken) []map[string]string {
 -	type list struct {
 -		closing string
 -		fields  map[string]string
@@ -19,7 +19,6 @@ index 6383af3..fb6992f 100644
  	var lists []map[string]string
 -	var open []list
  	for i := 0; i < len(tokens); i++ {
- 		steps.take(1)
 -		token := tokens[i]
 -		closing := ""
 -		if token.kind == 'p' {
@@ -45,8 +44,7 @@ index 6383af3..fb6992f 100644
 -			continue
 +		if tokens[i].kind == 'p' && tokens[i].text == "(" {
 +			var held []map[string]string
-+			held, i = graphQLList(tokens, i, steps)
-+			steps.take(len(held))
++			held, i = graphQLList(tokens, i)
 +			lists = append(lists, held...)
  		}
 +	}
@@ -56,13 +54,12 @@ index 6383af3..fb6992f 100644
 +// graphQLList reads the argument list or input object opening at tokens[open], an opening "(" or
 +// "{", and answers its scalar fields and those of each object it holds, and the index of its
 +// closing token.
-+func graphQLList(tokens []graphQLToken, open int, steps *readSteps) ([]map[string]string, int) {
++func graphQLList(tokens []graphQLToken, open int) ([]map[string]string, int) {
 +	closing := map[string]string{"(": ")", "{": "}", "[": "]"}[tokens[open].text]
 +	fields := map[string]string{}
 +	lists := []map[string]string{fields}
 +	i := open + 1
 +	for i < len(tokens) && !(tokens[i].kind == 'p' && tokens[i].text == closing) {
-+		steps.take(1)
 +		token := tokens[i]
  		isArgument := token.kind == 'n' && i+2 < len(tokens) && tokens[i+1].kind == 'p' && tokens[i+1].text == ":" &&
  			!(tokens[i-1].kind == 'p' && tokens[i-1].text == "$")
@@ -72,8 +69,7 @@ index 6383af3..fb6992f 100644
 -				open = append(open, list{closing, lists[len(lists)-1]})
 +			if token.kind == 'p' && (token.text == "(" || token.text == "{" || token.text == "[") {
 +				var held []map[string]string
-+				held, i = graphQLList(tokens, i, steps)
-+				steps.take(len(held))
++				held, i = graphQLList(tokens, i)
 +				lists = append(lists, held...)
  			}
 +			i++
