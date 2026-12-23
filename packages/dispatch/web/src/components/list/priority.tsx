@@ -1,3 +1,4 @@
+import { Tooltip } from "@legion/design/ui";
 import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
 
 import type { IssuePriority } from "../../api/types";
@@ -276,22 +277,32 @@ function PrioritySource({
 }
 
 /** The owning issue's priority, with inherited provenance in its name and tooltip. */
-export function PriorityTag({ priority }: { priority: PriorityView }): ReactNode {
+export function PriorityTag({
+  priority,
+  tooltip = false,
+}: {
+  priority: PriorityView;
+  tooltip?: boolean;
+}): ReactNode {
   const { from, level } = priority;
   if (level === null) return null;
   const tone = priorityBadge[level];
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
-  return (
+  const opensTooltip = tooltip && words !== undefined;
+  const tag = (
     <span
       className={`${badgeSelectBadge} shrink-0 whitespace-nowrap ${tone.bg} ${tone.text}`}
+      data-design-focus={opensTooltip ? "" : undefined}
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
       data-list-form="tag"
       {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
+      tabIndex={opensTooltip ? 0 : undefined}
     >
       P{level}
     </span>
   );
+  return opensTooltip ? <Tooltip label={words}>{tag}</Tooltip> : tag;
 }
 
 /** A read-only priority badge. A host that is not itself a link can link to the source issue. */
