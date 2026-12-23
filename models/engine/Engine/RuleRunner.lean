@@ -1152,6 +1152,9 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
     (step : Step rules s p event t) :
     t.modeIssue = s.modeIssue ∧ (s.keepsMode s.fleet → t.keepsMode t.fleet) := by
   cases step
+  case retainReady => exact ⟨rfl, id⟩
+  case recoverReady => exact ⟨rfl, fun _ => by assumption⟩
+  case retireReady => exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
   · exact ⟨rfl, fun _ issue tracked => keepsReflectedMode s _ _ (by assumption) (by assumption) issue tracked⟩
