@@ -432,12 +432,11 @@ func (p *Pool) BeginHolding(ctx context.Context, options pgx.TxOptions, steps ..
 	if err != nil {
 		return nil, err
 	}
-	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	tracker := trackerOf(ctx)
 	if tracker != nil {
 		tracker.owners.Store(&heldOwners{shared: run.owners, claimed: make(map[string]bool, len(run.owners))})
 	}
-	return &trackedTx{Tx: tx, conn: conn, release: release, beforeCommit: beforeCommit}, nil
+	return newTrackedTx(ctx, tx, conn, release), nil
 }
 
 // heldState is what the pool keeps on a caller's mark (poolguard.Keep) for its held transactions:
@@ -858,13 +857,12 @@ func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps [
 	if err != nil {
 		return err
 	}
-	before, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	if len(r.owners) > 0 {
 		if tracker := trackerOf(ctx); tracker != nil {
 			tracker.owners.Store(&heldOwners{shared: r.owners, claimed: make(map[string]bool, len(r.owners))})
 		}
 	}
-	tx := &trackedTx{Tx: raw, beforeCommit: before}
+	tx := newTrackedTx(ctx, raw, nil, nil)
 	defer func() {
 		rollback, cancel := duty.LeaseCall()
 		defer cancel()
