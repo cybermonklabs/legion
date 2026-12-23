@@ -58,15 +58,16 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	privatePrefix := "private." + project + "."
 	issues := contracts.DispatchIssueTopicPrefix + ">"
 	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
+	wake := name(consumernames.DaemonWake)
 	return []DaemonConsumer{
 		{Name: dispatch, Filter: issues, Intake: true, Dispatch: true, Probe: true},
 		{Name: name(consumernames.DaemonProject), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
-		{Name: name(consumernames.DaemonWake), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: wake, Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
-		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: dispatch},
+		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: wake},
 		{Name: name(consumernames.DaemonProjectWake), Filter: plain, Probe: true},
 		{Name: name(consumernames.DaemonProjectWake), Filter: private, Probe: true},
 		{Name: consumernames.DaemonHandoffName(token), Filter: listenerwire.LegionHandoffSubject(token, ">")},

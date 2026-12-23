@@ -556,7 +556,7 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 	}
 }
 
-func TestScopedDaemonPrivateLanesStartAfterLegacyDispatchFloor(t *testing.T) {
+func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -577,6 +577,12 @@ func TestScopedDaemonPrivateLanesStartAfterLegacyDispatchFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	oldWake, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
+		Durable: WakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	rows := []struct{ name, subject string }{
 		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"},
 		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
@@ -585,19 +591,27 @@ func TestScopedDaemonPrivateLanesStartAfterLegacyDispatchFloor(t *testing.T) {
 	for _, row := range rows {
 		publish(t, admin, row.subject, []byte("before the floor"))
 	}
+	ackFloor := func(consumer jetstream.Consumer, name string, seq uint64) {
+		t.Helper()
+		msg, err := consumer.Next(jetstream.FetchContext(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := msg.DoubleAck(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if info := consumerInfo(t, stream, name); info.AckFloor.Stream != seq {
+			t.Fatalf("%s floor = %d, want %d", name, info.AckFloor.Stream, seq)
+		}
+	}
+	wake := publish(t, admin, legionWakeSubject, []byte("prior shared wake"))
+	ackFloor(oldWake, WakeConsumerName(spec.Project), wake.Sequence)
+	privateWake := publish(t, admin, rows[2].subject, []byte("above wake floor but below Dispatch floor"))
 	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
-	msg, err := old.Next(jetstream.FetchContext(ctx))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := msg.DoubleAck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.AckFloor.Stream != public.Sequence {
-		t.Fatalf("old Dispatch floor = %d, want %d", info.AckFloor.Stream, public.Sequence)
-	}
+	ackFloor(old, dispatchConsumerName(spec.Project), public.Sequence)
 	after := make([]uint64, len(rows))
-	for i, row := range rows {
+	after[2] = privateWake.Sequence
+	for i, row := range rows[:2] {
 		after[i] = publish(t, admin, row.subject, []byte("after the floor")).Sequence
 	}
 	spec.Scoped = true

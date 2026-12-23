@@ -80,6 +80,7 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 		AckPolicy:         jetstream.AckNonePolicy,
 		FilterSubject:     info.Config.FilterSubject,
 		HeadersOnly:       true,
+		Replicas:          1,
 		MemoryStorage:     true,
 		InactiveThreshold: scopedProbeIdle,
 	}
