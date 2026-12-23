@@ -12,6 +12,95 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+	child := rig.issue(t, privateTestProject, "Child in another project", nil)
+	patch := func(fields map[string]any) *httptest.ResponseRecorder {
+		return rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child, fields)
+	}
+	requireTaken(t, "link the child", patch(map[string]any{"parent": parent}), http.StatusOK)
+	requireTaken(t, "change the child's status", patch(map[string]any{"status": "in_progress"}), http.StatusOK)
+	requireTaken(t, "unlink the child", patch(map[string]any{"parent": nil}), http.StatusOK)
+
+	paths := []string{
+		"/api/v1/issues/" + parent + "/events",
+		"/api/v2/issues/" + parent + "/events",
+	}
+	tags := make([]string, len(paths))
+	assertChild := func(t *testing.T, response *httptest.ResponseRecorder) {
+		t.Helper()
+		requireTaken(t, "read the visible child's events", response, http.StatusOK)
+		for _, text := range []string{child, `"in_progress"`, `"child.added"`, `"child.removed"`, `"child.status"`} {
+			if !strings.Contains(response.Body.String(), text) {
+				t.Fatalf("visible child activity lacks %q: %s", text, response.Body)
+			}
+		}
+	}
+	for i, path := range paths {
+		open := rig.send(t, scopedToken, http.MethodGet, path, nil)
+		assertChild(t, open)
+		tags[i] = open.Header().Get("ETag")
+		if tags[i] == "" {
+			t.Fatalf("public activity feed %s has no validator", path)
+		}
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "read the private child without access",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	for i, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			assertChild(t, rig.asPerson(t, http.MethodGet, path, nil))
+			// Losing access does not advance the parent's sequence. A 304 here would
+			// tell the client to reuse the formerly public payload.
+			request := rig.caller.presenting(t, http.MethodGet, path, scopedToken, nil)
+			request.Header.Set("If-None-Match", tags[i])
+			conditional := rig.serve(request)
+			if conditional.Code != http.StatusOK || conditional.Header().Get("ETag") == tags[i] {
+				t.Errorf("after closing the child's project, %s answered %d with ETag %q; want a fresh page",
+					path, conditional.Code, conditional.Header().Get("ETag"))
+			}
+			v2 := strings.HasPrefix(path, "/api/v2/")
+			assertParentOnly := func(response *httptest.ResponseRecorder) {
+				t.Helper()
+				requireTaken(t, "read the parent's visible activity", response, http.StatusOK)
+				var items []model.Event
+				if v2 {
+					page := decodeBody[page[model.Event]](t, response)
+					items = page.Items
+					if page.Total != 1 {
+						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					}
+				} else {
+					items = decodeBody[[]model.Event](t, response)
+				}
+				if len(items) != 1 || items[0].Type != "issue.created" ||
+					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
+					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
+				}
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path, nil))
+			assertParentOnly(conditional)
+			sort := "?order=desc"
+			if v2 {
+				sort = "?sort=-seq"
+			}
+			assertParentOnly(rig.send(t, scopedToken, http.MethodGet, path+sort+"&limit=1", nil))
+		})
+	}
+	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
+	inside := rig.asPerson(t, http.MethodGet, batch, nil)
+	if inside.Code != http.StatusOK || !strings.Contains(inside.Body.String(), `"child.removed"`) {
+		t.Fatalf("latest activity of the parent for the authorized reader: %d %s", inside.Code, inside.Body)
+	}
+	outside := rig.send(t, scopedToken, http.MethodGet, batch, nil)
+	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
+		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
+			outside.Code, outside.Body)
+	}
+}
+
 const (
 	privateTestProject = "PRIV"
 	scopedToken        = "a-token-naming-its-own-project"
