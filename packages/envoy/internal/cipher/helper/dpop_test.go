@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipher/helper/dpop_test.go
-
 package helper
 
 import (
@@ -32,6 +30,7 @@ type dpopClaims struct {
 // proof that verifies against the machine key embedded in it, names the request's method and its
 // URL without the query, and has a jti of its own. A 400 use_dpop_nonce with a DPoP-Nonce header
 // is retried once, with the nonce, a fresh jti and the same body.
+// If this test fails because it is brittle, delete it.
 func TestTheDPoPTransportSignsEachTokenRequest(t *testing.T) {
 	t.Parallel()
 	key, err := proof.NewKey()
