@@ -526,11 +526,14 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           (∀ k, n < k → k < begin → ¬ eligibleAt due k) ∧
           ∃ m ≥ begin, (∀ k, begin ≤ k → k ≤ m → (fleet (r.state k)).release = .ready nextEpisode) ∧
             (clears m key ∨ starts begin m key))) ∧
-    (∀ key id, WorkerOwed s key id →
-      ∃ m, inGap m ∧ (noLongerOwed m key ∨ b.cancelledStart m id ∨
-        ∃ before ticket, n < before ∧ before < m ∧ ticket.key = key ∧ ticket.role = .worker ∧
-          SubmittedStart r b before id ticket ∧ StartSent r m id key)) ∧
+    (∀ key id, WorkerOwed s key id → JointLaunchAvailability r b (.worker key id) →
+      (∃ m, inGap m ∧ (noLongerOwed m key ∨ b.cancelledStart m id)) ∨
+      ∃ before ticket, inGap before ∧ ticket.key = key ∧ ticket.role = .worker ∧
+        SubmittedStart r b before id ticket ∧
+        (JointLaunchAvailability r b (.send id ticket) → ∃ m, before < m ∧ inGap m ∧
+          (noLongerOwed m key ∨ b.cancelledStart m id ∨ StartSent r m id key))) ∧
     (∀ id ticket, PendingStart s id ticket → ¬ StartNoLongerOwed r b (n + 1) id ticket.key →
+      JointLaunchAvailability r b (.send id ticket) →
       ∃ m, inGap m ∧ (StartSent r m id ticket.key ∨ (StartNoLongerOwed r b m id ticket.key ∧
         (timed (r.state (m + 1))).results id = some (.obsolete (timed (r.state m)).now))))
 
@@ -2460,7 +2463,8 @@ def SingleFault (m : Rules) : Prop :=
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
     m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
     m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart,
-    m.dropsDutyHandover ≠ Original.dropsDutyHandover, m.replacesAfterFence ≠ Original.replacesAfterFence]
+    m.dropsDutyHandover ≠ Original.dropsDutyHandover, m.replacesAfterFence ≠ Original.replacesAfterFence,
+    m.growsDutyCut ≠ Original.growsDutyCut, m.wakesAfterFence ≠ Original.wakesAfterFence]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧

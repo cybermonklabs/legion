@@ -276,12 +276,22 @@ structure Rules where
   authorsForeignStart : Bool := false
   dropsDutyHandover : Bool := false
   replacesAfterFence : Bool := false
+  growsDutyCut : Bool := false
+  wakesAfterFence : Bool := false
 
 def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   (nativeDeciderOwns s.native.drain s.fleet key ∧
     (s.native.drain.rows key.issue).effects (.start, id) =
       some ⟨id, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩) ∨
   rules.replacesAfterFence = true
+
+/-- Waking clears the exact answered registration. Only its current native
+decider can make that write; it does not need a live architect. -/
+def Rules.permitsWake (rules : Rules) (s : State) (issue : IssueId) : Prop :=
+  let w := s.fleet.fleet.engine.world
+  ∃ id ask, w.daemon.personWaits issue = some id ∧ w.dispatch.personAsks id = some ask ∧
+    w.dispatch.personAnswers id = some () ∧ ask.key.issue = issue ∧ s.fleet.fleet.hasAdmittedSlot ask.key ∧
+    (nativeDeciderOwns s.native.drain s.fleet ask.key ∨ rules.wakesAfterFence = true)
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -402,6 +412,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
         t.fleet.engine.world.daemon.personWaits issue = some id ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
+    | .base (.engine (.engine (.wakePersonWait issue))) => rules.permitsWake s issue
     | .base (.engine (.engine (.nudgeArchitect id))) =>
       if rules.fleet = .renudgesAfterRetention then
         s.fleet.fleet.engine.world.daemon.nudged id = none ∨ RetainedNudge s limits id
@@ -479,7 +490,7 @@ noncomputable def Rules.afterDutyDrain (rules : Rules) (s : State) (i : IssueId)
     NativeDutyDrain.State :=
   if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
     match phase, action with
-    | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch
+    | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch rules.growsDutyCut
     | .draining old _, some (some target) =>
       s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
     | .draining old _, some none =>

@@ -6,6 +6,8 @@ import Engine.WorkerAuthoringControl
 import Engine.DutyDrainControl
 import Engine.WorkerRedeliveryControl
 import Engine.ParentRearmPrefix
+import Engine.WakeCutoverControl
+import Engine.NativeAdmissionStopRace
 
 namespace Engine.V7.RuleRunner.TimingControls
 
