@@ -208,6 +208,7 @@ In that listing, `P [P.test]` holds the package with its own `_test.go` files, `
 Each repository package of the listing, one whose `Dir` is in the head tree, is type-checked from source with `go/types`: its `CompiledGoFiles`, each import through its `ImportMap`, the module's Go version, and the `gc` sizes of the build's architecture.
 Every other package is read from the export data `go list` wrote, with one `go/importer` importer for the listing.
 Only the toolchain that wrote export data reads it, so `architecture.sh` takes `go env GOVERSION` in the head tree (`logs/head-go-version.*`), prints it, and builds and runs the inventory with `GOTOOLCHAIN` set to it.
+Where a module of the head tree (a `go.mod` outside `testdata`) has a `go` line newer than that version, `go list` refuses that module under it, so the run takes the newest such line instead, `1.N` read as `go1.N.0`, and go fetches that toolchain.
 The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where a package of the listing carries an `Error`, a listed directory's package carries `DepsErrors`, a package does not type-check, or export data does not read.
 
 A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GOOS` or `_GOARCH` file name, is read in a build that brings it in:
@@ -530,7 +531,7 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 ## What it needs
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
-It needs `go`, `git`, `tar`, `tee` and `date` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`.
+It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `awk`, `xargs` and `sort` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
 A head tree with a test file that needs the `odatrace` tag needs `jq` and `patch` too, since the selection lists that build, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about 1.1 GB under `${TMPDIR:-/tmp}` for the head's and the base's trees, and about 1.6 GB at its peak, while the base's archive unpacks beside them.
 It starts no NATS, reads no database and reaches no deployed service.

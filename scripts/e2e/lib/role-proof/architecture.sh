@@ -12,8 +12,9 @@
 # under ${TMPDIR:-/tmp} that the run removes on exit.
 # The working tree is never read and nothing is checked out. It runs the head's own
 # architecture-check, builds the inventory program from this directory's Go files (the standard
-# library alone, as a module of its own) with the Go toolchain go picks in the head tree, and runs
-# it with that toolchain, which writes <out>/architecture.json and prints each finding. Every
+# library alone, as a module of its own) with the Go toolchain go picks in the head tree, or the
+# newer one a module of the head asks for, and runs it with that toolchain, which writes
+# <out>/architecture.json and prints each finding. Every
 # command leaves <out>/logs/<step>.out, .err and .exit, and <out>/run-times.txt holds how long
 # each took. With --base-cache, the base's evidence of each test a run reads is kept in that
 # directory, one file for each base tree, inventory program and forced-order-prepare.sh that the
@@ -176,8 +177,8 @@ role_proof_architecture() {
   printf 'module roleproofinventory\n\ngo 1.23\n' 2>/dev/null >"$role_proof_work/src/go.mod" ||
     role_proof_setup_failed "the inventory's go.mod could not be written in $role_proof_work/src"
   # The inventory type-checks the head's packages against the export data the head's go list
-  # writes, which only the toolchain that wrote it reads: the program builds, and its go list
-  # runs, with the toolchain go picks in the head tree.
+  # writes, which only the toolchain that wrote it reads, so one toolchain builds the program and
+  # runs every go list: the one go picks in the head tree, or a newer one that a module asks for.
   role_proof_logged head-go-version env -u GOWORK go -C "$role_proof_work/head" env GOVERSION ||
     role_proof_setup_failed "go env GOVERSION in the head tree failed (logs/head-go-version.err)"
   local head_go
@@ -186,6 +187,20 @@ role_proof_architecture() {
     go1.*) ;;
     *) role_proof_setup_failed "go env GOVERSION in the head tree gave '$head_go', no Go release (logs/head-go-version.out)" ;;
   esac
+  # go list refuses a module whose go line asks for a newer Go than the toolchain it runs on, so
+  # the run takes the newest Go that any module of the head tree asks for: each go.mod outside
+  # testdata, as the inventory finds modules. A go line of two numbers names its first release.
+  local newest_go
+  newest_go=$(find "$role_proof_work/head" \( -name .git -o -name .jj -o -name node_modules \) -prune -o -name go.mod -type f -print |
+    grep -v '/testdata/' | xargs -r awk '$1 == "go" && NF >= 2 { print $2 }' | sort -V | tail -n 1) ||
+    role_proof_setup_failed "the go lines of the head tree's modules could not be read"
+  case $newest_go in
+    '' | 1.*.* | *rc* | *beta*) ;;
+    *) newest_go=$newest_go.0 ;;
+  esac
+  if [ -n "$newest_go" ] && [ "$(printf '%s\n' "${head_go#go}" "$newest_go" | sort -V | tail -n 1)" != "${head_go#go}" ]; then
+    head_go=go$newest_go
+  fi
   printf 'roles-v-architecture: the head'\''s Go toolchain is %s\n' "$head_go"
   # Named files build whatever their go:build ignore line says, which keeps Gazelle off them. With
   # -trimpath the same sources and toolchain give the same program in any scratch directory, which
