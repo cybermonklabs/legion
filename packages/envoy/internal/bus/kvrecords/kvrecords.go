@@ -1,27 +1,31 @@
 // Package kvrecords takes and reads a records-only copy of one KV bucket's stream (KV_<bucket>),
 // format envoy-kv-records-v1: every stored message read one by one with STREAM.MSG.GET, so the
-// copy needs no grant that writes. The operator takes it outside a hold under
-// natsgrant.Operator(OperatorPhaseReleased), whose STREAM.INFO and STREAM.MSG.GET of
-// KV_envoy_session_consumers are the only calls it makes; consumer-names create-bucket --after-loss
-// --backup reads it.
+// copy needs no grant that writes. Write makes only the STREAM.INFO and STREAM.MSG.GET of the
+// bucket's stream, so outside a hold the operator's grant, natsgrant.Operator(OperatorPhaseReleased),
+// can copy KV_envoy_session_consumers alone: it holds the STREAM.MSG.GET of no other stream. No
+// command of this build takes or reads a copy: only tests call Write and Read.
 //
 // It is not a snapshot. Each record keeps the message's sequence, subject, key, time, headers and
 // data, so the bucket's keys, values, delete markers and purge markers survive, but a restore
 // writes each message again, and the restored stream's sequences, first_seq and last_seq start
-// over: it cannot reproduce last_seq. A restore that needs the exact last_seq takes a STREAM.SNAPSHOT
-// under a hold (envoy-infra buckets backup), since a snapshot delivers its chunks to a subject its
-// requester chooses, which outside a hold could be any protected key.
+// over: it cannot reproduce last_seq. A restore that needs the exact last_seq needs a
+// STREAM.SNAPSHOT, which the operator's grant holds only while a hold is set
+// (natsgrant.Operator(OperatorPhaseHeld)), since a snapshot delivers its chunks to a subject its
+// requester chooses, which outside a hold could be any protected key. No envoy-infra command takes
+// that snapshot.
 //
 // The copy is signed with the operator's hold key (signedrecord.RecordsManifest): the manifest
 // names the records file's SHA-256, and the signature covers the manifest, so a copy that anyone
 // who can write its directory rewrites, all three files agreeing with each other, does not read.
-// An older copy the operator signed verifies as well, so a copy is read only under its name, the
-// manifest's SHA-256 (Manifest.ManifestSHA256), which its writer records where the operator signs
-// (the hold's selection record), and a copy put in another's place does not read.
+// An older copy the operator signed verifies as well, so Read reads a copy only under its name, the
+// manifest's SHA-256 (Manifest.ManifestSHA256), which Write answers for its caller to keep where the
+// operator signs, and a copy put in another's place does not read.
 //
-// Every stored message is in the copy, whatever its key: the sentinel envoy.bucket, each hold's
-// hold.barrier.<hold id>, each listener durable's record durable.<name>, and any other key. A
-// restore writes back only ForRestore's entries.
+// Every stored message whose subject is a key of the bucket is a record of the copy, whatever its
+// key: the sentinel envoy.bucket, each hold's hold.barrier.<hold id>, each listener durable's record
+// durable.<name>, and any other key. A stored message whose subject is no key of the bucket is
+// listed by its sequence and subject alone, in the manifest's Foreign. A restore writes back only
+// ForRestore's entries.
 package kvrecords
 
 import (

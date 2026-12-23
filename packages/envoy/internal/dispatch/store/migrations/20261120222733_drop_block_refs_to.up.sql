@@ -27,12 +27,16 @@
 -- policy and its qualifications.
 -- The file's lock_timeout override was chosen above the longest call measured on production on
 -- 2026-11-20, 22.3 s for refs.Edges' graph_edges read. A stopped caller can leave a statement
--- running at PostgreSQL after Dispatch's shutdown. The drop waits only while a conflicting holder
--- runs.
+-- running at PostgreSQL after Dispatch's shutdown. The drop waits while another session holds a
+-- lock on block_refs, since ACCESS EXCLUSIVE conflicts with every lock, whether that session's
+-- statement still runs or the session sits idle in an open transaction.
 --
--- The bound has a cost. Under Recreate nothing serves while the drop waits. Where two builds
--- serve at once, the drop's queued lock holds off the earlier build's reads and writes of
--- block_refs during its waits, under the SQL's own bound and the run's selective lock watch. A fleet
+-- The bound has a cost. Under Recreate with DISPATCH_MIGRATE_STEP off, the old pod stops before
+-- the new one's boot runs the drop, so nothing serves while the drop waits. With the step on, the
+-- migrate Job runs the drop before the Deployment changes, so the old pods still serve. Where
+-- earlier pods serve, beside the new build or before the rollout, the drop's queued lock holds off
+-- their reads and writes of block_refs during its waits, under the SQL's own bound and the run's
+-- selective lock watch. A fleet
 -- whose deploys run deploy/scripts/autodeploy.sh waits at most 60 s for the migration key
 -- (store.go's comment on migrationLockKey), which the boot holds while the drop waits, so a
 -- schema read of that deployer's that meets a drop waiting longer fails, and the deployer refuses
