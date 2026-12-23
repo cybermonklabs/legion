@@ -103,7 +103,7 @@ structure Policy (rules : Rules) (Node Label : Type) where
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = .daemon ∧ (choice a).event = .dutyInput duty attempt ∧
         DutyOffer rules (view s) duty attempt)
   clock : ∃ id,
-    (∀ states actions, (∀ n, scheduler.legal (states n) (actions n) (states (n + 1))) →
+    (∀ (states : Nat → Node) (actions : Nat → Label), (∀ n, scheduler.legal (states n) (actions n) (states (n + 1))) →
       ∀ n, ∃ k ≥ n, scheduler.Enabled (states k) id) ∧
     ∀ s a t, scheduler.serves id s a t → (timed (view s).state).now < (timed (view t).state).now
   clockFrame : ∀ s a t, scheduler.legal s a t → (timed (view s).state).now ≤ (timed (view t).state).now
@@ -117,7 +117,7 @@ structure Policy (rules : Rules) (Node Label : Type) where
     (choice a).event ≠ .releaseEndInput episode →
     (fleet (view t).state).release = .active episode ∧ (view t).state.native.releaseEnds episode = none
 
-private theorem assembleTemporal {rules : Rules} {r : Runner rules}
+theorem temporalOfServices {rules : Rules} {r : Runner rules}
     (native : ∀ {p selects}, NativeNeed p selects → Services r p selects)
     (stateService : ∀ {selects}, ScopedNeed selects → ServicesAt r .dispatch selects)
     (sender : ∀ {p action}, SenderNeed p action → SenderService r p action)
@@ -181,7 +181,7 @@ private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy :
           exact congrArg RuleRunner.State.modeIssue moved.2.1.1
       exact same.trans prior
   refine ⟨r, ⟨rfl, fun n => ⟨rfl, rfl, rfl, rfl, rfl, legal n⟩⟩,
-    assembleTemporal ?_ ?_ ?_ ?_ attachment ?_ ?_⟩
+    temporalOfServices ?_ ?_ ?_ ?_ attachment ?_ ?_⟩
   · intro part selects needed n recurrent
     obtain ⟨id, covers, selected⟩ := policy.native needed
     obtain ⟨m, later, served⟩ := recurrence n id fun k after => by
