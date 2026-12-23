@@ -87,7 +87,7 @@ func TestARetryWhileTheClaimsWritesAreHeldIsAnsweredStoreUnavailable(t *testing.
 			t.Errorf("Retry-After = %q, want %q, the window's 30s probe interval left", got, "30")
 		}
 		if !strings.Contains(sentence, "retry "+string(architectToken)+" did nothing: ") ||
-			!strings.Contains(sentence, "the store refused an earlier write for this claim, so the daemon accepts no change to the claim until ") ||
+			!strings.Contains(sentence, "its claim writes are held after a claim write the store refused, until ") ||
 			!strings.Contains(sentence, ". Send the same request again in 30 seconds.") {
 			t.Errorf("the refusal says %q, want it to say the retry did nothing, why, and when to send it again", sentence)
 		}

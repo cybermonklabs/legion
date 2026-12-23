@@ -34,7 +34,7 @@ func newClaimsCommand(stdout, stderr io.Writer) *cobra.Command {
 		claimsCommand("spawn", "create a claim on a role of an issue and launch it", claimsSpawn, stdout, stderr),
 		claimsCommand("deliver", "give a claim a task", claimsDeliver, stdout, stderr),
 		claimsCommand("stop", "stop a claim's agent", claimRequest("stop"), stdout, stderr),
-		claimsCommand("retry", "retry a failed claim, or every failed claim. A claim that has no process and is waiting for its turn to launch launches now. "+
+		claimsCommand("retry", "retry a failed claim, or every failed claim; a claim with no process whose launch waits its paced turn launches now. "+
 			"If the daemon answers 503 STORE_UNAVAILABLE for a claim, that claim was not retried: the store refused an earlier write for it. "+
 			"The error says how many seconds to wait; after that, run the command again.",
 			claimsRetry, stdout, stderr),
