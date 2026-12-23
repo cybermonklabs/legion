@@ -415,6 +415,10 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 // whose run a before_merge result of its issue waits for (BotTake.Checks), and the time its limit
 // ends, after which the first window pass ends the hold. It names only check runs GitHub shows
 // every reader of the repository, never a block id of the issue, whose project can be private.
+// Where q's rank reads as no public issue (readsAsNoPublicIssue: a public repository, and q's own
+// issue of a private project), it says nothing of the issue either, as rankText says nothing of
+// it: each such check only shows it, and a holder with no check to name says a check it needs
+// shows it.
 func (w *window) runningSentence(q int) string {
 	n := w.prs[q].Number
 	var shown []string
@@ -427,10 +431,19 @@ func (w *window) runningSentence(q int) string {
 	}
 	if w.s.Bot != nil {
 		take := w.s.Bot.Takes[n]
+		hidden := readsAsNoPublicIssue(w.prs[q].Rank, w.s.Private)
 		for _, check := range take.Checks {
+			if hidden {
+				shown = append(shown, check+" shows it")
+				continue
+			}
 			shown = append(shown, fmt.Sprintf("%s shows it, and a before_merge result of its issue waits for it", check))
 		}
-		if len(shown) == 0 && take.Running {
+		switch {
+		case len(shown) > 0 || !take.Running:
+		case hidden:
+			shown = append(shown, "a check it needs shows it")
+		default:
 			shown = append(shown, "a before_merge result of its issue waits for it")
 		}
 	}

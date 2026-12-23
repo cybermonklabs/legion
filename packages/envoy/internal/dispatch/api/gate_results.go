@@ -93,7 +93,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results := gateResultsOf(atHead, applicable, known)
+	results := gateResultsOf(atHead, applicable, known, repo)
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
 	}
@@ -236,9 +236,11 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // holder passes. A failure standing for the check at head (no, fail; results_pass_stands.go) is no
 // part of it, nor is a run that failed, whose `ci` case is its conclusion, nor any check of a head
 // that is not the stored open head. Failing still names each, and Ready still fails it.
-// NotCompletedRuns names the ci_check of each, once, where its ci_repo names no other repository:
-// the GitHub check whose run at head it waits for, the public evidence a held line names.
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) mergebot.IssueResults {
+// NotCompletedRuns names the run of each, once, where its read was at a head of repo, the pull
+// request's repository, compared without case (check.CI.Repo): a ci_repo that names no
+// repository or names repo itself. It is the GitHub check whose run at head it waits for, the
+// public evidence a held line names.
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, repo string) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
 	for _, check := range atHead {
@@ -257,8 +259,8 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 			results.Failing = append(results.Failing, check.BlockID)
 			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == ciCaseNotCompleted {
 				results.NotCompleted = append(results.NotCompleted, check.BlockID)
-				if check.CIRepo == "" && check.CICheck != "" && !slices.Contains(results.NotCompletedRuns, check.CICheck) {
-					results.NotCompletedRuns = append(results.NotCompletedRuns, check.CICheck)
+				if run := check.CI.Run; run != "" && strings.EqualFold(check.CI.Repo, repo) && !slices.Contains(results.NotCompletedRuns, run) {
+					results.NotCompletedRuns = append(results.NotCompletedRuns, run)
 				}
 			}
 			_, readable := checkapply.RepoScope(check.CIRepo)

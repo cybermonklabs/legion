@@ -270,8 +270,16 @@ func (d holderDocuments) Text(_ context.Context, artifactID string) (string, err
 
 // readResultsInProduction makes the bot read the issues' results through the production reader
 // (api.GateReader.ResultsAt), not the harness's stand-in (issueResults): ACME-1's Verification
-// document holds c1, and its daemon's planned owner acceptance passed at A's head.
+// document holds c1 (holderVerification), and its daemon's planned owner acceptance passed at A's
+// head.
 func (r *holderRig) readResultsInProduction() {
+	r.t.Helper()
+	r.readResultsInProductionOf(holderVerification)
+}
+
+// readResultsInProductionOf is readResultsInProduction with verification as ACME-1's Verification
+// document.
+func (r *holderRig) readResultsInProductionOf(verification string) {
 	r.t.Helper()
 	ctx, pool := r.t.Context(), r.h.Store.Pool
 	var id string
@@ -300,7 +308,7 @@ func (r *holderRig) readResultsInProduction() {
 	}); err != nil {
 		r.t.Fatalf("record ACME-1's owner acceptance at #1's head: %v", err)
 	}
-	gate := api.NewGateReader(api.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), Docs: holderDocuments{id: id, text: holderVerification}}, nil)
+	gate := api.NewGateReader(api.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), Docs: holderDocuments{id: id, text: verification}}, nil)
 	r.h.Evaluator.Bot.(mergebot.View).Bot.Results = gate.ResultsAt
 }
 
@@ -624,8 +632,9 @@ func TestMergeWindowRunningHolderRequiresMergeBotOfAnotherApp(t *testing.T) {
 }
 
 // A's issue is of a private project, and GitHub shows the check run at B's head to every reader
-// of the repository: B's held line names go-checks, the check run c1 waits for, and no block id of
-// A's issue's Verification document (spec R12, "What it shows").
+// of the repository: B's held line names go-checks, the check run c1 waits for, and nothing of A's
+// issue, neither a block id of its Verification document nor that an issue's result waits, which
+// would tell a reader A has an issue, as rankText does not (spec R12, "What it shows").
 func TestMergeWindowRunningHolderNamesOnlyPublicChecksOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions),
@@ -634,14 +643,27 @@ func TestMergeWindowRunningHolderNamesOnlyPublicChecksOfAPrivateProject(t *testi
 	r.h.Exec(`update projects set visibility = 'private' where key = 'ACME'`)
 	r.readResultsInProduction()
 	r.pass(false)
-	r.requireHolds("A's issue of a private project, c1 alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
+	r.requireHolds("A's issue of a private project, c1 alone not_completed", "at its head: go-checks shows it. #1 holds as a running holder", r.a)
 	run, _ := r.h.GitHub.LatestCheckRun(r.b)
 	v, _ := r.verdict(t, 2)
 	for _, text := range []string{run.Title, run.Summary, v.Line} {
-		if strings.Contains(text, "check c1") || strings.Contains(text, "c1 waits") {
-			t.Fatalf("the check run at #2's head names c1, a block id of A's issue of a private project:\n%s", text)
+		if strings.Contains(text, "check c1") || strings.Contains(text, "c1 waits") || strings.Contains(text, "of its issue") {
+			t.Fatalf("the check run at #2's head names c1 or the issue of A, whose project is private:\n%s", text)
 		}
 	}
+}
+
+// A ci_repo that names A's own repository, in any case, scopes c1 to it as no ci_repo does: B's
+// held line names go-checks, the check run c1 waits for (spec R12, "What it shows").
+func TestMergeWindowRunningHolderNamesTheCheckOfAResultScopedToItsOwnRepository(t *testing.T) {
+	t.Parallel()
+	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions),
+		runningRun("go-checks", holderActions)}}
+	r := newHolderRig(t, holderOptions{first: &first})
+	r.readResultsInProductionOf(":::check{#c1 negative_control=\"A build whose server does not build.\" ci_repo=\"" + strings.ToUpper(mergewindowtest.Repo) +
+		"\" ci_check=\"go-checks\"}\nThe server builds at the head.\n:::\n")
+	r.pass(false)
+	r.requireHolds("c1 of ci_repo "+strings.ToUpper(mergewindowtest.Repo)+" alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
 }
 
 // A run of merge-bot that the rules take from an App other than the bot's own is a run of a
