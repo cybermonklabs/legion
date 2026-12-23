@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -909,6 +910,76 @@ func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
 		key, err := eventOwnerKey(event)
 		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
 			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
+	}
+}
+
+func TestEveryAppendedOutboxEventStoresItsOwnPrivateMessageIDValue(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifact := seedEventOwners(t, database)
+	ctx := context.Background()
+	broker := NewBroker()
+	planned := []model.Event{
+		issueUpdated("PP-1"),
+		{IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "session", ID: "writer"}, Payload: map[string]any{}},
+		{ArtifactID: &artifact, Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
+		{ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}},
+		{Type: model.StepRecordedEventType, Actor: model.Actor{Kind: "session", ID: "writer"}, Payload: model.StepRecordedEventPayload{StepRecord: model.StepRecord{Issue: "PP-1"}}},
+		{Type: model.PlanRecordedEventType, Actor: model.Actor{Kind: "session", ID: "writer"}, Payload: model.PlanRecordedEventPayload{PlanRecord: model.PlanRecord{Issue: "PP-1"}}},
+	}
+	written := []model.Event{appendEvent(t, database, broker, planned[0])}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := broker.LockOwners(ctx, tx, planned[1:]...); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for _, event := range planned[1:] {
+			if err := broker.QueueAppend(batch, event, func(appended model.Event) { written = append(written, appended) }); err != nil {
+				return err
+			}
+		}
+		return broker.QueueAppendWithLogins(batch, model.Event{
+			IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1"}},
+		}, IssueLoginsOf("PP-1", "alice"), func(appended model.Event) { written = append(written, appended) })
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(written) != len(planned)+1 {
+		t.Fatalf("appended %d events, want %d", len(written), len(planned)+1)
+	}
+	values := make(map[string]bool)
+	for _, event := range written {
+		var value *string
+		var form *int16
+		var unpublished bool
+		if err := database.Pool.QueryRow(ctx, `select message_id_value::text, message_id_form, published_at is null from events where id = $1`, event.ID).Scan(&value, &form, &unpublished); err != nil {
+			t.Fatalf("read event %d's private message ID metadata: %v", event.ID, err)
+		}
+		if value == nil || *value == "00000000-0000-0000-0000-000000000000" {
+			t.Fatalf("event %d (%s, notify=%t) has no generated value", event.ID, event.Type, event.Notify)
+		}
+		if values[*value] {
+			t.Fatalf("event %d reused another event's private message ID value", event.ID)
+		}
+		values[*value] = true
+		if form != nil || !unpublished {
+			t.Errorf("event %d appended with form %v, unpublished %t; want unset form and unpublished", event.ID, form, unpublished)
+		}
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(encoded), *value) || strings.Contains(string(encoded), "message_id_value") {
+			t.Errorf("event %d exposes private message ID metadata in its JSON: %s", event.ID, encoded)
 		}
 	}
 }

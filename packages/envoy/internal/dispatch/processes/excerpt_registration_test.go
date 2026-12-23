@@ -263,17 +263,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 }
 
 // registryRows reports in one read whether the process and each registration table hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms, messageIDs bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
-			exists (select from server_process_version_forms where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &forms); err != nil {
+			exists (select from server_process_version_forms where instance = $1),
+			exists (select from server_process_message_id_forms where instance = $1)`,
+		id).Scan(&process, &excerpt, &keyword, &forms, &messageIDs); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, forms
+	return process, excerpt, keyword, forms, messageIDs
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -405,9 +406,9 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, forms := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || forms != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t, want all %t", what, process, excerpt, keyword, forms, want)
+				process, excerpt, keyword, forms, messageIDs := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || forms != want || messageIDs != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t messageIDs=%t, want all %t", what, process, excerpt, keyword, forms, messageIDs, want)
 				}
 			}
 
