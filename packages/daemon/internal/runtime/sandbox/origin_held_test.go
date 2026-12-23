@@ -297,6 +297,7 @@ func (f *originFixture) readAllWork(heads ...string) (string, bool, []string, er
 func TestAPausedDiskLeavesOutPublishedNotesButKeepsUnpublishedWork(t *testing.T) {
 	t.Parallel()
 	f := newRemoteFixture(t, "first", "second")
+	f.git(f.remote, "config", "uploadpack.allowFilter", "true")
 	const progress = "refs/notes/progress"
 	f.git(f.seed, "notes", "--ref=progress", "add", "-m", "first grade", "HEAD~")
 	f.git(f.seed, "notes", "--ref=progress", "add", "-m", "second grade", "HEAD")
@@ -323,6 +324,9 @@ func TestAPausedDiskLeavesOutPublishedNotesButKeepsUnpublishedWork(t *testing.T)
 		}
 	}
 	check("only published notes")
+	f.git(f.seed, "notes", "--ref=progress", "append", "-m", "the remote grade", "HEAD")
+	f.git(f.seed, "push", "--quiet", f.remote, progress)
+	check("only published notes, behind origin's notes tip")
 
 	branch := f.git(f.clone, "commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "an unpublished branch commit")
 	f.git(f.clone, "update-ref", "refs/heads/unpublished", branch)

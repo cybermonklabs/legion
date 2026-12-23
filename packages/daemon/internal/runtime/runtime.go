@@ -1176,8 +1176,8 @@ type WorkspaceWork struct {
 	// so a line that names what the read found names the heads it was weighed against too
 	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
-	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
-	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
+	// OriginHeld are the listed work commits the runtime found among origin's branch and tag
+	// tips or notes history, in the order it found them. The pod clone's
 	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
 	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
 	// runtime's leaveOutOriginHeld). nil where it left nothing out.
@@ -1193,7 +1193,7 @@ func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 // "launcher" for the pod's launcher), its scope (shimwire.ReadScope of allHeads) and the pod it
 // read, then the working-copy commit, whether it held a change, the first work commits and how
 // many there are in all, the merged heads the read was sent (WorkspaceWork.MergedHeads) and the
-// commits the runtime left out because origin's branches or tags hold them
+// commits the runtime left out because origin holds them
 // (WorkspaceWork.OriginHeld), so a reader can tell which commits kept the pod and against which
 // heads; or the error it failed with.
 // The update round's lines and the release's (internal/daemon's workspaceRead.attrs) and a

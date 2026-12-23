@@ -18,15 +18,14 @@ import (
 // local notes ref, with no remote-tracking ref. Without the live check a release can keep the pod
 // or a replacement can report that the commit was lost.
 //
-// Where work lists commits, the runtime reads the repository's branches, tags and notes at origin.
-// Each listed commit a ref names is held: it reads the workspace again with
+// Where work lists commits, the runtime reads the repository's branch and tag tips and notes
+// history at origin. Each listed commit in that set is held: it reads the workspace again with
 // those commits beside mergedHeads (read), which leaves each out with its ancestors as it leaves a
-// merged head out, and does so again for any commit the next answer lists that origin names, while
+// merged head out, and does so again for any commit the next answer lists that origin holds, while
 // the frame has room for more heads (shimwire.MaxWorkspaceWorkMergedHeads). The answer names the
 // commits it left out (runtime.WorkspaceWork.OriginHeld). Only listed commits are weighed, the
-// first shimwire.MaxWorkspaceWorkCommits of each answer: a commit held only through an origin ref
-// that names a commit no answer lists, such as a descendant past the list or one the clone does not
-// hold, stays work.
+// first shimwire.MaxWorkspaceWorkCommits of each answer. A commit held only through an origin
+// branch or tag whose tip no answer lists still counts as work.
 //
 // Anything that keeps the weighing from being made leaves the answer as it stands, since a work
 // commit counted as held would let a release take the pod with it: no reader of origin, a pod the
@@ -89,7 +88,7 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	return work
 }
 
-// readOrigin is the read of origin's refs of repo (Options.OriginTips) within half of
+// readOrigin reads the repository's published commits (Options.OriginTips), within half of
 // what is left of ctx's bound, so the read again keeps at least as long as origin took, and within
 // ctx alone where it has none.
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
