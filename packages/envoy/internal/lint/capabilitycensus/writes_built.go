@@ -486,51 +486,67 @@ func (j *joinReading) join(text, each string) string {
 	return ends(joined)
 }
 
-// ends is joined, a join of two texts, as it stands once read: from its start, what a text before
-// it can weld into a call, the rest of a name, the spaces after it and a parenthesis, and at its
-// end what a text after it can, a name and the spaces after it, with builtPart standing between
-// for the rest, which no such call can reach into; joined itself where the two meet. So a name
-// that runs on across many texts stays whole in the join its parenthesis comes in, and the texts
-// stay few.
-func ends(joined string) string {
-	first, _, _ := strings.Cut(joined, builtPart)
-	last := joined
-	if at := strings.LastIndex(joined, builtPart); at >= 0 {
-		last = joined[at+len(builtPart):]
-	}
-	lead := 0
-	for lead < len(first) && nameByte(first[lead]) {
-		lead++
-	}
-	for lead < len(first) && spaceByte(first[lead]) {
-		lead++
-	}
-	if lead < len(first) && first[lead] == '(' {
-		lead++
-	}
-	trail := len(last)
-	for trail > 0 && spaceByte(last[trail-1]) {
-		trail--
-	}
-	for trail > 0 && nameByte(last[trail-1]) {
-		trail--
-	}
-	head, tail := first[:lead], last[trail:]
-	if len(head)+len(tail) >= len(joined) {
+// ends keeps the scanner's complete qualified names at both ends of joined, including their
+// original spelling and spacing. A later join can complete either name or supply its parenthesis;
+// replacing a schema or part of a quoted name with builtPart would change which call it names.
+// Everything between those ends has already been read, so builtPart can stand for it.
+func ends(joined string) (text string) {
+	defer func() {
+		if recover() != nil {
+			text = joined
+		}
+	}()
+	scanned, err := pgquery.Scan(joined)
+	if err != nil || !utf8.ValidString(joined) {
 		return joined
 	}
-	return head + builtPart + tail
-}
-
-// nameByte reports whether b can be a byte of a function's name as Postgres's scanner reads one:
-// of an identifier, quoted or not, or the dot of a schema's name.
-func nameByte(b byte) bool {
-	return b == '_' || b == '$' || b == '.' || b == '"' || b >= 0x80 || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9'
-}
-
-// spaceByte reports whether b is a byte of white space as Postgres's scanner reads it.
-func spaceByte(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+	tokens := scanned.GetTokens()
+	is := tokenIs(tokens)
+	name := func(at int) bool {
+		return at >= 0 && at < len(tokens) && (tokens[at].GetToken() == pg_query.Token_IDENT ||
+			tokens[at].GetKeywordKind() != pg_query.KeywordKind_NO_KEYWORD)
+	}
+	lead, at := 0, nextToken(tokens, -1)
+	if name(at) || is(at, pg_query.Token_ASCII_46) {
+		if name(at) {
+			at = nextToken(tokens, at)
+		}
+		for is(at, pg_query.Token_ASCII_46) {
+			at = nextToken(tokens, at)
+			if !name(at) {
+				break
+			}
+			at = nextToken(tokens, at)
+		}
+		lead = len(joined)
+		if at < len(tokens) {
+			lead = int(tokens[previousToken(tokens, at)].GetEnd())
+		}
+	}
+	if is(at, pg_query.Token_ASCII_40) {
+		lead = int(tokens[at].GetEnd())
+	}
+	trail := len(joined)
+	at = previousToken(tokens, len(tokens))
+	if is(at, pg_query.Token_ASCII_46) {
+		trail = int(tokens[at].GetStart())
+		at = previousToken(tokens, at)
+	}
+	if name(at) {
+		trail = int(tokens[at].GetStart())
+		for before := previousToken(tokens, at); is(before, pg_query.Token_ASCII_46); before = previousToken(tokens, at) {
+			trail = int(tokens[before].GetStart())
+			at = previousToken(tokens, before)
+			if !name(at) {
+				break
+			}
+			trail = int(tokens[at].GetStart())
+		}
+	}
+	if lead >= trail {
+		return joined
+	}
+	return joined[:lead] + builtPart + joined[trail:]
 }
 
 // renderFrame is the function a text is read in and, for one entered through a call, that call's

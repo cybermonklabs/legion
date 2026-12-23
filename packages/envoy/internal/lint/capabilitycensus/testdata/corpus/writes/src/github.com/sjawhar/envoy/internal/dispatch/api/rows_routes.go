@@ -289,6 +289,15 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := readStepsSprawledDigested(ctx, q, step.key == ""); err != nil {
 		return nil, err
 	}
+	if err := readStepsSprawledQualified(ctx, q, step.key == ""); err != nil {
+		return nil, err
+	}
+	if err := readStepsSprawledQuoted(ctx, q, step.key == ""); err != nil {
+		return nil, err
+	}
+	if err := readStepsSprawledQuotedSchema(ctx, q, step.key == ""); err != nil {
+		return nil, err
+	}
 	if err := readStepsAtQuotedNow(ctx, q); err != nil {
 		return nil, err
 	}
