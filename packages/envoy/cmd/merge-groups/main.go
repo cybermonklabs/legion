@@ -9,7 +9,10 @@
 //	             [--migrations <pattern>] [--workers <n>]
 //
 // --base is the commit the rounds land on. --main defaults to --base; give the default branch's
-// tip explicitly when --base is a synthetic chain. --default-branch defaults to main.
+// tip explicitly when --base is a synthetic chain. A --base that lacks --main but holds a commit
+// with its tree, as a chain does once the default branch has taken its tested group's squashes,
+// is bridged: the plan's bridge is a commit of --base's tree on the parents --base and --main,
+// which round 1's chain stands on. --default-branch defaults to main.
 // --candidates is a JSON array of the ready pull requests, - for standard input:
 //
 //	[{"number": 11806, "head": "<40 hex>", "rank": 1, "required": true, "after": [11349],
@@ -75,7 +78,7 @@ func plan(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	flags.SetOutput(stderr)
 	repoDir := flags.String("repo", ".", "the local clone")
 	base := flags.String("base", "", "the commit the rounds land on")
-	mainRev := flags.String("main", "", "the default branch's tip, which --base must contain (default --base)")
+	mainRev := flags.String("main", "", "the default branch's tip, which --base must contain, or hold a commit with the same tree (default --base)")
 	defaultBranch := flags.String("default-branch", "main", "the default branch's name")
 	candidatesPath := flags.String("candidates", "", "the JSON file of the candidates, - for standard input")
 	openPath := flags.String("open", "", "the JSON file of the open pull requests' heads, as gh pr list --json number,headRefOid prints it")
@@ -317,6 +320,9 @@ func summarize(w io.Writer, g cleangroups.Grouping) {
 		riding += len(round.Members)
 	}
 	fmt.Fprintf(w, "base %s, main %s: %d candidates, %d in a round\n", short(g.Base), short(g.Main), len(g.Candidates), riding)
+	if b := g.Bridge; b != nil {
+		fmt.Fprintf(w, "bridge %s: main merged into %s, whose commit %s has main's tree\n", b.Commit, short(b.From), short(b.Match))
+	}
 	fmt.Fprintf(w, "%d of %d pairs merged, %d conflict\n", g.Pairs.Probed, g.Pairs.Total, len(g.Edges))
 	for _, round := range g.Rounds {
 		line := fmt.Sprintf("round %d: %s", round.Round, numbers(round.Members))

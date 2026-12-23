@@ -21,6 +21,7 @@ func gitIn(t *testing.T, dir, stdin string, env []string, args ...string) string
 	cmd.Env = append([]string{
 		"HOME=" + dir, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C",
 		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@example.com", "GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@example.com",
+		"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
 	}, env...)
 	cmd.Stdin = strings.NewReader(stdin)
 	out, err := cmd.CombinedOutput()
@@ -84,7 +85,7 @@ func TestTheCommandPrintsAPlan(t *testing.T) {
 	if tree := gitIn(t, dir, "", nil, "rev-parse", got.Chain.Head+"^{tree}"); tree != got.Chain.Tree {
 		t.Errorf("the chain head %s has the tree %s, not the plan's %s", got.Chain.Head, tree, got.Chain.Tree)
 	}
-	for _, words := range []string{"round 1: #1 (chain head " + got.Chain.Head, "round 2: #2", "#2 round-1-conflict (merge-chain-head)", "#3 holds-unlanded (wait)"} {
+	for _, words := range []string{"round 1: #1 (chain head " + got.Chain.Head, "round 2: #2", "#2 round-1-conflict (wait)", "#3 holds-unlanded (wait)"} {
 		if !strings.Contains(stderr.String(), words) {
 			t.Errorf("the summary does not say %q:\n%s", words, stderr.String())
 		}
@@ -164,6 +165,37 @@ func TestTheCommandRefusesWrongInput(t *testing.T) {
 	}
 }
 
+// The default branch took a squash with the tree of the commit the base went on from: the command
+// plans over a bridge, and names it in the plan and in the summary.
+func TestTheCommandBridgesAMainWhoseTreeTheBaseHolds(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "", nil, "init", "--quiet", "--bare", ".")
+	root := commit(t, dir, "", "f", "root\n")
+	tested := commit(t, dir, root, "f", "tested\n")
+	main := gitIn(t, dir, "", nil, "commit-tree", "-p", root, "-m", "squash", tested+"^{tree}")
+	base := commit(t, dir, tested, "chain.txt", "chain\n")
+	head := commit(t, dir, main, "own.txt", "own\n")
+	if dates := gitIn(t, dir, "", nil, "log", "--format=%at %ct", head); dates != strings.TrimSpace(strings.Repeat("946684800 946684800\n", 3)) {
+		t.Fatalf("the fixture's commits have the dates %q, want 2000-01-01T00:00:00Z for every author and committer", dates)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"--repo", dir, "--base", base, "--main", main, "--candidates", "-", "--open", writeFile(t, `[]`)}
+	if code := run(t.Context(), args, strings.NewReader(fmt.Sprintf(`[{"number": 5, "head": %q}]`, head)), &stdout, &stderr); code != 0 {
+		t.Fatalf("exit %d, standard error:\n%s", code, stderr.String())
+	}
+	var got cleangroups.Grouping
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("standard output is no plan: %v\n%s", err, stdout.String())
+	}
+	if b := got.Bridge; b == nil || b.From != base || b.Match != tested || got.Base != b.Commit || len(got.Rounds) != 1 || fmt.Sprint(got.Rounds[0].Members) != "[5]" {
+		t.Fatalf("plan %+v with bridge %+v, want #5 in round 1 over a bridge of %s, whose %s has main's tree", got, got.Bridge, base, tested)
+	}
+	if !strings.Contains(stderr.String(), "bridge "+got.Bridge.Commit+": main merged into") {
+		t.Errorf("the summary does not name the bridge:\n%s", stderr.String())
+	}
+}
+
 func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	t.Parallel()
 	head := strings.Repeat("a", 40)
@@ -182,6 +214,9 @@ func TestACandidateWithoutARankTakesItsPlaceInTheFile(t *testing.T) {
 	}
 }
 
+// A rerun on round 1's chain head takes the chain's links as landed layers. #3 and #4 merged that
+// chain head and changed its files again, so their squashes onto the default branch, which merge
+// over main, would conflict: both wait for the chain to land.
 func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -213,12 +248,14 @@ func TestTheCommandRerunsWithLandedBranchesAndHeads(t *testing.T) {
 	got := runPlan(t, dir, first.Chain.Head, open, fmt.Sprintf(`[
 		{"number": 3, "head": %q, "base_branch": "lower-one", "after": [1]},
 		{"number": 4, "head": %q}]`, upper1, upper2), "--main", "main", "--landed", writeFile(t, string(landed)))
-	if got.Main != main || got.Base != first.Chain.Head || len(got.Rounds) != 1 || fmt.Sprint(got.Rounds[0].Members) != "[3 4]" {
-		t.Fatalf("plan %+v, want [3 4] on the synthetic base", got)
+	if got.Main != main || got.Base != first.Chain.Head || len(got.Rounds) != 0 || len(got.Candidates) != 2 {
+		t.Fatalf("plan %+v, want no round on the synthetic base", got)
 	}
-	for path, want := range map[string]string{"a.txt": "upper #3", "b.txt": "upper #4"} {
-		if content := gitIn(t, dir, "", nil, "cat-file", "-p", got.Chain.Tree+":"+path); content != want {
-			t.Errorf("%s: got %q, want %q", path, content, want)
+	for k, path := range []string{"a.txt", "b.txt"} {
+		s := got.Candidates[k]
+		if s.Number != 3+k || s.Class != cleangroups.ClassBaseConflict || s.Do != cleangroups.DoMergeBase ||
+			fmt.Sprint(s.Files) != "["+path+"]" || !strings.Contains(s.Reason, "squash") {
+			t.Errorf("#%d stands %+v, want it to wait for the chain to land, its squash differing in %s", 3+k, s, path)
 		}
 	}
 }
