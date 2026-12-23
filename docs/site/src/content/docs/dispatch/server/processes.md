@@ -82,7 +82,7 @@ The earlier server's sweep can send any such pending attempt once its claim laps
 
 What the two processes share, and what each keeps to itself:
 
-- One process whose roles include `worker` publishes the events outbox at a time, and only with NATS on; a process without that role runs no outbox.
+- One process whose roles include `worker` holds the outbox at a time: it relays the delivery intents, with NATS on or off, on the relay's own pool of 4 connections (`store.Pool.OpenRelay`), and with NATS on it also publishes the events outbox; a process without that role runs no outbox and opens no relay pool.
   Each such process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another holds it; `/healthz` says which (`outbox_publisher`).
   A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once.
   Before closing the database pool, a graceful stop waits for the outbox until the serving exit deadline (25 seconds after shutdown starts).
