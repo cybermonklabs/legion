@@ -14,31 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// closingTolerance is how far apart two hours values of one fact may stand: a tenth of an hour,
-// what R20 holds the stored facts to against the computation. Counts are held exactly.
 const closingTolerance = 0.1
 
-// closingHistory is the facts fixtures' history (legiontest) with every running part an open
-// issue can be left in at the history's end, each written over the rig's own:
-//
-//   - the root of the first tree reopened, whose open child works after the root's own newest
-//     input, so the root's time waiting on its children runs on an input of another issue;
-//   - an ask a Legion session opened on an open issue and nobody answered;
-//   - an open issue admitted with no slot of its own, waiting for one;
-//   - an open issue a person parked;
-//   - an open issue holding a slot of its own in its implementer's bar with the implementer out of
-//     a turn, so its idle hours by role run;
-//   - an open child whose root is recorded in `awaiting_person` and then read with no phase (the
-//     `null` mark a read that drops a field leaves) before its close, so the child's wait on a
-//     person runs on through that read to the root's close.
-//
-// Each is written at or before the history's end, and the history writes nothing after them.
 type closingHistory struct {
 	database *store.Store
 	fixture  legiontest.Fixture
 	now      time.Time
-	// cases names the open issue of each running part, by what runs.
-	cases map[string]string
+	cases    map[string]string
 }
 
 func seedClosingHistory(t *testing.T) closingHistory {
@@ -71,12 +53,6 @@ func seedClosingHistory(t *testing.T) closingHistory {
 		`, issue, kind, actor, payload, at)
 	}
 
-	// The first tree's root, reopened: its own inputs end a minute after its close, four hours
-	// before the history's end, and its open child starts implementing an hour before the end. The
-	// daemon reports the reopened root in `accepting`, the phase a root waits on its children in,
-	// a minute after that close: with its newest phase the `done` of its close it would be out of
-	// the workflow before its close, which is outside the work time and on no bar
-	// (dispatch://INFRA-1077's 9f994275a7), and so it would wait on no child.
 	root, child := fixture.Roots[0], fixture.Open[0]
 	exec("observe "+root+" back in the workflow", `
 		insert into legion_observations (project, issue_key, field, value, observed_at)
@@ -108,12 +84,6 @@ func seedClosingHistory(t *testing.T) closingHistory {
 	observe(idle, "claim.implementer", `null`, now.Add(-4*time.Hour))
 	seeded.cases["a slot held with its role out of a turn"] = idle
 
-	// The last tree's root is recorded in `awaiting_person` five hours before its close, after its
-	// open child's own newest input, and read with no phase an hour later. A `null` mark ends no
-	// wait (the timeline's phaseStretches), so the child waits on a person until the root's `done`
-	// at its close, which falls more than an hour past the first UTC midnight after that read:
-	// facts closed at the read would grow the wait over the hour their rate is measured in and on
-	// past the close.
 	waitedOn, beneath := fixture.Roots[len(fixture.Roots)-1], fixture.Open[len(fixture.Open)-1]
 	var closedAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select closed_at from issues where key = $1`, waitedOn).Scan(&closedAt); err != nil {
@@ -130,9 +100,6 @@ func seedClosingHistory(t *testing.T) closingHistory {
 	return seeded
 }
 
-// closingMoments is the clock times a check reads an issue closed at asOf at, with no input in
-// between: a minute, two hours and three days after it, and a minute on either side of the first
-// UTC midnight at least two hours after it.
 func closingMoments(asOf time.Time) []time.Time {
 	midnight := measures.Midnight(asOf.Add(2*time.Hour)).AddDate(0, 0, 1)
 	return []time.Time{
@@ -141,8 +108,6 @@ func closingMoments(asOf time.Time) []time.Time {
 	}
 }
 
-// computedAt is the computation of the project's facts at a moment (factsAt) over the history's
-// unchanged inputs, as a read made at each moment answers them, each moment read once.
 type computedAt struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -164,19 +129,6 @@ func (c *computedAt) at(moment time.Time) map[string]IssueFacts {
 	return facts
 }
 
-// TestFactsClosedAtAnyMomentAreTheComputationAtThatMoment is the property R21 rests on, over
-// every open issue of the facts fixtures with each running part an open issue can be left in
-// (closingHistory), and at clock times a minute, two hours and three days after each issue's
-// closing moment and a minute on either side of a UTC midnight, with no input in between:
-//
-//	(a) the facts ProjectFactsClosed answers, grown to the moment by the one computation a
-//	    reader of a stored row makes (IssueFacts.Grown, which the reader of the rows
-//	    dispatch://INFRA-5577 stores calls), are the computation run at that moment over the
-//	    same inputs (factsOf), field for field, to a tenth of an hour and exactly for counts;
-//	(b) each fact the computation answers at the moment is its value at the closing moment plus
-//	    its rate times the time elapsed, read with this test's own arithmetic rather than with
-//	    Grown. It fails the day a rule of the computation comes to depend on elapsed time, and
-//	    the day a closing moment misses an input of the issue's tree.
 func TestFactsClosedAtAnyMomentAreTheComputationAtThatMoment(t *testing.T) {
 	seeded := seedClosingHistory(t)
 	pool, project := seeded.database.Pool, seeded.fixture.Project
@@ -234,8 +186,6 @@ func TestFactsClosedAtAnyMomentAreTheComputationAtThatMoment(t *testing.T) {
 		len(open), compared, differedA, differedB)
 }
 
-// factsDifferences names each fact got and want hold differently: the hours to a tenth of an
-// hour, and the rest as otherDifferences reads them.
 func factsDifferences(got, want IssueFacts) []string {
 	differences := []string{}
 	hours, wanted := flatHours(got), flatHours(want)
@@ -247,8 +197,6 @@ func factsDifferences(got, want IssueFacts) []string {
 	return append(differences, otherDifferences(got, want)...)
 }
 
-// otherDifferences names each fact but the hours that got and want hold differently: the moments
-// to a tenth of an hour, and the counts, the tree and the flags exactly.
 func otherDifferences(got, want IssueFacts) []string {
 	differences := []string{}
 	for _, moment := range []struct {
@@ -288,10 +236,6 @@ func otherDifferences(got, want IssueFacts) []string {
 	return differences
 }
 
-// growthDifferences names each fact at whose value the computation at moment stands apart from
-// closed's value at its closing moment grown by its rate over the time elapsed, by this test's
-// own arithmetic: each hours fact and the last moment of work to a tenth of an hour, and every
-// count, flag and other moment as closed holds it.
 func growthDifferences(closed ClosedFacts, want IssueFacts, moment time.Time) []string {
 	elapsed := moment.Sub(closed.AsOf).Hours()
 	differences := []string{}
@@ -311,10 +255,6 @@ func growthDifferences(closed ClosedFacts, want IssueFacts, moment time.Time) []
 	return append(differences, otherDifferences(unmoved, want)...)
 }
 
-// flatHours is every hours fact of facts by the name Growth keys it by: the field's name in snake
-// case, and for an entry of a map the entry's key after a dot. It is this test's own list rather
-// than hoursFacts, so a fact the computation comes to grow without this list naming it reads as a
-// difference of (a).
 func flatHours(facts IssueFacts) map[string]float64 {
 	flat := map[string]float64{
 		"work_hours": facts.WorkHours, "slot_hours": facts.SlotHours, "backlog_or_icebox_hours": facts.ParkedHours,
@@ -337,7 +277,6 @@ func flatHours(facts IssueFacts) map[string]float64 {
 	return flat
 }
 
-// eitherSide is every key either side holds.
 func eitherSide[Left, Right any](left map[string]Left, right map[string]Right) map[string]struct{} {
 	keys := map[string]struct{}{}
 	for key := range left {
@@ -349,7 +288,6 @@ func eitherSide[Left, Right any](left map[string]Left, right map[string]Right) m
 	return keys
 }
 
-// utc is a moment as a failure prints it: UTC, or nil.
 func utc(at *time.Time) any {
 	if at == nil {
 		return nil

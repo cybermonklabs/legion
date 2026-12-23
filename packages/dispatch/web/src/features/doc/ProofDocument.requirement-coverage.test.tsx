@@ -30,22 +30,12 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 
-// The live spec's requirement blocks, each carrying the marks of the coverage read through its
-// own node view's two slots: the gaps in the slot `marks`, the Referenced by toggle in the slot
-// `references`. The page's own `ProofDocument` stands here with a fake room
-// (`fakeDocumentRuntime`), whose editor draws a block where a row asks it to, as ProseMirror
-// draws one: the block's node view, its words in the view's content hole, and the block in the
-// editor's root.
-
-// The Referenced by panel draws through the shared renderer, whose Markdown engine loads lazily,
-// and the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 answerTextReadsWithTheSeededText();
 
-/** What points at a block, as the Referenced by panel reads it: nothing, here. */
 let getReferences: Mock<typeof api.getReferences>;
 
 beforeEach(() => {
@@ -66,24 +56,17 @@ const WORDS: Readonly<Record<string, string>> = {
   r3: "A second unserved requirement carries a mark of its own.",
 };
 
-/** The coverage read's row for the requirement `blockId`, which lacks `gaps`. */
 function row(blockId: string, gaps: readonly string[]): RequirementCoverage {
   return coverageRow(blockId, WORDS[blockId] ?? blockId, gaps);
 }
 
-/** The read the rows answer by default: `r1` lacks nothing, and `r2` lacks a check and a plan
- *  task. */
 const ANSWERED = [row("r1", []), row("r2", ["has no check", "has no plan task"])];
 
-/** What the live spec is drawn with: the coverage read's requirements, `undefined` while the read
- *  is out, and whether the issue is closed. */
 interface Drawn {
   readonly isClosed?: boolean;
   readonly requirements: readonly RequirementCoverage[] | undefined;
 }
 
-/** The live spec of CORE-1 as the Spec panel draws it, its room `fake`, drawn as `first` says and
- *  then as each `redraw` says. */
 function renderSpec(fake: FakeDocumentRuntime, first: Drawn) {
   const client = createQueryClient();
   const draw = ({ isClosed = false, requirements }: Drawn) => (
@@ -110,8 +93,6 @@ function renderSpec(fake: FakeDocumentRuntime, first: Drawn) {
   return { redraw: (next: Drawn) => view.rerender(draw(next)), view };
 }
 
-/** The room of the `count`th connection the page opened syncs, so the page makes that
- *  connection's editor, and answers the editor once the page has shown it. */
 async function syncedEditor(fake: FakeDocumentRuntime, count: number): Promise<FakeEditor> {
   await waitFor(() => expect(fake.connections).toHaveLength(count));
   await act(async () => fake.callbacks.at(-1)?.onSynced());
@@ -120,9 +101,6 @@ async function syncedEditor(fake: FakeDocumentRuntime, count: number): Promise<F
   return fake.editors.at(-1) as FakeEditor;
 }
 
-/** The editor `editor` draws the requirement `blockId` as ProseMirror does: its node view, the
- *  block's words in the view's content hole, and the block in the editor's root, last, or just
- *  before the block of `before`. */
 function drawRequirement(
   editor: FakeEditor,
   blockId: string,
@@ -131,7 +109,6 @@ function drawRequirement(
   return drawRequirementBlock(editor, blockId, WORDS[blockId] ?? blockId, before);
 }
 
-/** The block of the requirement `blockId` the page draws, where it draws one. */
 function requirementBlock(container: HTMLElement, blockId: string): HTMLElement {
   const block = container.querySelector<HTMLElement>(
     `[data-proof-block-type="requirement"][data-block-id="${blockId}"]`
@@ -140,8 +117,6 @@ function requirementBlock(container: HTMLElement, blockId: string): HTMLElement 
   return block;
 }
 
-/** What `block` carries of the coverage read: its words, its gap marks in order, whether its
- *  toggle is there and closed, and what each of its slots holds. */
 function carried(block: HTMLElement) {
   const toggle = within(block).queryByRole("button", { name: "Referenced by" });
   return {
@@ -156,7 +131,6 @@ function carried(block: HTMLElement) {
   };
 }
 
-/** Each gap mark and each toggle the page draws, by their words. */
 function chrome(container: HTMLElement) {
   return {
     gaps: within(container)
@@ -209,7 +183,6 @@ test("a read that answers marks each block with its own gaps, in the read's orde
       toggle: "false",
       words: WORDS.r2,
     });
-    // The gaps are in the block's header, and the toggle after its words.
     const r2 = requirementBlock(view.container, "r2");
     expect(
       within(
@@ -307,7 +280,6 @@ test("a requirement a live edit removes leaves no mark of its own, and the other
     const removed = await drawRequirement(editor, "r2");
     const r1 = carried(requirementBlock(view.container, "r1"));
 
-    // ProseMirror destroys the view of a block the edit removed and takes its DOM out.
     await act(async () => {
       removed.destroy?.();
       removed.dom.remove();
@@ -335,8 +307,6 @@ test("a block drawn again under another id carries the marks of that id", async 
       "has no plan task",
     ]);
 
-    // The view refuses the block under its new id, so ProseMirror draws it again in its place
-    // and destroys the view it had.
     expect(
       old.update?.(
         requirementSchema.node("requirement", { blockId: "r3" }, [
@@ -385,8 +355,6 @@ test("a second editor of the same mount draws each mark once", async () => {
       toggles: 2,
     });
 
-    // The server refuses the socket, so the page tears its editor down and connects again, and
-    // builds a second editor in the same root, which draws the blocks again.
     act(() => fake.refuse());
     const second = await syncedEditor(fake, 2);
     await drawRequirement(second, "r1");

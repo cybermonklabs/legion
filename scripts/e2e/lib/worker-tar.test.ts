@@ -14,8 +14,6 @@ import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "./script-functions";
 
-// The worker image's tar sources (packages/daemon/docker/tar/): apply-patches.sh's header check
-// and its application of Ubuntu's series, and tar-check.sh's ELF and jail checks.
 const root = join(import.meta.dir, "..", "..", "..");
 const tarTree = join(root, "packages", "daemon", "docker", "tar");
 const applyPatches = join(tarTree, "apply-patches.sh");
@@ -36,7 +34,6 @@ function run(argv: string[], env: Record<string, string> = {}): Run {
   };
 }
 
-// check_header FILE, as apply-patches.sh defines it, under sh.
 function checkHeader(file: string): Run {
   return run([
     "sh",
@@ -120,22 +117,14 @@ describe("apply-patches.sh's header check", () => {
   });
 });
 
-// Ubuntu's debian/patches/series of 1.35+dfsg-4ubuntu0.4, the 28 lines that
-// tar_1.35+dfsg-4ubuntu0.4.debian.tar.xz (SHA-256
-// 25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e307e4d) holds, copied byte for byte
-// (SHA-256 7bd5f6a223aacd698ed1ac6f71a4c8c7f1cdf809c76629bc622693b8c3805f47).
 const series = readFileSync(join(testdata, "series"), "utf8");
 const seriesNames = series.split("\n").filter((line) => line !== "");
 
-// The first line of each of the build's added patches, in name order.
 const addedFirstLines = readdirSync(addedPatches)
   .filter((name) => name.endsWith(".patch"))
   .sort()
   .map((name) => readFileSync(join(addedPatches, name), "utf8").split("\n")[0]);
 
-// A source tree whose debian/patches holds seriesText and one small patch for each name of the
-// 0.4 series above, and a stand-in for GNU patch first on PATH that records, one line a call, its
-// arguments and the first line of the patch it read.
 function patchRun(seriesText: string, added: string, env: Record<string, string> = {}) {
   const dir = scratch();
   const src = join(dir, "src");
