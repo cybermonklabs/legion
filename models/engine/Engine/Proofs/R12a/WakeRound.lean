@@ -707,4 +707,17 @@ def wakeRetryRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (policy bad) 
 #print axioms wakeRetryTail
 #print axioms wakeRetryRun
 
+theorem wakeTailWire (merge : OpaqueMerge.State) (bad : Bool) (script : Nat → Option Input)
+    (n atSample : Nat) (silent : script atSample = none) (person : Nat → Prop) :
+    FiniteInputs.WirePoint script atSample ((wakeRetryTail merge bad).owner n)
+      ((wakeRetryTail merge bad).event n) ((wakeRetryTail merge bad).senderEvent n) person := by
+  let round := n / width bad
+  let phase := n % width bad
+  change FiniteInputs.WirePoint script atSample .daemon (roundEvent (retryId round) phase) none person
+  rcases phase with _ | _ | _ | _ | _
+  all_goals constructor <;> simp [roundEvent, wakeLabel, silent, nativeInputAt,
+    timedEvent, NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet]
+
+#print axioms wakeTailWire
+
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape

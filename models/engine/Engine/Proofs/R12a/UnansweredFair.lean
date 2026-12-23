@@ -36,13 +36,15 @@ private theorem liveFrame {c : UnansweredChoice} {m : OpaqueMerge.State} {n id :
 
 private theorem noPending {c : UnansweredChoice} {m : OpaqueMerge.State} {n id : Nat} {ticket : StartClock}
     (pending : (frame c m n).fleet.pending id ticket) : False := by
-  have live := liveFrame (c := c) (m := m) (n := n) pending.2.2 (by decide)
-  cases live.2
+  have live := liveFrame (c := c) (m := m) (n := n) pending.2.2 (by
+    change AttemptPhase.pending ≠ .ended; decide)
+  cases congrArg Attempt.phase live.2
 
 private theorem noWorker {c : UnansweredChoice} {m : OpaqueMerge.State} {n id : Nat} {k : EscalationKey}
     (found : (world (frame c m n)).daemon.attempts id = some ⟨k, .worker, .running⟩) : False := by
-  have live := liveFrame (c := c) (m := m) (n := n) found (by decide)
-  cases live.2
+  have live := liveFrame (c := c) (m := m) (n := n) found (by
+    change AttemptPhase.running ≠ .ended; decide)
+  cases congrArg Attempt.role live.2
 
 private theorem noParent {c : UnansweredChoice} {m : OpaqueMerge.State} {n : Nat} {duty : ParentDutyKey}
     (current : duty.current (world (frame c m n))) : False := by
@@ -146,7 +148,7 @@ private theorem noAudit {c : UnansweredChoice} {m : OpaqueMerge.State} {n : Nat}
   cases c
   case keeps => exact noTimed (Audit.originalStep move) needed
   case forcesReplacement =>
-    cases move <;> first | exact noTimed (by assumption) needed | contradiction
+    cases move <;> try exact noTimed (by assumption) needed <;> try contradiction
     case replacesPersonWait =>
       have atKey := slotKey (c := .forcesReplacement) (m := m) (n := n) (by assumption)
       have absent := ‹¬ LiveOrReplacing _ _›
@@ -154,7 +156,6 @@ private theorem noAudit {c : UnansweredChoice} {m : OpaqueMerge.State} {n : Nat}
       exact absent (completedReplacementLive m)
   case dropsSlot =>
     cases move <;> first | exact noTimed (by assumption) needed | contradiction
-    case releasesSlotOnRegisteredWait => exact List.not_mem_nil (by assumption)
 
 private theorem noObserved {c : UnansweredChoice} {m : OpaqueMerge.State} {n : Nat} {p e t label}
     (step : RuleRunner.Step c.profile.rules (frame c m n) p e t)
@@ -304,18 +305,20 @@ private theorem noDuty {c : UnansweredChoice} {m : OpaqueMerge.State} {n : Nat} 
 
 theorem unansweredTailTemporal (choice : UnansweredChoice) (merge : OpaqueMerge.State) : Temporal (unansweredTail choice merge) := by
   let tail := unansweredTail choice merge
+  have policyAt (n : Nat) : tail.policy n = choice.profile.rules := by
+    change (if n < 0 then Original else choice.profile.rules) = _
+    simp only [Nat.not_lt_zero, ite_false]
   apply temporalOfServices (attachment := R9.modeAttachmentFixed tail)
   · intro p selects need first recurring
     obtain ⟨n, _, e, t, selected, step, permit⟩ := recurring first (Nat.le_refl _)
-    have actual : RuleRunner.Step choice.profile.rules (frame choice merge n) p e t := by
-      simpa [tail, unansweredTail, Runner.policy] using step
-    have priority : RuleRunner.NativeUrgency.permits choice.profile.rules (frame choice merge n) e := by
-      simpa [tail, unansweredTail, Runner.policy] using permit
+    rw [policyAt n] at step permit
+    have actual : RuleRunner.Step choice.profile.rules (frame choice merge n) p e t := step
+    have priority : RuleRunner.NativeUrgency.permits choice.profile.rules (frame choice merge n) e := permit
     exact (noNative need ⟨e, t, selected, actual, priority⟩).elim
   · intro selects need first recurring
     obtain ⟨n, _, e, t, selected, step, _⟩ := recurring first (Nat.le_refl _)
-    have actual : RuleRunner.Step choice.profile.rules (frame choice merge n) .dispatch e t := by
-      simpa [tail, unansweredTail, Runner.policy] using step
+    rw [policyAt n] at step
+    have actual : RuleRunner.Step choice.profile.rules (frame choice merge n) .dispatch e t := step
     exact (noScoped need selected actual).elim
   · intro p action _ first recurring
     obtain ⟨n, _, t, step, _⟩ := recurring first (Nat.le_refl _)
