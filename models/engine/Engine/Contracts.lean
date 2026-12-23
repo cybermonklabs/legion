@@ -1522,7 +1522,7 @@ decider without a disposition under the old fence. A later native
 installation ends this exclusion. -/
 def LateSourceInstalledInLegacy {rules : Rules} (r : Runner rules) (source n : Nat)
     (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
-  ∃ fence settled old owner target abort res, fence ≤ source ∧ source < settled ∧ settled < n ∧
+  ∃ fence settled old owner target abort res, fence < source ∧ source < settled ∧ settled < n ∧
     IssueFenceAt r key.issue old fence owner target ∧ CutoverRunAt (r.state fence) key old res ∧
     let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
     (∀ k, fence < k → k ≤ settled →
