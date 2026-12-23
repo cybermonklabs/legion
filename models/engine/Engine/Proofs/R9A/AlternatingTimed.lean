@@ -307,6 +307,34 @@ theorem alternatingTemporal (merge : OpaqueMerge.State) :
   (alternatingPrefix merge).temporalJoin (alternatingSettledTail merge) rfl rfl rfl
     (alternatingPrefixCarriesRelease merge) (alternatingTailTemporal merge)
 
+private theorem delayedBackoffTailTemporal (merge : OpaqueMerge.State) : Temporal (backoffTail merge) := by
+  apply FairContinuation.temporalOfServices
+    (delayedTailNativeServices merge (delayedTimedFamily merge)) (delayedTailScopedServices merge)
+  · intro p action _
+    exact delayedTailSenderServices merge p action
+  · exact delayedTailDutyServices merge
+  · intro n
+    exact (delayedUnattached merge n).trans (delayedUnattached merge 0).symm
+  · exact delayedTailClockRuns merge
+  · exact delayedTailReleaseOperator merge
+
+theorem delayedBackoffTemporal (merge : OpaqueMerge.State) : Temporal (delayedBackoffAlternation merge) :=
+  (backoffPrefix merge).temporalJoin (backoffTail merge) rfl rfl rfl
+    (delayedPrefixCarriesRelease merge) (delayedBackoffTailTemporal merge)
+
+/-- A concrete booted run consumes its recorded inputs and meets every
+service premise, but its architect is still owed after the actual release
+end and never sends a new start. -/
+theorem delayedBackoffRefutesReleaseGap (merge : OpaqueMerge.State) :
+    ∃ (r : Runner Original) (input : InputTrace),
+      Boots r ∧ CausalInputs r input ∧ Temporal r ∧ ¬ ReleaseGap r (project r input) := by
+  exact ⟨delayedBackoffAlternation merge, delayedBackoffInputs merge,
+    delayedBackoffBoot merge, delayedBackoffCausal merge, delayedBackoffTemporal merge,
+    delayedBackoffFailsRawReleaseGap merge _⟩
+
+#print axioms delayedBackoffTemporal
+#print axioms delayedBackoffRefutesReleaseGap
+
 /-- Separate fair reconnect and drain recovery do not imply joint launch
 availability, even from configured boot on an exact causal input tape. -/
 theorem fairAlternationCanLackJointAvailability (merge : OpaqueMerge.State) :

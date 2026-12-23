@@ -2266,7 +2266,7 @@ private theorem backoffAuthor (merge : OpaqueMerge.State) :
   exact addTracking (grantLaunchStep merge 4 (by decide)) (grantCursor merge) rfl
     readCurrent rfl (by intro _ observed; cases observed)
 
-private def backoffPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 16 where
+def backoffPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 16 where
   state := backoffPrefixState merge
   sender := prefixSender
   owner n := (alternatingPrefix merge).owner n
@@ -2719,6 +2719,290 @@ theorem delayedTailArchitectService (merge : OpaqueMerge.State) (key : Escalatio
 
 #print axioms delayedTailClockRuns
 #print axioms delayedTailRecoveryCadence
+
+private theorem delayedActive (merge : OpaqueMerge.State) (n i : Nat) :
+    ∃ mode, (((backoffTail merge).state n).native.drain.ledger ((backoffTail merge).state n).fleet i).phase = .active mode :=
+  phaseAlwaysActive (backoffWindows merge (n/5)) (n%5) i
+
+theorem delayedUnattached (merge : OpaqueMerge.State) (n : Nat) : ((backoffTail merge).state n).modeIssue = none := by
+  let w := backoffWindows merge (n/5)
+  let phase := n%5
+  change (phaseState w phase).modeIssue = none
+  rcases phase with _ | _ | _ | _ | _ <;> exact w.unattached
+
+private theorem delayedNoDrain (merge : OpaqueMerge.State) (n i : Nat) :
+    ¬ NativeDrain.InDrain ((backoffTail merge).state n).native.drain ((backoffTail merge).state n).fleet i := by
+  obtain ⟨_, active⟩ := delayedActive merge n i
+  rintro ⟨_, _, _, drain⟩
+  cases active.symm.trans drain
+
+private theorem delayedRequestAbsent (merge : OpaqueMerge.State) (n : Nat) :
+    ((backoffTail merge).state n).request = none :=
+  congrArg QuietFiles.request (backoffTailFiles merge n)
+
+private theorem delayedSavedReadyAbsent (merge : OpaqueMerge.State) (n id : Nat) :
+    ((backoffTail merge).state n).native.savedReady id = none :=
+  congrArg (fun f : QuietFiles => f.saved id) (backoffTailFiles merge n)
+
+private theorem delayedFinalizationEmpty (merge : OpaqueMerge.State) (n : Nat) :
+    ((backoffTail merge).state n).native.finalization = {} :=
+  congrArg QuietFiles.finalization (backoffTailFiles merge n)
+
+private theorem delayedNoCandidate (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey) (owed : Nat) :
+    ¬ ((backoffTail merge).state n).native.choice.candidate key owed := by
+  have same := congrArg (fun f : QuietFiles => f.choice.candidate key owed) (backoffTailFiles merge n)
+  rw [same]
+  intro candidate
+  exact releasedHasNoCandidate merge key owed candidate
+
+theorem delayedTailScopedServices (merge : OpaqueMerge.State) {selects}
+    (need : FairContinuation.ScopedNeed selects) : ServicesAt (backoffTail merge) .dispatch selects := by
+  intro n recurring
+  obtain ⟨m, _, event, next, selected, move, _⟩ := recurring n (Nat.le_refl _)
+  let s := (backoffTail merge).state m
+  have policy : (backoffTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exfalso
+  cases need with
+  | conclusion i ep =>
+    change (∃ target, event = .drain (.finishSwitch i ep target)) ∨ event = .drain (.abortSwitch i ep) ∨
+      (s.modeIssue = some i ∧ _) at selected
+    rcases selected with ⟨target, exactEvent⟩ | exactEvent | ⟨bound, _⟩
+    · exact noStepWithoutDrain (delayedActive merge m i) (Or.inl ⟨target, exactEvent⟩) move
+    · exact noStepWithoutDrain (delayedActive merge m i) (Or.inr exactEvent) move
+    · cases (delayedUnattached merge m).symm.trans bound
+  | nativeDisposition i ep addr source =>
+    obtain ⟨⟨_, _, draining⟩, _⟩ := selected
+    obtain ⟨_, active⟩ := delayedActive merge m i
+    cases active.symm.trans draining
+  | attachedDisposition i ep source =>
+    cases (delayedUnattached merge m).symm.trans selected.1
+  | dutyDisposition i ep duty =>
+    obtain ⟨record, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨_, active⟩ := delayedActive merge m i
+    cases active.symm.trans draining
+  | rejectDecision obligation decision =>
+    obtain ⟨guard, _⟩ := selected
+    obtain ⟨owed, row, known, _⟩ := guard.1
+    change (fleet s).engine.world.dispatch.obligations obligation = some owed at known
+    rw [delayedTailFleet] at known
+    cases known
+
+theorem delayedTailReleaseOperator (merge : OpaqueMerge.State) : ReleaseOperatorService (backoffTail merge) := by
+  intro n ep active _
+  have ready : (fleet ((backoffTail merge).state n)).release = .ready 1 := by rw [delayedTailFleet]; rfl
+  cases ready.symm.trans active
+
+theorem delayedTailSenderServices (merge : OpaqueMerge.State) (p : Part) (action : RuleRunner.SenderAction) :
+    SenderService (backoffTail merge) p action := by
+  intro n recurring
+  obtain ⟨m, _, next, step, _⟩ := recurring n (Nat.le_refl _)
+  let s := (backoffTail merge).state m
+  change RuleRunner.SenderStep s grantRead p action next at step
+  have recordedGrant (req : RuleRunner.RequestRef) (known : RuleRunner.RequestRecorded s req) : req = grantRef := by
+    cases req with
+    | grant id =>
+      change (fleet s).grants id ≠ none at known
+      rw [show fleet s = delayedFleet merge from delayedTailFleet merge m] at known
+      by_cases exactId : id = 3
+      · subst id; rfl
+      · change put (fun _ => none) 3 _ id ≠ none at known
+        exact (known (by simp [put, exactId])).elim
+    | work id =>
+      change (fleet s).workRequests id ≠ none at known
+      rw [show fleet s = delayedFleet merge from delayedTailFleet merge m] at known
+      exact (known rfl).elim
+    | terminal id =>
+      change (fleet s).finalRequests id ≠ none at known
+      rw [show fleet s = delayedFleet merge from delayedTailFleet merge m] at known
+      exact (known rfl).elim
+    | parent id =>
+      change (fleet s).engine.pending id ≠ none at known
+      rw [show fleet s = delayedFleet merge from delayedTailFleet merge m] at known
+      exact (known rfl).elim
+  have blocked (req : RuleRunner.RequestRef) (known : RuleRunner.RequestRecorded s req)
+      (blank : grantRead.reply req = none) : False := by
+    have same := recordedGrant req known
+    subst req
+    cases blank
+  cases step <;> first
+  | exact (blocked _ (by assumption) (by assumption)).elim
+  | (have absent := settledAtGrant ‹RuleRunner.RequestRef›
+     have impossible : none = some () := absent.symm.trans ‹grantRead.offered _ = some ()›
+     cases impossible)
+
+theorem delayedTailDutyServices (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) (id : SessionId) :
+    DutyService (backoffTail merge) duty id := by
+  intro n recurring
+  obtain ⟨m, _, ⟨_, _, _, step, _⟩, _⟩ := recurring n (Nat.le_refl _)
+  obtain ⟨_, _, key, _, _, reader, _, _, after, _⟩ := step.deliveryExactly
+  have worldAfter := (congrArg NativeDuties.world after).trans
+    (NativeDuties.deliver_current ((backoffTail merge).state m).fleet duty id)
+  rw [worldAfter] at reader
+  have before : NativeDuties.world ((backoffTail merge).state m).fleet = (delayedFleet merge).engine.world :=
+    congrArg (fun f : Fleet.State => f.engine.world) (delayedTailFleet merge m)
+  rw [before] at reader
+  have ended : (⟨root, .architect, .ended⟩ : Attempt) = ⟨key, .architect, .running⟩ := by
+    apply (delayedTailAttemptsAreEnded merge m id ⟨key, .architect, .running⟩ ?_).symm
+    change (fleet ((backoffTail merge).state m)).engine.world.daemon.attempts id = _
+    rw [delayedTailFleet]
+    exact reader.2
+  cases ended
+
+private theorem delayedAbsentService {p selects} (merge : OpaqueMerge.State)
+    (unavailable : ∀ n e t, selects e → RuleRunner.Step Original ((backoffTail merge).state n) p e t → False) :
+    Services (backoffTail merge) p selects := by
+  intro n recurring
+  obtain ⟨m, _, e, t, selected, step, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (backoffTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at step
+  exact (unavailable m e t selected step).elim
+
+private theorem delayedRequestService (merge : OpaqueMerge.State) (p : Part) (e : RequestTransport.Event) :
+    Services (backoffTail merge) p (· = .request e) := by
+  apply delayedAbsentService merge
+  rintro n _ _ rfl step
+  have absent := delayedRequestAbsent merge n
+  cases step
+  have known : ((backoffTail merge).state n).request = some _ := by assumption
+  rw [absent] at known
+  cases known
+
+private theorem delayedDrainBoot (merge : OpaqueMerge.State) (issue : Nat) :
+    Services (backoffTail merge) .dispatch (· = .drain (.boot issue)) := by
+  intro n recurring
+  by_cases rootIssue : issue = 0
+  · subst issue
+    exact (delayedTailRecoveryCadence merge).2 n
+  · obtain ⟨m, _, e, t, label, step, _⟩ := recurring n (Nat.le_refl _)
+    subst e
+    have running := phaseOtherProcess (backoffWindows merge (m/5)) (m%5) issue rootIssue
+    have crashed : (((backoffTail merge).state m).native.drain.ledger ((backoffTail merge).state m).fleet issue).process = .crashed := by
+      cases step
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      assumption
+    exact False.elim (by have bad := running.symm.trans crashed; cases bad)
+
+private theorem delayedNoLiveAttempt (merge : OpaqueMerge.State) (n id : Nat) (attempt : Attempt)
+    (known : (world ((backoffTail merge).state n)).daemon.attempts id = some attempt) :
+    attempt.phase = .ended := by rw [delayedTailAttemptsAreEnded merge n id attempt known]
+
+private theorem delayedWorkerReaderAbsent (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey)
+    (known : (world ((backoffTail merge).state n)).daemon.attempts id = some ⟨key, .worker, .running⟩) : False := by
+  have ended := delayedNoLiveAttempt merge n id _ known
+  cases ended
+
+theorem delayedTailNativeServices (merge : OpaqueMerge.State)
+    (timedService : ∀ {p selects}, (∀ label, selects label →
+      ∃ e, timedEvent label = some e ∧
+        (DaemonHandler e ∨ DispatchHandler e ∨ (∃ id, e = .base (.engine (.engine (.commitAsk id)))) ∨
+          (∃ id duty, e = .base (.work (.enqueue id duty))))) →
+      Services (backoffTail merge) p selects)
+    {p selects} (need : FairContinuation.NativeNeed p selects) : Services (backoffTail merge) p selects := by
+  cases need with
+  | daemonTimed event tag => exact timedService (fun _ selected => ⟨event, selected, Or.inl tag⟩)
+  | dispatchTimed event tag => exact timedService (fun _ selected => ⟨event, selected, Or.inr (Or.inl tag)⟩)
+  | start key => exact delayedTailArchitectService merge key
+  | enqueue duty => exact timedService (by rintro _ ⟨id, e⟩; exact ⟨_, e, Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩))⟩)
+  | commitAsk id => exact timedService (fun _ e => ⟨_, e, Or.inr (Or.inr (Or.inl ⟨id, rfl⟩))⟩)
+  | reconnect => exact fun n _ => (delayedTailRecoveryCadence merge).1 n
+  | drainBoot i => exact delayedDrainBoot merge i
+  | retry id => exact delayedRequestService merge .daemon (.retry id)
+  | receive id => exact delayedRequestService merge .daemon (.receive id)
+  | publishReply id => exact delayedRequestService merge .dispatch (.publish id)
+  | expire id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    obtain ⟨_, ticket, pending, _⟩ := move.queueExpiry
+    exact delayedTailHasNoPendingTicket merge n id ticket pending
+  | attachedBoot =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases (delayedUnattached merge n).symm.trans (by assumption : _ = some _)
+  | recoverReady id | retireReady id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases (delayedSavedReadyAbsent merge n id).symm.trans (by assumption : _ = some _)
+  | cancel i id | authorizeCancel i id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact delayedNoDrain merge n i (by assumption)
+  | choice key =>
+    apply delayedAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    cases move
+    exact delayedNoCandidate merge n key _ (by assumption)
+  | workerDue id since | workerExhaust id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    exact delayedWorkerReaderAbsent merge n id _ (by assumption)
+  | workerSource id since =>
+    apply delayedAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    cases move
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    exact delayedWorkerReaderAbsent merge n id _ (by assumption)
+  | retire id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    obtain ⟨_, attempt, _, known, _, _, live, _⟩ := move.retireOlderEffect
+    exact live (delayedNoLiveAttempt merge n id attempt known)
+  | endObsolete id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    obtain ⟨attempt, _, _, actual, _, running, _, _⟩ := ‹(GapControls.Cursor.withFleet _ _).olderAttempt _ id›
+    have ended := delayedNoLiveAttempt merge n id attempt actual
+    cases ended.symm.trans running
+  | silent owed id =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    obtain ⟨_, actual⟩ := ‹(world _).currentArchitect _ id›
+    have ended := delayedNoLiveAttempt merge n id _ actual
+    cases ended
+  | finalized key outcome =>
+    apply delayedAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have absent := congrArg (fun s : NativeFinalization.State => s.outcomes key) (delayedFinalizationEmpty merge n)
+    cases move
+    · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      cases absent.symm.trans (by assumption)
+    · simp [RuleRunner.Rules.creditsWrongDelivery] at *
+    · contradiction
+  | publishFinal key outcome =>
+    apply delayedAbsentService merge
+    rintro n _ _ rfl move
+    have absent := congrArg (fun s : NativeFinalization.State => s.recorded key) (delayedFinalizationEmpty merge n)
+    cases move
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption)
+  | session id sequence =>
+    apply delayedAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have absent : (((backoffTail merge).state n).native.duties.failures id) = none :=
+      congrArg (fun files : QuietFiles => files.duties.failures id) (backoffTailFiles merge n)
+    cases move
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption)
+
+#print axioms delayedTailNativeServices
+
+#print axioms backoffPrefix
+#print axioms delayedUnattached
+#print axioms delayedTailScopedServices
+#print axioms delayedTailReleaseOperator
+#print axioms delayedTailSenderServices
+#print axioms delayedTailDutyServices
 
 #print axioms delayedBackoffAlternationCore
 
