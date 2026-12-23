@@ -41,30 +41,30 @@ private def sent (merge : OpaqueMerge.State) : RuleRunner.State :=
   capture s (.send 3) { f with fleet := next, sent := put f.sent 3 (some ()) }
 
 private theorem releaseFrame {s : RuleRunner.State} {e : TimedFleet.Event} {t : TimedFleet.State}
-    (releaseOnly : e = .beginRelease 1 ∨ e = .finishRelease 1 ∨ e = .beginRelease 2)
+    (releaseOnly : (∃ episode, e = .beginRelease episode) ∨ (∃ episode, e = .finishRelease episode))
     (same : (NativeDrain.world t).dispatch = (world s).dispatch) :
     s.native.drain.permitsFleet s.fleet e t .original := by
   refine ⟨fun i x found => ⟨x, (congrArg (fun d : Dispatch => d.issues i) same).trans found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, _⟩ _ impossible
-    rcases releaseOnly with rfl | rfl | rfl <;> cases kind <;> cases impossible
+    rcases releaseOnly with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> cases impossible
   · rintro _ ⟨kind, _⟩ impossible
-    rcases releaseOnly with rfl | rfl | rfl <;> cases kind <;> cases impossible
+    rcases releaseOnly with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> cases kind <;> cases impossible
 
 private theorem beginFirst (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (starting merge) .daemon (.fleet (.beginRelease 1)) (paused merge) :=
   .fleet _ (.native (.beginRelease _ 1 actor _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))))
     (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨trivial, .inl ⟨rfl, .inl (by decide)⟩⟩ (releaseFrame (.inl rfl) rfl)
+    ⟨trivial, .inl ⟨rfl, .inl (by decide)⟩⟩ (releaseFrame (.inl ⟨1, rfl⟩) rfl)
 private theorem finishFirst (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (finishing merge) .daemon (.fleet (.finishRelease 1)) (reopened merge) :=
   .fleet _ (.native (.finishRelease _ 1 actor _ rfl (.releaseFinished _ 1 rfl)))
     (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨trivial, rfl⟩ (releaseFrame (.inr (.inl rfl)) rfl)
+    ⟨trivial, rfl⟩ (releaseFrame (.inr ⟨1, rfl⟩) rfl)
 private theorem beginSecond (merge : OpaqueMerge.State) :
     RuleRunner.Step skipsDrain (reopened merge) .daemon (.fleet (.beginRelease 2)) (repaused merge) :=
   .fleet _ (.skipsReleaseDrain _ 2 actor _ rfl (.releaseBegan _ 1 2 rfl (by decide)))
     (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨trivial, .inr ⟨actor, rfl, rfl⟩⟩ (releaseFrame (.inr (.inr rfl)) rfl)
+    ⟨trivial, .inr ⟨actor, rfl, rfl⟩⟩ (releaseFrame (.inl ⟨2, rfl⟩) rfl)
 
 private theorem sendOriginal (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (reopened merge) .daemon (.fleet (.send 3)) (sent merge) := by
@@ -148,6 +148,118 @@ theorem configuredUndrainedReleaseFork (merge : OpaqueMerge.State) :
       (grantLaunchStep merge 3 (by decide))) (grantLaunchStep merge 4 (by decide))
   exact .next (.next (.next reaches (beginFirst merge)) (.queueRelease _ 1 2 actor rfl (by decide) rfl))
     (.releaseEndInput _ 1)
+
+private def queueNext (s : RuleRunner.State) (episode : Nat) : RuleRunner.State :=
+  { s with native := { s.native with pendingRelease := some (episode + 1, actor) } }
+
+private def ended (s : RuleRunner.State) (episode : Nat) : RuleRunner.State :=
+  let q := queueNext s episode
+  { q with native := q.native.recordReleaseEnd q.fleet.fleet.release episode }
+
+private def gapAfter (s : RuleRunner.State) (episode : Nat) : RuleRunner.State :=
+  let e := ended s episode
+  capture e (.finishRelease episode) (setRelease e.fleet (.ready episode) none)
+
+private def nextPause (s : RuleRunner.State) (episode : Nat) : RuleRunner.State :=
+  let g := gapAfter s episode
+  capture g (.beginRelease (episode + 1)) (setRelease g.fleet (.active (episode + 1)) (some actor))
+
+private structure PauseFrame (s : RuleRunner.State) (episode : Nat) : Prop where
+  active : (fleet s).release = .active episode
+  owner : (timed s).releaseActor = some actor
+  noQueue : s.native.pendingRelease = none
+  limits : s.native.limits = some {}
+  unattached : s.modeIssue = none
+  ungapped : s.gap = none
+  unbuffered : s.native.pendingInput = none
+  pending : PendingStart s 3 ticket
+
+private theorem pauseAdvances {s : RuleRunner.State} {episode : Nat} (h : PauseFrame s episode) :
+    PauseFrame (nextPause s episode) (episode + 1) := by
+  refine ⟨rfl, rfl, ?_, ?_, h.unattached, h.ungapped, ?_, h.pending⟩
+  · simp [nextPause, gapAfter, ended, queueNext, capture, NativeState.captureFleet,
+      NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease, h.active]
+  · simp [nextPause, gapAfter, ended, queueNext, capture, NativeState.captureFleet,
+      NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease, h.active, h.limits]
+  · simp [nextPause, gapAfter, ended, queueNext, capture, NativeState.captureFleet,
+      NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease, h.active, h.unbuffered]
+
+private theorem queueStep {s : RuleRunner.State} {episode : Nat} (h : PauseFrame s episode) :
+    RuleRunner.Step skipsDrain s .daemon (.queueRelease (episode + 1) actor) (queueNext s episode) :=
+  .queueRelease _ _ _ _ h.active (Nat.lt_succ_self _) h.noQueue
+
+private theorem endInputStep (s : RuleRunner.State) (episode : Nat) :
+    RuleRunner.Step skipsDrain (queueNext s episode) .daemon (.releaseEndInput episode) (ended s episode) :=
+  .releaseEndInput _ _
+
+private theorem finishStep {s : RuleRunner.State} {episode : Nat} (h : PauseFrame s episode) :
+    RuleRunner.Step skipsDrain (ended s episode) .daemon (.fleet (.finishRelease episode)) (gapAfter s episode) := by
+  have recorded : (ended s episode).native.releaseEnds episode = some () := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, h.active, put]
+  have native : skipsDrain.permitsNativeFleet (ended s episode) (.finishRelease episode) (gapAfter s episode).fleet := by
+    have cfg : (ended s episode).native.limits = some {} := by
+      simp [ended, queueNext, NativeState.recordReleaseEnd, h.active, h.limits]
+    rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨by simp [Rules.allowsNormal, ended, queueNext, NativeState.recordReleaseEnd, h.active, h.unbuffered], recorded⟩
+  refine .fleet _ (.native (.finishRelease _ _ _ _ h.owner (.releaseFinished _ _ h.active)))
+    (by intro i attached; change s.modeIssue = some i at attached; rw [h.unattached] at attached; cases attached)
+    h.ungapped trivial (.inl rfl) native ?_
+  have cfg : (ended s episode).native.limits = some {} := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, h.active, h.limits]
+  rw [Rules.permitsDrainFleet, cfg]
+  exact releaseFrame (.inr ⟨episode, rfl⟩) rfl
+
+private theorem pauseStep {s : RuleRunner.State} {episode : Nat} (h : PauseFrame s episode) :
+    RuleRunner.Step skipsDrain (gapAfter s episode) .daemon (.fleet (.beginRelease (episode + 1)))
+      (nextPause s episode) := by
+  have queued : (gapAfter s episode).native.pendingRelease = some (episode + 1, actor) := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, h.active]
+  have cfg : (gapAfter s episode).native.limits = some {} := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, h.active, h.limits]
+  have quiet : (gapAfter s episode).native.pendingInput = none := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, h.active, h.unbuffered]
+  refine .fleet _ (.skipsReleaseDrain _ _ actor _ rfl (.releaseBegan _ _ _ rfl (Nat.lt_succ_self _)))
+    (by intro i attached; change s.modeIssue = some i at attached; rw [h.unattached] at attached; cases attached)
+    h.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨by simp [Rules.allowsNormal, quiet], Or.inr ⟨actor, queued, rfl⟩⟩
+  · rw [Rules.permitsDrainFleet, cfg]
+    exact releaseFrame (.inl ⟨episode + 1, rfl⟩) rfl
+
+private def repeats (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => repaused merge
+  | n + 1 => nextPause (repeats merge n) (2 + n)
+
+private theorem repeatsFrame (merge : OpaqueMerge.State) (n : Nat) : PauseFrame (repeats merge n) (2 + n) := by
+  induction n with
+  | zero => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
+  | succ n ih => exact pauseAdvances ih
+
+/-- The mutant can reopen and pause again arbitrarily often while the same
+configured ticket stays pending. Every completion takes its own matching
+operator input; this is not yet a claim of fairness for the full runner. -/
+theorem configuredRepeatedReleaseRounds (merge : OpaqueMerge.State) :
+    ∃ active queued marked gap : Nat → RuleRunner.State,
+      active 0 = repaused merge ∧ ∀ n,
+        (fleet (active n)).release = .active (2 + n) ∧
+        PendingStart (active n) 3 ticket ∧ PendingStart (gap n) 3 ticket ∧
+        RuleRunner.Step skipsDrain (active n) .daemon (.queueRelease (3 + n) actor) (queued n) ∧
+        RuleRunner.Step skipsDrain (queued n) .daemon (.releaseEndInput (2 + n)) (marked n) ∧
+        RuleRunner.Step skipsDrain (marked n) .daemon (.fleet (.finishRelease (2 + n))) (gap n) ∧
+        RuleRunner.Step skipsDrain (gap n) .daemon (.fleet (.beginRelease (3 + n))) (active (n + 1)) := by
+  refine ⟨repeats merge, fun n => queueNext (repeats merge n) (2 + n),
+    fun n => ended (repeats merge n) (2 + n),
+    fun n => gapAfter (repeats merge n) (2 + n), rfl, ?_⟩
+  intro n
+  have h := repeatsFrame merge n
+  have same : 3 + n = (2 + n) + 1 := by omega
+  rw [same]
+  exact ⟨h.active, h.pending, h.pending, queueStep h, endInputStep _ _, finishStep h, pauseStep h⟩
+
+#print axioms configuredRepeatedReleaseRounds
 
 #print axioms configuredUndrainedReleaseFork
 
