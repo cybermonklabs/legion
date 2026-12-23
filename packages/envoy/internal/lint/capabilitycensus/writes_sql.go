@@ -8,6 +8,7 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
@@ -610,6 +611,159 @@ func tokenName(text string, token *pg_query.ScanToken) string {
 // lockingFunction reports whether name is a function of lockingFunctions.
 func lockingFunction(name string) bool {
 	return slices.Contains(lockingFunctions, name)
+}
+
+// sqlRelations is what Postgres's parser reads of the relations a statement's text writes and
+// reads (relationsOf). parsed is whether the parser reads the text. writes is each relation an
+// insert, an update, a delete, a merge or a truncate writes, as relationName names it, and each
+// writing SQL function the text calls ("<name>()"); unnamed is whether such a write names no
+// relation. reads is each relation the text names (a RangeVar), a write's own among them, less the
+// common table expressions it defines. table and columns are the one table a lone insert or update
+// that writes nothing else writes, and the columns it writes, sorted, as the trace test of package
+// api reads them; "" for any other text.
+type sqlRelations struct {
+	parsed, unnamed bool
+	writes, reads   []string
+	table           string
+	columns         []string
+}
+
+// relations is what Postgres's parser reads of text, a statement's collapsed text, once for each
+// text under the checker (relationsOf).
+func (w *writesWalk) relations(text string) sqlRelations {
+	if w.c.parsed == nil {
+		w.c.parsed = map[string]sqlRelations{}
+	}
+	read, ok := w.c.parsed[text]
+	if !ok {
+		read = relationsOf(text)
+		w.c.parsed[text] = read
+	}
+	return read
+}
+
+// relationsOf reads text with Postgres's parser, from its typed tree (sqlRelations).
+func relationsOf(text string) (read sqlRelations) {
+	if !utf8.ValidString(text) {
+		return sqlRelations{}
+	}
+	defer func() {
+		if recover() != nil {
+			read = sqlRelations{}
+		}
+	}()
+	tree, err := pgquery.Parse(text)
+	if err != nil {
+		return sqlRelations{}
+	}
+	read.parsed = true
+	var named, ctes []string
+	write := func(relation *pg_query.RangeVar) {
+		if relation.GetRelname() == "" {
+			read.unnamed = true
+		} else if name := relationName(relation); !slices.Contains(read.writes, name) {
+			read.writes = append(read.writes, name)
+		}
+	}
+	var visit func(message protoreflect.Message)
+	visit = func(message protoreflect.Message) {
+		switch x := message.Interface().(type) {
+		case *pg_query.RangeVar:
+			if name := relationName(x); !slices.Contains(named, name) {
+				named = append(named, name)
+			}
+		case *pg_query.CommonTableExpr:
+			ctes = append(ctes, x.GetCtename())
+		case *pg_query.InsertStmt:
+			write(x.GetRelation())
+		case *pg_query.UpdateStmt:
+			write(x.GetRelation())
+		case *pg_query.DeleteStmt:
+			write(x.GetRelation())
+		case *pg_query.MergeStmt:
+			write(x.GetRelation())
+		case *pg_query.TruncateStmt:
+			for _, relation := range x.GetRelations() {
+				write(relation.GetRangeVar())
+			}
+		case *pg_query.FuncCall:
+			names := x.GetFuncname()
+			if len(names) == 0 {
+				break
+			}
+			if call := names[len(names)-1].GetString_().GetSval(); slices.Contains(keyedwrite.WritingSQLFunctions, call) && !slices.Contains(read.writes, call+"()") {
+				read.writes = append(read.writes, call+"()")
+			}
+		}
+		message.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
+			switch {
+			case field.IsList() && field.Message() != nil:
+				for index := range value.List().Len() {
+					visit(value.List().Get(index).Message())
+				}
+			case !field.IsMap() && field.Message() != nil:
+				visit(value.Message())
+			}
+			return true
+		})
+	}
+	visit(tree.ProtoReflect())
+	read.reads = slices.DeleteFunc(named, func(name string) bool { return slices.Contains(ctes, name) })
+	read.table, read.columns = loneWrite(tree, read)
+	return read
+}
+
+// relationName is relation's name as the census names a table: with its schema before it, but the
+// schema public.
+func relationName(relation *pg_query.RangeVar) string {
+	if schema := relation.GetSchemaname(); schema != "" && schema != "public" {
+		return schema + "." + relation.GetRelname()
+	}
+	return relation.GetRelname()
+}
+
+// loneWrite is the table read's one write writes and the columns it writes, sorted, where tree is
+// one insert, with the columns it lists and those its on conflict's update sets, or one update,
+// with those it sets; "" for any other tree.
+func loneWrite(tree *pg_query.ParseResult, read sqlRelations) (string, []string) {
+	if len(tree.GetStmts()) != 1 || read.unnamed || len(read.writes) != 1 {
+		return "", nil
+	}
+	statement := tree.GetStmts()[0].GetStmt()
+	var targets []*pg_query.Node
+	switch {
+	case statement.GetInsertStmt() != nil:
+		insert := statement.GetInsertStmt()
+		targets = append(slices.Clone(insert.GetCols()), insert.GetOnConflictClause().GetTargetList()...)
+	case statement.GetUpdateStmt() != nil:
+		targets = statement.GetUpdateStmt().GetTargetList()
+	default:
+		return "", nil
+	}
+	columns := make([]string, 0, len(targets))
+	for _, target := range targets {
+		columns = append(columns, target.GetResTarget().GetName())
+	}
+	slices.Sort(columns)
+	return read.writes[0], slices.Compact(columns)
+}
+
+// scannedWrite reports whether Postgres's scanner reads in text, whose parse the census cannot
+// read, a keyword of a statement that writes a table (writeKeywords, truncate); an update of a
+// locking clause or an on conflict among them, which it cannot tell apart without the parse.
+func scannedWrite(text string) (writes bool) {
+	defer func() {
+		if recover() != nil {
+			writes = false
+		}
+	}()
+	scanned, err := pgquery.Scan(text)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(scanned.GetTokens(), func(token *pg_query.ScanToken) bool {
+		return slices.Contains(writeKeywords, token.GetToken()) || token.GetToken() == pg_query.Token_TRUNCATE
+	})
 }
 
 // postgresMajors are the major versions of Postgres whose documentation each entry of
