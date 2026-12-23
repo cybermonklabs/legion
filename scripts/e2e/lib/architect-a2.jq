@@ -72,4 +72,6 @@ $record[0] as $work
     "issue closed before the basis held or before the merger reported")
 | require($closed[0].payload.reason == "close" and $closed[0].payload.writer_kind == "architect";
     "the issue did not close through the A2 architect's verified close")
+| require(all(events("issue.status_changed")[]; .event_seq <= $closed[0].event_seq);
+    "the issue changed status after its verified close")
 | "PASS architect-a2: one bound protected merge, one report per attempt, and a verified close"
