@@ -30,7 +30,6 @@ It asks the driver's `gh` which account it acts as, through GraphQL's `viewer` w
 an App installation token answers `viewer` with the App's bot login, where REST's `GET /user` refuses one (403, "Resource not accessible by integration").
 Unless the answer is `sjawhar-agent[bot]` it fails the check in one line:
 the account it found ("no account" when `gh` gave none, and why when it gave no answer within the probe's 60 s), the requirement (the operator's own Oh My Pi session, not a Legion pane, or a Legion issue pod with `LEGION_E2E_PROOF_HUMAN_SECRET` naming the proof human's broker proxy profile, with no personal `GH_TOKEN` in its environment), and whatever `gh` wrote to stderr, where the shim names an inherited `GH_TOKEN`.
-`lib/proof-human.test.ts` drives the check against a fake `gh` (`bun test scripts/e2e/lib`, which CI runs).
 
 `read_app_logins` proves the run's two role Apps against GitHub and reads the bot login of each, as GitHub names it today, and every check that names an App compares with it:
 no script carries an App's name or id, so an App renamed on GitHub changes what the run reads and no line of it, and a name another App takes over later is never mistaken for Legion's.
@@ -42,7 +41,6 @@ A stage proof calls it once in `prerequisites`, after `require_app_inputs` and `
 `role_app ROLE` then prints the login of the App it gives a role by its name alone (the implement App's for the implementer and the merger, the review App's for every other name, the controller's included), as REST and git name it;
 it fails, saying so, when `read_app_logins` has not run.
 A role of an issue's plan, which acts as the App of its type, is a name it does not read.
-`lib/app-logins.test.ts` runs the helper against a stand-in GitHub, and `lib/github-apps.test.ts` runs the input checks over the same stand-in.
 
 Every wait for an issue to reach one phase is `wait_for_phase ISSUE PHASE [SECONDS]`:
 `phase_seconds` (600 s, the proof's budget for an agent's turn), unless the phase's worker runs a whole loop and the caller passes its own bound:

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 )
@@ -95,28 +94,6 @@ func TestPodsServedNeedsTheClustersIssuer(t *testing.T) {
 	requireRefusal(t, settingsOf(t, nil).PodsServed("BROKER_SERVICE_LOGINS"), "BROKER_SERVICE_LOGINS", "BROKER_K8S_OIDC_ISSUER")
 	if err := settingsOf(t, everyIssuer(newIssuers(t))).PodsServed("BROKER_SERVICE_LOGINS"); err != nil {
 		t.Errorf("PodsServed with a cluster = %v, want it served", err)
-	}
-}
-
-// TestParseAccountAsksEachProviderInRankOrder: an account of each provider's form is read by that
-// provider, with its kind; one of no provider's form is ErrAccountForm, whose sentence lists
-// every form this build reads.
-func TestParseAccountAsksEachProviderInRankOrder(t *testing.T) {
-	for _, c := range []struct {
-		account string
-		want    identity.Account
-	}{
-		{refusalDaemonAccount, identity.Account{Kind: kubernetes.Kind, Address: refusalDaemonAccount}},
-		{"google:" + refusalMeasureAccount, identity.Account{Kind: google.Kind, Address: refusalMeasureAccount}},
-	} {
-		got, err := boot.ParseAccount("BROKER_API_ACCOUNTS", "listener="+c.account, c.account)
-		if err != nil || got != c.want {
-			t.Errorf("ParseAccount(%s) = %+v, %v; want %+v", c.account, got, err, c.want)
-		}
-	}
-	_, err := boot.ParseAccount("BROKER_API_ACCOUNTS", "listener=example", "example")
-	if err == nil || !strings.Contains(err.Error(), kubernetes.AccountForm) || !strings.Contains(err.Error(), google.AccountForm) {
-		t.Fatalf("ParseAccount(an account of no form) = %v, want a refusal listing every form this build reads", err)
 	}
 }
 

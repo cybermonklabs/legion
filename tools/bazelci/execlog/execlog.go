@@ -130,62 +130,42 @@ const (
 	InputRunfilesRootSymlink InputKind = "runfiles_root_symlink"
 )
 
-// materialized says the kind is a file, symlink or directory at its path, as opposed to a tree
-// or a mapping record.
 func (k InputKind) materialized() bool {
 	return k == InputFile || k == InputSymlink || k == InputDirectory
 }
 
 // Input is one typed input of a spawn.
 type Input struct {
-	Kind InputKind
-	Path string
-	// Source is the original exec path of a materialized runfiles input. It is empty for inputs
-	// already at their exec paths and for synthetic empty files, and never enters the input key.
+	Kind   InputKind
+	Path   string
 	Source string
-	// Digest is a file's; nil where the log gives none (an empty file).
 	Digest *Digest
-	// Target is a symlink's target, or the exec path a runfiles mapping points at.
 	Target string
-	// IsTool says a file or symlink is also in the spawn's tool set.
 	IsTool bool
 }
 
 // Spawn is one executed spawn of the log.
 type Spawn struct {
-	// Entry is the spawn's ordinal among the log's entries, from 0.
-	Entry int
-	Args  []string
-	Env   []Property
-	// Platform is the execution platform's properties, in the log's order.
-	Platform []Property
-	// Outputs are the paths of the listed outputs, sorted.
-	Outputs []string
-	// OutputFiles are the files of the outputs the spawn made, sorted by path: a file or an
-	// unresolved symlink output itself, and each file of a directory output, each with the digest
-	// the log gives (nil for an empty file). An output listed by path alone, which the spawn did
-	// not make, has none.
-	OutputFiles     []Input
-	TargetLabel     string
-	Mnemonic        string
-	ExitCode        int32
-	Status          string
-	Runner          string
-	CacheHit        bool
-	Remotable       bool
-	Cacheable       bool
-	RemoteCacheable bool
-	// Digest is the action-cache digest, nil where the log has none: Bazel writes it only where a
-	// remote or disk cache was on for the spawn.
-	Digest        *Digest
-	TimeoutMillis int64
-	// Metrics are not inputs. Keep presence separately: an executed zero is a measurement,
-	// while a cache hit's total time measures its lookup, not the original execution.
+	Entry                              int
+	Args                               []string
+	Env                                []Property
+	Platform                           []Property
+	Outputs                            []string
+	OutputFiles                        []Input
+	TargetLabel                        string
+	Mnemonic                           string
+	ExitCode                           int32
+	Status                             string
+	Runner                             string
+	CacheHit                           bool
+	Remotable                          bool
+	Cacheable                          bool
+	RemoteCacheable                    bool
+	Digest                             *Digest
+	TimeoutMillis                      int64
 	totalTime, executionWallTime       time.Duration
 	hasTotalTime, hasExecutionWallTime bool
-	// inputSet and toolSet are the spawn's input set and tool set, 0 for none; Log.Inputs
-	// expands them.
-	inputSet, toolSet uint32
+	inputSet, toolSet                  uint32
 }
 
 // ExecutedDuration returns the spawn's measured occupancy (SpawnMetrics.total_time, or
@@ -202,10 +182,8 @@ func (s *Spawn) ExecutedDuration() (time.Duration, bool) {
 
 // Cut says where a log cut short ends.
 type Cut struct {
-	// Offset is the byte offset, in the decompressed stream, of the end of the last whole entry.
 	Offset int64
-	// Err is why the next entry could not be read whole.
-	Err error
+	Err    error
 }
 
 func (c *Cut) Error() string {
@@ -216,18 +194,12 @@ func (c *Cut) Unwrap() error { return c.Err }
 
 // Log is what a compact execution log holds.
 type Log struct {
-	// Invocation is the log's first entry, nil where the log has none.
 	Invocation *Invocation
 	Spawns     []Spawn
-	// Entries is the count of whole entries read.
-	Entries int
-	// Cut is nil for a whole log.
-	Cut *Cut
-	// Unknown names, sorted, each entry case, field number and reserved field of the log that
-	// spawn.proto at 8.9.0 and 9.3.3 does not name ("Spawn field 30"). A log with any gives no key.
-	Unknown []string
-	// entries are the entries the spawns refer to, for Inputs.
-	entries entries
+	Entries    int
+	Cut        *Cut
+	Unknown    []string
+	entries    entries
 }
 
 // ReadFile reads the log at path.
@@ -321,13 +293,9 @@ func (c *countingReader) ReadByte() (byte, error) {
 	return b, err
 }
 
-// The entries a spawn refers to by ID.
 type (
-	// fileInput is a file or an unresolved symlink.
 	fileInput Input
-	// dirInput is a directory or a runfiles tree: files are the files, symlinks and directories it
-	// materializes (whole paths), and records its typed inputs (files and its own records).
-	dirInput struct {
+	dirInput  struct {
 		path    string
 		files   []Input
 		records []Input
@@ -344,18 +312,11 @@ type (
 		direct     []symlinkEntry
 		transitive []uint32
 	}
-	// unknownEntry is an entry of no case the reader knows.
 	unknownEntry struct{}
 )
 
-// entries are a log's entries by ID. Read checks each reference an entry holds when it reads that
-// entry (the check functions), so every reference of a log that read names an entry of its kind,
-// or one of no known case, and a walk of them meets no missing entry.
 type entries map[uint32]any
 
-// checkInput fails unless id names an input (a file, an unresolved symlink, a directory or a
-// runfiles tree) or an entry of no known case, whose case is in Unknown, so no key is computed
-// from it.
 func (e entries) checkInput(id uint32) error {
 	switch v := e[id].(type) {
 	case fileInput, dirInput, unknownEntry:
@@ -367,7 +328,6 @@ func (e entries) checkInput(id uint32) error {
 	}
 }
 
-// checkInputSet fails unless id names an input set or an entry of no known case.
 func (e entries) checkInputSet(id uint32) error {
 	switch v := e[id].(type) {
 	case inputSet, unknownEntry:
@@ -379,7 +339,6 @@ func (e entries) checkInputSet(id uint32) error {
 	}
 }
 
-// checkSymlinkEntrySet fails unless id names a symlink entry set or an entry of no known case.
 func (e entries) checkSymlinkEntrySet(id uint32) error {
 	switch v := e[id].(type) {
 	case symlinkEntrySet, unknownEntry:
@@ -391,7 +350,6 @@ func (e entries) checkSymlinkEntrySet(id uint32) error {
 	}
 }
 
-// input is the input id, nil for an entry of no known case.
 func (e entries) input(id uint32) any {
 	switch v := e[id].(type) {
 	case fileInput, dirInput:
@@ -406,11 +364,8 @@ type reader struct {
 	unknown map[string]bool
 }
 
-// wire is the wire type a field must have: 'v' a varint, 'b' length-delimited, 'p' a repeated
-// scalar packed or not, 'a' any (SpawnMetrics fields the reader does not use).
 type wire byte
 
-// The fields of each message of spawn.proto at 8.9.0 and 9.3.3 (reserved numbers left out).
 var (
 	execLogEntryFields    = map[protowire.Number]wire{1: 'v', 2: 'b', 3: 'b', 4: 'b', 5: 'b', 6: 'b', 7: 'b', 8: 'b', 9: 'b', 10: 'b'}
 	invocationFields      = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'v', 4: 'b'}
@@ -421,17 +376,16 @@ var (
 	inputSetFields        = map[protowire.Number]wire{4: 'p', 5: 'p'}
 	symlinkEntrySetFields = map[protowire.Number]wire{1: 'b', 2: 'p'}
 	mapEntryFields        = map[protowire.Number]wire{1: 'b', 2: 'v'}
-	// 7, legacy_external_runfiles, is 8.9.0's; 9.3.3 reserves it.
-	runfilesTreeFields   = map[protowire.Number]wire{1: 'b', 2: 'v', 3: 'v', 4: 'v', 5: 'b', 6: 'b', 7: 'v'}
-	outputFields         = map[protowire.Number]wire{4: 'b', 5: 'v'}
-	symlinkActionFields  = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'b'}
-	propertyFields       = map[protowire.Number]wire{1: 'b', 2: 'b'}
-	platformFields       = map[protowire.Number]wire{1: 'b'}
-	spawnMetricsFields   = map[protowire.Number]wire{}
-	spawnFields          = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'v', 5: 'v', 6: 'b', 7: 'b', 8: 'b', 9: 'v', 10: 'b', 11: 'b', 12: 'v', 13: 'v', 14: 'v', 15: 'v', 16: 'b', 17: 'v', 18: 'b'}
-	durationFields       = map[protowire.Number]wire{1: 'v', 2: 'v'}
-	errWrongWireType     = errors.New("a field of another wire type than spawn.proto's")
-	lastSpawnMetricField = protowire.Number(21) // SpawnMetrics.measured_memory_peak_bytes, 9.3.3's
+	runfilesTreeFields    = map[protowire.Number]wire{1: 'b', 2: 'v', 3: 'v', 4: 'v', 5: 'b', 6: 'b', 7: 'v'}
+	outputFields          = map[protowire.Number]wire{4: 'b', 5: 'v'}
+	symlinkActionFields   = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'b'}
+	propertyFields        = map[protowire.Number]wire{1: 'b', 2: 'b'}
+	platformFields        = map[protowire.Number]wire{1: 'b'}
+	spawnMetricsFields    = map[protowire.Number]wire{}
+	spawnFields           = map[protowire.Number]wire{1: 'b', 2: 'b', 3: 'b', 4: 'v', 5: 'v', 6: 'b', 7: 'b', 8: 'b', 9: 'v', 10: 'b', 11: 'b', 12: 'v', 13: 'v', 14: 'v', 15: 'v', 16: 'b', 17: 'v', 18: 'b'}
+	durationFields        = map[protowire.Number]wire{1: 'v', 2: 'v'}
+	errWrongWireType      = errors.New("a field of another wire type than spawn.proto's")
+	lastSpawnMetricField  = protowire.Number(21)
 )
 
 func init() {
@@ -441,15 +395,12 @@ func init() {
 	spawnMetricsFields[1], spawnMetricsFields[8] = 'b', 'b'
 }
 
-// field is one field's value: v for a varint, b for a length-delimited field.
 type field struct {
 	typ protowire.Type
 	v   uint64
 	b   []byte
 }
 
-// fields calls fn for each field of msg that schema names, in order; it records each other
-// field number as unknown, and fails on a known number of another wire type.
 func (rd *reader) fields(name string, schema map[protowire.Number]wire, msg []byte, fn func(protowire.Number, field) error) error {
 	for len(msg) > 0 {
 		num, typ, n := protowire.ConsumeTag(msg)
@@ -489,7 +440,6 @@ func (rd *reader) fields(name string, schema map[protowire.Number]wire, msg []by
 	return nil
 }
 
-// uint32s reads a repeated uint32 field, packed or not.
 func uint32s(dst []uint32, f field) ([]uint32, error) {
 	if f.typ == protowire.VarintType {
 		return append(dst, uint32(f.v)), nil
@@ -575,7 +525,6 @@ func (rd *reader) entry(log *Log, msg []byte) error {
 		log.Spawns = append(log.Spawns, s)
 		return nil
 	case 8:
-		// A symlink action is no spawn, and the expanded log leaves it out too.
 		return rd.fields("SymlinkAction", symlinkActionFields, payload, func(protowire.Number, field) error { return nil })
 	case 9:
 		s, err := rd.parseSymlinkEntrySet(payload)
@@ -590,7 +539,6 @@ func (rd *reader) entry(log *Log, msg []byte) error {
 		}
 		value = d
 	default:
-		// An unknown case's field number is in Unknown already; an entry may also have no case.
 		rd.unknown["ExecLogEntry of no known case"] = true
 		value = unknownEntry{}
 	}
@@ -677,7 +625,6 @@ func (rd *reader) parseDirectory(b []byte) (dirInput, error) {
 	return d, nil
 }
 
-// parseInputSet reads an input set and checks each entry it refers to.
 func (rd *reader) parseInputSet(b []byte) (inputSet, error) {
 	var s inputSet
 	err := rd.fields("InputSet", inputSetFields, b, func(num protowire.Number, f field) error {
@@ -705,7 +652,6 @@ func (rd *reader) parseInputSet(b []byte) (inputSet, error) {
 	return s, nil
 }
 
-// parseSymlinkEntrySet reads a symlink entry set and checks each entry it refers to.
 func (rd *reader) parseSymlinkEntrySet(b []byte) (symlinkEntrySet, error) {
 	var s symlinkEntrySet
 	err := rd.fields("SymlinkEntrySet", symlinkEntrySetFields, b, func(num protowire.Number, f field) error {
@@ -726,8 +672,6 @@ func (rd *reader) parseSymlinkEntrySet(b []byte) (symlinkEntrySet, error) {
 		if err != nil {
 			return err
 		}
-		// A map entry whose key came before keeps its place and takes the new value, as the
-		// parsed map of protobuf-java does.
 		if i := slices.IndexFunc(s.direct, func(d symlinkEntry) bool { return d.path == e.path }); i >= 0 {
 			s.direct[i].id = e.id
 		} else {
@@ -916,8 +860,6 @@ func (l *Log) Inputs(s *Spawn) []Input {
 	return out
 }
 
-// recordKey keeps one file, symlink or directory per path (kind empty), and one mapping per kind
-// and path.
 type recordKey struct {
 	kind InputKind
 	path string
@@ -930,7 +872,6 @@ func keyOf(in Input) recordKey {
 	return recordKey{kind: in.Kind, path: in.Path}
 }
 
-// value is a typed input's value in the key (the package documentation).
 func (in Input) value() string {
 	switch in.Kind {
 	case InputFile:
@@ -948,7 +889,6 @@ func compareInputs(a, b Input) int {
 	return cmp.Or(cmp.Compare(a.Path, b.Path), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.sortValue(), b.sortValue()))
 }
 
-// sortValue is value, with a file's omitted digest kept apart from the empty file's own.
 func (in Input) sortValue() string {
 	if in.Kind == InputFile && in.Digest == nil {
 		return ""
@@ -966,10 +906,6 @@ func inputPath(in any) string {
 	return ""
 }
 
-// postorder calls direct for each set of the nested set id (none for 0) in SpawnLogReconstructor's
-// postorder: a set's transitive sets, which transitive answers, left to right, before the set
-// itself. A set that two sets name before its first turn comes to direct twice, so a caller keeps
-// its own record of the entries it took.
 func postorder(id uint32, transitive func(set uint32) []uint32, direct func(set uint32)) {
 	if id == 0 {
 		return
@@ -994,11 +930,7 @@ func postorder(id uint32, transitive func(set uint32) []uint32, direct func(set 
 	}
 }
 
-// visitInputSet calls visit for each typed input of the set and visitInput (when not nil) for
-// each input entry, in SpawnLogReconstructor's postorder: transitive sets before direct entries,
-// each left to right, each input once.
 func (e entries) visitInputSet(id uint32, visit func(Input), visitInput func(any)) {
-	// An entry of no known case stands for an empty set.
 	set := func(id uint32) inputSet {
 		s, _ := e[id].(inputSet)
 		return s
@@ -1029,8 +961,6 @@ func (e entries) visitInputSet(id uint32, visit func(Input), visitInput func(any
 	})
 }
 
-// orderedInputs is a map from key to typed input that keeps its first insertion order, as a Java
-// LinkedHashMap does.
 type orderedInputs struct {
 	index  map[string]int
 	inputs []Input
@@ -1048,7 +978,6 @@ func (o *orderedInputs) put(key string, in Input) {
 	o.inputs = append(o.inputs, in)
 }
 
-// atRunfilesPath places an input at a runfiles path and keeps its original exec path.
 func (in Input) atRunfilesPath(path string) Input {
 	if in.Source == "" {
 		in.Source = in.Path
@@ -1057,10 +986,6 @@ func (in Input) atRunfilesPath(path string) Input {
 	return in
 }
 
-// runfilesTree reconstructs a runfiles tree as SpawnLogReconstructor.reconstructRunfilesDir does,
-// later sources overriding earlier ones: symlinks, artifacts at their canonical locations, empty
-// files, root symlinks, the repo mapping manifest, and <workspace>/.runfile where the tree would
-// have no workspace directory otherwise; and it keeps the tree's mappings beside its files.
 func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	var tree struct {
 		path                       string
@@ -1097,7 +1022,6 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	if rd.inv.SiblingRepositoryLayout {
 		return dirInput{}, errors.New("a runfiles tree of a log with --experimental_sibling_repository_layout, which this reader does not expand")
 	}
-	// The walks below meet no missing entry once the tree's own references are checked.
 	if tree.symlinksID != 0 {
 		if err := rd.entries.checkSymlinkEntrySet(tree.symlinksID); err != nil {
 			return dirInput{}, err
@@ -1182,7 +1106,6 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	}
 	addSymlinks(true)
 	if tree.repoMapping != nil {
-		// SpawnLogReconstructor keys this one by the bare name "_repo_mapping", not by its path.
 		runfiles.put("_repo_mapping", tree.repoMapping.atRunfilesPath(tree.path+"/_repo_mapping"))
 	}
 	if !tree.legacyExternal && !hasWorkspaceDir {
@@ -1194,14 +1117,11 @@ func (rd *reader) runfilesTree(b []byte) (dirInput, error) {
 	return dirInput{path: tree.path, files: runfiles.inputs, records: records}, nil
 }
 
-// The runfiles path of an exec path, SpawnLogReconstructor's patterns for the default layout.
 var (
 	generatedRunfilesPath = regexp.MustCompile(`^(?:bazel|blaze)-out/[^/]+/[^/]+/(?:external/([^/]+)/)?(.+)$`)
 	sourceRunfilesPath    = regexp.MustCompile(`^(?:external/([^/]+)/)?(.+)$`)
 )
 
-// runfilesPathOf returns the repository ("" for the main one) and the repository-relative path
-// of an exec path.
 func runfilesPathOf(execPath string) (repo, path string, ok bool) {
 	m := generatedRunfilesPath.FindStringSubmatch(execPath)
 	if m == nil {
@@ -1213,12 +1133,8 @@ func runfilesPathOf(execPath string) (repo, path string, ok bool) {
 	return m[1], m[2], true
 }
 
-// visitSymlinkEntries calls fn with the tree-relative path, the target's exec path ("" for none)
-// and the materialized inputs of each entry of the symlink entry set id, the tree's symlinks (or,
-// with root, its root symlinks), in postorder, as SpawnLogReconstructor does.
 func (rd *reader) visitSymlinkEntries(treePath string, legacyExternal, root bool, id uint32, fn func(rel, target string, files []Input)) {
 	ws := rd.inv.WorkspaceRunfilesDirectory
-	// An entry of no known case stands for an empty set.
 	set := func(id uint32) symlinkEntrySet {
 		s, _ := rd.entries[id].(symlinkEntrySet)
 		return s
@@ -1245,9 +1161,6 @@ func (rd *reader) visitSymlinkEntries(treePath string, legacyExternal, root bool
 	})
 }
 
-// symlinkTarget is a runfiles symlink's target exec path and its materialized inputs at its path:
-// an empty file for no target, the target file or symlink, or the target directory and each of
-// its files under the symlink's path; nothing for a target of no known case.
 func (e entries) symlinkTarget(path string, id uint32) (string, []Input) {
 	if id == 0 {
 		return "", []Input{{Kind: InputFile, Path: path}}
@@ -1291,8 +1204,7 @@ type KeyParts struct {
 	Args     []string
 	Env      []Property
 	Platform []Property
-	// Inputs are read for their Kind, Path, Digest (a file's; nil is the empty file's) and Target.
-	Inputs []Input
+	Inputs   []Input
 }
 
 // KeyParts returns the spawn's arguments, environment, platform and typed inputs (Inputs).

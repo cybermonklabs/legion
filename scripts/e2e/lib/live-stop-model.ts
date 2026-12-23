@@ -1,4 +1,3 @@
-// The rig's OpenAI completions endpoint. There is no upstream model or provider key.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { clearInterval, setInterval } from "node:timers";
 
@@ -34,12 +33,9 @@ const server = Bun.serve({
       const content = message.content;
       const parts =
         typeof content === "string" ? [content] : (content ?? []).map((part) => part.text);
-      // The plugin places the Dispatch reference history after the real user message. It is
-      // not a prompt, even when the provider packs it with the user text in one message.
       prompt = parts.join("\n").split("[Dispatch:", 1)[0]?.trim() ?? "";
       if (prompt !== "") break;
     }
-    // The request after the tool returns still contains the user's instruction. Answer it once.
     const usedTool =
       index >= 0 && input.messages.slice(index + 1).some((message) => message.role === "tool");
     const mode = usedTool
@@ -56,8 +52,6 @@ const server = Bun.serve({
       id: `chatcmpl-${crypto.randomUUID()}`,
       model: input.model,
     };
-    // Keep the complete parsed POST, including fields outside the shape used above, before
-    // sending any answer. RPC evidence truncates long lines and is not a model-request oracle.
     appendFileSync(requestsFile, `${JSON.stringify({ at: Date.now(), id: common.id, input })}\n`);
     const usage = { completion_tokens: 5, prompt_tokens: 10, total_tokens: 15 };
     console.log(`${new Date().toISOString()} ${common.id} ${mode}`);
