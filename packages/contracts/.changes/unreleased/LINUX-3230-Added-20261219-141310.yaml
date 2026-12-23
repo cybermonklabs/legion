@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `BlockContentVersions` (`since` and `creatable_since`, both required, `creatable_since` a number
+  or null, and null keeps the shape uncreatable at every version) and the optional
+  `content_versions` map of them, keyed by `BlockContentRule`, on `BlockTypeSchema` and on the new
+  `BlockSchemaNode`, the type of the manifest's `nodes` (`BlockSchemaElement` and
+  `content_versions`); `marks` stay `BlockSchemaElement`, which carries none. An entry may hold
+  members a later release adds. `scripts/gen-go.ts` renders a required property typed
+  `[T, "null"]` as a Go pointer with no `omitempty` and as `T | null`, and refuses one that is not
+  required.
+time: 2026-12-19T14:13:10Z
+custom:
+    Issue: LINUX-3230

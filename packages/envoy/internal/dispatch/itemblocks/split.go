@@ -30,6 +30,11 @@ type Block struct {
 // one whose blocks' starts it cannot place, splits at blank lines into blocks of type "text", so
 // every body splits and no item is refused for its shape. A body of only whitespace has no blocks.
 //
+// A body whose parse holds a content element (pmdoc.ContentSince), such as a requirement holding a
+// list, splits at blank lines too, as a body the parser refuses: a build that reads no such shape
+// refuses the body and cuts it so, and the two builds serve one database during a roll. The release
+// that makes the shape creatable decides when the cut follows the wider read.
+//
 // A U+FEFF the body starts with is the first character of the first block's text, which starts at
 // byte 0, though a read of the whole body drops that character as a byte order mark: the parse
 // here reads it as text (pmdoc.ParseWithSourceStarts), and the blank-line cut keeps it in the
@@ -45,13 +50,14 @@ func Split(body string) []Block {
 }
 
 // split is Split's blocks together with the document the parser read body as, which is nil where
-// the parser refused body and where body holds only whitespace. It is the package's one parse of
-// a body the parser reads: Check reads the ask blocks of this document rather than parsing
-// the body a second time, since it runs on every body write. A body the parser refused is read
-// once more, by the reader that answers no refusal (pmdoc.FindDecisionCard), which is the only
-// way to see what the browser reader draws for it. The parse keeps the U+FEFF the body may start
-// with as text (Split), where the browser reader drops it, so Check reads a body that starts with
-// the mark again as that reader does (readerCopy).
+// the parser refused body, where its parse holds a content element (Split) and where body holds
+// only whitespace. It is the package's one parse of a body the parser reads: Check reads the ask
+// blocks of this document rather than parsing the body a second time, since it runs on every body
+// write. A body the parser refused, or whose parse holds a content element, is read once more, by
+// the reader that answers no refusal (pmdoc.FindDecisionCard), as a build that reads no such shape
+// reads it, and which is the only way to see what the browser reader draws for a refused body. The
+// parse keeps the U+FEFF the body may start with as text (Split), where the browser reader drops
+// it, so Check reads a body that starts with the mark again as that reader does (readerCopy).
 //
 // Where the parse stands but bySourceStarts cannot place its block starts, the blocks are the
 // blank-line fallback's while the document is still the parser's, so the two count their
@@ -65,7 +71,7 @@ func split(body string) ([]Block, *pmdoc.Node) {
 	var blocks []Block
 	ok := false
 	doc, starts, err := pmdoc.ParseWithSourceStarts(body)
-	if err != nil {
+	if err != nil || pmdoc.ContentSince(doc) > 0 {
 		doc = nil
 	} else {
 		blocks, ok = bySourceStarts(body, doc, starts)

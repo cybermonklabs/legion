@@ -89,6 +89,73 @@ func TestExtractReadsEachFormOfText(t *testing.T) {
 	}
 }
 
+// A requirement or a check that holds a list, the content its read rule admits once the manifest
+// declares it, is read as a person reads it: the words of each item, at every depth of the list,
+// and of a quoted paragraph, each on a line of its own and in order. A code block stays no word of
+// the text.
+func TestExtractReadsEveryWordOfAListInATypedBlock(t *testing.T) {
+	for _, test := range []struct {
+		name, markdown, node string
+		kind                 Kind
+		want                 string
+	}{
+		{"a list-only requirement",
+			":::requirement{#r-list-only}\n- The first item opens the body.\n- The second item follows it.\n- The last item holds late-requirement-2.\n:::\n",
+			"r-list-only", KindStatement,
+			"The first item opens the body.\nThe second item follows it.\nThe last item holds late-requirement-2."},
+		{"a nested list",
+			":::requirement{#r-nested-list}\n- The outer item states it.\n  1. The first step under it.\n  2. The second step under it.\n- [ ] The open task item.\n  1. The last step holds late-requirement-3.\n:::\n",
+			"r-nested-list", KindStatement,
+			"The outer item states it.\nThe first step under it.\nThe second step under it.\nThe open task item.\nThe last step holds late-requirement-3."},
+		{"a check whose claim holds a list and a blockquote",
+			":::check{#c-list-quote run=\"Run it.\"}\nThe claim opens with a paragraph.\n\n- The first item of the claim.\n- The second item of the claim.\n\n> The quote holds late-check-4.\n\n```text\nA code block, whose lines no reader of words reads.\n```\n:::\n",
+			"c-list-quote", KindClaim,
+			"The claim opens with a paragraph.\nThe first item of the claim.\nThe second item of the claim.\nThe quote holds late-check-4."},
+	} {
+		got, err := ExtractDocument("spec.md", 7, test.markdown)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		var bodies []string
+		for _, text := range got.Texts {
+			if text.Node == test.node && text.Kind == test.kind {
+				bodies = append(bodies, text.Body)
+			}
+		}
+		if !reflect.DeepEqual(bodies, []string{test.want}) {
+			t.Errorf("%s: the %s of %s = %q, want %q", test.name, test.kind, test.node, bodies, test.want)
+		}
+	}
+}
+
+// This release creates the wider content, so a store can hold a check in a requirement, since
+// block+ admits a typed block that names no parents. The check is a text of its own, at any depth
+// of the requirement's lists, and none of its words is the requirement's statement.
+func TestExtractReadsATypedBlockInARequirementAsATextOfItsOwn(t *testing.T) {
+	markdown := "::::requirement{#r-holds-checks}\nThe requirement opens with its statement.\n\n" +
+		":::check{#c-inside run=\"Run the inner check.\"}\nThe inner claim holds late-check-8.\n:::\n\n" +
+		"- An item of the requirement.\n\n  :::check{#c-in-item}\n  The claim in the item holds late-check-9.\n  :::\n::::\n"
+	got, err := ExtractDocument("spec.md", 7, markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Text{
+		{Node: "r-holds-checks", Kind: KindStatement, Body: "The requirement opens with its statement.\nAn item of the requirement."},
+		{Node: "c-inside", Kind: KindClaim, Body: "The inner claim holds late-check-8."},
+		{Node: "c-inside", Kind: KindProcedure, Body: "Run the inner check."},
+		{Node: "c-in-item", Kind: KindClaim, Body: "The claim in the item holds late-check-9."},
+	}
+	for index, text := range want {
+		want[index].Where = "spec.md version 7"
+		if text.Kind != KindProcedure {
+			want[index].Held.Shown = text.Body
+		}
+	}
+	if !reflect.DeepEqual(got.Texts, want) {
+		t.Errorf("Texts =\n%#v\nwant\n%#v", got.Texts, want)
+	}
+}
+
 func TestExtractCountsWhatItRead(t *testing.T) {
 	got, err := ExtractDocument("spec.md", 4, everyForm)
 	if err != nil {

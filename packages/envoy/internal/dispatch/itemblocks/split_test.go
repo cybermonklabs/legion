@@ -142,6 +142,67 @@ func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 	assertSplit(t, body, []typed{{"table", table}, {"bullet_list", list}})
 }
 
+// A body whose parse holds a content element (a typed block whose children keep a wider rule that
+// its type reads and no build creates yet, here a requirement holding a list) is cut as a body the
+// parser refuses: at blank lines, into blocks of type "text", byte for byte the rows a build that
+// reads no such shape writes for it, and split answers no document for it, so Check reads it as that
+// build does. A build of the release before and this build, serving one database during the roll,
+// so write the same rows of the block index for one body (Split). A body holding a paragraph-only
+// requirement is still cut at its blocks.
+//
+//nolint:paralleltest // it installs the manifest of the build before the shape's since.
+func TestSplitCutsABodyHoldingAContentShapeAsABodyTheParserRefuses(t *testing.T) {
+	element := pmdoc.Element{Kind: pmdoc.ContentElement, Block: "requirement", Name: string(pmdoc.BlockContentBlocks)}
+	entry, declared := element.ContentVersions()
+	if !declared {
+		t.Fatalf("the shipped manifest declares no %s, which this test needs", element)
+	}
+	const widened = "Before.\n\n:::requirement{#r1}\nThe rule.\n\n- late one\n- late two\n:::\n\nAfter."
+	const asked = widened + "\n\n:::ask{#a1}\nWhich one?\n:::\n"
+	const plain = "Before.\n\n:::requirement{#r1}\nThe rule.\n:::\n\nAfter."
+	if doc, err := pmdoc.Parse(widened); err != nil || pmdoc.ContentSince(doc) == 0 {
+		t.Fatalf("pmdoc.Parse(%q) = %v; want a document holding %s, which this test needs", widened, err, element)
+	}
+	want := []Block{
+		{Type: "text", Text: "Before.", From: 0, To: 7},
+		{Type: "text", Text: ":::requirement{#r1}\nThe rule.", From: 9, To: 38},
+		{Type: "text", Text: "- late one\n- late two\n:::", From: 40, To: 65},
+		{Type: "text", Text: "After.", From: 67, To: 73},
+	}
+	for index := range want {
+		want[index].Hash = Hash(want[index].Text)
+	}
+	if got := Split(widened); !reflect.DeepEqual(got, want) {
+		t.Errorf("Split(%q)\n got: %+v\nwant: %+v", widened, got, want)
+	}
+	if _, doc := split(widened); doc != nil {
+		t.Errorf("split(%q) answers the parser's document, want none, as for a body the parser refuses", widened)
+	}
+	assertSplit(t, plain, []typed{{"paragraph", "Before."}, {"requirement", ":::requirement{#r1}\nThe rule.\n:::"}, {"paragraph", "After."}})
+	checked := []error{Check("body", widened), Check("body", asked)}
+
+	before, err := pmdoc.ManifestAsOfForTest(entry.Since - 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore, err := pmdoc.UseManifestForTest(before)
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", entry.Since-1, err)
+	}
+	t.Cleanup(restore)
+	if _, err := pmdoc.Parse(widened); err == nil {
+		t.Fatalf("a build at version %d reads %q, which this test needs it to refuse", entry.Since-1, widened)
+	}
+	if got := Split(widened); !reflect.DeepEqual(got, want) {
+		t.Errorf("a build at version %d splits %q\n got: %+v\nwant: %+v", entry.Since-1, widened, got, want)
+	}
+	for index, body := range []string{widened, asked} {
+		if got := Check("body", body); !reflect.DeepEqual(got, checked[index]) {
+			t.Errorf("Check(%q) = %v at version %d and %v at this build's", body, got, entry.Since-1, checked[index])
+		}
+	}
+}
+
 func TestHashReadsCRLFAsLF(t *testing.T) {
 	if Hash("- a\r\n- b") != Hash("- a\n- b") {
 		t.Error("a CR LF block hashes apart from its LF twin")
