@@ -368,16 +368,12 @@ const launcherConfig = readLauncherConfig(process.env);
 /** The broker's answer to an RFC 8693 trade, as packages/envoy's cipherclient reads it
  *  (`access_token`, `token_type` DPoP and a positive `expires_in`): a token e2e/fake-broker-token.ts
  *  makes, issued to the exchange, bound to the proof's key (`jkt`) and naming the form's `session`
- *  and fakeBrokerOperator. A pane's trade under the pane-session subject token type is first held
- *  to the pane registrations (paneTradeRefusal): one they do not admit is refused, and one they
- *  admit is answered here as any other session's, never a Legion daemon's, which they refuse. A
- *  pod's trade of its Kubernetes ServiceAccount token, where a pod exchange is configured, is
- *  answered by the registrations and the exchange's entries instead (podTrade). For the session
- *  `legion-daemon:<P>` it is the daemon's own token, which the kubernetes provider's daemon entry
- *  mints and acceptance/writer-refusals-broker.ts mints too: the one project P named, and the
- *  scope `legion-status`. Any other session's token names no project and holds no scope. The fake
- *  checks no subject token but a pane's and a pod's, as it verifies no caller; a trade with no
- *  proof key or no session is refused 400, as the broker refuses it. */
+ *  and fakeBrokerOperator. A pane trade must pass `paneTradeRefusal`; it names the rig's configured
+ *  project when present, as a real pane inherits its registrar's project, without daemon scope.
+ *  A pod trade uses the configured registrations and exchange entries (`podTrade`).
+ *  The daemon session `legion-daemon:<P>` names its project and holds `legion-status`.
+ *  Other sessions name no project and hold no scope. The fake checks only pane and pod subject
+ *  tokens. A trade with no proof key or session is refused 400. */
 async function tradeAnswer(request: Request): Promise<Response> {
   const form = new URLSearchParams(await request.text());
   const key = proofKey(request.headers.get("DPoP"));
@@ -402,9 +398,12 @@ async function tradeAnswer(request: Request): Promise<Response> {
     );
   }
   const expiresIn = 3600;
-  const project = session.startsWith(legionDaemonSessionPrefix)
+  const daemon = session.startsWith(legionDaemonSessionPrefix);
+  const project = daemon
     ? session.slice(legionDaemonSessionPrefix.length)
-    : "";
+    : form.get("subject_token_type") === subjectTokenTypePaneSession
+      ? (process.env.FAKE_BROKER_PANE_PROJECT ?? "")
+      : "";
   const token = fakeBrokerToken({
     active: true,
     client_id: "dispatch-token-exchange",
@@ -413,7 +412,8 @@ async function tradeAnswer(request: Request): Promise<Response> {
     person: fakeBrokerOperator,
     project_scope: "named",
     session,
-    ...(project === "" ? {} : { projects: [project], scope: "legion-status" }),
+    ...(project === "" ? {} : { projects: [project] }),
+    ...(daemon && project !== "" ? { scope: "legion-status" } : {}),
   });
   return Response.json({
     access_token: token,

@@ -4,9 +4,7 @@
 // with dispatch_token_broker, the managing architect's pane runs `dispatch issue-update --status
 // todo` on a triage child of its Legion root, and Dispatch accepts the write as that pane's own
 // proven session, which is what Dispatch's child status gate (authorizeChildStatus) asks of an
-// architect. Before this change a tmux pane held only the shared bearer (DISPATCH_TOKEN_FILE),
-// which proves no session, so Dispatch refused the same write 403 STATUS_WRITE_NOT_PERMITTED and a
-// single-node deployment could release no child. scripts/e2e/dispatch-broker.sh runs it.
+// architect.
 //
 // What is real: the broker and Dispatch of dispatch_broker_live_test.go's rig, with Dispatch's
 // parent-status rule on P (DISPATCH_PARENT_STATUS_RULE_PROJECTS); the tmux runtime as boot builds
@@ -22,13 +20,10 @@
 // Three writes of the same move, each while the child is in triage:
 //   - another pane's key: pane A's environment with pane B's key directory trades nothing at the
 //     broker, so no write reaches Dispatch and the child stays triage;
-//   - the shared bearer: pane A's environment with DISPATCH_TOKEN_FILE in place of the broker
-//     variables, as every tmux pane was before, is refused 403 STATUS_WRITE_NOT_PERMITTED;
+//   - the shared bearer: replace pane A's broker variables with DISPATCH_TOKEN_FILE; Dispatch
+//     refuses the write with 403 STATUS_WRITE_NOT_PERMITTED;
 //   - pane A itself: its write is accepted, the child is todo, and the token that carried the write
 //     proves pane A's session.
-//
-// At main c9f4d550, before this change, the last write is refused 403 STATUS_WRITE_NOT_PERMITTED:
-// the pane holds the shared bearer, and no key of its own.
 package daemon
 
 import (
@@ -150,8 +145,7 @@ func tmuxPaneQuote(s string) string {
 
 // tmuxPaneScripts writes the two stand-ins into dir and answers the shim's path and Oh My Pi's.
 // The shim runs the command after its `--` in the directory its --dir names, as the worker shim
-// does, with no stream. Oh My Pi records its arguments, its environment and its session (the
-// --session-id it was started with, or one of its own where none was given, as at main), waits
+// does, with no stream. Oh My Pi records its arguments, its environment and its session, waits
 // for the test to write the issue key into `go`, runs `dispatch issue-update --issue <key>
 // --status todo` with DISPATCH_HOST=omp and DISPATCH_SESSION_ID=<session>, records its output and
 // exit status, and then waits to be killed.
@@ -244,9 +238,8 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 	}
 
 	// The box: its machine identity, a DaemonExchangeAccount subject token, which the daemon's
-	// own Dispatch client trades as well; the state directory; the shared bearer's file, which
-	// every pane was told before; and a tmux server of the proof's own, whose socket directory is
-	// short enough for a socket path.
+	// own Dispatch client trades as well; the state directory; the shared bearer's file; and a
+	// tmux server whose socket directory is short enough for a socket path.
 	subject, _ := r.daemonSubject()
 	stateDir := filepath.Join(r.dir, "state")
 	home := filepath.Join(r.dir, "pane-home")
@@ -373,7 +366,7 @@ func TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession(t *testing.T)
 		t.Fatalf("the child is %s after the write with another pane's key, want triage", got)
 	}
 
-	// 2. The shared bearer, as every tmux pane held it before: Dispatch refuses the move.
+	// The shared bearer does not prove pane A's session.
 	var sharedRun rigRun
 	sharedRecords := r.during(func() {
 		sharedRun = r.command(caller, tmuxPaneEnv(envA, brokerVariable, append(host, "DISPATCH_TOKEN_FILE="+shared)...), "issue-update", "--issue", child.Key, "--status", "todo")

@@ -9,8 +9,8 @@ import { fakeBrokerAnswer, jwkThumbprint } from "../fake-broker-token";
 // POST /v1/oauth/exchange/pane-sessions under the box's machine subject token as its bearer, and
 // releases it at .../release; the pane trades at POST /v1/oauth/token naming the machine the
 // registration answered as its subject, under the pane-session type, beside a DPoP proof of its
-// key. The fake runs as lib/dispatch-broker.sh starts it, with no FAKE_BROKER_* variable at all,
-// on a port the OS chooses. Each case pairs the answer the route gives with a planted control the
+// key. The fake runs on a port the OS chooses, with one scratch project configured for pane trades.
+// Each case pairs the answer the route gives with a planted control the
 // route must refuse. Every test names sessions and bearers of its own: the run's order is random,
 // and a session name stays bound to the bearer that first registered it.
 
@@ -20,6 +20,7 @@ const paneSessionType = "urn:envoy:params:oauth:token-type:pane-session";
 const machineTokenType = "urn:envoy:params:oauth:token-type:kubernetes-service-account";
 
 let server: Subprocess<"ignore", "pipe", "inherit"> | undefined;
+const paneProject = "A2FIXTURE";
 let base = "";
 
 beforeAll(async () => {
@@ -27,6 +28,7 @@ beforeAll(async () => {
   for (const [name, value] of Object.entries(process.env)) {
     if (!name.startsWith("FAKE_BROKER_")) env[name] = value;
   }
+  env.FAKE_BROKER_PANE_PROJECT = paneProject;
   server = Bun.spawn(["bun", join(import.meta.dir, "..", "fake-broker.ts")], {
     env,
     stdout: "pipe",
@@ -408,8 +410,15 @@ describe("a pane's trade at POST /v1/oauth/token", () => {
       client_id: "dispatch-token-exchange",
       jkt: key.jkt,
       session: "pane-trade-1",
+      project_scope: "named",
+      projects: [paneProject],
     });
     expect(answer.scope).toBeUndefined();
+    const ordinary = await paneTrade(machine, "not-a-pane-trade", key.dpop, {
+      subject_token_type: machineTokenType,
+    });
+    expect(ordinary.status).toBe(200);
+    expect(fakeBrokerAnswer(String(ordinary.body.access_token)).projects).toBeUndefined();
     // Control: another key, an unregistered session, another machine and the bearer itself as
     // the subject are each refused.
     expectRefused(await paneTrade(machine, "pane-trade-1", other.dpop));
