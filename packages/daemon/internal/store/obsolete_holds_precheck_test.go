@@ -367,7 +367,7 @@ select issue, 'acme/widgets', substr(issue, 8)::integer, 'legion/' || issue, '01
 // 20261223002503_obsolete_holds, naming the issue, its generation, the plan's version and its
 // tasks, and the check before the upgrade counts it: LEGION-951, at implementing, tasks a and b of
 // version 2. Intake takes no such plan, and a new generation copies none of which no one task takes
-// the merge (workflow's CarriesForward). The controls migrate once LEGION-951 is cleared:
+// the merge (record.CanCarryPlan). The controls migrate once LEGION-951 is cleared:
 // LEGION-952, whose task a stands at its merge with b done (the one such plan whose merge a release
 // takes); LEGION-953, where b needs a; and LEGION-954, a done issue of two such tasks.
 // The issue's hold for its plan's unrecorded needs (hold reason plan-sinks), which this release no

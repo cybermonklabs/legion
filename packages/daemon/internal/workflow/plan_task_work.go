@@ -17,11 +17,29 @@ type firstPlanChoice struct {
 	plan    *record.StoredPlan
 	group   record.Assignment
 	passed  []record.PlanVersion
+	// refused is each plan of another generation that the first step's copy from its start may not
+	// carry (record.CanCarryPlan): neither the plan the step walks nor one it keeps for its work, and
+	// in no passed list, so its rows stay. Its version is told with the plans passed over
+	// (applyFirstPlan).
+	refused []record.PlanVersion
 	kept    []plan.Refusal
 }
 
+// refuses says whether stored, a plan the first step of a run at generation would walk or keep for
+// its work, is of another generation and may not be carried from its start (record.CanCarryPlan),
+// and then keeps its version in c.refused.
+func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) bool {
+	if stored == nil || stored.Version.Generation == generation || record.CanCarryPlan(stored, false) {
+		return false
+	}
+	c.refused = append(c.refused, stored.Version)
+	return true
+}
+
 // selectFirstPlan makes the same choice for a first start and for a plan offered in its place.
-// A plan waiting for release or re-entry has no rows in the generation that will run it yet.
+// A plan waiting for release or re-entry has no rows in the generation that will run it yet. A
+// plan of another generation that the first step's copy may not carry is neither chosen nor kept
+// for its work (refuses).
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
 	var choice firstPlanChoice
 	var err error
@@ -53,6 +71,9 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 	} else if choice.plan == nil {
 		if choice.plan, err = e.ownersPlanForFirstStep(ctx, tx, *issue); err != nil {
 			return firstPlanChoice{}, err
+		}
+		if choice.refuses(choice.plan, issue.Generation) {
+			choice.plan = nil
 		}
 	}
 	if record.OnNextChange(*issue) || !slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation != 0 }) {
@@ -99,6 +120,9 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			if _, keeps := choice.plan.TaskOf(task.Task); defaultGroup || !keeps && (choice.plan != nil || task.Task != plan.DefaultTask) {
 				omitted = append(omitted, reason)
 			}
+		}
+		if len(omitted) != 0 && choice.refuses(stored, issue.Generation) {
+			continue
 		}
 		if len(omitted) == 0 {
 			pass = append(pass, version)

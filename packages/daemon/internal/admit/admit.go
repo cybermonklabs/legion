@@ -2279,7 +2279,7 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // observed head) carry into the new generation, and its promotion starts both its architect and the
 // role of that carried phase. A merged pull request is never observed as merged again, and a review
 // or an acceptance would otherwise rerun work already decided or landed. An orphan whose run walks
-// a plan of two or more tasks, no one of which takes its merge (workflow.CarriesForward), is
+// a plan of two or more tasks, no one of which takes its merge (record.CanCarryPlan), is
 // readmitted without carry, since that run would end done with no merge.
 //
 // An issue leaving another tree, a hand-over or an orphan, carried or not, records that tree
@@ -2323,7 +2323,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
-	// A carried run walks its plan, so a plan the carry may not copy (workflow.CarriesForward: two
+	// A carried run walks its plan, so a plan the carry may not copy (record.CanCarryPlan: two
 	// or more tasks, no one of which takes the issue's merge) keeps the run behind as well: the
 	// orphan is re-admitted without carry, as one that never started a phase is, and its first step
 	// runs the project's default steps and tells its architect the plan it did not take.
@@ -2332,10 +2332,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		if err != nil {
 			return fmt.Errorf("read the plan of re-admitted orphan %s: %w", stored.Key, err)
 		}
-		if carries, why := workflow.CarriesForward(left); !carries {
+		if !record.CanCarryPlan(left, true) {
 			orphan = false
 			a.logOnCommit(ctx, "admission: a re-admitted orphan's run walks a plan of which no one task takes its merge, so it is re-admitted without its run",
-				"issue", stored.Key, "generation", oldGeneration, "version", left.Version.Version, "why", why)
+				"issue", stored.Key, "generation", oldGeneration, "version", left.Version.Version)
 		}
 	}
 	oldBinding := stored.LiveSlotBinding()

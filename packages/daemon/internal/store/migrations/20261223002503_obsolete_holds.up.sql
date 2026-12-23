@@ -24,7 +24,7 @@
 -- that records the needs. Intake takes no such plan, and a new generation copies none from an
 -- earlier one unless one of its tasks takes the merge so: the first step runs the project's default
 -- steps in its place, and an orphan whose run walks one is re-admitted without that run
--- (workflow's CarriesForward). The marks that release kept of workers lost under the hold
+-- (record.CanCarryPlan). The marks that release kept of workers lost under the hold
 -- (processed_events source sinks-held-worker-lost) are deleted: no hold of this release reads them.
 -- A task held at a group of steps that run together (plan_steps.together) is released as any
 -- other where no member past the group's lead stands on an open run whose report the join has not
