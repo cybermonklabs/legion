@@ -203,6 +203,13 @@ filegroup(
 
 # keep
 filegroup(
+    name = "github_runner_image",
+    srcs = glob([".github/runner-image/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# keep
+filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
     visibility = ["//visibility:public"],

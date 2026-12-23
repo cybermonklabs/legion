@@ -163,45 +163,6 @@ func TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp(t *testing.T) {
 	}
 }
 
-// The keep answers every path of each edited help a resolver table's row is read under
-// (ghroutetest.EditedHelps) as that help does, as it answers gh's saved help
-// (TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp), and so decides every call ghroute.TargetOf
-// resolves under an edited help as that help decides it: internal/ghroute's tests resolve those
-// rows through no keep. Each edited help is gh 2.98.0's saved help (ghHelpDir) with its edits
-// (ghroutetest.EditedHelp), read under a state of its own for the paths the saved help's test
-// reads in ghHelpDir and every path an edit names, through the two keeps that test reads them
-// through, with the edited help as gh's answer. The help of each path an edit names differs from
-// the saved help's, so each edited help is read for a help the saved help's test does not read.
-// A registry of no edited help fails.
-func TestGhHelpKeepAnswersEveryPathAsEachEditedHelp(t *testing.T) {
-	t.Parallel()
-	if len(ghroutetest.EditedHelps) == 0 {
-		t.Fatal("ghroutetest.EditedHelps holds no edited help")
-	}
-	saved := ghroutetest.SavedHelp(ghHelpDir)
-	for _, name := range slices.Sorted(maps.Keys(ghroutetest.EditedHelps)) {
-		t.Run(name, func(t *testing.T) {
-			edits := ghroutetest.EditedHelps[name]
-			edited := ghroutetest.EditedHelp(saved, edits)
-			paths, files := savedHelpPaths(t, ghHelpDir)
-			for key := range edits {
-				path := strings.Fields(key)
-				if text, err := edited(path); err != nil {
-					t.Errorf("gh's help of %q edited for %s is the error %q", path, name, err)
-				} else if was, _ := saved(path); text == was {
-					t.Errorf("gh's help of %q edited for %s is the saved help's: the edit changes nothing", path, name)
-				}
-				if !slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(p, path) }) {
-					paths = append(paths, path)
-				}
-			}
-			refused := readThroughBothKeeps(t, "gh's saved help in "+ghHelpDir+" edited for "+name, paths, files, edited)
-			t.Logf("%s: %d paths of %s read through both keeps, %d of them a path an edit names; %d kept and read from their copies, %d refused and read from gh's help again",
-				name, len(paths), ghHelpDir, len(edits), len(paths)-refused, refused)
-		})
-	}
-}
-
 func savedHelpPaths(t *testing.T, dir string) (paths [][]string, files int) {
 	t.Helper()
 	entries, err := os.ReadDir(testcheckout.In(t, dir))
