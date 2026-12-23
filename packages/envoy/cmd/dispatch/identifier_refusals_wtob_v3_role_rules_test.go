@@ -205,4 +205,27 @@ func wtobV3TestWB1PlannedRoleAttempts(t *testing.T) {
 		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, pending, wtobWB1Answer))
 		wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, pending))
 	})
+
+	t.Run("comment-receipt-outside-the-request", func(t *testing.T) {
+		// A comment mention's receipt is appended by the mention's sender, detached from the
+		// request, so a comment plan's failed attempt leaves the comment's created event alone
+		// among the write's events, where a message plan's failed attempt keeps its receipt.
+		const role, holder = "r4-d27-comment-role", "r4-d27-comment-holder"
+		mention := func(events ...r4TableRow) identifierWToBCase {
+			ids := make([]int64, len(events))
+			for i, ev := range events {
+				ids[i], _ = wtobFxInt(wtobFxImage(ev, "after")["id"])
+			}
+			value, want := wtobV3RoleValue(true, nil, role, "attempted", holder, []wtobV3RoleAttempt{{item: "c-1", delivery: "aside", state: "failed", session: holder, n: 1}}, ids)
+			return wtobV3RoleCase(comment, "comment", value, want, "comments", "c-1", events, identifierWToBFixture{
+				AttemptPlans: map[string][]identifierWToBPlannedAttempt{"comment": {{Attempt: 1, Delivery: "aside", State: "failed", Role: role, Holder: holder}}}})
+		}
+		commented := wtobTestEvent(9, "comment.created", nil)
+		wtobTestRunAnswers(t, []wtobTestAnswerCase{
+			{"a-failed-mention-with-the-comment's-event-alone", mention(commented), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"a-failed-mention-with-a-receipt-among-the-write's-events", mention(commented, wtobTestEvent(10, "comment.delivery", nil)), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+			{"a-failed-message-with-its-receipt", send(true, role, holder, attempt("failed", holder, false), []r4TableRow{created, receipt}, plan(role, holder, "failed", false), nil), wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+			{"a-failed-message-without-its-receipt", send(true, role, holder, attempt("failed", holder, false), []r4TableRow{created}, plan(role, holder, "failed", false), nil), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		})
+	})
 }

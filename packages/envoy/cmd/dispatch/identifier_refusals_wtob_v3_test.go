@@ -120,10 +120,14 @@ func wtobSessionOf(p *string) string {
 // api/envoy_resolve.go:176-205, or kept for an unheld holder, :184,263-272). Each attempt targets
 // role:<role> for that holder, and its item is the one message or comment the request minted
 // (wtobMintedItem). B keeps the audience known unless an attempt names no session and was not kept
-// (api/write_recipients.go:251-253). A send the listener settles appends its receipt, and one it
-// leaves pending for the role's holder appends none (awaitRoleHolder,
-// api/message_delivery.go:1127-1145), so the write's events are its post's created event and one
-// receipt for each planned attempt that is not pending.
+// (api/write_recipients.go:251-253). A message's send the listener settles appends its receipt
+// among the write's events, and one it leaves pending for the role's holder appends none
+// (awaitRoleHolder, api/message_delivery.go:1127-1145). A comment mention's receipt is appended by
+// the mention's sender, detached from the request (completeCommentDelivery,
+// api/comment_delivery.go:824-851 at B ccd91893), so the request's capture does not take it
+// (nameWriteRecipients, api/write_recipients.go:110-121). So a message plan's write events are its
+// message.created and one receipt for each planned attempt that is not pending, and a comment
+// plan's are its comment.created alone.
 func wtobPlannedRoleAttempts(c *identifierWToBCase, want expectedWriteRecipients, item expectedRecipientItem, plan []identifierWToBPlannedAttempt) error {
 	role, holder := plan[0].Role, plan[0].Holder
 	if slices.ContainsFunc(plan, func(p identifierWToBPlannedAttempt) bool { return p.Role != role || p.Holder != holder }) {
@@ -155,7 +159,7 @@ func wtobPlannedRoleAttempts(c *identifierWToBCase, want expectedWriteRecipients
 			return fmt.Errorf("attempt %d: %w", i+1, err)
 		}
 		table = minted
-		if p.State != "pending" {
+		if p.State != "pending" && table == "messages" {
 			settled++
 		}
 		allKept = allKept && p.Kept
