@@ -411,12 +411,7 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	}
 }
 
-// The times of the tests of a fetch a read starts ahead of an expiry, each past the run
-// (pastTheRun) so that no read races a window a loaded machine could outlast. An answer is stored
-// for aheadTTL, half of which bounds the lead; a last fetch of aheadFetch makes the lead twice
-// that, under the bound, so the lead is the fetch's own; a stored answer due to expire in
 // withinTheLead is inside it, and one due in outsideTheLead is outside it, though inside the bound
-// a lead of half the TTL would reach.
 const (
 	aheadTTL       = 8 * pastTheRun
 	aheadFetch     = pastTheRun
@@ -424,10 +419,6 @@ const (
 	outsideTheLead = 3 * pastTheRun
 )
 
-// seedStoredAnswer stores an answer listing ses-old holding sre as a fetch sent at the database's
-// now() stores one (storeRouteRoster), under served's answered TTL, and moves its expiry to left
-// past that clock (storedRosterExpiresIn). No fetch of served made it, so served's last fetch
-// (rosterCache.took) is as it was.
 func seedStoredAnswer(t *testing.T, served *server, left time.Duration) {
 	t.Helper()
 	sent := databaseNow(t, served.deps.Store.Pool)
@@ -438,9 +429,6 @@ func seedStoredAnswer(t *testing.T, served *server, left time.Duration) {
 	storedRosterExpiresIn(t, served, left)
 }
 
-// storedRosterExpiresIn moves the stored listener answer's expiry to left past the database's
-// now(), as expireStoredRoster moves it into the past: the row is fresh for left more on the clock
-// its window is judged on.
 func storedRosterExpiresIn(t *testing.T, served *server, left time.Duration) {
 	t.Helper()
 	tag, err := served.deps.Store.Pool.Exec(context.Background(), `update route_roster set expires_at = now() + make_interval(secs => $1::float8)`, left.Seconds())
@@ -449,8 +437,6 @@ func storedRosterExpiresIn(t *testing.T, served *server, left time.Duration) {
 	}
 }
 
-// storedRosterAnswer reads whether the stored listener answer is an answer rather than a silence,
-// and its sent_at.
 func storedRosterAnswer(t *testing.T, served *server) (answered bool, sent time.Time) {
 	t.Helper()
 	if err := served.deps.Store.Pool.QueryRow(context.Background(), `select answered, sent_at from route_roster`).Scan(&answered, &sent); err != nil {
@@ -459,15 +445,12 @@ func storedRosterAnswer(t *testing.T, served *server) (answered bool, sent time.
 	return answered, sent
 }
 
-// setLastFetch sets how long served's last fetch took (rosterCache.took), as a fetch that ran
-// that long leaves it: the lead is twice it, at most half the answered TTL.
 func setLastFetch(served *server, took time.Duration) {
 	served.rosters.mu.Lock()
 	defer served.rosters.mu.Unlock()
 	served.rosters.took = took
 }
 
-// rosterFetchInFlight is served's fetch in flight, nil when none is.
 func rosterFetchInFlight(served *server) *rosterFetch {
 	served.rosters.mu.Lock()
 	defer served.rosters.mu.Unlock()
@@ -630,7 +613,6 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 		t.Fatalf("after the early fetch failed the row holds answered=%t sent at %s, want the fresh answer sent at %s", answered, sent, answerSent)
 	}
 
-	// The early fetch kept its own run as the last fetch; the lead is set again to cover the answer.
 	setLastFetch(served, aheadFetch)
 	if got := sreReach(readRoster(t, served, context.Background())); got != "live ses-sre" {
 		t.Fatalf("a read inside the TTL after the early fetch failed read %s, want the stored answer's live ses-sre", got)
@@ -670,10 +652,8 @@ func TestAnEarlyFetchWhoseListenerFailsStoresNoSilenceWhileTheAnswerIsFresh(t *t
 func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		fail func(http.ResponseWriter)
-		// code, reason and retryAfter are the agents list's refusal of that failure, and the
-		// reason and Retry-After its stored silence carries.
+		name                     string
+		fail                     func(http.ResponseWriter)
 		code, reason, retryAfter string
 	}{
 		{
@@ -783,7 +763,6 @@ func TestAnAgentsPageThatAsksTheListenerItselfAnswersItsFailureOverAFreshStoredA
 	listener := newRosterListener(t)
 	listener.answers(t, []envoy.Session{{SessionID: "ses-sre", Title: "worker", Roles: []string{"sre"}, LastSeen: 1}})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url, listenerRosterUncached: true})
-	// pastTheRun, so the answer the first page stores is inside its TTL for the whole run.
 	served.rosters.ttl = pastTheRun
 
 	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents", nil, "alice"); response.Code != http.StatusOK {

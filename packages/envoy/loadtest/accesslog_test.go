@@ -84,8 +84,6 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 		t.Errorf("the 304 line read as %+v", l)
 	}
 
-	// Other lines of Dispatch's log, and a JSON line, are no request lines; a request line that
-	// does not read is refused by its number.
 	mixed := strings.Join([]string{
 		`time=2026-12-03T08:00:00.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:10005`,
 		`{"time":"2026-12-03T08:00:00Z","level":"INFO","msg":"dispatch: rate reading"}`,
@@ -96,13 +94,11 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Route != "/api/v1/whoami" {
 		t.Fatalf("a log of mixed lines read as %+v, %v; want the one request line", got, err)
 	}
-	// A line with two fields that do not read is refused naming the first in the log's order.
 	broken := mixed + "\n" + strings.NewReplacer("elapsed_ms=3", "elapsed_ms=three", "db_ms=1", "db_ms=one").Replace(accessText(time.Now(), "GET", "/api/v1/whoami", 200, 3))
 	if _, err := readAccessLog(strings.NewReader(broken), time.Time{}, time.Time{}); err == nil || !strings.Contains(err.Error(), "line 5") ||
 		!strings.Contains(err.Error(), `elapsed_ms "three"`) || strings.Contains(err.Error(), "db_ms") {
 		t.Fatalf("a request line whose elapsed_ms and db_ms do not read was refused with %v, want its line and its first field, elapsed_ms", err)
 	}
-	// The window keeps the lines whose time is in it, its bounds included.
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	window := strings.Join([]string{
 		accessText(at.Add(-time.Second), "GET", "/api/v1/whoami", 200, 1),
@@ -116,7 +112,6 @@ func TestTheAccessLogReaderReadsEveryShapeOfLine(t *testing.T) {
 	}
 }
 
-// readFixture reads the request lines of testdata/accesslog/name.
 func readFixture(t *testing.T, name string) []accessLine {
 	t.Helper()
 	f, err := os.Open(filepath.Join("testdata", "accesslog", name))
@@ -131,14 +126,11 @@ func readFixture(t *testing.T, name string) []accessLine {
 	return lines
 }
 
-// accessText is one request line as Dispatch's text handler writes it, with the fields of the
-// production fixture's lines.
 func accessText(at time.Time, method, route string, status int, elapsedMs int64) string {
 	return fmt.Sprintf(`time=%s level=INFO msg="dispatch: request" method=%s route=%s path=%s caller_kind=token caller=person@example.com host=<name>.<tailnet>.ts.net address=192.0.2.1 peer=192.0.2.2 user_agent="loadgen test" status=%d elapsed_ms=%d bytes=10 db_ms=1 db_calls=1 db_wait_ms=0 roster_wait_ms=0`,
 		at.UTC().Format("2006-01-02T15:04:05.000Z07:00"), method, route, strings.ReplaceAll(route, "{key}", "LGA-1"), status, elapsedMs)
 }
 
-// accessLogOf writes n lines of route, the i'th taking elapsed(i) ms and status(i), as one log.
 func accessLogOf(route string, n int, elapsed func(int) int64, status func(int) int) string {
 	var b strings.Builder
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
@@ -149,7 +141,6 @@ func accessLogOf(route string, n int, elapsed func(int) int64, status func(int) 
 	return b.String()
 }
 
-// judged reads log and judges each of its routes with the offers given (nil: none known).
 func judged(t *testing.T, log string, mix *routeMix, offered map[string]int) map[string]routeReport {
 	t.Helper()
 	out := map[string]routeReport{}
@@ -168,7 +159,6 @@ func ok(int) int { return 200 }
 // percentiles are by nearest rank.
 func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
 	t.Parallel()
-	// 1 to 100 ms: nearest rank puts p50 at 50, p95 at 95 and p99 at 99.
 	if r := reportRoute("GET /x", judgedLines(t, accessLogOf("/x", 100, func(i int) int64 { return int64(i + 1) }, ok)), -1); r.P50Ms != 50 || r.P95Ms != 95 || r.P99Ms != 99 {
 		t.Fatalf("1 to 100 ms read p50 %d, p95 %d, p99 %d; want 50, 95, 99 by nearest rank", r.P50Ms, r.P95Ms, r.P99Ms)
 	}
@@ -206,8 +196,6 @@ func TestTheAccessLogJudgeFailsARouteOverItsLimit(t *testing.T) {
 			}
 		})
 	}
-	// A route of the mix that served nothing fails, and one that refused requests (a 429, a 404 a
-	// mix names) fails too, since it measured a refusal and not the read.
 	mix, err := parseRouteMix("test", "1 cli agent GET /api/v1/whoami\n1 cli agent GET /api/v2/me\n")
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +259,6 @@ func TestTheAccessLogJudgeFailsAnUnderDrivenRoute(t *testing.T) {
 	if comments.Offered != 100 || comments.Completed != 95 || len(comments.Failures) != 0 {
 		t.Fatalf("a route that served 95 of 100 judged %+v, want a pass at the bound", comments)
 	}
-	// Without a summary no offer is known and none is judged on it.
 	if r := judged(t, log, &mix, nil)["GET /api/v1/whoami"]; r.Offered != -1 || len(r.Failures) != 0 {
 		t.Fatalf("with no summary.json whoami judged %+v, want no offer and a pass", r)
 	}

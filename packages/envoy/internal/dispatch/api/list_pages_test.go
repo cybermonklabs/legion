@@ -31,26 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// list_pages_test.go holds the agents, marks and comment lists of /api/v2 to reading at most one
-// page of rows in SQL. Each test reads through the HTTP handler and SQL alone, and names the kept
-// tables and indexes (agent_roster, agent_activity, user_agent_unread, comments_artifact_created,
-// comment_anchor_artifacts) only in SQL text and in the names it compares a plan's with, so the
-// same file runs on the base tree, where each of its tests of what the head changes fails, naming
-// the rows a page read, the table it lacks or the position it refuses, and at the head, where all
-// pass.
-// What a page read is counted by rows_read_test.go's measure, on the custom and the generic plan,
-// and each test logs it for every page it measures, so a `-v` run gives the figures of the pull
-// request's measurement table.
-//
-// The corpus is listseed's, written once per test binary into a template every test clones
-// (storetest.OpenFrom) and vacuumed there, so its visibility map and statistics are every clone's:
-// at its TestSizes for the pages' tests (listPagesTemplate), and at rosterSizes for the agents
-// rows (rosterTemplate), whose stand-in listener answers a roster it holds whole.
-
-// seededTemplate is a corpus listseed writes once per test binary into a template every test
-// clones (storetest.OpenFrom): its key and sizes, and, once built, what it holds and how long its
-// seed and its vacuum took. OpenFrom builds it inside its once, which every caller passes before
-// it reads these.
 type seededTemplate struct {
 	key              string
 	sizes            func() listseed.Sizes
@@ -60,15 +40,10 @@ type seededTemplate struct {
 }
 
 var (
-	// listPagesTemplate is the corpus of every test here but the agents rows'.
 	listPagesTemplate = &seededTemplate{key: "the list pages' corpus (listseed.TestSizes)", sizes: listseed.TestSizes}
-	// rosterTemplate is the corpus of the roster's rows here and of the kept values' tests
-	// (agents_projection_test.go, unread_counter_test.go, comment_anchor_artifacts_test.go): a roster
-	// small enough that each row's stand-in listener answers it whole.
-	rosterTemplate = &seededTemplate{key: "the agents rows' roster corpus (rosterSizes)", sizes: rosterSizes}
+	rosterTemplate    = &seededTemplate{key: "the agents rows' roster corpus (rosterSizes)", sizes: rosterSizes}
 )
 
-// rosterSizes is a roster of 300 sessions with a little of everything else.
 func rosterSizes() listseed.Sizes {
 	few := listseed.Person{Threads: 4, ThreadSessions: 2, IssueMarks: 2, DocumentMarks: 2, ThreadMarks: 2, MessageMarks: 1, AskMarks: 2}
 	return listseed.Sizes{
@@ -77,8 +52,6 @@ func rosterSizes() listseed.Sizes {
 	}
 }
 
-// open is a store on a clone of the template, which it builds first where no test has, and the
-// corpus the template holds.
 func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
 	t.Helper()
 	database := storetest.OpenFrom(t, s.key, func(databaseURL string) error { return s.build(t, databaseURL) })
@@ -87,10 +60,6 @@ func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
 	return database, s.corpus
 }
 
-// build migrates the template databaseURL names with this tree's runner, seeds it and vacuums it
-// until the visibility map marks every page of its tables all-visible, so an index-only scan of a
-// clone fetches from the heap only the rows its test wrote. It closes its pool before it returns,
-// as storetest.OpenFrom requires of a template.
 func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -108,9 +77,6 @@ func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	}
 	s.seeded = time.Since(began)
 	began = time.Now()
-	// Flush the seed's asynchronous commits (the test server runs synchronous_commit=off) before
-	// vacuuming so VACUUM can set every page's hint bits and mark the visibility map all-visible
-	// (delivery/run_jobs_plan_test.go, requireTheNamedJobsReadIsIndexOnly).
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the template's log flush: %w", err)
@@ -124,20 +90,6 @@ func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the template's log flush: %w", err)
 	}
-	// The vacuum runs until pg_class counts every page all-visible, so that an index-only scan of a
-	// clone fetches from the heap only what its test wrote. Otherwise two reads a test compares can
-	// differ by where their rows fell rather than by what they read: with one plain vacuum,
-	// TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand failed two runs of five in the
-	// pod, its two people's index-only scans fetching different counts of heap rows for the same
-	// index entries (6 and 3 of user_agent_pin's 6, then 4 and 2 of user_agent_state's 4). Two
-	// causes leave a page unmarked, each seen on this seed in the pod:
-	//   - a page whose dead rows a plain vacuum prunes to dead line pointers but does not reclaim,
-	//     since it skips the index pass when so few pages hold dead rows (issues kept 355 of its 356
-	//     pages all-visible through four plain vacuums, its 5 dead rows on one page);
-	//     index_cleanup on makes every vacuum run the index pass, which reclaims them;
-	//   - a page the first vacuum left that the second marks (the last two pages of messages), as
-	//     requireTheNamedJobsReadIsIndexOnly (delivery/run_jobs_plan_test.go) vacuums again until
-	//     every page of its table is all-visible.
 	testwait.Until(t, "every page of the template's tables all-visible", func() (string, bool) {
 		s.vacuums++
 		if _, err := database.Pool.Exec(ctx, `vacuum (analyze, index_cleanup on)`); err != nil {
@@ -157,8 +109,6 @@ func (s *seededTemplate) build(t testing.TB, databaseURL string) error {
 	return nil
 }
 
-// newRecordedRig is a server over database whose every statement is recorded, built from options
-// with its store set; a non-nil roster is what its stand-in listener answers.
 func newRecordedRig(t *testing.T, database *store.Store, options testServerOptions, roster []envoy.Session) recordedRig {
 	t.Helper()
 	sent := &storetest.SentStatements{}
@@ -167,16 +117,12 @@ func newRecordedRig(t *testing.T, database *store.Store, options testServerOptio
 		options.envoyURL, _ = sessionsListener(t, listenerAnswer(t, roster))
 	}
 	handler, _, _, served := newRegisteredTestServer(t, options)
-	// register starts takeBootMark asynchronously on options.store; wait for it before any
-	// measured request runs so its background `select max(id) from events` cannot land inside one
-	// request's recorded statements and not another's.
 	if served.bootMark != nil {
 		testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
 	}
 	return recordedRig{handler: handler, database: database, sent: sent}
 }
 
-// listenerAnswer is roster as the listener answers GET /v1/sessions.
 func listenerAnswer(t *testing.T, roster []envoy.Session) string {
 	t.Helper()
 	encoded, err := json.Marshal(roster)
@@ -186,8 +132,6 @@ func listenerAnswer(t *testing.T, roster []envoy.Session) string {
 	return string(encoded)
 }
 
-// rosterOrder is roster's session ids in the agents list's order: the newest heartbeat first, then
-// by session id in byte order.
 func rosterOrder(roster []envoy.Session) []string {
 	sorted := slices.Clone(roster)
 	slices.SortStableFunc(sorted, func(left, right envoy.Session) int {
@@ -200,7 +144,6 @@ func rosterOrder(roster []envoy.Session) []string {
 	return ids
 }
 
-// agentsPage is a page of GET /api/v2/agents, its items as the route wrote them.
 type agentsPage struct {
 	Items  []json.RawMessage `json:"items"`
 	Total  int               `json:"total"`
@@ -208,7 +151,6 @@ type agentsPage struct {
 	Offset int               `json:"offset"`
 }
 
-// agentRow is what the tests read of one agents row.
 type agentRow struct {
 	SessionID    string  `json:"session_id"`
 	LastSeen     int64   `json:"last_seen"`
@@ -216,22 +158,17 @@ type agentRow struct {
 	LastActivity *string `json:"last_activity"`
 }
 
-// position is the row's position in GET /api/v2/agents.
 func (row agentRow) position() string { return rosterRow{row.LastSeen, row.SessionID}.position() }
 
-// rosterRow is what a position of GET /api/v2/agents names of a session: its last_seen, in epoch
-// milliseconds as the listener answers it and agent_roster holds it, and its id.
 type rosterRow struct {
 	lastSeen  int64
 	sessionID string
 }
 
-// position is `<last_seen>,<session_id>`, last_seen written as RFC3339 in UTC to the millisecond.
 func (row rosterRow) position() string {
 	return time.UnixMilli(row.lastSeen).UTC().Format("2006-01-02T15:04:05.000Z07:00") + "," + row.sessionID
 }
 
-// agentRosterRows is the rows agent_roster holds, in the agents list's order.
 func agentRosterRows(t *testing.T, database *store.Store) []rosterRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -250,10 +187,6 @@ func agentRosterRows(t *testing.T, database *store.Store) []rosterRow {
 	return stored
 }
 
-// walkAgentsByAfter reads GET /api/v2/agents limit rows at a time, from the first page and then
-// after the last row of each page, until a page answers fewer than limit, holding each page to the
-// roster's total and offset 0. It answers the rows the pages answered, in order, and how many pages
-// it read.
 func walkAgentsByAfter(t *testing.T, handler http.Handler, limit, total int) ([]json.RawMessage, int) {
 	t.Helper()
 	var walked []json.RawMessage
@@ -279,10 +212,6 @@ func walkAgentsByAfter(t *testing.T, handler http.Handler, limit, total int) ([]
 	}
 }
 
-// walkAgentsByBefore reads GET /api/v2/agents limit rows at a time from the end of the list: before
-// start, a position past the roster's oldest session, and then before the first row of each page,
-// until a page answers fewer than limit, holding each page to the roster's total and offset 0. It
-// answers the rows the pages answered, in the list's order, and how many pages it read.
 func walkAgentsByBefore(t *testing.T, handler http.Handler, limit, total int, start string) ([]json.RawMessage, int) {
 	t.Helper()
 	var read [][]json.RawMessage
@@ -312,8 +241,6 @@ func walkAgentsByBefore(t *testing.T, handler http.Handler, limit, total int, st
 	}
 }
 
-// requireWalkedList holds the rows a walk of GET /api/v2/agents answered, named what, to list,
-// GET /api/v1/agents's rows, row for row and byte for byte.
 func requireWalkedList(t *testing.T, what string, walked, list []json.RawMessage) {
 	t.Helper()
 	if len(walked) != len(list) {
@@ -326,7 +253,6 @@ func requireWalkedList(t *testing.T, what string, walked, list []json.RawMessage
 	}
 }
 
-// agentRowsOf reads items as agents rows.
 func agentRowsOf(t *testing.T, items []json.RawMessage) []agentRow {
 	t.Helper()
 	rows := make([]agentRow, len(items))
@@ -338,7 +264,6 @@ func agentRowsOf(t *testing.T, items []json.RawMessage) []agentRow {
 	return rows
 }
 
-// sessionIDsOf is the session ids of rows, in order.
 func sessionIDsOf(rows []agentRow) []string {
 	ids := make([]string, len(rows))
 	for index, row := range rows {
@@ -347,7 +272,6 @@ func sessionIDsOf(rows []agentRow) []string {
 	return ids
 }
 
-// tableExists is whether the database holds the table name.
 func tableExists(t testing.TB, database *store.Store, name string) bool {
 	t.Helper()
 	var exists bool
@@ -357,8 +281,6 @@ func tableExists(t testing.TB, database *store.Store, name string) bool {
 	return exists
 }
 
-// indexDefinition is pg_get_indexdef of the index name and whether it is its table's primary key,
-// "" and false where no index has the name.
 func indexDefinition(t testing.TB, database *store.Store, name string) (string, bool) {
 	t.Helper()
 	var definition string
@@ -374,7 +296,6 @@ func indexDefinition(t testing.TB, database *store.Store, name string) (string, 
 	return definition, primary
 }
 
-// indexKey is the key list of an index definition, normalized as normalizedKey writes one.
 func indexKey(definition string) string {
 	using := strings.Index(definition, " USING ")
 	if using < 0 {
@@ -400,15 +321,12 @@ func indexKey(definition string) string {
 	return ""
 }
 
-// normalizedKey is a key list in lower case with no space, no parenthesis and no ::text cast, so
-// the catalog's deparsed key and the key a test writes compare equal.
 func normalizedKey(key string) string {
 	key = strings.ToLower(strings.Join(strings.Fields(key), ""))
 	key = strings.ReplaceAll(key, "::text", "")
 	return strings.NewReplacer("(", "", ")", "").Replace(key)
 }
 
-// readsThroughIndex is whether one of indexes is name or has the key key.
 func readsThroughIndex(t testing.TB, database *store.Store, indexes map[string]bool, name, key string) bool {
 	t.Helper()
 	for index := range indexes {
@@ -422,7 +340,6 @@ func readsThroughIndex(t testing.TB, database *store.Store, indexes map[string]b
 	return false
 }
 
-// The kept tables and indexes of the head, by the names a plan gives them.
 const (
 	agentRosterTable      = "agent_roster"
 	agentActivityTable    = "agent_activity"
@@ -439,12 +356,6 @@ const (
 	anchorCommentsKey     = "issue_key, artifact_id, created_at, comment_id"
 )
 
-// requireAgentsPageRead holds what one page of GET /api/v2/agents read, named what, to its page of
-// limit sessions on both plans: agent_roster's rows through the index (last_seen desc, session_id
-// collate "C"), agent_activity's through its primary key, and nothing of asks or events. A
-// statement that reads agent_roster answers no more than the page, so no Go code cuts the page
-// from a longer list; the handler's read of the roster row, which says only whether the listener
-// answered, reads route_roster and is no such statement.
 func requireAgentsPageRead(t *testing.T, database *store.Store, reads requestReads, what string, limit int) {
 	t.Helper()
 	if !tableExists(t, database, agentRosterTable) {
@@ -528,30 +439,21 @@ func TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex(t *testin
 	}
 }
 
-// rosterShape is one roster of the list pages' corpus's 22,890 sessions that the agents page tests
-// read: the seed's, where reshape is nil, or the seed's sessions with the last_seen values reshape
-// gives them.
 type rosterShape struct {
 	name    string
 	reshape func(t *testing.T, sessions []envoy.Session) []envoy.Session
 }
 
-// agentsRosterShapes are the rosters the agents page is read over: the seed's two sessions to each
-// last_seen, one last_seen for every session, and groups of one last_seen of 1 to 9,000 sessions.
-// In the last two a position stands inside a group that a read from its last_seen alone passes up
-// to the position, row by row.
 var agentsRosterShapes = []rosterShape{
 	{name: "the seed's two sessions to each last_seen"},
 	{name: "one last_seen for every session", reshape: oneLastSeen},
 	{name: "groups of one last_seen of 1 to 9,000 sessions", reshape: lastSeenGroups},
 }
 
-// newestLastSeen is the newest last_seen of sessions.
 func newestLastSeen(sessions []envoy.Session) int64 {
 	return slices.MaxFunc(sessions, func(left, right envoy.Session) int { return cmp.Compare(left.LastSeen, right.LastSeen) }).LastSeen
 }
 
-// oneLastSeen is sessions, each seen at the newest last_seen among them.
 func oneLastSeen(_ *testing.T, sessions []envoy.Session) []envoy.Session {
 	shaped := slices.Clone(sessions)
 	newest := newestLastSeen(sessions)
@@ -561,15 +463,8 @@ func oneLastSeen(_ *testing.T, sessions []envoy.Session) []envoy.Session {
 	return shaped
 }
 
-// lastSeenGroupSizes are the sizes of the groups lastSeenGroups gives one last_seen, newest first.
-// The large ones hold the positions the agents page tests read from, the small ones lie between
-// them, and together they hold listseed.TestSizes' 22,890 sessions.
 var lastSeenGroupSizes = []int{1, 2, 150, 1, 3, 9000, 2, 40, 1, 4000, 5, 2, 700, 1, 8800, 3, 179}
 
-// lastSeenGroups is sessions dealt to lastSeenGroupSizes' groups in an order that is not their ids'
-// (index × 7919 mod the roster's size, as listseed spreads its sessions), each group seen a second
-// before the one ahead of it. The groups span 16 s, so a store that moves every session by a 90 s
-// heartbeat cycle moves each one past every group's old last_seen.
 func lastSeenGroups(t *testing.T, sessions []envoy.Session) []envoy.Session {
 	t.Helper()
 	total := 0
@@ -592,7 +487,6 @@ func lastSeenGroups(t *testing.T, sessions []envoy.Session) []envoy.Session {
 	return shaped
 }
 
-// open is a clone of the list pages' corpus whose stored roster has the shape, and that roster.
 func (shape rosterShape) open(t *testing.T) (*store.Store, []envoy.Session) {
 	t.Helper()
 	database, corpus := listPagesTemplate.open(t)
@@ -604,8 +498,6 @@ func (shape rosterShape) open(t *testing.T) (*store.Store, []envoy.Session) {
 	return database, roster
 }
 
-// storeRoster stores roster, named what, as the listener's newest answer with the statement every
-// build stores one with (frozenStoreRoster), which moves agent_roster to it.
 func storeRoster(t *testing.T, database *store.Store, roster []envoy.Session, what string) {
 	t.Helper()
 	encoded, err := json.Marshal(roster)
@@ -656,7 +548,6 @@ func TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost(t *testin
 	}
 }
 
-// rosterIDs is the session ids of rows, in order.
 func rosterIDs(rows []rosterRow) []string {
 	ids := make([]string, len(rows))
 	for index, row := range rows {
@@ -770,45 +661,10 @@ func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 	}
 }
 
-// agentsPageHeapBound is the most heap rows of agent_roster a page of limit sessions may read
-// after stores that moved sessions with no vacuum since. Until a vacuum, each store that moves a
-// session leaves its old version behind, with an entry in agent_roster_last_seen_session and one
-// in agent_roster_pkey, and a read fetches from the heap at most each entry it passes. The page
-// reads each of its rows through both indexes:
-//   - agent_roster_pkey, probed once for each row of the page, holds that session's live entry
-//     and one for each version a store left: at most limit × (1 + stores);
-//   - agent_roster_last_seen_session, read from the position, passes the page's live entries and
-//     the old versions where it reads: about limit × (1 + stores) (agentsPageIndexBound).
-//
-// So limit × (2 + 2 × stores), whatever the page's position. The measure counts of each
-// primary-key probe only the live row it answers (rows_read_test.go), which leaves limit × stores
-// to spare for the old entries of the other index: how many of them a read fetches depends on
-// where old versions fell, but not on how many sessions come before the page.
 func agentsPageHeapBound(limit, stores int) int { return limit * (2 + 2*stores) }
 
-// agentsPageIndexBound is the most entries of agent_roster_last_seen_session a page of limit
-// sessions may take after stores that moved sessions with no vacuum since: its own live entries,
-// and the old versions the stores left where it reads. A store moves sessions forward, so it
-// leaves each old version below its session's new one. In the seed's roster, two sessions a
-// second over three hours, a store that moves sessions by 5 s or by 90 s leaves its old versions
-// as dense as the live ones, about limit of them per store in a span that holds limit live
-// entries; the end page reads on below the roster's oldest session through the old versions
-// within 90 s of it, 180 at two sessions a second, so the end page of 90 sessions passes some 300
-// old entries, under limit × stores. In the rosters of one last_seen and of groups, which span
-// less than 90 s, the store that moves 1 session in 18 by 5 s leaves 1 old version among some 17
-// live ones, and the one that moves every session by 90 s leaves every old version below every
-// live one. So limit × (1 + stores) wherever a page from a position reads, but for the end page of
-// those two rosters after that store, which passes every old version below the oldest session to
-// find the end of the list, as any read that finds it does.
 func agentsPageIndexBound(limit, stores int) int { return limit * (1 + stores) }
 
-// positionRead is what the statements of one request read of agent_roster, each run again as a
-// prepared statement under the plan_cache_mode mode and explained with ANALYZE and BUFFERS: the
-// rows a filter removed from a scan of the table, the entries agent_roster_last_seen_session
-// answered its scans, and the rows its index-only scans fetched from the heap. The entries are
-// the index's own count for the transaction the run is in (pg_stat_get_xact_tuples_returned),
-// which takes in an entry whose row the heap shows dead and one a filter removes, where a plan's
-// rows count neither; less those the planner took to make the plan (runPreparedUnder).
 type positionRead struct {
 	mode                       string
 	filtered, entries, fetched float64
@@ -819,10 +675,6 @@ func (read positionRead) String() string {
 		read.mode, read.filtered, agentRosterTable, read.entries, agentRosterIndex, read.fetched)
 }
 
-// positionReads runs each read among statements, the statements one request sent, again on a
-// connection of database's own under force_custom_plan and under force_generic_plan, and answers
-// what each mode read of agent_roster (positionRead). A statement the read-only transaction
-// refuses is a write, and is not counted.
 func positionReads(t *testing.T, database *store.Store, statements []storetest.SentStatement) []positionRead {
 	t.Helper()
 	ctx := context.Background()
@@ -855,9 +707,6 @@ func positionReads(t *testing.T, database *store.Store, statements []storetest.S
 	return reads
 }
 
-// preparedParameters is the types of statement's parameters, those the server infers for its
-// text as it inferred them for the server's own prepare, and each bound value as the literal the
-// server quotes it as (boundLiteral), which a prepared statement's EXECUTE names.
 func preparedParameters(t *testing.T, ctx context.Context, connection *pgxpool.Conn, statement storetest.SentStatement) ([]string, []string) {
 	t.Helper()
 	conn := connection.Conn().PgConn()
@@ -883,15 +732,6 @@ func preparedParameters(t *testing.T, ctx context.Context, connection *pgxpool.C
 	return types, literals
 }
 
-// runPreparedUnder prepares statement as name with the parameter types types and runs it with the
-// values literals under plan_cache_mode mode, explained with ANALYZE and BUFFERS, in a read-only
-// transaction that it rolls back. It answers the plan and how many entries of
-// agent_roster_last_seen_session the run took, or false where the read-only transaction refuses
-// the statement. A custom plan is made at each run, and to estimate a range of last_seen the
-// planner reads entries at an end of the index (selfuncs.c, get_actual_variable_range), so under
-// force_custom_plan the entries an EXPLAIN without ANALYZE took first, which makes the plan and
-// runs none of it, are taken off; under force_generic_plan that EXPLAIN makes the plan the run
-// then reuses.
 func runPreparedUnder(t *testing.T, ctx context.Context, connection *pgxpool.Conn, mode, name, statement string, types, literals []string) (json.RawMessage, int64, bool) {
 	t.Helper()
 	parameters, values := "", ""
@@ -944,10 +784,6 @@ func runPreparedUnder(t *testing.T, ctx context.Context, connection *pgxpool.Con
 	return explaintest.OnePlan(t, raw), taken, true
 }
 
-// vacuumRoster vacuums and analyzes agent_roster as the list pages' template is vacuumed
-// (seededTemplate.build): after a commit that flushes the log, since the test server commits
-// asynchronously and a vacuum marks a page all-visible only once the commits of its rows are on
-// disk.
 func vacuumRoster(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1035,12 +871,6 @@ func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing
 	}
 }
 
-// requireAgentsPagesReadFromTheirPositions reads the pages of
-// TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats over roster, which agent_roster
-// holds after state, stores the stores since a vacuum, and holds each to its sessions and its
-// bounds, but for the page after a position 90 sessions from the end, whose bounds it holds only
-// where endBounded is set. After a store, it walks every page by after
-// (TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost walks the rosters with none).
 func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Store, roster []envoy.Session, state string, stores int, endBounded bool) {
 	t.Helper()
 	order := rosterOrder(roster)
@@ -1119,8 +949,6 @@ func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Stor
 	}
 }
 
-// frozenStoreRoster is the base's storeRouteRosterQuery (internal/dispatch/api/
-// issue_route_status.go at 5273c550), word for word: how a test stores a roster as each build does.
 const frozenStoreRoster = `
 	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
 	values ($1::boolean, $2::jsonb, $3::timestamptz,
@@ -1147,9 +975,6 @@ func TestTheListSeedStoresItsRosterWithTheStatementTheServerDoes(t *testing.T) {
 	}
 }
 
-// changedRoster is roster as a later listener answer has it: the last seven sessions gone, three
-// new ones named after label, and every fifth session's heartbeat an hour newer, which moves it in
-// the list's order.
 func changedRoster(roster []envoy.Session, label string) []envoy.Session {
 	changed := slices.Clone(roster[:len(roster)-7])
 	newest := int64(0)
@@ -1168,8 +993,6 @@ func changedRoster(roster []envoy.Session, label string) []envoy.Session {
 	return changed
 }
 
-// requireRosterPage holds response to the 200 page of limit of roster that GET /api/v2/agents
-// answers from its first row.
 func requireRosterPage(t *testing.T, response *httptest.ResponseRecorder, roster []envoy.Session, limit int, which string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -1184,7 +1007,6 @@ func requireRosterPage(t *testing.T, response *httptest.ResponseRecorder, roster
 	}
 }
 
-// requireRosterStored holds the stored roster row to roster's sessions.
 func requireRosterStored(t *testing.T, database *store.Store, roster []envoy.Session, which string) {
 	t.Helper()
 	var encoded []byte
@@ -1201,8 +1023,6 @@ func requireRosterStored(t *testing.T, database *store.Store, roster []envoy.Ses
 	}
 }
 
-// requirePageReadFromAgentRoster holds the request's statements to reading agent_roster, the one
-// statement every page of GET /api/v2/agents is.
 func requirePageReadFromAgentRoster(t *testing.T, database *store.Store, reads requestReads, what string) {
 	t.Helper()
 	switch {
@@ -1269,10 +1089,6 @@ func TestTheV2AgentsPageAnswersTheRosterTheRequestAccepted(t *testing.T) {
 		database, corpus := rosterTemplate.open(t)
 		rig := newRecordedRig(t, database, testServerOptions{}, corpus.Sessions)
 		newer := changedRoster(corpus.Sessions, "newer")
-		// The page waits on a lock the test holds on the first table it reads after the
-		// roster row: agent_roster where the database has it, and asks, which the base's
-		// aggregates read next, where it does not. The newer roster is stored under that lock,
-		// in the same transaction, and committed before the page reads on.
 		held := "asks"
 		if tableExists(t, database, agentRosterTable) {
 			held = agentRosterTable
@@ -1349,9 +1165,6 @@ func TestTheV2AgentsPageAnswersTheRosterTheRequestAccepted(t *testing.T) {
 	})
 }
 
-// frozenAgentOpenAskCounts and frozenAgentLastActivity are the base's agentOpenAskCounts statement
-// and agentLastActivityQuery (internal/dispatch/api/agents.go at 5273c550), word for word: the live
-// reads the kept counts must answer each reader as.
 const (
 	frozenAgentOpenAskCounts = `
 		select a.author->>'id', count(*)::int
@@ -1446,11 +1259,6 @@ func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
 	}
 }
 
-// The base's statements of each stored kind's marks (internal/dispatch/api/v2_me.go at
-// 5273c550: issueMarksQuery, documentMarksQuery, threadMarksQuery, messageMarksQuery and
-// askMarksQuery) and of the agent kind's (state.go's userAgentStatesQuery over
-// unread_replies.go's unreadDirectRepliesCTE), word for word: the whole list a walk of the marks
-// pages answers, which is what the base answers.
 const (
 	frozenIssueMarks = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
@@ -1521,17 +1329,14 @@ const (
 `
 )
 
-// markKindsInOrder is the order the marks list answers its kinds in (the base's markKinds).
 var markKindsInOrder = []string{"issue", "agent", "document", "thread", "message", "ask"}
 
-// listedMark is one mark as the tests compare it: its kind, its id, and what its kind says of it.
 type listedMark struct {
 	kind, id, detail string
 }
 
 func (m listedMark) String() string { return m.kind + " " + m.id + " " + m.detail }
 
-// stamp writes a time as the comparison reads it, "-" for none.
 func stamp(at *time.Time) string {
 	if at == nil {
 		return "-"
@@ -1539,8 +1344,6 @@ func stamp(at *time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// answeredStamp is stamp of a time an answer wrote, "-" for none, and the text itself where it
-// reads as no time.
 func answeredStamp(text *string) string {
 	if text == nil {
 		return "-"
@@ -1552,9 +1355,6 @@ func answeredStamp(text *string) string {
 	return stamp(&at)
 }
 
-// frozenMarks is login's whole list of marks as the base answers it (the frozen statements above),
-// by kind in markKindsInOrder and within a kind in the order the base answers it: the stored
-// kinds' as their statements order them, and the agent kind's by session id in byte order.
 func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark {
 	t.Helper()
 	read := func(kind, statement string, scan func(pgx.CollectableRow) (listedMark, error), arguments ...any) []listedMark {
@@ -1585,7 +1385,6 @@ func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark
 		return listedMark{"agent", session, fmt.Sprintf("unread_replies=%d read_through=%s cleared_before=%s pinned_at=%s",
 			unread, stamp(readThrough), stamp(cleared), stamp(pinnedAt))}, err
 	}, strings.ToLower(login), login, nil)
-	// The base orders the agent kind in Go, by session id in byte order.
 	slices.SortFunc(agents, func(left, right listedMark) int { return strings.Compare(left.id, right.id) })
 	marks = append(marks, agents...)
 	marks = append(marks, read("document", frozenDocumentMarks, func(row pgx.CollectableRow) (listedMark, error) {
@@ -1617,7 +1416,6 @@ func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark
 	}, login, nil)...)
 }
 
-// orZero is the value value points to, its type's zero where it is nil.
 func orZero[T any](value *T) T {
 	if value == nil {
 		var zero T
@@ -1626,7 +1424,6 @@ func orZero[T any](value *T) T {
 	return *value
 }
 
-// markItem is what the tests read of one item of GET /api/v2/me/marks.
 type markItem struct {
 	Kind          string  `json:"kind"`
 	ID            string  `json:"id"`
@@ -1643,7 +1440,6 @@ type markItem struct {
 	SnoozedUntil  *string `json:"snoozed_until"`
 }
 
-// listed is item as frozenMarks writes the mark it answers.
 func (item markItem) listed() listedMark {
 	switch item.Kind {
 	case "issue":
@@ -1663,13 +1459,11 @@ func (item markItem) listed() listedMark {
 	return listedMark{item.Kind, item.ID, "an unknown kind"}
 }
 
-// marksPage is a page of GET /api/v2/me/marks.
 type marksPage struct {
 	Items []markItem `json:"items"`
 	Total int        `json:"total"`
 }
 
-// listed is page's items as frozenMarks writes them.
 func (page marksPage) listed() []listedMark {
 	marks := make([]listedMark, len(page.Items))
 	for index, item := range page.Items {
@@ -1678,8 +1472,6 @@ func (page marksPage) listed() []listedMark {
 	return marks
 }
 
-// markTargetSpelling is the spelling a mark's target is matched in, as the base's markTargetID
-// spells it: a uuid in its canonical form, any other id as written.
 func markTargetSpelling(kind, id string) string {
 	if kind == "issue" || kind == "agent" {
 		return id
@@ -1690,16 +1482,11 @@ func markTargetSpelling(kind, id string) string {
 	return id
 }
 
-// markRelations are the tables a marks page reads its rows from, each held to the page's size: the
-// stored kinds', the agent kind's sources, the kept unread counter, and messages, which the walk
-// read every reply under the person's direct threads from.
 var markRelations = []string{
 	"user_issue_state", "user_document_reads", "user_threads", "user_agent_thread_dismissed", "user_ask_snooze",
 	"user_agent_read", "user_agent_state", "user_agent_pin", "user_agent_reply_read", agentUnreadTable, "messages",
 }
 
-// requireMarksPageRead holds what a marks page read, named what, to limit heap rows of each table
-// it reads marks from, on both plans, and to no row of messages where the page holds no agent mark.
 func requireMarksPageRead(t *testing.T, reads requestReads, what string, limit int, holdsAgent bool) {
 	t.Helper()
 	for _, relation := range markRelations {
@@ -1824,7 +1611,6 @@ func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 	}
 }
 
-// firstItemDifference names the first item at which got and want differ.
 func firstItemDifference[T comparable](got, want []T) string {
 	for index := range max(len(got), len(want)) {
 		switch {
@@ -1872,10 +1658,6 @@ func TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand(t *testing.T)
 		}
 		return reads
 	}
-	// Each request records its caller in people (identity's recordPerson), and the sight gate
-	// scans people to decide what the caller sees, so every caller is recorded before the first
-	// read: each read then meets the same people rows, and the equality below holds for every
-	// relation, the gate's included.
 	for _, person := range corpus.People {
 		seedExec(t, database, "the person "+person.Login, `insert into people (email) values ($1) on conflict (email) do nothing`, person.Login)
 	}
@@ -1916,9 +1698,6 @@ func TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand(t *testing.T)
 	requireHeapAtMost(t, wide, "a page of 50 of "+corpus.People[1].Login+"'s agent marks", agentUnreadTable, 50)
 }
 
-// frozenOwnerComments is the base's readOwnerComments statement (internal/dispatch/api/
-// comment_queries.go at 5273c550), its predicate and order word for word with the owner column
-// named, reading the ids alone: the whole list a comment list's pages are of.
 const frozenOwnerComments = `
 		select id::text
 		from comments
@@ -1926,8 +1705,6 @@ const frozenOwnerComments = `
 		order by created_at, id
 	`
 
-// frozenCommentIDs is the whole comment list of the owner column holds value, kept to the comments
-// anchored in artifact where it names one, as the base reads it.
 func frozenCommentIDs(t *testing.T, database *store.Store, column, value, artifact string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), fmt.Sprintf(frozenOwnerComments, column), value, artifact)
@@ -1941,7 +1718,6 @@ func frozenCommentIDs(t *testing.T, database *store.Store, column, value, artifa
 	return ids
 }
 
-// commentsPage is a page of a /api/v2 comment list, its items' ids alone.
 type commentsPage struct {
 	Items []struct {
 		ID string `json:"id"`
@@ -1957,16 +1733,12 @@ func (page commentsPage) ids() []string {
 	return ids
 }
 
-// pagedCommentList is one of the comment lists the tests page: its path, its whole list as the
-// base reads it, and the table and index its page's ids and total read, by name and key.
 type pagedCommentList struct {
 	name, path        string
 	ids               []string
 	table, index, key string
 }
 
-// commentLists are the issue's list, the issue's list kept to its anchor document (artifact=),
-// and the document's list.
 func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) []pagedCommentList {
 	t.Helper()
 	return []pagedCommentList{

@@ -20,36 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unread_ancestry_test.go holds user_agent_unread to the walk while one transaction changes the
-// ancestry of a thread and another writes under it at the same time (kept_values_settle's guards,
-// 20261223201201). A write that resolved its pair from the committed chain before the other's
-// change committed would otherwise recount the wrong pair. Each race runs in up to four schedules:
-// both commit orders with neither settling before its commit, and each transaction settling first
-// and holding its guards while the other's settlement is seen in pg_locks queued on the guard of
-// the root both resolve. After both commits, each pair the race moves is compared with
-// user_agent_unread_count and every pair with the base's walk.
-
-// unreadGuardClass is the name whose hashtext is the class key of the guards' advisory namespace,
-// pg_advisory_xact_lock(hashtext(unreadGuardClass), stripe).
 const unreadGuardClass = "dispatch-user-agent-unread-roots"
 
-// The statements the races write, each on the ids of the messages they name.
 const (
-	ancestryRetarget  = `update messages set target = 'session:s2' where id = $1::uuid`
-	ancestryReparent  = `update messages set in_reply_to = $2::uuid where id = $1::uuid`
-	ancestryUnparent  = `update messages set in_reply_to = null where id = $1::uuid`
-	ancestryDelete    = `delete from messages where id = $1::uuid`
-	ancestryDeleteTwo = `delete from messages where id in ($1::uuid, $2::uuid)`
-	// ancestryDeleteFreeing deletes $1 and, in the same statement, moves its one incoming
-	// reference, $2, under $3, or to no parent where $3 is null: in_reply_to's foreign key (0013)
-	// has no delete action, so a message goes only once nothing replies to it.
+	ancestryRetarget      = `update messages set target = 'session:s2' where id = $1::uuid`
+	ancestryReparent      = `update messages set in_reply_to = $2::uuid where id = $1::uuid`
+	ancestryUnparent      = `update messages set in_reply_to = null where id = $1::uuid`
+	ancestryDelete        = `delete from messages where id = $1::uuid`
+	ancestryDeleteTwo     = `delete from messages where id in ($1::uuid, $2::uuid)`
 	ancestryDeleteFreeing = `
 		with freed as (update messages set in_reply_to = $3::uuid where id = $2::uuid returning id)
 		delete from messages where id = $1::uuid`
 )
 
-// ancestryRig is one race's database, a clone of rosterTemplate, with the messages the race names,
-// each given an id on first use, all dated at one reading of the database's clock.
 type ancestryRig struct {
 	database *store.Store
 	at       time.Time
@@ -63,7 +46,6 @@ func newAncestryRig(t *testing.T) *ancestryRig {
 	return &ancestryRig{database: database, at: databaseNow(t, database.Pool), ids: map[string]string{}}
 }
 
-// id is the id of the message called name.
 func (rig *ancestryRig) id(name string) string {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
@@ -75,8 +57,6 @@ func (rig *ancestryRig) id(name string) string {
 	return id
 }
 
-// ascending gives the messages called names ids in ascending order, the first name the least,
-// drawn again until accept holds for the ids in that order.
 func (rig *ancestryRig) ascending(t *testing.T, accept func(ids []string) bool, names ...string) {
 	t.Helper()
 	for range 1000 {
@@ -98,7 +78,6 @@ func (rig *ancestryRig) ascending(t *testing.T, accept func(ids []string) bool, 
 	t.Fatalf("no draw of ids for %v met the race's condition", names)
 }
 
-// stripe is the guard stripe kept_values_settle takes for a root or cycle of the message id.
 func (rig *ancestryRig) stripe(t *testing.T, id string) int {
 	t.Helper()
 	var stripe int
@@ -108,13 +87,10 @@ func (rig *ancestryRig) stripe(t *testing.T, id string) int {
 	return stripe
 }
 
-// differentStripes accepts ids whose first two fall in different guard stripes.
 func (rig *ancestryRig) differentStripes(t *testing.T) func(ids []string) bool {
 	return func(ids []string) bool { return rig.stripe(t, ids[0]) != rig.stripe(t, ids[1]) }
 }
 
-// insert writes the message called name as the base build inserts one (frozenInsertMessage), by
-// author, to target, under the message called parent, or as a root where parent is "".
 func (rig *ancestryRig) insert(ctx context.Context, runner frozenRunner, name string, author []byte, target, parent string) error {
 	var inReplyTo any
 	if parent != "" {
@@ -127,23 +103,18 @@ func (rig *ancestryRig) insert(ctx context.Context, runner frozenRunner, name st
 	return nil
 }
 
-// root is login's direct message to session, called name.
 func (rig *ancestryRig) root(ctx context.Context, runner frozenRunner, name, login, session string) error {
 	return rig.insert(ctx, runner, name, personActorJSON(login), "session:"+session, "")
 }
 
-// answer is s1's reply called name, under the message called parent.
 func (rig *ancestryRig) answer(ctx context.Context, runner frozenRunner, name, parent string) error {
 	return rig.insert(ctx, runner, name, sessionActorJSON(counterSession), "session:"+counterSession, parent)
 }
 
-// follow is login's own reply called name, under the message called parent.
 func (rig *ancestryRig) follow(ctx context.Context, runner frozenRunner, name, login, parent string) error {
 	return rig.insert(ctx, runner, name, personActorJSON(login), "session:"+counterSession, parent)
 }
 
-// exec runs statement in runner with the ids of the messages called names as its binds, "" binding
-// null, and fails where it changes no row.
 func (rig *ancestryRig) exec(ctx context.Context, runner frozenRunner, statement string, names ...string) error {
 	binds := make([]any, len(names))
 	for index, name := range names {
@@ -161,14 +132,10 @@ func (rig *ancestryRig) exec(ctx context.Context, runner frozenRunner, statement
 	return nil
 }
 
-// personActorJSON is the author a person's message by login stores.
 func personActorJSON(login string) []byte {
 	return []byte(fmt.Sprintf(`{"kind":"user","id":%q}`, login))
 }
 
-// begin opens a transaction on a connection of its own and answers it with that connection's
-// backend process id. The test's end rolls it back unless it committed, and gives the connection
-// back.
 func (rig *ancestryRig) begin(t *testing.T, what string) (pgx.Tx, uint32) {
 	t.Helper()
 	ctx := context.Background()
@@ -188,10 +155,6 @@ func (rig *ancestryRig) begin(t *testing.T, what string) (pgx.Tx, uint32) {
 	return tx, conn.Conn().PgConn().PID()
 }
 
-// behind runs call on a goroutine while holder holds its guards, and waits until the backend pid
-// that call runs on queues behind holder, then holds that it waits on the guard of meet's stripe.
-// A call that answers first never waited: behind fails t without stopping it, so the row goes on
-// to show what the missing wait cost, and answers the call's answer.
 func (rig *ancestryRig) behind(t *testing.T, holder pgx.Tx, pid uint32, what, meet string, call func(ctx context.Context) error) <-chan error {
 	t.Helper()
 	ctx := context.Background()
@@ -231,7 +194,6 @@ func (rig *ancestryRig) behind(t *testing.T, holder pgx.Tx, pid uint32, what, me
 	return answered
 }
 
-// settled runs write in tx and then every deferred trigger its statements queued.
 func settled(rig *ancestryRig, write ancestryWrite, tx pgx.Tx) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		if err := write(ctx, rig, tx); err != nil {
@@ -242,8 +204,6 @@ func settled(rig *ancestryRig, write ancestryWrite, tx pgx.Tx) func(ctx context.
 	}
 }
 
-// requirePairsCounted holds each pair's row of user_agent_unread, read through runner, to
-// user_agent_unread_count in the same statement, after what.
 func requirePairsCounted(t *testing.T, runner frozenRunner, what string, pairs []unreadPair) {
 	t.Helper()
 	for _, pair := range pairs {
@@ -259,7 +219,6 @@ func requirePairsCounted(t *testing.T, runner frozenRunner, what string, pairs [
 	}
 }
 
-// guardsHeld counts the guards runner's own backend holds.
 func guardsHeld(t *testing.T, runner frozenRunner) int {
 	t.Helper()
 	var held int
@@ -272,14 +231,8 @@ func guardsHeld(t *testing.T, runner frozenRunner) int {
 	return held
 }
 
-// ancestryWrite is one transaction's statements.
 type ancestryWrite func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error
 
-// ancestryRace is two transactions' writes over one thread: first changes its ancestry, second
-// writes under it. meet is the message whose root, or cycle, both settlements resolve before
-// either commits, so each queues on the other's guard of its stripe; moves is every old and new
-// pair the two writes move. A race whose first write settles part of itself (set constraints
-// immediate) holds that part's guards from then on, so its second cannot commit first.
 type ancestryRace struct {
 	name          string
 	ids           func(t *testing.T, rig *ancestryRig)
@@ -290,7 +243,6 @@ type ancestryRace struct {
 	settlesMidway bool
 }
 
-// ancestrySchedule is one order in which a race's two transactions settle and commit.
 type ancestrySchedule struct {
 	name   string
 	midway bool
@@ -355,7 +307,6 @@ func ancestryRaces() []ancestryRace {
 	answer := func(name, parent string) ancestryWrite {
 		return func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error { return rig.answer(ctx, tx, name, parent) }
 	}
-	// readByID is carol's read by id of the reply called name, under s1 (frozen state.go statement).
 	readByID := func(name string) ancestryWrite {
 		return func(ctx context.Context, rig *ancestryRig, tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, frozenReplyRead, "carol", "s1", []string{rig.id(name)})
@@ -365,8 +316,6 @@ func ancestryRaces() []ancestryRace {
 			return err
 		}
 	}
-	// The issue thread R -> N, with s1's replies X and Y under carol's N, and carol's direct
-	// message D to s1, in another stripe than R.
 	issueThreadIDs := func(t *testing.T, rig *ancestryRig) { rig.ascending(t, rig.differentStripes(t), "R", "D") }
 	issueThread := func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
 		_, err := runner.Exec(ctx, frozenInsertMessage, rig.id("R"), listseed.BigIssue, personActorJSON("carol"),
@@ -384,9 +333,6 @@ func ancestryRaces() []ancestryRace {
 		}
 		return rig.exec(ctx, tx, ancestryDelete, "R")
 	}
-	// The cycle A -> B -> C -> A: B is carol's direct message to s1, A her reply under it and C
-	// s1's reply under A, before B is moved under C. A is the least of the three, in another
-	// stripe than B, so a guard of B alone never meets a writer under the cycle.
 	cycleIDs := func(t *testing.T, rig *ancestryRig) { rig.ascending(t, rig.differentStripes(t), "A", "B", "C") }
 	cycle := func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
 		return errors.Join(
@@ -408,8 +354,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1, carolS2},
 		},
 		{
-			// R was a root in its old row, so its old representative is R itself, which no fresh
-			// resolution names once R is under Q.
 			name: "a direct message moved under another person's, against a session's reply inserted under it",
 			setup: func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
 				return errors.Join(rig.root(ctx, runner, "R", "carol", "s1"), rig.answer(ctx, runner, "R1", "R"),
@@ -432,8 +376,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1, daveS1},
 		},
 		{
-			// The move's saved old parent R is a seed its settlement resolves afresh, so it counts
-			// R's pair as the retarget left it, not as the move's statement saw it.
 			name: "a subtree moved under another person's direct message, against its former root moved to another session",
 			setup: func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
 				return errors.Join(rig.root(ctx, runner, "R", "carol", "s1"), rig.answer(ctx, runner, "R1", "R"),
@@ -495,8 +437,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1, carolS2},
 		},
 		{
-			// The read-by-id row goes as the end-to-end reset deletes it, and the reply counts as
-			// unread again under whichever session its root then names.
 			name: "a reply's read-by-id row deleted, against its direct message moved to another session",
 			setup: func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
 				if err := errors.Join(rig.root(ctx, runner, "R", "carol", "s1"), rig.answer(ctx, runner, "M", "R"),
@@ -512,12 +452,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1, carolS2},
 		},
 		{
-			// R is an issue thread's root, which counts for no pair. Its delete still saves its
-			// first old parent, or the old view's climb from N, moved off it in the same
-			// transaction, would end at no root and guard nothing, while a writer under N resolves
-			// R from the committed chain. An insert under N is no contender:
-			// user_agent_thread_dismissed_clear (20261105093507) takes R `for key share`, so the
-			// insert and R's delete wait on each other's transaction.
 			name:   "a reply moved off an issue thread's root under a direct message and the root deleted, against a session's reply under the moved reply deleted",
 			ids:    issueThreadIDs,
 			setup:  issueThread,
@@ -563,8 +497,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1},
 		},
 		{
-			// The delete's old chain, C -> A -> B, passes B, which the first statement changed:
-			// its walk follows B's saved old parent, C, and so finds the cycle.
 			name:  "a cycle broken by one statement and a member deleted by the next, against a session's reply inserted under the cycle's least id",
 			ids:   cycleIDs,
 			setup: cycle,
@@ -576,8 +508,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1},
 		},
 		{
-			// The first settlement holds the cycle's guard from then on, and the second walks
-			// through B by the old parent the first saved, which that settlement left in place.
 			name:  "a cycle broken and settled, then a member deleted, against a session's reply inserted under the cycle's least id",
 			ids:   cycleIDs,
 			setup: cycle,
@@ -596,8 +526,6 @@ func ancestryRaces() []ancestryRace {
 			settlesMidway: true,
 		},
 		{
-			// B's first old parent is C, from before both moves: the second move's old row
-			// holds Z, which a guard of the old representative must not take for B's.
 			name: "a member of a cycle moved twice in one transaction, against a session's reply inserted under the cycle's least id",
 			ids:  cycleIDs,
 			setup: func(ctx context.Context, rig *ancestryRig, runner frozenRunner) error {
@@ -611,10 +539,6 @@ func ancestryRaces() []ancestryRace {
 			moves:  []unreadPair{carolS1},
 		},
 		{
-			// X hangs under T, which hangs off the cycle C1 <-> C2, and both are less than the
-			// cycle's members: the representative of their old chain is the least of the cycle's
-			// own members, C1, which the reply under C2 resolves too, never a message on the way
-			// into the cycle. X and T fall in other stripes than C1's.
 			name: "a message on a tail into a cycle made a direct message, against a session's reply inserted in the cycle",
 			ids: func(t *testing.T, rig *ancestryRig) {
 				rig.ascending(t, func(ids []string) bool {
@@ -759,10 +683,6 @@ func TestASavedOldParentFindsTheCycleAnotherTransactionClosed(t *testing.T) {
 	}
 }
 
-// unreadDebt is what a transaction owes user_agent_unread, read through tx: its owed pairs, its
-// seeds and its saved old parents (kept_values_owed_ready), with the kept rows it sees, each row as
-// text, in a fixed order, and the mark that tells its settle something is owed
-// (dispatch.kept_values_owed).
 type unreadDebt struct {
 	pairs, seeds, parents, kept []string
 	owing                       string
@@ -799,7 +719,6 @@ func readUnreadDebt(t *testing.T, tx pgx.Tx) unreadDebt {
 	}
 }
 
-// requireDebt holds got to want, after what.
 func requireDebt(t *testing.T, what string, got, want unreadDebt) {
 	t.Helper()
 	if !slices.Equal(got.pairs, want.pairs) || !slices.Equal(got.seeds, want.seeds) ||

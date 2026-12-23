@@ -395,8 +395,6 @@ wait_for() {
   done
 }
 
-# wait_statement: the statement that has run longest on the seed's database, with how long, or why
-# none could be read.
 wait_statement() {
   sql postgres "select coalesce((select round(extract(epoch from now() - query_start)) || ' s: ' || left(regexp_replace(query, '\s+', ' ', 'g'), 300)
     from pg_stat_activity where datname = 'dispatch' and state = 'active' and pid <> pg_backend_pid()
@@ -958,15 +956,11 @@ extend_events() {
 
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
-# seed_database_url: the database the seed builds, reached directly, not through the latency proxy.
 seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)"; }
 
-# seed_step NAME [SECONDS]: one step of the seed's writes, whose order is common.sh's seed_writes.
 seed_step() {
   case $1 in
     start-dispatch)
-      # Its boot migrates the database the seed builds; SECONDS (default 120) bounds the wait for
-      # /healthz, which the boot after the ten-times corpus takes longer for (corpus_boot_seconds).
       LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-120}"
       ;;
     seed)
@@ -991,31 +985,15 @@ seed_step() {
       sql dispatch "$chain_sql" >/dev/null || die "failed to link reply chains in dispatch database"
       ;;
     seed-lists)
-      # The list seed by SQL on the database Dispatch serves, and the people's agent tokens through
-      # Dispatch's own route, so each token is a row of the template.
       note "writing the list seed and the people's agent tokens; log $LOGS/seed-lists.log"
       loadgen seed-lists 2>&1 | tee "$LOGS/seed-lists.log" >&2
       ;;
     seed-finish)
-      # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox
-      # has published every seed event, then until Dispatch's block-index backfill owes nothing
-      # (each wait at most 15 min), deletes the idempotency keys of the reference writes, runs
-      # vacuum analyze and installs the commit-time trigger. It reaches Postgres directly, not
-      # through the latency proxy.
       loadgen seed-finish -pg "$(seed_database_url)" ||
         die "loadgen seed-finish failed; see $LOGS/dispatch-seed.log"
       ;;
     stop-dispatch) stop_one dispatch ;;
     dump-corpus)
-      # The database cmd/dispatch-seed filled as a directory dump (pg_dump -Fd, one job a CPU) at
-      # $2, and beside it $2.json: the Dispatch build whose tree made it, the highest migration it
-      # holds and whether the dump is after that build's first boot (after_first_boot), which
-      # restore-corpus records. Without a third word it is the corpus before any boot, and $2 must
-      # not exist; with after-boot it replaces the dump at $2 with the corpus after the first boot,
-      # whose one-time passes that run before the server listens (the session-title fill and the
-      # decisions step's first phase among them) are then settled, as production's database holds
-      # them. That dump is made beside the first and takes its place only once whole, so a dump
-      # that fails leaves the first in place.
       local after=false target=$2 pg_dump
       if [ "${3:-}" = after-boot ]; then
         after=true target=$2.booted
@@ -1037,8 +1015,6 @@ seed_step() {
       note "corpus dump $2: $(du -sh -- "$2" | cut -f1), $(jq -c . "$2.json")"
       ;;
     restore-corpus)
-      # A dump dump-corpus made, restored into the empty database the seed builds, so the boot
-      # that follows migrates it to this build's schema and runs this build's fills over it.
       [ -d "$2" ] && [ -f "$2.json" ] || die "no corpus dump at $2 with its $2.json beside it"
       local pg_restore
       pg_restore=$(pg_tool "$PGBIN" pg_restore) || return 1
@@ -1073,8 +1049,6 @@ cmd_seed() {
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
-    # A seed of another corpus than --corpus names is not the one asked for. A call that names no
-    # corpus, as run-step.sh's own does, takes whichever seed the template holds.
     local made
     made=$(jq -r '.corpus // ""' "$SEED_META")
     if [ -n "$corpus" ] && [ "$made" != "$corpus" ]; then

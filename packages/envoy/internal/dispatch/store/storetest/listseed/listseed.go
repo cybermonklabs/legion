@@ -62,8 +62,6 @@ const (
 // that clock.
 var Epoch = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-// rosterTTL is how long the stored roster serves reads: ten years, so every read the corpus
-// serves takes the stored row and asks no listener.
 const rosterTTL = 10 * 365 * 24 * time.Hour
 
 // Person is what one person of the corpus holds: Threads direct threads, round robin over the
@@ -81,17 +79,9 @@ type Person struct {
 
 // Sizes is every count the corpus is written to. People are person-0, person-1 and on, in order.
 type Sizes struct {
-	// Sessions is the roster's size.
-	Sessions int
-	// SessionEvents are events written by sessions: the j'th by the session at index 3j mod
-	// Sessions, so every third session has these events and the others none of them.
-	SessionEvents int
-	// Asks are the asks of the four owners, every state, written mostly by sessions, each with
-	// the ask.opened event the server appends with it (askOpenedEventsStatement), which its
-	// author's activity counts.
-	Asks int
-	// IssueComments and IssueEvents are BigIssue's, whose events follow the ask.opened of its ask
-	// (Corpus.IssueAsk); DocumentComments the big document's.
+	Sessions         int
+	SessionEvents    int
+	Asks             int
 	IssueComments    int
 	IssueEvents      int
 	DocumentComments int
@@ -123,42 +113,30 @@ func TestSizes() Sizes {
 
 // Corpus names every row Seed wrote, so a test reads by id and never by a search.
 type Corpus struct {
-	Sizes Sizes
-	// Sessions is the stored roster, in the order it was stored (by index, SessionID).
-	Sessions     []envoy.Session
-	RosterSentAt time.Time
-	// AnchorDocument is BigIssue's document its anchored comments name; BigDocument is
-	// ListsProject's document with Sizes.DocumentComments comments.
-	AnchorDocument string
-	BigDocument    string
-	// OpenIssues, ClosedIssues and AskDocuments own the asks, in the order the asks cycle them.
-	OpenIssues   []string
-	ClosedIssues []string
-	AskDocuments []string
-	// Asks are the asks by their number; IssueAsk is BigIssue's ask and DocumentAsk the big
-	// document's, whose threads some of their comments are in.
-	Asks        []string
-	IssueAsk    string
-	DocumentAsk string
-	// IssueComments and DocumentComments are the comments by their number less one.
+	Sizes            Sizes
+	Sessions         []envoy.Session
+	RosterSentAt     time.Time
+	AnchorDocument   string
+	BigDocument      string
+	OpenIssues       []string
+	ClosedIssues     []string
+	AskDocuments     []string
+	Asks             []string
+	IssueAsk         string
+	DocumentAsk      string
 	IssueComments    []string
 	DocumentComments []string
-	// MarkIssues and MarkDocuments are the issues and documents the issue and document marks name.
-	MarkIssues    []string
-	MarkDocuments []string
-	People        []PersonCorpus
+	MarkIssues       []string
+	MarkDocuments    []string
+	People           []PersonCorpus
 }
 
 // PersonCorpus is what Seed wrote for one person.
 type PersonCorpus struct {
-	Login string
-	// Sessions are the sessions its threads go to, the agent marks' sessions among them.
-	Sessions []string
-	// Roots are its direct messages, by thread; Replies every reply under them: each session's
-	// answer, the session's reply to that answer and the person's own reply.
-	Roots   []string
-	Replies []string
-	// The targets of its stored marks, by kind.
+	Login         string
+	Sessions      []string
+	Roots         []string
+	Replies       []string
 	IssueMarks    []string
 	DocumentMarks []string
 	ThreadMarks   []string
@@ -172,7 +150,6 @@ func Login(n int) string { return "person-" + strconv.Itoa(n) }
 // SessionID is the id of the roster's i'th session.
 func SessionID(i int) string { return fmt.Sprintf("ses-list-%05d", i) }
 
-// idPrefix begins every name ID hashes, in Go and in the statements' md5(...)::uuid alike.
 const idPrefix = "listseed/"
 
 // ID is the id the seed gives row n of kind: md5("listseed/<kind>/<n>") read as a uuid, which is
@@ -181,11 +158,8 @@ func ID(kind string, n int) string {
 	return uuid.UUID(md5.Sum([]byte(idPrefix + kind + "/" + strconv.Itoa(n)))).String()
 }
 
-// rootComment is whether comment n of a list is a root: neither a reply (n%10 == 5) nor in an
-// ask's thread (n%25 == 0). The comment statements below decide both by the same tests.
 func rootComment(n int) bool { return n%10 != 5 && n%25 != 0 }
 
-// check refuses sizes the corpus cannot be written to.
 func (s Sizes) check() error {
 	if s.Sessions < 1 || s.Asks < 5 || s.IssueComments < 1 || s.DocumentComments < 1 {
 		return fmt.Errorf("listseed: sizes %+v: at least one session, five asks (one for each owner) and one comment on each list", s)
@@ -259,13 +233,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		corpus.DocumentComments = append(corpus.DocumentComments, ID("document-comment", n))
 	}
 
-	// The thread asks are the asker of ask 0's (asksStatement), the roster's second session, so
-	// their ask.opened events add no event to the first session's.
 	threadAsker := sessionIDs[1%len(sessionIDs)]
-	// Every ask this seed writes, whose ask.opened events it writes after them. The statements
-	// that read asks and events back name these ids, and this seed's owners, so a database that
-	// already holds rows of its own (the load test's stack, seeded before this) keeps them as
-	// they were.
 	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
 	steps := []struct {
 		what      string
@@ -310,11 +278,6 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	return corpus, nil
 }
 
-// rosterSession is the roster's i'th session of n. Its last_seen spreads the sessions over the
-// minutes before newest in an order that is not their ids' ((i*7919) mod n), two sessions to each
-// value, so the list's order by last_seen and then by id is tested on ties as well. Every tenth
-// session is unresponsive, every fourth sits in a tmux pane, a third name no host (the list
-// answers their machine_id for it), and the first forty hold a role.
 func rosterSession(i, n int, newest int64) envoy.Session {
 	session := envoy.Session{
 		SessionID:    SessionID(i),
@@ -348,19 +311,8 @@ func rosterSession(i, n int, newest int64) envoy.Session {
 	return session
 }
 
-// markIssueKey is the key of the n'th issue the issue marks name: SecondProject's issues from 3,
-// past the two that own asks.
 func markIssueKey(n int) string { return SecondProject + "-" + strconv.Itoa(n+2) }
 
-// seedPerson writes person's threads and marks, and answers their ids. Thread i goes to session
-// i mod ThreadSessions, root at Epoch + 2i minutes; the session answers it a minute later, and
-// answers its own answer at two minutes on every second thread; the person replies to the root
-// at 90 seconds on every third. Of the threads' sessions, by their position k, every third holds
-// a read mark and every fifth a Clear, each just after the root of a thread half (a third, for the
-// Clear) of the way through the session's threads, so a session with one thread keeps that
-// thread's answers unread; every fourth is pinned. An answer is read by its id on every seventh
-// thread that a later thread of the same session follows, so every session's newest answers stay
-// unread whatever the person's number of threads.
 func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs []string, comments int) (PersonCorpus, error) {
 	login := Login(index)
 	prefix := login + "/"
@@ -421,15 +373,11 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 	return written, nil
 }
 
-// projectsStatement writes the two projects; $1 is how many issues the marks name, which
-// SecondProject numbers from 3.
 const projectsStatement = `
 	insert into projects (key, name, default_assignee, next_number)
 	values ('` + ListsProject + `', 'Lists', '` + Author + `', 4),
 	       ('` + SecondProject + `', 'Lists two', '` + Author + `', $1::int + 3)`
 
-// issuesStatement writes BigIssue and the open and closed issues that own asks, and the $2 issues
-// the marks name, open, from SecondProject-3; $1 is Epoch.
 const issuesStatement = `
 	insert into issues (key, project_key, number, title, status, created_by, created_at, updated_at, closed_at, rank)
 	select project || '-' || number, project, number, title, status,
@@ -447,9 +395,6 @@ const issuesStatement = `
 	       null, 'r' || lpad((n + 2)::text, 6, '0')
 	from generate_series(1, $2::int) n`
 
-// documentsStatement writes BigIssue's anchor document ($1), ListsProject's document with many
-// comments ($2), SecondProject's document that owns asks ($3) and the $5 documents the marks name;
-// $4 is Epoch.
 const documentsStatement = `
 	insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
 	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', 'anchors.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
@@ -460,18 +405,11 @@ const documentsStatement = `
 	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz + n * interval '1 second'
 	from generate_series(1, $5::int) n`
 
-// documentVersionsStatement writes the first version of the three documents that own comments or
-// asks; $4 is Epoch.
 const documentVersionsStatement = `
 	insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 	select id, 1, '# ' || name, '[{"kind":"user","id":"` + Author + `"}]', $4::timestamptz
 	from artifacts where id in ($1::uuid, $2::uuid, $3::uuid)`
 
-// asksStatement writes the $2 asks: ask k is owned, by k mod 5, by the open issues, the closed
-// issues and the documents ($4) of both projects, and stands, by (k / 5) mod 4, open, answered,
-// resolved or withdrawn (resolved with the kind an issue's close writes). Every tenth is the
-// asking person's; the rest are by session ((k / 2) * 11 + 1) mod the roster's size of $1, so a
-// session asks two in a row. $3 is Epoch. Each ask's ask.opened is askOpenedEventsStatement's.
 const asksStatement = `
 	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
 	select md5('` + idPrefix + `ask/' || k)::uuid,
@@ -492,28 +430,12 @@ const asksStatement = `
 	       $3::timestamptz + k * interval '1 minute'
 	from generate_series(0, $2::int - 1) k`
 
-// threadAsksStatement writes BigIssue's open ask ($1) and the big document's ($5) open ask ($2),
-// both by session $3, whose threads hold every 25th comment of their lists; $4 is Epoch.
 const threadAsksStatement = `
 	insert into asks (id, issue_key, artifact_id, author, question, created_at)
 	values ($1::uuid, '` + BigIssue + `', null, jsonb_build_object('kind', 'session', 'id', $3::text), 'Which way for the issue?', $4::timestamptz),
 	       ($2::uuid, null, $5::uuid, jsonb_build_object('kind', 'session', 'id', $3::text),
 	        'Which way for the document?', $4::timestamptz)`
 
-// askOpenedEventsStatement appends the ask.opened event of each of this seed's asks ($1), as the
-// server's ask writer appends it in the ask's own transaction (api/asks.go's openAsk, through
-// events.Broker's QueueAppendWithLogins): owned by the ask's owner, by the ask's author, at the
-// ask's created_at (the transaction's now(), which the row and the event share), its payload the
-// ask as it opened (model.NewAskEventPayload over the open ask, no reference moved: the questions
-// name nothing) with the thread_logins its insert reads from user_threads, which the ask's insert
-// trigger left. Every read of an ask resolves this event (events.OpenedEventIDs) and fails the
-// request when there is none, and a read at a cut finds an ask only by its events (asof's asks
-// shadow). It runs before any other event of this seed's owners is written, so each owner's events
-// are numbered from its first ask's, in the order of the asks' times, and their ids follow that
-// order, as the broker draws both under the owner's lock; each is published, as every event the
-// seed writes is. A settled ask's later events (ask.answered, ask.resolved) are not written: at a
-// cut after its settling, an ask reads open, from this event. The asks of other owners, which a
-// database seeded before this one holds with their events, are not read.
 const askOpenedEventsStatement = `
 	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
 	select a.issue_key, a.artifact_id,
@@ -534,19 +456,10 @@ const askOpenedEventsStatement = `
 	where a.id = any($1::uuid[])
 	order by a.created_at, a.id`
 
-// askOpenedIdentityStatement records the own id of each ask.opened event of this seed's asks ($1)
-// in its payload (opened_event_id), as the broker's statement after the event's insert does
-// ("record ask.opened event identity").
 const askOpenedIdentityStatement = `
 	update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
 	where type = 'ask.opened' and payload->>'id' = any($1::text[]) and not payload ? 'opened_event_id'`
 
-// The comment lists' shape, comment n of each: a session's on every third and Author's
-// otherwise; in the thread of the list's ask on every 25th; a reply to comment n-1 on every
-// n%10 == 5; deleted an hour later on every n%20 == 7; and written at Epoch + n seconds, but for
-// every n%50 == 2, which takes comment n-1's time, so the list's order by created_at and then by
-// id is tested on ties. An issue's comment that is no ask's is anchored in the issue's document
-// on three in four.
 const (
 	issueCommentsStatement = `
 	insert into comments (id, issue_key, author, body, anchor, reply_to, ask_id, created_at, deleted_at, deleted_by)
@@ -572,14 +485,8 @@ const (
 	       case when n % 20 = 7 then '{"kind":"user","id":"` + Author + `"}'::jsonb end`
 )
 
-// eventTypes are the filler events' types, as cmd/dispatch-seed writes its filler events (its
-// eventTurns): types the keyword fill passes over, the first three a session's and the last two
-// a person's, each with a payload that only says it is seeded.
 const eventTypes = `array['child.added', 'child.status', 'comment.resolved', 'message.accepted', 'artifact.version.created']`
 
-// issueEventsStatement writes BigIssue's $3 events, a second apart from Epoch ($2), numbered on
-// from the issue's events before them (the ask.opened of its ask, at Epoch), three in five by a
-// session of $1 and the rest by Author, each published.
 const issueEventsStatement = `
 	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
 	select '` + BigIssue + `', earlier.top + s, (` + eventTypes + `)[(s - 1) % 5 + 1],
@@ -589,8 +496,6 @@ const issueEventsStatement = `
 	from (select coalesce(max(seq), 0) as top from events where issue_key = '` + BigIssue + `') earlier,
 	     generate_series(1, $3::int) s`
 
-// sessionEventsStatement writes the $3 sessions' events on SecondProject: event j by session 3j
-// mod the roster's size of $1, at a time drawn across 30 days from Epoch ($2) by j.
 const sessionEventsStatement = `
 	insert into events (project_key, seq, type, actor, payload, notify, published_at, created_at)
 	select '` + SecondProject + `', j + 1, (` + eventTypes + `)[j % 3 + 1],
@@ -600,12 +505,6 @@ const sessionEventsStatement = `
 	       $2::timestamptz + ((j::bigint * 7919) % 2592000) * interval '1 second'
 	from generate_series(0, $3::int - 1) j`
 
-// settleCountersStatement brings each owner's last_seq to the highest seq it carries, and each
-// issue's newest-event pair with it, as cmd/dispatch-seed's settleEventCounters does, so a write
-// after the seed takes the next seq rather than failing the unique (owner, seq): the issues and the
-// documents that own asks carry their ask.opened events, and SecondProject the sessions' events.
-// It settles this seed's owners alone, the two projects and their issues and documents, so the
-// counters of a database seeded before this one stay as its own writers left them.
 const settleCountersStatement = `
 	with issue_top as (
 		update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
@@ -626,12 +525,8 @@ const settleCountersStatement = `
 	from (select project_key, max(seq) as top from events where project_key in ` + seedProjects + ` group by project_key) e
 	where e.project_key = p.key`
 
-// seedProjects is the seed's two projects as a list of SQL literals.
 const seedProjects = `('` + ListsProject + `', '` + SecondProject + `')`
 
-// The statements of one person's threads and marks. Each takes the person's id prefix as $1
-// where it names a message by id, the login, and the thread sessions as a text[]; thread i goes
-// to session i mod the array's length.
 const (
 	rootsStatement = `
 	insert into messages (id, author, body, target, created_at)
@@ -656,8 +551,6 @@ const (
 	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
 	       $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
 	from generate_series(0, $4::int - 1) i where i % 3 = 0`
-	// A session at position k of n sessions holds the threads k, k+n, ... below the person's
-	// thread count $3: (($3 - k + n - 1) / n) of them.
 	readMarksStatement = `
 	insert into user_agent_read (login, session_id, read_through)
 	select $1::text, ($2::text[])[k + 1],
@@ -680,8 +573,6 @@ const (
 	select $2::text, ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'answer/' || i)::uuid
 	from generate_series(0, $4::int - 1) i
 	where i % 7 = 3 and i + cardinality($3::text[]) < $4::int`
-	// The first $3 roots dismissed ten minutes after each was sent, after every answer under it,
-	// as a dismissal is; written after the answers, whose insert would clear it.
 	messageMarksStatement = `
 	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
 	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
@@ -695,8 +586,6 @@ const (
 	insert into user_document_reads (login, artifact_id, version, read_at)
 	select $1::text, md5('` + idPrefix + `mark-document/' || n)::uuid, 1, $3::timestamptz + n * interval '1 minute'
 	from generate_series(1, $2::int) n`
-	// The first $3 root comments of BigIssue's $2, marked as a person's comment threads are: read
-	// a minute after the root, and every ninth dismissed an hour later.
 	threadMarksStatement = `
 	insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, dismissed_at)
 	select $1::text, md5('` + idPrefix + `issue-comment/' || n)::uuid, 'comment', '` + ListsProject + `', '` + BigIssue + `',

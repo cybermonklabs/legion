@@ -17,30 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// kept_values_lock_order_test.go holds the kept values' triggers to one order of what they lock
-// at a commit: two transactions that each move the same two rows of agent_activity, or of
-// user_agent_unread, or need the same two ancestry guards, through writes in opposite orders, and
-// commit at once, both commit. No caller retries a deadlock (SQLSTATE 40P01), so the one Postgres
-// breaks would answer 500.
-//
-// Each round makes the two commits meet: a third transaction holds what the first commit needs
-// first (the kept row the first transaction's first write moves, or the guard stripes both
-// settlements need), the first commit queues behind it, the second commit takes what it can and
-// queues too, and the hold ends. A commit that locked in the order its writes came would then hold
-// what the other waits for while it waits for the other's.
-
-// lockOrderRounds is how many rounds each test runs, every one of which must end with both
-// transactions committed.
 const lockOrderRounds = 20
 
-// lockOrderWrite is one transaction's writes, which commitBehind commits.
 type lockOrderWrite func(ctx context.Context, tx pgx.Tx) error
 
-// commitBehind runs write and commits it, on a connection of its own, while holder's transaction is
-// open, and waits until that connection queues behind a lock holder holds. A commit that answers
-// first fails t: it never waited on the held row, so the round tested no order. It answers the
-// channel the commit's answer arrives on; the connection goes back to the pool once write has
-// returned.
 func commitBehind(t *testing.T, database *store.Store, holder pgx.Tx, what string, write lockOrderWrite) <-chan error {
 	t.Helper()
 	ctx := context.Background()
@@ -66,10 +46,6 @@ func commitBehind(t *testing.T, database *store.Store, holder pgx.Tx, what strin
 	return answered
 }
 
-// commitInOppositeOrders is one round: holder holds what first's commit needs first. It commits
-// first and then second behind it (commitBehind), runs queued, where not nil, while both wait,
-// ends the hold, and answers how many of the two commits Postgres broke as a deadlock. Any other
-// failure fails t.
 func commitInOppositeOrders(t *testing.T, database *store.Store, holder pgx.Tx, round int, first, second lockOrderWrite, queued func(t *testing.T, holder pgx.Tx)) int {
 	t.Helper()
 	commits := []<-chan error{
@@ -98,8 +74,6 @@ func commitInOppositeOrders(t *testing.T, database *store.Store, holder pgx.Tx, 
 	return deadlocks
 }
 
-// holdKeptRow begins a transaction and locks in it the one kept row statement selects, failing t
-// where there is none: without it the round's commits would wait on nothing.
 func holdKeptRow(t *testing.T, database *store.Store, what, statement string, arguments ...any) pgx.Tx {
 	t.Helper()
 	holder := beginRowTx(t, database)

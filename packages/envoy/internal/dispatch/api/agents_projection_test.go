@@ -29,37 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// agents_projection_test.go holds the agents lists' two kept values to what the base's live reads
-// answer, after each writer of their inputs: agent_activity, each session's open-ask count and
-// last activity, to the base's agentOpenAskCounts and agentLastActivityQuery
-// (frozenAgentOpenAskCounts and frozenAgentLastActivity, list_pages_test.go), and agent_roster with
-// agent_roster_state to the newest answered roster stored in route_roster. unread_counter_test.go
-// holds the third, user_agent_unread, the same way.
-//
-// The tests name the head's tables and fill batches in SQL text, and reference one Go symbol the
-// base lacks, the boot's fill (store.Store.FillAgentProjection), in the row that races it.
-// Each write is made the way its writer makes it: through the route that writes it
-// (newTestServer), through the base's Go function where no route reaches it (storeRouteRoster,
-// graphcensus.BackfillAsks), or, for a pod of the older build, a fix-up the end-to-end seed
-// makes, or a write no Go code makes at all, as SQL in the statement text that writer sends,
-// frozen below from 5273c550. Every row compares every session (every person and session, for
-// the counter), not only the one its write touched, and first checks that its write moved the
-// live answer of the sessions it names, so a row whose write silently did nothing fails as such
-// rather than passing.
-//
-// Each row but the derived corpus's (asOfCorpusDeriveRowName) runs on a database of its own, a
-// clone of rosterTemplate (list_pages_test.go): 300 roster sessions with events, asks in every
-// state on open and closed issues and on documents, and three people's direct threads with read
-// marks, Clears and pins, so every comparison reads a corpus of sessions the row's write must
-// leave alone. These are equality tests, not size tests, and that corpus is the smallest of the
-// package's seeded ones.
-
-// The sessions the agents projection's rows write as. The asker is a roster session that already
-// holds open asks and events in the seed, so a trigger that counts its new ask alone, or keeps
-// only the newest of its events, is wrong; the other is no roster session, since a kept count is a
-// session's whatever the roster holds; the quiet session is a roster session the seed gave no
-// event and no ask, so its first write makes its first row; the active one holds one seeded event
-// and no open ask.
 var (
 	projectionAsker  = listseed.SessionID(1)
 	projectionQuiet  = listseed.SessionID(4)
@@ -68,15 +37,7 @@ var (
 
 const projectionOther = "ses-projection-other"
 
-// The base build's statements of the writes this file makes as SQL (5273c550), word for word
-// where the base sends one text, and, where the base composes its text, the text it composes for
-// the write named: how a test writes as a pod of the older build writes while a roll runs, and as
-// a writer no route reaches writes.
 const (
-	// frozenAppendEvent is events.Broker's append (QueueAppendWithLogins, internal/dispatch/events/
-	// broker.go) of an event whose payload names no thread logins, carries no owner row and closes
-	// nothing: storedPayload $6, storedLogins null::jsonb, storedClosedAt null::timestamptz, and
-	// nextOwnerSeq written out.
 	frozenAppendEvent = `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
@@ -97,14 +58,10 @@ const (
 		)
 		select id, seq, created_at, thread_logins, closed_at from appended
 	`
-	// frozenInsertAsk is the ask route's insert (internal/dispatch/api/asks.go).
 	frozenInsertAsk = `
 		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`
-	// frozenSettleAsk is asks.Settled.Queue's write of an answer state (internal/dispatch/asks/
-	// settle.go), the one statement every answer, resolution, withdrawal, reopen, restoration and
-	// catch-up writes the row with.
 	frozenSettleAsk = `
 		update asks
 		set state = $2,
@@ -112,35 +69,22 @@ const (
 		    resolution = case when $5 then resolution else $6::jsonb end
 		where id = $1::uuid and ($7::text = '' or state = $7::text)
 	`
-	// frozenSetIssueStatus is the issue patch's update (internal/dispatch/api/issue_patch.go) of a
-	// body naming the status alone: its status and closed_at sets and issueUpdatedNow.
-	frozenSetIssueStatus = `update issues set status = $2, closed_at = case when $2 = 'done' then now() else null end, updated_at = greatest(updated_at, clock_timestamp()) where key = $1`
-	// frozenRestampClosedAt is the issue patch's second write of a close's closed_at, queued right
-	// before its issue.closed.
+	frozenSetIssueStatus  = `update issues set status = $2, closed_at = case when $2 = 'done' then now() else null end, updated_at = greatest(updated_at, clock_timestamp()) where key = $1`
 	frozenRestampClosedAt = `
 				update issues set closed_at = clock_timestamp() where key = $1 and closed_at is not null returning closed_at
 			`
-	// frozenAskWording is the set list of the decided-wording restoration (decidedWordingRestore,
-	// internal/dispatch/docs/decided_wording.go), with the wording it restores bound rather than
-	// read from the ask's first edit.
 	frozenAskWording = `
 	update asks a
 	set (question, options, multiple, urgency) = ($2, $3::jsonb, $4, $5)
 	where a.id = $1::uuid`
 )
 
-// The end-to-end seed's fix-ups (packages/dispatch/e2e/seed.ts at 5273c550), each literal it
-// interpolates bound instead: setEventCreatedAt, dateIssueBack's two statements, and setCreatedAt
-// of a message.
 const (
 	frozenSetEventCreatedAt = `UPDATE events SET created_at = $1::timestamptz WHERE id = $2`
 	frozenDateEventsBack    = `UPDATE events SET created_at = created_at - $1::interval WHERE issue_key = $2`
 	frozenDateIssueBack     = `UPDATE issues SET created_at = created_at - $1::interval, updated_at = updated_at - $1::interval, last_event_at = last_event_at - $1::interval WHERE key = $2`
 	frozenSetMessageCreated = `UPDATE messages SET created_at = $1::timestamptz WHERE id = $2::uuid`
-	// frozenResetClosure is the end-to-end reset's closure (seed.ts' reset): the tables a TRUNCATE
-	// ... CASCADE of the named ones would empty, which its one data-modifying WITH then deletes
-	// whole.
-	frozenResetClosure = `
+	frozenResetClosure      = `
         WITH RECURSIVE truncated(rel) AS (
           SELECT unnest($1::text[]::regclass[])
           UNION
@@ -151,10 +95,6 @@ const (
         SELECT array_agg(rel::text ORDER BY rel::text) FROM truncated`
 )
 
-// resetDelete empties tables, and every table that references them, as the end-to-end reset
-// does between two scenarios: one statement whose data-modifying WITH deletes each table of the
-// closure whole, so its row triggers fire for every row and no foreign key is checked before
-// every delete is done.
 func resetDelete(t *testing.T, database *store.Store, tables ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -171,19 +111,15 @@ func resetDelete(t *testing.T, database *store.Store, tables ...string) {
 	}
 }
 
-// sessionActorJSON is the actor a write by session id stores.
 func sessionActorJSON(id string) []byte {
 	return []byte(fmt.Sprintf(`{"kind":"session","id":%q}`, id))
 }
 
-// frozenRunner is what a frozen write runs in: the pool, for a write of its own, or a transaction
-// the row holds open.
 type frozenRunner interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
 }
 
-// nilIfEmpty is value as a bind, null where it is empty.
 func nilIfEmpty(value string) any {
 	if value == "" {
 		return nil
@@ -191,9 +127,6 @@ func nilIfEmpty(value string) any {
 	return value
 }
 
-// appendEventAs appends one event by session, owned by issue or, where issue is empty, by
-// project, as the base build's broker appends it (frozenAppendEvent), in runner, and answers its
-// id. Its type is one the keyword fill passes over, as listseed's filler events' are.
 func appendEventAs(t *testing.T, runner frozenRunner, issue, project, session string) int64 {
 	t.Helper()
 	var id, seq int64
@@ -207,9 +140,6 @@ func appendEventAs(t *testing.T, runner frozenRunner, issue, project, session st
 	return id
 }
 
-// insertAskAs opens one ask on issue by session, as the base build's ask route inserts its row
-// (frozenInsertAsk), in runner, and answers its id. It names no node, as a row of the release
-// before the store's nodes does; no count reads the node.
 func insertAskAs(t *testing.T, runner frozenRunner, issue, session string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -220,7 +150,6 @@ func insertAskAs(t *testing.T, runner frozenRunner, issue, session string) strin
 	return id
 }
 
-// settleBinds are frozenSettleAsk's binds past the ask's id, as one of asks' changes gives them.
 type settleBinds struct {
 	state          string
 	keepAnswer     bool
@@ -230,8 +159,6 @@ type settleBinds struct {
 	from           string
 }
 
-// answeredBinds is asks.Answered's change from an open ask: answered with a person's answer, the
-// resolution kept.
 func answeredBinds(t *testing.T) settleBinds {
 	t.Helper()
 	answer, err := json.Marshal(model.AskAnswer{User: "alice", Selected: []string{"Yes"}, At: time.Now().UTC()})
@@ -241,8 +168,6 @@ func answeredBinds(t *testing.T) settleBinds {
 	return settleBinds{state: "answered", answer: answer, keepResolution: true, from: "open"}
 }
 
-// withdrawnBinds is asks.Resolved's change an issue's close makes of each of its open asks: the
-// ask resolved as withdrawn, its answer kept.
 func withdrawnBinds(t *testing.T) settleBinds {
 	t.Helper()
 	resolution, err := json.Marshal(model.AskResolution{Kind: "withdrawn", Reason: "The issue closed.", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC()})
@@ -252,8 +177,6 @@ func withdrawnBinds(t *testing.T) settleBinds {
 	return settleBinds{state: "resolved", keepAnswer: true, resolution: resolution, from: "open"}
 }
 
-// recordedBinds is asks.Recorded's change, the whole answer state an event of another build
-// recorded, as the decision step's catch-up writes it: from whatever state the row holds.
 func recordedBinds(t *testing.T) settleBinds {
 	t.Helper()
 	binds := answeredBinds(t)
@@ -261,8 +184,6 @@ func recordedBinds(t *testing.T) settleBinds {
 	return binds
 }
 
-// settleAsk writes ask's answer state as asks.Settle writes it (frozenSettleAsk), in runner, and
-// fails unless it wrote the row.
 func settleAsk(t *testing.T, runner frozenRunner, ask string, binds settleBinds) {
 	t.Helper()
 	tag, err := runner.Exec(context.Background(), frozenSettleAsk, ask, binds.state, binds.keepAnswer, binds.answer,
@@ -272,9 +193,6 @@ func settleAsk(t *testing.T, runner frozenRunner, ask string, binds settleBinds)
 	}
 }
 
-// setIssueStatusAsBase writes issue's status and closed_at as the base build's patch does
-// (frozenSetIssueStatus), and for a close its second stamp of closed_at (frozenRestampClosedAt),
-// in runner.
 func setIssueStatusAsBase(t *testing.T, runner frozenRunner, issue, status string) {
 	t.Helper()
 	ctx := context.Background()
@@ -290,10 +208,6 @@ func setIssueStatusAsBase(t *testing.T, runner frozenRunner, issue, status strin
 	}
 }
 
-// immediately runs, in tx, every deferred trigger its statements queued (each kept value's
-// trigger is a constraint trigger deferred to the commit, as 20261117100015's is), so the
-// transaction holds whatever those triggers lock until it ends: how a row makes two writers'
-// triggers meet, which two commits a moment apart make in production.
 func immediately(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `set constraints all immediate`); err != nil {
@@ -301,8 +215,6 @@ func immediately(t *testing.T, tx pgx.Tx) {
 	}
 }
 
-// beginRowTx opens a transaction on the pool that the test rolls back when it ends, unless the
-// row commits it first.
 func beginRowTx(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -313,7 +225,6 @@ func beginRowTx(t *testing.T, database *store.Store) pgx.Tx {
 	return tx
 }
 
-// commitTx commits tx, failing t where it cannot.
 func commitTx(t *testing.T, tx pgx.Tx, what string) {
 	t.Helper()
 	if err := tx.Commit(context.Background()); err != nil {
@@ -321,16 +232,6 @@ func commitTx(t *testing.T, tx pgx.Tx, what string) {
 	}
 }
 
-// raceBehind runs call on a connection of its own while holder's transaction is open, and waits
-// until that connection queues behind a lock holder holds. It answers the channel call's answer
-// arrives on, which the row reads once holder has ended. A call that answers without having
-// queued raced nothing, and the row fails there. The wait's one bound is the test binary's
-// deadline (storetest.WaitForQueuedBehind).
-//
-// The connection is the row's until the test ends, so a transaction call opened on it is still
-// there for the row to commit once call has answered; the test's end rolls holder back, so a call
-// a failed row left queued behind it goes on, waits for call to return, and only then gives the
-// connection back.
 func raceBehind(t *testing.T, database *store.Store, holder pgx.Tx, what string, call func(ctx context.Context, conn *pgx.Conn) error) <-chan error {
 	t.Helper()
 	ctx := context.Background()
@@ -356,10 +257,6 @@ func raceBehind(t *testing.T, database *store.Store, holder pgx.Tx, what string,
 	return done
 }
 
-// requireMoved holds a row's write to what the row says it writes, on the live answers read
-// before and after it: each key of moved answers otherwise after the write, and where moved names
-// none, no key does. A key absent from a reading answers zero. A row whose write silently did
-// nothing then fails as that, never as a pass of the kept value it goes on to compare.
 func requireMoved[K comparable, V any](t *testing.T, before, after map[K]V, equal func(V, V) bool, moved []K) {
 	t.Helper()
 	var zero V
@@ -384,7 +281,6 @@ func requireMoved[K comparable, V any](t *testing.T, before, after map[K]V, equa
 	}
 }
 
-// keyUnion is every key of either reading, in the order their printed forms sort in.
 func keyUnion[K comparable, V any](left, right map[K]V) []K {
 	keys := slices.Collect(maps.Keys(left))
 	for key := range right {
@@ -396,8 +292,6 @@ func keyUnion[K comparable, V any](left, right map[K]V) []K {
 	return keys
 }
 
-// requireKeptEqualsLive fails t naming every key whose kept value is not its live one, a key absent from
-// either side reading as zero: what names the row, and table the kept table.
 func requireKeptEqualsLive[K comparable, V any](t *testing.T, what, table string, kept, live map[K]V, equal func(V, V) bool) {
 	t.Helper()
 	var zero V
@@ -421,9 +315,6 @@ func requireKeptEqualsLive[K comparable, V any](t *testing.T, what, table string
 	t.Logf("after %s, %s holds every one of the %d keys the live read answers", what, table, len(live))
 }
 
-// sessionActivity is one session's counts on the agents list: its open asks and its last
-// activity, nil for none. A session with neither is the zero value, whether agent_activity holds
-// no row for it or a row of a zero count and no activity.
 type sessionActivity struct {
 	openAsks     int
 	lastActivity *time.Time
@@ -443,9 +334,6 @@ func sameActivity(a, b sessionActivity) bool {
 	return a.lastActivity == nil || a.lastActivity.Equal(*b.lastActivity)
 }
 
-// liveActivity is every session's counts as the base's live reads answer them
-// (frozenAgentOpenAskCounts and frozenAgentLastActivity), over every session that is an event's
-// actor or an ask's author, those with neither left out.
 func liveActivity(t *testing.T, database *store.Store) map[string]sessionActivity {
 	t.Helper()
 	ctx := context.Background()
@@ -496,8 +384,6 @@ func liveActivity(t *testing.T, database *store.Store) map[string]sessionActivit
 	return live
 }
 
-// requireActivityKept holds agent_activity, for every session either it or the live read names,
-// to the live read (liveActivity), after what.
 func requireActivityKept(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	live := liveActivity(t, database)
@@ -520,23 +406,17 @@ func requireActivityKept(t *testing.T, database *store.Store, what string) {
 	requireKeptEqualsLive(t, what, agentActivityTable, kept, live, sameActivity)
 }
 
-// projectionRig is one row's server over a clone of rosterTemplate, with an issue of its own
-// (TEST-1, whose spec is spec) holding three open asks: two by projectionAsker and one by
-// projectionOther.
 type projectionRig struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
 	issue     string
 	spec      string
-	// document is a project document a row makes for itself; empty until one does.
 	document  string
 	askerAsks []string
 	otherAsk  string
 }
 
-// newProjectionRig builds one row's rig. Its document service settles fast enough for a row to
-// wait for a settlement, and admits the browser peer a row removes a block through.
 func newProjectionRig(t *testing.T) *projectionRig {
 	t.Helper()
 	database, _ := rosterTemplate.open(t)
@@ -557,16 +437,12 @@ func newProjectionRig(t *testing.T) *projectionRig {
 	}
 }
 
-// patchIssueStatus moves the rig's issue to status through the route a person uses.
 func (rig *projectionRig) patchIssueStatus(t *testing.T, status string) {
 	t.Helper()
 	wantStatus(t, "PATCH the issue's status to "+status, dispatchRequest(t, rig.handler, http.MethodPatch,
 		"/api/v1/issues/"+rig.issue, map[string]string{"status": status}, "alice"), http.StatusOK)
 }
 
-// writeBlockAsk writes the decision block (transportAsk) at the end of the rig's spec as
-// projectionQuiet, through the edits route, and answers the id of the ask settlement opens from
-// it once it has.
 func (rig *projectionRig) writeBlockAsk(t *testing.T) string {
 	t.Helper()
 	wantStatus(t, "write the ask block", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
@@ -576,10 +452,6 @@ func (rig *projectionRig) writeBlockAsk(t *testing.T) string {
 	return rig.awaitBlockAsk(t, "decision", "open")
 }
 
-// awaitBlockAsk waits until the ask of the spec's block blockID stands in state, as settlement
-// writes it, and answers its id. It reads the asks table rather than the Inbox, whose read refuses
-// a corpus whose asks were written with no event (listseed's): the wait's one bound is the test
-// binary's deadline (testwait.Until).
 func (rig *projectionRig) awaitBlockAsk(t *testing.T, blockID, state string) string {
 	t.Helper()
 	type reading struct{ ID, State string }
@@ -595,9 +467,6 @@ func (rig *projectionRig) awaitBlockAsk(t *testing.T, blockID, state string) str
 	}).ID
 }
 
-// settleSpec has a person insert a marker ask block named marker into the spec, and waits for
-// the settlement that opens its ask: settlement's own signal that it has run, as settleDocument
-// waits for it, read from the asks table.
 func (rig *projectionRig) settleSpec(t *testing.T, marker string) {
 	t.Helper()
 	wantStatus(t, "insert the marker block "+marker, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+rig.spec+"/edits", map[string]any{
@@ -608,8 +477,6 @@ func (rig *projectionRig) settleSpec(t *testing.T, marker string) {
 	rig.awaitBlockAsk(t, marker, "open")
 }
 
-// retractBlockAsk deletes the decision block as a person's editor does, the one writer that
-// removes a block an open ask points at, and waits for the settlement that retracts its ask.
 func (rig *projectionRig) retractBlockAsk(t *testing.T) {
 	t.Helper()
 	removeBlockAsABrowserDoes(t, rig.documents, rig.spec, "decision")
@@ -617,7 +484,6 @@ func (rig *projectionRig) retractBlockAsk(t *testing.T) {
 	rig.awaitBlockAsk(t, "decision", "resolved")
 }
 
-// newestEventOf is the id and created_at of session's newest event, and of its oldest.
 func newestEventOf(t *testing.T, database *store.Store, session string) (newest, oldest int64, newestAt, oldestAt time.Time) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -631,7 +497,6 @@ func newestEventOf(t *testing.T, database *store.Store, session string) (newest,
 	return newest, oldest, newestAt, oldestAt
 }
 
-// execAll runs each statement in runner, failing t naming what at the first that fails.
 func execAll(t *testing.T, runner frozenRunner, what string, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -641,9 +506,6 @@ func execAll(t *testing.T, runner frozenRunner, what string, statements ...strin
 	}
 }
 
-// projectionRow is one write of an input of agent_activity: its writer's name, the sessions whose
-// live counts it moves (none for a write that moves none), what the row's rig needs first, and the
-// write.
 type projectionRow struct {
 	name  string
 	moves []string
@@ -651,9 +513,6 @@ type projectionRow struct {
 	write func(t *testing.T, rig *projectionRig)
 }
 
-// projectionEventRows are the rows of agent_activity's writers on events: every append
-// (events.Broker.Append) of either build, every update of an event's created_at or actor, and
-// every delete and truncate.
 func projectionEventRows() []projectionRow {
 	ctx := context.Background()
 	return []projectionRow{
@@ -745,10 +604,6 @@ func projectionEventRows() []projectionRow {
 	}
 }
 
-// projectionAskRows are the rows of agent_activity's writers on asks: each kind of ask's insert,
-// every change of its answer state (an answer, a retraction, settlement's retraction and
-// restoration, the catch-up), the writes that change none of what a count reads (asked-of, the
-// wording, the graph census' marking), and a delete.
 func projectionAskRows() []projectionRow {
 	ctx := context.Background()
 	return []projectionRow{
@@ -891,10 +746,6 @@ func projectionAskRows() []projectionRow {
 	}
 }
 
-// projectionIssueRows are the rows of agent_activity's writer on issues.closed_at, the issue
-// patch (api/issue_patch.go): a close, which withdraws the issue's open asks, and a reopen, which
-// opens them again and counts an ask opened while the issue was closed; each in the base build's
-// statement text too, and the patch's update alone, which leaves the asks open on a closed issue.
 func projectionIssueRows() []projectionRow {
 	return []projectionRow{
 		{
@@ -944,8 +795,6 @@ func projectionIssueRows() []projectionRow {
 	}
 }
 
-// projectionRaceRows are the rows that roll a write back, run two writers' triggers at once, and
-// race a write against the fill.
 func projectionRaceRows() []projectionRow {
 	return []projectionRow{
 		{
@@ -993,19 +842,14 @@ func projectionRaceRows() []projectionRow {
 			moves: []string{projectionQuiet, projectionAsker},
 			write: func(t *testing.T, rig *projectionRig) {
 				ctx := context.Background()
-				// The table holds nothing a trigger wrote, as a database the migration found
-				// holding events and asks holds it: the fill owes every session.
 				execAll(t, rig.database.Pool, "owe the fill every session", `delete from agent_activity`)
 				var taken int
 				if err := rig.database.Pool.QueryRow(ctx, `select agent_activity_fill_batch(1)`).Scan(&taken); err != nil {
 					t.Fatalf("run the fill's first batch: %v", err)
 				}
-				// A write between two batches, by a session the fill may or may not have passed.
 				wantStatus(t, "the quiet session's comment", sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", map[string]any{
 					"body": "Written between two batches of the fill.", "actor": map[string]any{"kind": "session", "id": projectionQuiet},
 				}), http.StatusCreated)
-				// A write whose trigger holds the asker's row while a batch that reads the
-				// asker's events and asks from before it waits to write that row.
 				holder := beginRowTx(t, rig.database)
 				insertAskAs(t, holder, rig.issue, projectionAsker)
 				appendEventAs(t, holder, rig.issue, "", projectionAsker)
@@ -1059,8 +903,6 @@ func TestTheAgentsProjectionAnswersWhatTheLiveReadAnswersAfterEachWrite(t *testi
 	}
 }
 
-// rosterListener is a stand-in listener whose answer to GET /v1/sessions the row sets: a roster,
-// a failure (a silence) or a refill.
 type rosterListener struct {
 	url    string
 	answer atomic.Pointer[func(http.ResponseWriter)]
@@ -1082,7 +924,6 @@ func newRosterListener(t *testing.T) *rosterListener {
 	return listener
 }
 
-// answers makes roster the listener's answer.
 func (l *rosterListener) answers(t *testing.T, roster []envoy.Session) {
 	t.Helper()
 	encoded := []byte(listenerAnswer(t, roster))
@@ -1090,21 +931,16 @@ func (l *rosterListener) answers(t *testing.T, roster []envoy.Session) {
 	l.answer.Store(&answer)
 }
 
-// fail makes the listener fail every list, which Dispatch stores as a silence.
 func (l *rosterListener) fail() {
 	answer := func(w http.ResponseWriter) { http.Error(w, "the listener is down", http.StatusInternalServerError) }
 	l.answer.Store(&answer)
 }
 
-// refill makes the listener refuse every list while it refills, which Dispatch stores as a
-// silence that names the refill.
 func (l *rosterListener) refill() {
 	answer := func(w http.ResponseWriter) { answerListRefilling(w, "7") }
 	l.answer.Store(&answer)
 }
 
-// storedRoster is route_roster's row as a reading found it: whether there was one, whether it is
-// an answer, its sessions as the row holds them and its sent_at.
 type storedRoster struct {
 	present, answered bool
 	reason            string
@@ -1126,8 +962,6 @@ func readStoredRoster(t *testing.T, database *store.Store) storedRoster {
 	return stored
 }
 
-// rosterSignature is each session of an answer, in the list's order, as the fields a row
-// compares: id, last_seen, state, title and roles.
 func rosterSignature(t *testing.T, encoded []byte) []string {
 	t.Helper()
 	var sessions []envoy.Session
@@ -1142,9 +976,6 @@ func rosterSignature(t *testing.T, encoded []byte) []string {
 	return signature
 }
 
-// requireStoredAnswer holds route_roster to an answer of listened, stored after the one sent at
-// after, and answers it: the row's own check that its store happened before it compares what the
-// trigger kept.
 func requireStoredAnswer(t *testing.T, database *store.Store, listened []envoy.Session, after time.Time) storedRoster {
 	t.Helper()
 	stored := readStoredRoster(t, database)
@@ -1157,20 +988,12 @@ func requireStoredAnswer(t *testing.T, database *store.Store, listened []envoy.S
 	return stored
 }
 
-// listThrough lets the stored roster go stale and reads GET /api/v1/agents through handler, so
-// that its process fetches the listener's answer and stores it (storeRouteRoster), and answers
-// the list's status.
 func listThrough(t *testing.T, database *store.Store, handler http.Handler) int {
 	t.Helper()
 	execAll(t, database.Pool, "let the stored roster go stale", `update route_roster set expires_at = now() - interval '1 second'`)
 	return dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice").Code
 }
 
-// requireRosterKept holds agent_roster to the sessions of kept, the newest answered roster stored,
-// field by field (session_id, last_seen, state and the session as the row holds it), and
-// agent_roster_state to the one row naming kept's sent_at and counting as many sessions as
-// agent_roster holds rows and as kept lists distinct session ids, after what. Both counts are read
-// in the statement that reads the state row, so they come from one snapshot.
 func requireRosterKept(t *testing.T, database *store.Store, kept storedRoster, what string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1228,11 +1051,6 @@ func requireRosterKept(t *testing.T, database *store.Store, kept storedRoster, w
 	t.Logf("after %s, agent_roster holds the %d sessions of the roster sent %s", what, held, kept.sentAt.UTC().Format(time.RFC3339Nano))
 }
 
-// requireRosterEmpty holds agent_roster and agent_roster_state to no row, after what. With no
-// roster kept the state row is absent, never a row of no sessions: the migration creates the
-// table with no row, only a kept answer writes one, in the statement that writes the sessions
-// (agent_roster_keep), and a delete or truncate of the roster row deletes it with them
-// (agent_roster_cleared). The agents page then reads no sent_at and no total.
 func requireRosterEmpty(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	var held, states int
@@ -1245,7 +1063,6 @@ func requireRosterEmpty(t *testing.T, database *store.Store, what string) {
 	}
 }
 
-// rosterWith is roster with change made to a copy of the session at index.
 func rosterWith(roster []envoy.Session, index int, change func(*envoy.Session)) []envoy.Session {
 	changed := slices.Clone(roster)
 	change(&changed[index])
@@ -1278,7 +1095,6 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 	})
 	roster := slices.Clone(corpus.Sessions)
 	newest := slices.MaxFunc(roster, func(left, right envoy.Session) int { return cmp.Compare(left.LastSeen, right.LastSeen) }).LastSeen
-	// answered is one step whose process stores listened as its listener's answer.
 	answered := func(name string, listener *rosterListener, through http.Handler, listened []envoy.Session) {
 		t.Run(name, func(t *testing.T) {
 			listener.answers(t, listened)
@@ -1290,7 +1106,6 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 		})
 		roster = listened
 	}
-	// silent is one step whose process stores a silence, naming reason, over the kept answer.
 	silent := func(name, reason string, quiet func()) {
 		t.Run(name, func(t *testing.T) {
 			quiet()
@@ -1369,21 +1184,15 @@ func TestTheAgentRosterEqualsEachAnsweredRosterStored(t *testing.T) {
 		kept = storedRoster{}
 		requireRosterEmpty(t, database, "a delete of the roster row")
 	})
-	// A process that has built a roster serves it again while no row is stored (readRouteRoster,
-	// from rosterCache.built), so the store after the delete is a new process's first, as the next
-	// end-to-end scenario's server makes it.
 	third := newRosterListener(t)
 	newHandler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: third.url})
 	answered("a new process's first store after the delete", third, newHandler, roster)
 	t.Run("a truncate of the roster row", func(t *testing.T) {
-		// A plain truncate is refused: route_roster_session_projects references the row.
 		execAll(t, database.Pool, "truncate the roster row", `truncate route_roster cascade`)
 		requireRosterEmpty(t, database, "a truncate of the roster row")
 	})
 }
 
-// fillAgentProjection runs the boot's fill of the agents projection (store.Store.FillAgentProjection)
-// as the server's boot runs it once the migrations are done.
 func fillAgentProjection(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.FillAgentProjection(context.Background()); err != nil {
@@ -1391,18 +1200,12 @@ func fillAgentProjection(t *testing.T, database *store.Store) {
 	}
 }
 
-// deleteStoredRoster deletes the roster row the seed stored, which empties agent_roster and
-// agent_roster_state, as a database the migration finds with no roster row holds them.
 func deleteStoredRoster(t *testing.T, database *store.Store) {
 	t.Helper()
 	execAll(t, database.Pool, "delete the seed's roster row", `delete from route_roster`)
 	requireRosterEmpty(t, database, "a delete of the seed's roster row")
 }
 
-// storeRosterBeforeItsTrigger stores roster, or a silence where answered is false, as the
-// release before the projection stored it: in the base build's statement text, sent at the
-// database's now(), with the trigger that keeps agent_roster turned off for the one transaction,
-// so neither agent_roster nor agent_roster_state learns of it. It answers the store's sent_at.
 func storeRosterBeforeItsTrigger(t *testing.T, database *store.Store, answered bool, roster []envoy.Session) time.Time {
 	t.Helper()
 	sessions, reason := []byte("[]"), model.RouteReasonUnreachable
@@ -1422,8 +1225,6 @@ func storeRosterBeforeItsTrigger(t *testing.T, database *store.Store, answered b
 	return sent
 }
 
-// rosterStateVersion is the version of agent_roster_state's row (its xmin), which every write of
-// the row changes, a write of the values it already held included.
 func rosterStateVersion(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var version string
@@ -1433,13 +1234,6 @@ func rosterStateVersion(t *testing.T, database *store.Store) string {
 	return version
 }
 
-// fillBehind runs the boot's fill (store.Store.FillAgentProjection) on database's pool while
-// holder's transaction is open, and waits until the session copying the roster
-// (agent_roster_fill) queues behind a lock holder holds. A fill that answers first never waited for
-// holder, so it raced nothing, and fails the test with its answer. It answers that session's
-// backend process id, and the channel the fill's error arrives on, which the row reads once holder
-// has ended. The wait's one bound is the test binary's deadline (testwait.Until); the test's end
-// rolls holder back and waits for the fill to return.
 func fillBehind(t *testing.T, database *store.Store, holder pgx.Tx) (uint32, <-chan error) {
 	t.Helper()
 	ctx := context.Background()
@@ -1561,9 +1355,6 @@ func TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger(t *testing.T) {
 		requireRosterKept(t, database, seed, "an older roster stored with the trigger off over the seed's")
 		newer := changedRoster(corpus.Sessions, "newer")
 		encoded := []byte(listenerAnswer(t, newer))
-		// agent_roster_state names the seed's roster, so the fill copies the older roster's
-		// sessions and then waits to write that row, which holder locks, while it holds the roster
-		// row it read.
 		holder := beginRowTx(t, database)
 		execAll(t, holder, "lock agent_roster_state's row", `select sent_at from agent_roster_state for update`)
 		fillPID, filled := fillBehind(t, database, holder)
@@ -1582,7 +1373,6 @@ func TestTheBootsFillKeepsTheRosterStoredBeforeTheTrigger(t *testing.T) {
 			from pg_locks where pid = $1`, storePID, fillPID).Scan(&tuples, &behindFill); err != nil {
 			t.Fatalf("read the newer store's locks: %v", err)
 		}
-		// Errorf: what both tables hold once both have ended is read whatever the store waited for.
 		if !behindFill || !slices.Equal(tuples, []string{"route_roster"}) {
 			t.Errorf("the newer store waits behind the fill: %t, for rows of %v; want it to wait behind the fill for the roster row the fill holds", behindFill, tuples)
 		}

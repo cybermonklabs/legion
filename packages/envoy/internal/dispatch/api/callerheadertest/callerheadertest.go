@@ -26,7 +26,6 @@ import (
 // Header is the header an answer names its caller in, Dispatch-Caller.
 const Header = "Dispatch-Caller"
 
-// sfKind is the type of one bare item of a Structured Field (RFC 9651, section 3.3).
 type sfKind int
 
 const (
@@ -44,9 +43,6 @@ func (kind sfKind) String() string {
 	return [...]string{"integer", "decimal", "string", "token", "byte sequence", "boolean", "date", "display string"}[kind]
 }
 
-// sfBare is one bare item: its kind, and the value of that kind. An integer and a date are
-// integer, a string, a token and a display string text (a display string's decoded), a byte
-// sequence bytes and a boolean boolean.
 type sfBare struct {
 	kind    sfKind
 	integer int64
@@ -56,20 +52,16 @@ type sfBare struct {
 	boolean bool
 }
 
-// sfParameter is one parameter of an item or an inner list, in the order the field wrote them.
 type sfParameter struct {
 	key   string
 	value sfBare
 }
 
-// sfItem is one item: a bare item and its parameters.
 type sfItem struct {
 	bare       sfBare
 	parameters []sfParameter
 }
 
-// sfMember is one member's value of a Dictionary: an item, or an inner list of items (inner),
-// with the parameters of the item or of the list.
 type sfMember struct {
 	inner      bool
 	item       sfBare
@@ -77,21 +69,16 @@ type sfMember struct {
 	parameters []sfParameter
 }
 
-// sfEntry is one member of a Dictionary, under its key, in the order the field wrote them. A key
-// written twice is two entries here: RFC 9651 keeps the last, and the test refuses the field.
 type sfEntry struct {
 	key    string
 	member sfMember
 }
 
-// sfParser reads one field value from field[at:].
 type sfParser struct {
 	field string
 	at    int
 }
 
-// parseSFDictionary parses field as an RFC 9651 Dictionary (sections 4.2 and 4.2.2), failing on
-// anything the RFC fails parsing on.
 func parseSFDictionary(field string) ([]sfEntry, error) {
 	p := &sfParser{field: field}
 	p.skipSpaces()
@@ -133,7 +120,6 @@ func parseSFDictionary(field string) ([]sfEntry, error) {
 func (p *sfParser) done() bool   { return p.at >= len(p.field) }
 func (p *sfParser) rest() string { return p.field[p.at:] }
 
-// peek is the byte at the parser's place, 0 at the end.
 func (p *sfParser) peek() byte {
 	if p.done() {
 		return 0
@@ -147,7 +133,6 @@ func (p *sfParser) skipSpaces() {
 	}
 }
 
-// skipWhitespace skips OWS, spaces and tabs, as a list or dictionary does between members.
 func (p *sfParser) skipWhitespace() {
 	for p.peek() == ' ' || p.peek() == '\t' {
 		p.at++
@@ -158,12 +143,10 @@ func sfLowerAlpha(c byte) bool { return c >= 'a' && c <= 'z' }
 func sfAlpha(c byte) bool      { return sfLowerAlpha(c) || c >= 'A' && c <= 'Z' }
 func sfDigit(c byte) bool      { return c >= '0' && c <= '9' }
 
-// sfTokenChar is tchar (RFC 9110), and ':' and '/', the characters of a token past its first.
 func sfTokenChar(c byte) bool {
 	return sfAlpha(c) || sfDigit(c) || strings.IndexByte("!#$%&'*+-.^_`|~:/", c) >= 0
 }
 
-// key parses a key (section 4.2.3.3).
 func (p *sfParser) key() (string, error) {
 	start := p.at
 	if c := p.peek(); !sfLowerAlpha(c) && c != '*' {
@@ -175,7 +158,6 @@ func (p *sfParser) key() (string, error) {
 	return p.field[start:p.at], nil
 }
 
-// itemOrInnerList parses a member's value (section 4.2.1.1).
 func (p *sfParser) itemOrInnerList() (sfMember, error) {
 	if p.peek() == '(' {
 		return p.innerList()
@@ -184,7 +166,6 @@ func (p *sfParser) itemOrInnerList() (sfMember, error) {
 	return sfMember{item: item.bare, parameters: item.parameters}, err
 }
 
-// innerList parses an Inner List (section 4.2.1.2).
 func (p *sfParser) innerList() (sfMember, error) {
 	p.at++
 	member := sfMember{inner: true, items: []sfItem{}}
@@ -208,7 +189,6 @@ func (p *sfParser) innerList() (sfMember, error) {
 	return member, errors.New("an inner list with no end")
 }
 
-// item parses an Item (section 4.2.3).
 func (p *sfParser) item() (sfItem, error) {
 	bare, err := p.bareItem()
 	if err != nil {
@@ -218,7 +198,6 @@ func (p *sfParser) item() (sfItem, error) {
 	return sfItem{bare: bare, parameters: parameters}, err
 }
 
-// parameters parses Parameters (section 4.2.3.2).
 func (p *sfParser) parameters() ([]sfParameter, error) {
 	var parameters []sfParameter
 	for p.peek() == ';' {
@@ -240,7 +219,6 @@ func (p *sfParser) parameters() ([]sfParameter, error) {
 	return parameters, nil
 }
 
-// bareItem parses a Bare Item (section 4.2.3.1).
 func (p *sfParser) bareItem() (sfBare, error) {
 	switch c := p.peek(); {
 	case c == '-' || sfDigit(c):
@@ -270,7 +248,6 @@ func (p *sfParser) bareItem() (sfBare, error) {
 	return sfBare{}, fmt.Errorf("%q where a bare item belongs", p.rest())
 }
 
-// number parses an Integer or a Decimal (section 4.2.4).
 func (p *sfParser) number() (sfBare, error) {
 	start := p.at
 	if p.peek() == '-' {
@@ -305,8 +282,6 @@ func (p *sfParser) number() (sfBare, error) {
 	return sfBare{kind: sfDecimal, decimal: decimal}, err
 }
 
-// quoted parses a String (section 4.2.5): printable ASCII between double quotes, a backslash
-// escaping only a double quote or a backslash.
 func (p *sfParser) quoted() (string, error) {
 	p.at++
 	var text strings.Builder
@@ -331,7 +306,6 @@ func (p *sfParser) quoted() (string, error) {
 	return "", errors.New("a string with no closing quote")
 }
 
-// byteSequence parses a Byte Sequence (section 4.2.7).
 func (p *sfParser) byteSequence() (sfBare, error) {
 	p.at++
 	end := strings.IndexByte(p.rest(), ':')
@@ -344,7 +318,6 @@ func (p *sfParser) byteSequence() (sfBare, error) {
 	return sfBare{kind: sfByteSequence, bytes: decoded}, err
 }
 
-// boolean parses a Boolean (section 4.2.8).
 func (p *sfParser) boolean() (sfBare, error) {
 	p.at++
 	switch p.peek() {
@@ -356,8 +329,6 @@ func (p *sfParser) boolean() (sfBare, error) {
 	return sfBare{}, fmt.Errorf("%q where a boolean's 0 or 1 belongs", p.rest())
 }
 
-// displayString parses a Display String (section 4.2.10): %"…" holding printable ASCII but '%'
-// and '"', and each other byte as '%' and two lower-case hex digits, the whole UTF-8.
 func (p *sfParser) displayString() (sfBare, error) {
 	p.at++
 	if p.peek() != '"' {
@@ -390,8 +361,6 @@ func (p *sfParser) displayString() (sfBare, error) {
 	return sfBare{}, errors.New("a display string with no closing quote")
 }
 
-// asciiPrintable is whether text is printable ASCII alone, which an sf-string carries; any other
-// text the header writes as a Display String.
 func asciiPrintable(text string) bool {
 	for index := range len(text) {
 		if text[index] < 0x20 || text[index] > 0x7e {
@@ -401,8 +370,6 @@ func asciiPrintable(text string) bool {
 	return true
 }
 
-// sfStringDifference says how bare fails to be the text value of a member of GET /api/v2/me's
-// answer: an sf-string where value is printable ASCII, a Display String otherwise, holding value.
 func sfStringDifference(bare sfBare, value string) string {
 	want := sfString
 	if !asciiPrintable(value) {
@@ -414,10 +381,6 @@ func sfStringDifference(bare sfBare, value string) string {
 	return ""
 }
 
-// notInHeader is the member GET /api/v2/me answers that Dispatch-Caller leaves out: member_kind, the
-// membership of the person the credential acts for, which is neither the credential's identity nor
-// its cut and which the server reads from the request's viewer for GET /api/v2/me and GET
-// /api/v1/whoami, and not for the header.
 const notInHeader = "member_kind"
 
 // Difference says how the Dispatch-Caller values of an answer's header fail to name the caller
@@ -461,8 +424,6 @@ func Difference(values []string, me map[string]any) string {
 	return fmt.Sprintf("%s %q %s", Header, values[0], strings.Join(problems, "; "))
 }
 
-// callerMemberDifference says how member fails to be value, the JSON value GET /api/v2/me answers
-// under the member's key, as Difference reads them.
 func callerMemberDifference(member sfMember, value any) string {
 	if len(member.parameters) > 0 {
 		return fmt.Sprintf("carries %d parameters, want none", len(member.parameters))

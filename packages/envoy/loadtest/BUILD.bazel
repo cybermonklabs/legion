@@ -7,9 +7,6 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # gazelle:exclude replay_seed_db_test.go
 # gazelle:exclude seed_db_fixture_test.go
 
-# The test that reads and writes Dispatch's store through storetest.Open (lists_test.go): it needs
-# the Postgres server loadtest_test does not start, so loadtest_test skips it and
-# loadtest_listseed_db_test runs it against the server its services start.
 # keep
 LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
 
@@ -241,8 +238,6 @@ go_test(
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
-    # It starts no server and skips LISTSEED_DB, which loadtest_listseed_db_test runs; the variable
-    # stays empty so no other row finds a server.
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
@@ -271,8 +266,6 @@ go_test(
     ],
 )
 
-# LISTSEED_DB, against the Postgres server its services start (DISPATCH_TEST_DATABASE_URL): on
-# GitHub Actions storetest.Open fails a test that finds no server, so loadtest_test cannot run it.
 # keep
 go_test_part(
     name = "loadtest_listseed_db_test",

@@ -17,36 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// unread_counter_test.go holds user_agent_unread, each person's count of each session's replies
-// they have not read, to the walk the base counts them with (unreadDirectRepliesCTE, as
-// userAgentStatesQuery counts it; frozenUnreadDirectRepliesCTE, list_pages_test.go), after each
-// writer of the walk's inputs. As
-// agents_projection_test.go says of its two tables, the file names the counter in SQL text and
-// calls its fill (store.Store.FillUserAgentUnread) in the one row that races it; each write is made
-// through its route, or as SQL in the statement text its writer sends, frozen below from 5273c550;
-// and each row first checks that its write moved the live count of the pairs it names.
-//
-// Each row but the derived corpus's (asOfCorpusDeriveRowName) runs on a clone of rosterTemplate,
-// whose three people hold direct threads to two roster sessions with read marks, Clears, pins and
-// replies read by id, so every comparison reads pairs the row's write must leave alone, and adds a
-// conversation of its own through the routes: alice's and bob's direct messages to s1, the
-// stand-in listener's one live session (sessionListener), each with one reply of s1's.
-
-// counterSession is the session the rows' own conversations are with: the one sessionListener
-// lists live, so a person's message to it is delivered and its reply is taken.
 const counterSession = "s1"
 
-// The base build's statements of the counter's writes this file makes as SQL (5273c550), word for
-// word.
 const (
-	// frozenInsertMessage is a message's insert (internal/dispatch/api/messages.go); a session's
-	// reply (message_delivery.go) sends the same text with its returning list after it.
 	frozenInsertMessage = `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`
-	// frozenClear, frozenReadMark and frozenReplyRead are writeUserAgentStateIn's writes of a
-	// Clear, a read mark and replies read by id (internal/dispatch/api/state.go).
 	frozenClear = `
 			insert into user_agent_state (login, session_id, cleared_before)
 			values ($1, $2, least($3::timestamptz, now()))
@@ -70,8 +47,6 @@ const (
 			order by wanted.position
 			on conflict do nothing
 		`
-	// frozenPruneReplies is pruneAgentReplies (internal/dispatch/api/state.go), the one prune of
-	// user_agent_reply_read, which a read mark's write and the Inbox's mark-all run.
 	frozenPruneReplies = `
 	with locked as materialized (
 		select user_agent_reply_read.reply_id
@@ -86,8 +61,6 @@ const (
 	delete from user_agent_reply_read
 	using locked
 	where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = locked.reply_id`
-	// frozenUnreadCounts is userAgentStatesQuery's count of each session's unread replies
-	// (internal/dispatch/api/state.go), its unread term alone over the frozen walk: the oracle.
 	frozenUnreadCounts = `
 	with recursive` + frozenUnreadDirectRepliesCTE + `,
 	unread as (
@@ -96,17 +69,12 @@ const (
 	select session_id, unread from unread`
 )
 
-// unreadPair is one person and one session the counter keeps a count for.
 type unreadPair struct{ login, session string }
 
 func (p unreadPair) String() string { return p.login + "/" + p.session }
 
 func sameCount(a, b int) bool { return a == b }
 
-// liveUnread is every (person, session) count the walk answers (frozenUnreadCounts), over every
-// person who sent a session a direct message or holds a read mark, a Clear or a reply read by id,
-// each read as the identity source names a person now, by their lowercase login, which is the
-// canonical login and the raw actor id alike; a pair the walk counts no reply for is left out.
 func liveUnread(t *testing.T, database *store.Store) map[unreadPair]int {
 	t.Helper()
 	ctx := context.Background()
@@ -144,8 +112,6 @@ func liveUnread(t *testing.T, database *store.Store) map[unreadPair]int {
 	return live
 }
 
-// requireUnreadKept holds user_agent_unread, for every pair either it or the walk names, to the
-// walk (liveUnread), and to a row only where the count is above zero, after what.
 func requireUnreadKept(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	live := liveUnread(t, database)
@@ -171,16 +137,13 @@ func requireUnreadKept(t *testing.T, database *store.Store, what string) {
 	requireKeptEqualsLive(t, what, agentUnreadTable, kept, live, sameCount)
 }
 
-// counterRig is one row's server over a clone of rosterTemplate, its listener holding s1 live,
-// with alice's and bob's direct messages to s1 and one reply of s1's to each.
 type counterRig struct {
 	handler    http.Handler
 	database   *store.Store
 	aliceRoot  model.Message
 	aliceReply model.Message
 	bobRoot    model.Message
-	// extra is a message a row's setup writes for its write to act on.
-	extra model.Message
+	extra      model.Message
 }
 
 func newCounterRig(t *testing.T) *counterRig {
@@ -199,8 +162,6 @@ func newCounterRig(t *testing.T) *counterRig {
 	return rig
 }
 
-// send is login's direct message to s1 (POST /api/v1/agents/{session_id}/messages), with
-// fields added to its body.
 func (rig *counterRig) send(t *testing.T, login, body string, fields ...any) model.Message {
 	t.Helper()
 	input := map[string]any{"body": body, "delivery": "aside"}
@@ -211,34 +172,27 @@ func (rig *counterRig) send(t *testing.T, login, body string, fields ...any) mod
 	return decodeBody[model.Message](t, wantStatus(t, login+"'s message to s1", response, http.StatusCreated))
 }
 
-// reply is s1's reply to the root rootID, as `dispatch message` answers one, a follow-up threaded
-// under its first reply where it has answered before (replyTo).
 func (rig *counterRig) reply(t *testing.T, rootID, body string) model.Message {
 	t.Helper()
 	response := replyTo(t, rig.handler, rootID, body)
 	return decodeBody[model.Message](t, wantStatus(t, "s1's reply to "+rootID, response, http.StatusCreated))
 }
 
-// putState is login's PUT /api/v1/me/agents/s1/state of body.
 func (rig *counterRig) putState(t *testing.T, login string, body map[string]any) {
 	t.Helper()
 	wantStatus(t, login+"'s state of s1", dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+counterSession+"/state", body, login), http.StatusOK)
 }
 
-// patchMark is alice's PATCH /api/v2/me/marks/agent/s1 of body.
 func (rig *counterRig) patchMark(t *testing.T, body map[string]any) {
 	t.Helper()
 	wantStatus(t, "alice's agent mark on s1", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks/agent/"+counterSession, body, "alice"), http.StatusOK)
 }
 
-// now is the database's clock, which stamps every message and every mark a write clamps.
 func (rig *counterRig) now(t *testing.T) time.Time {
 	t.Helper()
 	return databaseNow(t, rig.database.Pool)
 }
 
-// insertReplyAs writes s1's reply under parent in runner as the base build inserts it
-// (frozenInsertMessage), dated at, and answers its id.
 func insertReplyAs(t *testing.T, runner frozenRunner, parent model.Message, at time.Time) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -249,7 +203,6 @@ func insertReplyAs(t *testing.T, runner frozenRunner, parent model.Message, at t
 	return id
 }
 
-// movedPairs names the counts a row's write moves, as login and session in turn.
 func movedPairs(named ...string) []unreadPair {
 	moved := make([]unreadPair, 0, len(named)/2)
 	for index := 0; index+1 < len(named); index += 2 {
@@ -258,9 +211,6 @@ func movedPairs(named ...string) []unreadPair {
 	return moved
 }
 
-// counterRow is one write of an input of user_agent_unread: its writer's name, the pairs whose live
-// count it moves (none for a write that moves none), what the row's rig needs first, and the
-// write.
 type counterRow struct {
 	name  string
 	moves []unreadPair
@@ -268,13 +218,8 @@ type counterRow struct {
 	write func(t *testing.T, rig *counterRig)
 }
 
-// counterSeeded is the pair the rows that write the seed's own messages move: person-0 and the
-// roster's second session, whose answers to person-0 no mark of person-0's reads.
 var counterSeeded = []string{listseed.Login(0), listseed.SessionID(1)}
 
-// counterMessageRows are the rows of user_agent_unread's writers on messages: each insert (a
-// person's send, a session's reply and follow-up, a broadcast's copy), every update of a
-// message's created_at, author, in_reply_to, target or issue, every delete and a truncate.
 func counterMessageRows() []counterRow {
 	ctx := context.Background()
 	update := func(t *testing.T, rig *counterRig, statement string, arguments ...any) {
@@ -283,8 +228,6 @@ func counterMessageRows() []counterRow {
 			t.Fatalf("%s: %d rows, %v", oneLine(statement), tag.RowsAffected(), err)
 		}
 	}
-	// beforeTheMark is the read mark the created_at rows read the reply against: a millisecond
-	// before the reply was written.
 	beforeTheMark := func(rig *counterRig) time.Time { return rig.aliceReply.CreatedAt.Add(-time.Millisecond) }
 	return []counterRow{
 		{
@@ -305,8 +248,6 @@ func counterMessageRows() []counterRow {
 			write: func(t *testing.T, rig *counterRig) { rig.reply(t, rig.aliceRoot.ID, "And one more thing.") },
 		},
 		{
-			// The climb from the reply to its root passes 65 of alice's own replies, each under
-			// the one before.
 			name:  "a session's reply under a chain of 65 of the person's own replies to her direct message",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
@@ -382,9 +323,6 @@ func counterMessageRows() []counterRow {
 			},
 		},
 		{
-			// s1's second reply is under its first, so the update makes the two a cycle that no
-			// root reaches: the walk down from alice's message counts neither, and the climb up
-			// from the first reply's new parent never ends at a root.
 			name:  "an update of a reply's in_reply_to, to a reply under it",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
@@ -425,11 +363,6 @@ func counterMessageRows() []counterRow {
 			},
 		},
 		{
-			// in_reply_to's foreign key lets the person's reply go only with the session's reply
-			// under it, and the walk up from that reply meets its deleted parent: the person's
-			// reply, the topmost of the two, is what reaches the direct message. Both are written
-			// as the base build inserts a message (frozenInsertMessage), so no delivery row holds
-			// the person's reply and the delete is the messages' alone.
 			name:  "a delete of a person's own reply and the session's reply under it, leaving the direct message",
 			moves: movedPairs("alice", counterSession),
 			setup: func(t *testing.T, rig *counterRig) {
@@ -462,10 +395,6 @@ func counterMessageRows() []counterRow {
 	}
 }
 
-// counterMarkRows are the rows of user_agent_unread's writers on a person's marks: the read mark,
-// the Clear and the replies read by id that writeUserAgentStateIn writes for the v1 PUT and the v2
-// mark PATCH, the Inbox's mark-all and dismissal and the filtered PATCH of the marks, which write
-// replies read by id, and the prunes of those rows; and a login another casing spells.
 func counterMarkRows() []counterRow {
 	alice := movedPairs("alice", counterSession)
 	return []counterRow{
@@ -491,9 +420,6 @@ func counterMarkRows() []counterRow {
 			},
 		},
 		{
-			// A successor's reply keeps its parent's target, so s2's reply under alice's message
-			// to s1 counts for alice and s1; the route's author check admits its read by id only
-			// under s2, so the row it writes names s2.
 			name:  "a reply read by id under the session that wrote it, in a thread to another session (PUT /api/v1/me/agents/s2/state's read_replies)",
 			moves: alice,
 			setup: func(t *testing.T, rig *counterRig) {
@@ -549,8 +475,6 @@ func counterMarkRows() []counterRow {
 				if _, err := rig.database.Pool.Exec(ctx, frozenReplyRead, "alice", counterSession, []string{rig.aliceReply.ID}); err != nil {
 					t.Fatalf("read the first reply by id: %v", err)
 				}
-				// A mark written alone, as frozenReadMark writes it, leaves the row it covers for
-				// the next prune.
 				if _, err := rig.database.Pool.Exec(ctx, frozenReadMark, "alice", counterSession, rig.aliceReply.CreatedAt); err != nil {
 					t.Fatalf("mark the first reply read: %v", err)
 				}
@@ -594,8 +518,6 @@ func counterMarkRows() []counterRow {
 	}
 }
 
-// counterFrozenRows are the rows of each write in the base build's statement text, as a pod of
-// the older build makes it while a roll runs.
 func counterFrozenRows() []counterRow {
 	ctx := context.Background()
 	alice := movedPairs("alice", counterSession)
@@ -645,8 +567,6 @@ func counterFrozenRows() []counterRow {
 	}
 }
 
-// counterRaceRows are the rows that roll a reply back, commit two replies to one session at
-// once, and race a reply against the fill.
 func counterRaceRows() []counterRow {
 	return []counterRow{
 		{
@@ -694,10 +614,7 @@ func counterRaceRows() []counterRow {
 			moves: movedPairs("alice", counterSession, "bob", counterSession),
 			write: func(t *testing.T, rig *counterRig) {
 				ctx := context.Background()
-				// The table holds nothing a trigger wrote, as a database the migration found
-				// holding messages and marks holds it: the fill owes every pair.
 				execAll(t, rig.database.Pool, "owe the fill every pair", `delete from user_agent_unread`)
-				// Batches of one pair each, until the fill's cursor stands on alice's pair.
 				for passed := (unreadPair{}); passed != (unreadPair{login: "alice", session: counterSession}); {
 					var taken int
 					if err := rig.database.Pool.QueryRow(ctx, `select user_agent_unread_fill_batch(1)`).Scan(&taken); err != nil {
@@ -710,10 +627,7 @@ func counterRaceRows() []counterRow {
 						t.Fatalf("read the fill's cursor: %v", err)
 					}
 				}
-				// A reply between two batches, to the pair the fill has passed.
 				rig.reply(t, rig.aliceRoot.ID, "Written after the fill passed alice.")
-				// A reply whose trigger holds bob's count, which the next batch counts, while that
-				// batch waits to write it.
 				holder := beginRowTx(t, rig.database)
 				insertReplyAs(t, holder, rig.bobRoot, rig.now(t))
 				immediately(t, holder)

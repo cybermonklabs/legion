@@ -37,16 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// caller_header_test.go holds the Dispatch-Caller header (dispatch://INFRA-7293, R2): every answer
-// to a request whose credential resolved names that request's caller, in the identity and cut GET
-// /api/v2/me answers the same credential, and no answer to a request with no credential or a
-// refused one names anyone. The header is read with callerheadertest's parser of RFC 9651's
-// Dictionary, the one cmd/dispatch's built-server test reads it with, so the test holds the
-// server's header to the standard rather than to whatever the server's own serializer writes.
-
-// The people the rig signs in: alice presents every credential of the walk, bob is the second
-// person of the kept comment list, and carol signs out on POST /auth/logout's row, which ends
-// her sessions and so would end alice's cookie were it hers.
 const (
 	callerAlice = "alice@d.example"
 	callerBob   = "bob@d.example"
@@ -54,18 +44,11 @@ const (
 )
 
 const (
-	// callerSharedToken is the deployment's shared agent token (DISPATCH_AGENT_TOKEN) of the
-	// rig's server.
 	callerSharedToken = "caller-header-shared-token"
-	// callerSession is the session the rig's broker says its tokens act for, and callerProject
-	// the project a session's token is held to and the rig's own project.
-	callerSession = "ses_caller_header"
-	callerProject = "CALL"
+	callerSession     = "ses_caller_header"
+	callerProject     = "CALL"
 )
 
-// The names of the credentials a request presents. The five a route may resolve are each a
-// different caller of GET /api/v2/me: a person at a browser, a person's agent, the deployment's
-// token, which is nobody's, a session's read-only token at a cut, and a session's own token.
 const (
 	credentialCookie   = "a signed-in person's cookie"
 	credentialPersonal = "a personal token"
@@ -74,28 +57,18 @@ const (
 	credentialSession  = "a session's broker token"
 )
 
-// callerCredential is one credential a request presents: present puts it on a request (a broker
-// token with a fresh proof of the rig's key, signed for the request's method and target), and me
-// is GET /api/v2/me's answer to it, its JSON decoded, nil for a credential no route resolves.
 type callerCredential struct {
 	name    string
 	present func(t *testing.T, request *http.Request)
 	me      map[string]any
 }
 
-// callerRig is the server production mounts (mount, on a routing.RecordingMux) over a database of its
-// own, with every credential a caller can present configured: a dev sign-in server's cookie
-// identity, the shared token, personal tokens and a secrets broker's tokens under DPoP. Its
-// origin is the dev sign-in server's loopback one, so GET /auth/_dev/signin is mounted too.
 type callerRig struct {
 	mux      *routing.RecordingMux
 	sessions *peoplestore.PgSessionStore
 	broker   *ciphertokentest.StubBroker
-	// holder is the key every broker token of the rig is bound to.
-	holder *ciphertokentest.Caller
-	// sent counts the requests the rig built, which names each its own User-Agent and
-	// Idempotency-Key.
-	sent int
+	holder   *ciphertokentest.Caller
+	sent     int
 }
 
 func newCallerRig(t *testing.T) *callerRig {
@@ -108,7 +81,6 @@ func newCallerRig(t *testing.T) *callerRig {
 	if err := os.WriteFile(accountToken, []byte("caller-header-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's account token at the broker: %v", err)
 	}
-	// What cmd/dispatch passes (brokerTokenVerifier), as the api package's own rig does.
 	verifier, err := ciphertoken.New(ciphertoken.Options{
 		BrokerURL:         broker.Server.URL,
 		Account:           ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
@@ -148,9 +120,6 @@ func newCallerRig(t *testing.T) *callerRig {
 	return &callerRig{mux: mux, sessions: sessions, broker: broker, holder: ciphertokentest.NewCaller(t)}
 }
 
-// request is a request for path at the rig's origin, from a loopback peer, with body as JSON where
-// it is not empty, and a User-Agent and an Idempotency-Key of its own, so its access-log line is
-// found by its User-Agent and no keyed write replays another's.
 func (rig *callerRig) request(method, path, body string) *http.Request {
 	rig.sent++
 	var reader io.Reader = http.NoBody
@@ -169,15 +138,12 @@ func (rig *callerRig) request(method, path, body string) *http.Request {
 	return request
 }
 
-// serve answers request as the rig's mounting does.
 func (rig *callerRig) serve(request *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	rig.mux.ServeHTTP(response, request)
 	return response
 }
 
-// send serves method on path, with body, as credential presents it, failing the test unless it
-// is answered want, and answers the response.
 func (rig *callerRig) send(t *testing.T, credential callerCredential, method, path, body string, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rig.request(method, path, body)
@@ -189,8 +155,6 @@ func (rig *callerRig) send(t *testing.T, credential callerCredential, method, pa
 	return response
 }
 
-// cookie is a credential of login's session cookie, signed under keys at login's current session
-// generation.
 func (rig *callerRig) cookie(t *testing.T, name, login string, keys auth.SigningKeys) callerCredential {
 	t.Helper()
 	generation, err := rig.sessions.EnsureSession(t.Context(), login)
@@ -201,15 +165,12 @@ func (rig *callerRig) cookie(t *testing.T, name, login string, keys auth.Signing
 	return callerCredential{name: name, present: func(_ *testing.T, request *http.Request) { request.AddCookie(cookie) }}
 }
 
-// bearer is a credential of token under the Bearer scheme.
 func bearer(name, token string) callerCredential {
 	return callerCredential{name: name, present: func(_ *testing.T, request *http.Request) {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}}
 }
 
-// brokerToken is a credential of token, which the rig's broker answers as answer, under the DPoP
-// scheme with a fresh proof of the rig's key for each request it is put on.
 func (rig *callerRig) brokerToken(name, token string, answer ciphertoken.Introspection) callerCredential {
 	rig.broker.Says(token, answer)
 	return callerCredential{name: name, present: func(t *testing.T, request *http.Request) {
@@ -220,8 +181,6 @@ func (rig *callerRig) brokerToken(name, token string, answer ciphertoken.Introsp
 	}}
 }
 
-// personalToken mints a personal token of the person whose cookie owner is, holding scopes, and
-// answers its plaintext.
 func (rig *callerRig) personalToken(t *testing.T, owner callerCredential, name string, scopes ...string) string {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"name": name, "scopes": scopes})
@@ -238,7 +197,6 @@ func (rig *callerRig) personalToken(t *testing.T, owner callerCredential, name s
 	return minted.Token
 }
 
-// withMe is credential with me, GET /api/v2/me's answer to it, decoded.
 func (rig *callerRig) withMe(t *testing.T, credential callerCredential) callerCredential {
 	t.Helper()
 	response := rig.send(t, credential, http.MethodGet, "/api/v2/me", "", http.StatusOK)
@@ -248,10 +206,6 @@ func (rig *callerRig) withMe(t *testing.T, credential callerCredential) callerCr
 	return credential
 }
 
-// callerCredentials are the credentials the walk presents. resolved are the five a route may
-// resolve, alice's each, with GET /api/v2/me's answer to each; refused are a personal token nobody
-// minted and alice's cookie signed under a key the server does not hold, each refused wherever it
-// is read; signOut is carol's cookie, which stands for alice's on POST /auth/logout.
 type callerCredentials struct {
 	resolved []callerCredential
 	refused  []callerCredential
@@ -264,8 +218,6 @@ func (rig *callerRig) credentials(t *testing.T) callerCredentials {
 	personal := rig.withMe(t, bearer(credentialPersonal, rig.personalToken(t, cookie, "caller-header", "person", "approve")))
 	shared := rig.withMe(t, bearer(credentialShared, callerSharedToken))
 	expires := time.Now().Add(time.Hour)
-	// The machine login's read token with a cut, as the broker's own test holds its answer to the
-	// golden file, cut an hour back and naming alice (as the api package's cutTokenAnswer).
 	cutAnswer := ciphertokentest.NarrowedAnswers(t, rig.holder.JKT(), callerSession, expires.Unix())["machine-login-with-a-cut"]
 	if cutAnswer.AsOf == "" {
 		t.Fatal("the golden machine-login-with-a-cut answer names no cut")
@@ -285,8 +237,6 @@ func (rig *callerRig) credentials(t *testing.T) callerCredentials {
 		Thumbprint:   rig.holder.JKT(),
 	}))
 	resolved := []callerCredential{cookie, personal, shared, cut, session}
-	// Each names a caller of its own, so a header naming another credential's caller fails the
-	// comparison rather than passing for this one's.
 	for index, one := range resolved {
 		for _, other := range resolved[index+1:] {
 			if reflect.DeepEqual(one.me, other.me) {
@@ -304,53 +254,31 @@ func (rig *callerRig) credentials(t *testing.T) callerCredentials {
 	}
 }
 
-// callerProbe is one request the walk sends a row, once with each credential and once with none:
-// its method, its path and query, and its body, "" for none.
 type callerProbe struct {
 	method, path, body string
 }
 
-// callerRow is what one mounted pattern resolves, and how the walk reaches it.
 type callerRow struct {
-	// noCaller says why the row resolves no caller, "" for a row that resolves one. A row that
-	// resolves none answers no request with the header, whatever it presents.
 	noCaller string
-	// takes names the credentials the row resolves, each of which its probes must reach the
-	// resolution of: the walk fails a probe that answers before it, since its answer then says
-	// nothing of the header. Every other credential the row is sent is judged by what its
-	// access-log line names: a request whose line names a caller carries that caller's header,
-	// and one whose line names none carries none.
-	takes  []string
-	probes []callerProbe
-	// socket rows are dialed as a websocket upgrade on a server of the rig's own, so the walk
-	// reads the upgrade's own answer, written on the connection the socket takes.
-	socket bool
-	// signsOut is POST /auth/logout's row, which ends the sessions of the person whose cookie it
-	// resolves: carol's cookie stands for alice's there (callerCredentials.signOut).
+	takes    []string
+	probes   []callerProbe
+	socket   bool
 	signsOut bool
 }
 
-// The credentials a row of the API's table takes, by its declared auth (the index's auth): any
-// resolves a person's cookie and every bearer, bearer every bearer alone, and public none of them
-// for certain. A public row's requests are each judged by their access-log lines: a personal
-// token and a broker token resolve on every row, before the row's own handler.
 var tableRowTakes = map[string][]string{
 	"any":    {credentialCookie, credentialPersonal, credentialShared, credentialCut, credentialSession},
 	"bearer": {credentialPersonal, credentialShared, credentialCut, credentialSession},
 	"public": nil,
 }
 
-// callerRowsBesideTheTable is every pattern mount mounts beside the API's table, with what it
-// resolves. room is a document's id, which GET /ws/doc/{room} upgrades a socket for.
 func callerRowsBesideTheTable(room string) map[string]callerRow {
 	get := func(path string) []callerProbe { return []callerProbe{{method: http.MethodGet, path: path}} }
 	cookieOnly := []string{credentialCookie}
 	return map[string]callerRow{
-		"GET /auth/whoami":  {takes: cookieOnly, probes: get("/auth/whoami")},
-		"POST /auth/logout": {takes: cookieOnly, signsOut: true, probes: []callerProbe{{method: http.MethodPost, path: "/auth/logout"}}},
-		githubapi.Prefix:    {takes: cookieOnly, probes: get(githubapi.Prefix + "repos/o/r/pulls/1")},
-		// The document socket admits a person's cookie and a broker-issued token (the api package's
-		// refuseDocumentSocketCredential); a cut token resolves before the limited-token gate refuses it.
+		"GET /auth/whoami":   {takes: cookieOnly, probes: get("/auth/whoami")},
+		"POST /auth/logout":  {takes: cookieOnly, signsOut: true, probes: []callerProbe{{method: http.MethodPost, path: "/auth/logout"}}},
+		githubapi.Prefix:     {takes: cookieOnly, probes: get(githubapi.Prefix + "repos/o/r/pulls/1")},
 		"GET /ws/doc/{room}": {takes: []string{credentialCookie, credentialCut, credentialSession}, socket: true, probes: get("/ws/doc/" + room)},
 		"GET /ws/live":       {takes: tableRowTakes["any"], socket: true, probes: get("/ws/live")},
 		"GET /auth/start": {
@@ -365,9 +293,7 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it issues the cookie of the person it names on the loopback dev server, reading no credential the request presents",
 			probes:   get("/auth/_dev/signin?login=dave@d.example&next=/"),
 		},
-		"POST /auth/github/start": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: githubLinkStartPath}}},
-		// The rig configures no GitHub link, and the completion answers 503 for that before it
-		// resolves its caller, so each request is judged by its access-log line alone.
+		"POST /auth/github/start":    {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: githubLinkStartPath}}},
 		"POST /auth/github/complete": {probes: []callerProbe{{method: http.MethodPost, path: githubLinkCompletePath}}},
 		"GET /auth/github/callback": {
 			noCaller: "it relays GitHub's answer by its signed state, reading no credential the request presents",
@@ -389,12 +315,8 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 	}
 }
 
-// probeWildcard is one wildcard of a route pattern.
 var probeWildcard = regexp.MustCompile(`\{([a-z_]+)(?:\.\.\.)?\}`)
 
-// stateProbeBodies are the bodies of the rows whose decoder reads the body before the row
-// resolves its caller: each a state union, whose state names the arm that decodes the rest, so
-// an empty object is refused before the caller is read.
 var stateProbeBodies = map[string]string{
 	"PUT /api/v2/asks/{id}/state":                          `{"state":"resolved"}`,
 	"PUT /api/v2/comments/{id}/state":                      `{"state":"open"}`,
@@ -403,10 +325,6 @@ var stateProbeBodies = map[string]string{
 	"PUT /api/v2/results/{id}/state":                       `{"state":"retracted","reason":"a probe"}`,
 }
 
-// tableRow is the row of the API's table pattern, declared auth: one request of the pattern's
-// method on its path with every wildcard filled ("x", a whole id, or 1 for a number), a write
-// carrying an empty JSON object, or a state union's state (stateProbeBodies), which the row reads
-// only once its caller has resolved.
 func tableRow(pattern, auth string) (callerRow, bool) {
 	takes, known := tableRowTakes[auth]
 	method, path, _ := strings.Cut(pattern, " ")
@@ -415,8 +333,6 @@ func tableRow(pattern, auth string) (callerRow, bool) {
 		case "number", "attempt":
 			return "1"
 		case "id":
-			// A whole id, which the id-prefix layer passes through rather than refusing as a
-			// prefix too short to resolve, before the row resolves its caller.
 			return "00000000-0000-4000-8000-000000000000"
 		}
 		return "x"
@@ -428,8 +344,6 @@ func tableRow(pattern, auth string) (callerRow, bool) {
 	return callerRow{takes: takes, probes: []callerProbe{{method: method, path: path, body: body}}}, known
 }
 
-// routeTable is every row of the API's table, "<method> <pattern>", with its declared auth, as GET
-// /api/v1 and GET /api/v2 list them.
 func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 	t.Helper()
 	type indexEntry struct {
@@ -459,8 +373,6 @@ func (rig *callerRig) routeTable(t *testing.T) map[string]string {
 	return table
 }
 
-// document creates the rig's project and one document of it as owner, and answers the
-// document's id: the room its socket opens.
 func (rig *callerRig) document(t *testing.T, owner callerCredential) string {
 	t.Helper()
 	rig.send(t, owner, http.MethodPost, "/api/v1/projects", `{"key":"`+callerProject+`","name":"Caller header"}`, http.StatusCreated)
@@ -476,9 +388,6 @@ func (rig *callerRig) document(t *testing.T, owner callerCredential) string {
 	return created.Artifact.ID
 }
 
-// callerAnswer is what one request of the walk was answered: its status and headers, its body
-// where the walk read one (counted, false for a socket's upgrade, whose answer is no body of the
-// route's), and the User-Agent its access-log line is found by.
 type callerAnswer struct {
 	status  int
 	header  http.Header
@@ -487,22 +396,19 @@ type callerAnswer struct {
 	agent   string
 }
 
-// callerWalk sends every row its probes and keeps what fails.
 type callerWalk struct {
 	rig         *callerRig
 	logged      *logBuffer
 	credentials callerCredentials
-	// server serves the rig's mounting to the socket rows' dials, made at the first.
-	server   *httptest.Server
-	requests int
-	failures []string
+	server      *httptest.Server
+	requests    int
+	failures    []string
 }
 
 func (walk *callerWalk) fail(at, format string, args ...any) {
 	walk.failures = append(walk.failures, at+": "+fmt.Sprintf(format, args...))
 }
 
-// row sends each of row's probes once with each credential and once with none.
 func (walk *callerWalk) row(t *testing.T, pattern string, row callerRow) {
 	t.Helper()
 	presented := slices.Clone(walk.credentials.resolved)
@@ -518,7 +424,6 @@ func (walk *callerWalk) row(t *testing.T, pattern string, row callerRow) {
 	}
 }
 
-// accessLineField reads the value of one field of an access-log line.
 func accessLineField(line, name string) string {
 	_, after, found := strings.Cut(line, " "+name+"=")
 	if !found {
@@ -528,8 +433,6 @@ func accessLineField(line, name string) string {
 	return value
 }
 
-// judge sends probe to the row of pattern, with credential (nil for none), and holds its answer to
-// the header's contract.
 func (walk *callerWalk) judge(t *testing.T, pattern string, row callerRow, probe callerProbe, credential *callerCredential) {
 	t.Helper()
 	walk.requests++
@@ -577,8 +480,6 @@ func (walk *callerWalk) judge(t *testing.T, pattern string, row callerRow, probe
 	}
 }
 
-// send serves probe with credential: on the rig's mounting, or, for a socket row, as an upgrade
-// dialed on the walk's server. failed says why no answer came.
 func (walk *callerWalk) send(t *testing.T, row callerRow, probe callerProbe, credential *callerCredential) (answer callerAnswer, failed string) {
 	t.Helper()
 	request := walk.rig.request(probe.method, probe.path, probe.body)
@@ -684,8 +585,6 @@ func TestEveryAuthenticatedAnswerNamesItsCaller(t *testing.T) {
 	}
 }
 
-// readWithLine serves GET path as credential presents it and answers the response and the
-// statements its access-log line counts (db_calls).
 func (rig *callerRig) readWithLine(t *testing.T, logged *logBuffer, credential callerCredential, path string) (*httptest.ResponseRecorder, int64) {
 	t.Helper()
 	request := rig.request(http.MethodGet, path, "")

@@ -24,39 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// rows_read_test.go is the rows-read measure of the list page tests (list_pages_test.go,
-// dispatch://INFRA-7293) and its control: what each statement a request sent read of
-// each table, counted from the plan PostgreSQL ran it by, once on the plan made for its values (the
-// custom plan) and once on the generic plan a prepared statement can settle on, which is the plan
-// an index is lost in.
-//
-// A request's statements are recorded with their binds as the server sent them
-// (storetest.SentStatements through storetest.SentStore) and each read among them is run again on a
-// connection of the test's own, with the same binds, under `EXPLAIN (ANALYZE, BUFFERS, FORMAT
-// JSON)`, in a read-only transaction that is rolled back. A statement whose first word is none of
-// select, with, values and table is no read and is not run again; one whose re-run the read-only
-// transaction refuses (SQLSTATE 25006, a data-modifying with-list or a locking read) is a write
-// and is not counted either. Both are logged, so a run's output names what was left out.
-//
-// Each scan of a table is counted by its type. A scan that reads the heap (Seq Scan, Index Scan,
-// Bitmap Heap Scan, Tid Scan, Tid Range Scan, Sample Scan) read the rows it answered, the rows its
-// Filter removed and the rows its index recheck removed, each of which EXPLAIN prints for one loop
-// (explaintest.Node, PostgreSQL REL_18_7 explain.c's show_instrumentation_count), so their sum is
-// taken times the scan's loops. An Index Only Scan read from the heap the rows it fetched there,
-// which EXPLAIN prints as the total over every loop (explain.c, instrument->ntuples2), so its Heap
-// Fetches are counted once, never times its loops. The index entries each index scan read are
-// counted apart, and bound no page.
-
-// relationReads is what one request's statements read of one table under one kind of plan: the
-// heap rows (rounded once summed, since a figure EXPLAIN prints for one loop is rounded), the index
-// entries, every index a scan read it through, and whether a scan read it whole.
 type relationReads struct {
 	heap, entries float64
 	indexes       map[string]bool
 	seqScan       bool
 }
 
-// planReads is a request's reads under one kind of plan, by table.
 type planReads map[string]*relationReads
 
 func (p planReads) of(relation string) *relationReads {
@@ -68,7 +41,6 @@ func (p planReads) of(relation string) *relationReads {
 	return reads
 }
 
-// heap is the heap rows the plans read of relation, 0 for a table no scan read.
 func (p planReads) heap(relation string) int {
 	if reads := p[relation]; reads != nil {
 		return int(math.Round(reads.heap))
@@ -94,14 +66,10 @@ func (p planReads) String() string {
 	return strings.Join(parts, "; ")
 }
 
-// heapReadingScans are the scan types that read the heap for every row they consider.
 var heapReadingScans = map[string]bool{
 	"Seq Scan": true, "Index Scan": true, "Bitmap Heap Scan": true, "Tid Scan": true, "Tid Range Scan": true, "Sample Scan": true,
 }
 
-// countReads adds what plan, one "Plan" node of `EXPLAIN (ANALYZE, FORMAT JSON)`, read of each
-// table to into, as the file's comment counts it. A Bitmap Index Scan names no table, so its
-// entries are the table's whose Bitmap Heap Scan it is under.
 func countReads(t testing.TB, plan json.RawMessage, into planReads) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
@@ -134,9 +102,6 @@ func countReads(t testing.TB, plan json.RawMessage, into planReads) {
 	}
 }
 
-// statementReads is one statement a request sent, as the measure read it: its text, why it was
-// not counted (empty for a counted read), what it read under each plan, and the rows it answered
-// under its custom plan.
 type statementReads struct {
 	sql             string
 	skipped         string
@@ -144,14 +109,11 @@ type statementReads struct {
 	answered        float64
 }
 
-// requestReads is what one request's statements read: under each kind of plan, summed over its
-// statements, and each statement's own.
 type requestReads struct {
 	custom, generic planReads
 	statements      []statementReads
 }
 
-// plans is both kinds of plan's reads, named, in the order a failure lists them.
 func (r requestReads) plans() []struct {
 	name  string
 	reads planReads
@@ -167,7 +129,6 @@ func (r requestReads) String() string {
 	return fmt.Sprintf("custom plan: %s; generic plan: %s", r.custom, r.generic)
 }
 
-// log writes what the request read, under each kind of plan, and each statement left out.
 func (r requestReads) log(t testing.TB, what string) {
 	t.Helper()
 	t.Logf("rows read by %s: custom plan: %s", what, r.custom)
@@ -179,7 +140,6 @@ func (r requestReads) log(t testing.TB, what string) {
 	}
 }
 
-// statementVerb is the first word of sql past its leading comments, lower-cased.
 func statementVerb(sql string) string {
 	text := sql
 	for {
@@ -205,14 +165,10 @@ func statementVerb(sql string) string {
 
 var leadingWord = regexp.MustCompile(`^[A-Za-z]+`)
 
-// readVerbs are the first words of a statement that reads (the file's comment).
 var readVerbs = map[string]bool{"select": true, "with": true, "values": true, "table": true}
 
-// sqlstateReadOnly is PostgreSQL's refusal of a write in a read-only transaction.
 const sqlstateReadOnly = "25006"
 
-// measureRequest runs each read among statements again on a connection of database's own, which
-// records nothing, and counts what it read (the file's comment).
 func measureRequest(t testing.TB, database *store.Store, statements []storetest.SentStatement) requestReads {
 	t.Helper()
 	ctx := context.Background()
@@ -256,14 +212,6 @@ func addReads(into, reads *relationReads) {
 	}
 }
 
-// measureStatement runs statement again under its custom plan and its generic plan and counts each
-// into read, or marks read skipped where the read-only transaction refuses it. Its parameters'
-// types are the ones the server infers for its text, as it inferred them for the server's own
-// prepare, and each bound value is sent back in the format the server takes it in: text where it
-// reads as text of that type, else binary, which a value pgx sent in binary never reads as. A
-// generic plan is EXECUTE of the statement prepared with those types, with each value written as
-// the literal the server quotes it as; a statement with no parameter has one plan, so its generic
-// plan is its custom plan.
 func measureStatement(t testing.TB, ctx context.Context, connection *pgxpool.Conn, number int, statement storetest.SentStatement, read *statementReads) {
 	t.Helper()
 	conn := connection.Conn().PgConn()
@@ -326,11 +274,6 @@ func measureStatement(t testing.TB, ctx context.Context, connection *pgxpool.Con
 	countReads(t, generic, read.generic)
 }
 
-// boundLiteral is the format value was sent in, for a parameter of type oid, and the literal the
-// server writes it as (quote_nullable). It tries text first: a value pgx sent in binary does not
-// read as text of its type (a binary integer holds a zero byte, which no text holds; a uuid's
-// sixteen bytes are no uuid's text), so the first format the server takes is the one it was sent
-// in.
 func boundLiteral(t testing.TB, ctx context.Context, conn *pgconn.PgConn, oid uint32, value []byte, sql string, index int) (int16, string) {
 	t.Helper()
 	var failures []string
@@ -345,16 +288,12 @@ func boundLiteral(t testing.TB, ctx context.Context, conn *pgconn.PgConn, oid ui
 	return 0, ""
 }
 
-// recordedRig is a server whose every statement is recorded (storetest.SentStore) over database,
-// the clone it serves, which the measure reads on through connections of its own.
 type recordedRig struct {
 	handler  http.Handler
 	database *store.Store
 	sent     *storetest.SentStatements
 }
 
-// serve sends request and answers the answer and the statements the server sent while it served
-// it, failing the test where the recorder could not read one.
 func (r recordedRig) serve(t testing.TB, request *http.Request) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(r.sent.Statements())
@@ -366,16 +305,12 @@ func (r recordedRig) serve(t testing.TB, request *http.Request) (*httptest.Respo
 	return response, r.sent.Statements()[before:]
 }
 
-// read is serve of a GET of target as login, with what its statements read.
 func (r recordedRig) read(t testing.TB, target, login string) (*httptest.ResponseRecorder, requestReads) {
 	t.Helper()
 	response, statements := r.serve(t, newDispatchRequest(t, http.MethodGet, target, nil, login))
 	return response, measureRequest(t, r.database, statements)
 }
 
-// requireHeapAtMost fails t, through Errorf, where a plan read more than limit heap rows of
-// relation, naming what, the page under test. Its caller logs everything the page read
-// (requestReads.log), so a failure names the one figure it is about.
 func requireHeapAtMost(t testing.TB, reads requestReads, what, relation string, limit int) {
 	t.Helper()
 	for _, plan := range reads.plans() {
@@ -385,7 +320,6 @@ func requireHeapAtMost(t testing.TB, reads requestReads, what, relation string, 
 	}
 }
 
-// heapFigures is the heap rows each plan read of relations, for a failure that names them.
 func heapFigures(reads requestReads, relations ...string) string {
 	var plans []string
 	for _, plan := range reads.plans() {
@@ -448,8 +382,6 @@ func TestTheRowsReadMeasureCountsRowsAFilterDiscarded(t *testing.T) {
 			if read == nil {
 				t.Fatalf("the %s read no row of user_issue_state (%s)", plan.name, reads)
 			}
-			// A sequential scan reads every row of the table; a scan of the person's index
-			// range reads the person's rows. Either is every row it discarded.
 			want := len(person.IssueMarks)
 			if read.seqScan {
 				want = tableRows
@@ -476,8 +408,6 @@ func TestTheRowsReadMeasureCountsRowsAFilterDiscarded(t *testing.T) {
 		`, reader, sessions); err != nil {
 			t.Fatalf("write ten pins after the corpus's vacuum: %v", err)
 		}
-		// The lateral subquery's limit keeps the planner from pulling it up into a join it may
-		// turn around: the pins are read once for each of the ten session ids, inside the loop.
 		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, `
 			select p.session_id from unnest($1::text[]) s(id)
 			cross join lateral (

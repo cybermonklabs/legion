@@ -665,9 +665,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// browserPrincipal) sit inside background.TimeAuth just outside their access-log line, as every
 	// row of the table does, so each is observed once as its line is written. The sign-in flow
 	// (/auth/start, /auth/callback and /auth/_dev/signin), the GitHub link's callback and relay, and
-	// the CSP report intake (cspReportsPath) resolve no caller and are not timed. Each mount that
-	// resolves a caller names that caller on its answer, outside the line and its timing
-	// (api.NameCaller), as api.Register mounts the API's table and sockets; the others name none.
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
 	authLogoutPath.HandleFunc(mux, api.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))))
@@ -976,10 +973,6 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
-// login is the signed-in person the request's cookie names, the caller its access-log line names
-// and the caller its answer's Dispatch-Caller names (api.HoldSignedInPerson): POST /auth/logout,
-// the RUM forward and the GitHub proxy resolve their caller here, and whoami and the GitHub link's
-// start and completion through browserPrincipal, each answering a failure with writeLoginError.
 // api.TimeSignIn adds the resolution to the request's authentication time (Background.TimeAuth).
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := api.TimeSignIn(r.ctx.Identity, req)
@@ -992,13 +985,6 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 	return login, true
 }
 
-// writeLoginError answers err, a failure to resolve the request's person, as identity.WriteError
-// answers it. The cookie's session is read on the request's context (CookieIdentity.Login), so a
-// client that leaves during that read ends it: the answer is the same, but the access-log line says
-// 499, since the client's leaving is no server fault (accesslog.ClosedByClient). Any other failure
-// that is not a refusal of the request's credential (identity.Refusal's 500 IDENTITY_ERROR: the
-// session store's, the membership's or the people store's own error) is logged with its error, so
-// a 500 says what it failed on.
 func writeLoginError(w http.ResponseWriter, err error) {
 	closed := accesslog.ClosedByClient(w, err)
 	if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {

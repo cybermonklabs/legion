@@ -29,16 +29,9 @@ type route struct {
 	holes    []string
 	lits     []string
 	need     loopNeed
-	// clock is what the roster placeholders read the request's own time from. Nil, unless a test
-	// sets it, is clock.Real().
-	clock clock.Clock
+	clock    clock.Clock
 }
 
-// identity is who a route's request is sent as. A person's request names one of the people
-// person-0 to person-6 in the trusted identity header; an agent's carries the stack's shared
-// bearer; a token's carries one of those people's own personal agent token (tokens.json, which
-// loadgen seed-lists mints), so the request resolves as that person's token
-// (accesslog.KindToken), the credential the command lines read with.
 type identity string
 
 const (
@@ -47,10 +40,6 @@ const (
 	identityToken  identity = "token"
 )
 
-// routePeople is how many people the person and token identities draw from: the list seed's own
-// (listSeedSizes), person-0 to person-6 (listseed.Login names the n'th), the people the stack's
-// writes and editors act as and the list seed writes marks and threads for, so a token is minted
-// for each person the seed's marks and threads belong to.
 var routePeople = len(listSeedSizes().People)
 
 type routeMix struct {
@@ -104,17 +93,8 @@ var routePlaceholders = func() []string {
 	return names
 }()
 
-// eventHeadHole is the placeholder of the event log's newest id when the run began (runConfig's
-// eventHead), which `loadgen run` reads once, before the warm-up, only for a mix that uses it: a
-// recent id, from which a tail of the log (GET /api/v1/events/log?after={event_head}) pages.
 const eventHeadHole = "event_head"
 
-// rosterMiddleHole and rosterEndHole are the placeholders of a position of GET /api/v2/agents'
-// after: the request's own time less rosterMiddleBack or rosterEndBack, in the middle and near the
-// end of the roster front's heartbeat cycle, so a page after either starts among the synthetic
-// sessions that last heartbeat that long ago. Each is filled at every request, not once at the
-// run's start: the roster's heartbeats move every session past a fixed time, and a page after it
-// would then hold none.
 const (
 	rosterMiddleHole = "roster_middle"
 	rosterEndHole    = "roster_end"
@@ -122,8 +102,6 @@ const (
 	rosterEndBack    = (rosterFrontSpreadMs - 1000) * time.Millisecond
 )
 
-// rosterPositionLayout is the time of a position of GET /api/v2/agents: RFC 3339 in UTC, with
-// milliseconds, the precision of a session's last_seen.
 const rosterPositionLayout = "2006-01-02T15:04:05.000Z07:00"
 
 var loopPlaceholders = map[string]loopNeed{
@@ -332,8 +310,6 @@ func (r route) render(is seedIssue, project, eventHead string) string {
 	return b.String()
 }
 
-// rosterPosition is a position of GET /api/v2/agents' after: the time of the route's clock less
-// back, and an empty session id, which keeps every session last seen at that time.
 func (r route) rosterPosition(back time.Duration) string {
 	clk := r.clock
 	if clk == nil {
@@ -423,7 +399,6 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 	return b.String()
 }
 
-// routesAny says whether match holds for a route of any of the mixes.
 func routesAny(match func(route) bool, mixes ...routeMix) bool {
 	for _, m := range mixes {
 		if slices.ContainsFunc(m.Routes, match) {
@@ -433,8 +408,6 @@ func routesAny(match func(route) bool, mixes ...routeMix) bool {
 	return false
 }
 
-// readEventHead reads the event log's newest id over a direct Postgres connection, the value a
-// route's {event_head} takes for the whole run.
 func readEventHead(ctx context.Context, pgURL string) (string, error) {
 	h := &eventHead{url: pgURL}
 	defer h.close()

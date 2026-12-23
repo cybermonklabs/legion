@@ -1,18 +1,5 @@
 package api
 
-// caller_header.go names, on every answer to a request whose credential resolved, the caller that
-// credential resolved as: the Dispatch-Caller header (dispatch://INFRA-7293, R2). A client learns
-// who it is, and the cut it reads at, from the answer of the read it makes anyway, rather than from
-// a GET /api/v2/me of its own first. The header's value is the identity and the cut GET /api/v2/me
-// answers for the same credential (meOf), every member of that answer but member_kind, the
-// membership of the person the credential acts for, which GET /api/v2/me reads from the request's
-// viewer and the header does not; it is written as an RFC 9651 Dictionary (callerHeaderValue), so
-// the two cannot drift. It is on no answer to a request that resolved no credential, or whose
-// credential was refused, and it is never kept: the kept list answers (list_answers.go) keep a
-// list's bytes, and a keyed write's kept answer (request_keys.go) keeps the headers its handler set
-// on the keyed layer's own writer, while this header is set beneath both, on each request's own
-// answer.
-
 import (
 	"bufio"
 	"context"
@@ -26,33 +13,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// callerHeader is the header an answer names its caller in.
 const callerHeader = "Dispatch-Caller"
 
-// heldCallerKey carries the request's heldCaller, which NameCaller puts on the request and the
-// caller's one resolution fills.
 type heldCallerKey struct{}
 
-// heldCaller is the caller a request's credential resolved as, which its answer names. The
-// resolution that decides the caller fills it where it decides it - optionalActor,
 // decideBrokerToken and the document socket's credential rule (refuseDocumentSocketCredential) in
-// this package, the routes package's login through HoldSignedInPerson - so the answer's writer,
-// outside every layer that resolves, reads what they resolved and resolves nothing again: no
-// second lookup of a personal token or a session, and no DPoP proof presented twice.
 type heldCaller struct {
-	// guard guards every field: a socket's check resolves its caller again on a goroutine of
-	// its own (whileCallerResolves) beside the handler's, which reads the holder when it answers.
-	// It is not named mu, the name the mention sender's lock-site guard reads as that sender's
-	// mutex (comment_mention_lock_sites_test.go).
 	guard    sync.Mutex
 	resolved bool
 	actor    model.Actor
 	human    bool
 }
 
-// holdCaller records actor (human for a person at a browser), the caller the request ctx carries
-// resolved as, on the request's holder, for its answer to name. A context that carries no holder
-// - a test's, a background worker's - records nothing.
 func holdCaller(ctx context.Context, actor model.Actor, human bool) {
 	held, _ := ctx.Value(heldCallerKey{}).(*heldCaller)
 	if held == nil {
@@ -72,16 +44,10 @@ func HoldSignedInPerson(ctx context.Context, login string) {
 	holdCaller(ctx, signedInPerson(login), true)
 }
 
-// signedInPerson is the caller a person's sign-in resolves as: the person, holding every scope
-// (personCredential) and naming no agent that acted for them, and Proven, since the sign-in proved
-// the login.
 func signedInPerson(login string) model.Actor {
 	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
 }
 
-// value is the Dispatch-Caller value of the caller held for r, and whether one resolved. r is the
-// request as NameCaller was given it, whose Authorization scheme says whether its caller is a
-// broker-issued token (meOf).
 func (held *heldCaller) value(r *http.Request) (string, bool) {
 	held.guard.Lock()
 	actor, human, resolved := held.actor, held.human, held.resolved
@@ -108,23 +74,13 @@ func NameCaller(handler http.Handler) http.HandlerFunc {
 	}
 }
 
-// callerWriter is the answer's writer that sets Dispatch-Caller when the answer's status is
-// written: the moment every layer has resolved whatever it resolves, and the last one at which a
-// header can still go out. A socket's upgrade writes its answer on the connection it takes, so
-// there the header goes into that answer (Hijack).
 type callerWriter struct {
 	http.ResponseWriter
 	request *http.Request
-	// held is the holder the request's resolution fills (heldCaller).
-	held heldCaller
-	// named is true once the header is decided: the answer's status written, or its connection
-	// taken.
-	named bool
+	held    heldCaller
+	named   bool
 }
 
-// name sets the header of the answer whose status is being written, once: the held caller's,
-// where the request's credential resolved, and none otherwise, so no answer to a request that
-// resolved nothing names anyone.
 func (w *callerWriter) name() {
 	if w.named {
 		return
@@ -195,14 +151,6 @@ func (w *callerWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // connection's deadlines reaches it through this wrapper.
 func (w *callerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// callerHeaderValue is me, the identity and cut GET /api/v2/me answers (meOf), as Dispatch-Caller
-// carries it: an RFC 9651 Dictionary (section 4.1.2) holding one member per member of meOf's
-// answer, in its order, each key the JSON key; member_kind, which getMeV2 adds beside meOf's
-// members, is none of them. A member the JSON answers null is left out. A text is an sf-string, or
-// a Display String where it is not printable ASCII (appendSFText); scopes is an Inner List of them,
-// () where it holds none; and sign_in_required a Boolean, which the RFC writes as the key alone
-// where it is true. No member carries a parameter. A member meOf gains is a member this writes too,
-// or TestEveryAuthenticatedAnswerNamesItsCaller fails naming it.
 func callerHeaderValue(me meV2) string {
 	field := appendSFText(append(make([]byte, 0, 160), "kind="...), me.Kind)
 	for _, member := range [...]struct {
@@ -234,12 +182,6 @@ func callerHeaderValue(me meV2) string {
 	return string(field)
 }
 
-// appendSFText appends text as RFC 9651 writes it: an sf-string (section 4.1.6), a backslash
-// before each double quote and backslash, where every byte is printable ASCII, and otherwise a
-// Display String (section 4.1.11), its UTF-8 written as it is but for a percent sign, a double
-// quote and each byte outside printable ASCII, each written as % and two lower-case hex digits.
-// A byte that is not UTF-8 ranges as utf8.RuneError, written as U+FFFD, the character
-// encoding/json writes for it in GET /api/v2/me's answer.
 func appendSFText(field []byte, text string) []byte {
 	printable := true
 	for index := range len(text) {

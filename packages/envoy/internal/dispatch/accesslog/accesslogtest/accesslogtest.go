@@ -19,8 +19,6 @@ func Lines(logged string) []string {
 	return lines
 }
 
-// statusField is the status of an access-log line, between the spaces that part it from the
-// fields beside it.
 var statusField = regexp.MustCompile(` status=(\d+) `)
 
 // Status is the status an access-log line names, and whether it names one.

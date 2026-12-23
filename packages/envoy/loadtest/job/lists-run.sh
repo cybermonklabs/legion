@@ -1,75 +1,12 @@
 #!/usr/bin/env bash
-# lists-run.sh: one run of dispatch://INFRA-7293's read limits (c-limits) in a Kubernetes Job
-# (lists-job.yaml, README.md "The lists run in a Job"): it clones the public repository at the
-# harness commit, builds Dispatch and its seed command at LOADTEST_DISPATCH_COMMIT, starts the stack
-# on the image's PostgreSQL 18, seeds the ten-times corpus with the list seed
-# (stack.sh seed --corpus dispatch-seed), fronts the listener so Dispatch sees 22,890 sessions
-# (loadgen roster-front), runs one step of the INFRA-7293 route mix with writes at ten times
-# production's rate behind the probe (run-step.sh --probe), and judges each route from Dispatch's
-# own access log (loadgen accesslog -judge). It prints the report to its log and copies the seed's
-# record, the step's tables, summary.json, meta.json, run.log, the report, the step's dispatch.log
-# (gzip) and Postgres log, the data volume's pg_test_fsync and the step's WAL and NOTIFY-lock
-# samples to LISTS_BUCKET/LISTS_RUN/ as each is made, with the pod's own Google identity.
-#
-# Inputs (environment):
-#   LISTS_HARNESS_COMMIT      the repository commit whose harness (stack.sh, run-step.sh, loadgen) runs;
-#                             40 hex digits. Required.
-#   LOADTEST_DISPATCH_COMMIT  the commit envoy-dispatch and cmd/dispatch-seed are built at; 40 hex
-#                             digits. Required. One manifest runs the base and the head.
-#   LISTS_RUN                 the run's name, the bucket prefix's last part: letters, digits, '.', '_'
-#                             and '-'. Required.
-#   LISTS_CPUS                the container's CPU limit (the manifest's resourceFieldRef), Dispatch's
-#                             GOMAXPROCS (LOADTEST_GOMAXPROCS). Required.
-#   LISTS_REPO                default https://github.com/cybermonklabs/legion.git
-#   LISTS_WORK                default /scratch, the build scratch claim
-#   LISTS_BUCKET              the build bucket's output prefix for this issue, gs://<build
-#                             bucket>/out/infra-7293, which LISTS_RUN is appended to. Required.
-#   LISTS_SESSIONS            the step's registered sessions, default 1000 (one for each issue of
-#                             the stack's own seed); the front pads the roster past them to LISTS_PAD
-#   LISTS_PAD                 default 22890
-#   LISTS_EVENTS              writes a second, default 20.6: ten times production's ~177,700 writes
-#                             a day (the plan's "the writes in the load")
-#   LISTS_WARMUP, LISTS_DURATION  default 5m and 30m
-#   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
-#                             the node's other pods (README.md, "A quiet box before each step"); the
-#                             step still records box_busy_before in meta.json
-#   LISTS_CORPUS_DUMP_IN      empty, or the gs:// URL of a corpus dump an earlier run kept
-#                             (LISTS_CORPUS_DUMP_OUT): the run restores it in place of
-#                             cmd/dispatch-seed, and this run's build migrates it and runs its
-#                             boot's fills over it (stack.sh seed, LOADTEST_CORPUS_DUMP_IN)
-#   LISTS_CORPUS_DUMP_OUT     empty, or 1: the run keeps the corpus at LISTS_BUCKET/LISTS_RUN/
-#                             corpus-dump with its record corpus-dump.json beside it
-#                             (LOADTEST_CORPUS_DUMP_OUT): the corpus after the first boot of the
-#                             build that seeded it, or, where the run fails before that boot
-#                             reported /healthz, the corpus cmd/dispatch-seed made (fail, below)
-#   LISTS_CORPUS_BOOT_SECONDS default 10800: how long the first boot on the corpus may take to
-#                             report /healthz (LOADTEST_CORPUS_BOOT_SECONDS, at most 86400); the
-#                             base build's boot on the ten-times corpus can take hours
-#
-# It exits 0 when every route met the read limits, 3 when the run completed and at least one route
-# failed them (the report says which: at the base, the agents lists are c-limits' negative control
-# and must fail), and 4 when the harness itself failed, which it reads from the text its tools print
-# as well as from their status: the stack's Postgres not 18, a seed that did not say it was done, a
-# front that does not answer the pad, a probe or a step that did not pass, a step set aside (whose
-# report still judges its access log, for the record), a stored roster that did not hold the padded
-# sessions, a report that does not judge. The manifest's
-# podFailurePolicy ends the Job on 3 and 4 rather than running it again; a reclaimed pod (any
-# other status) runs again from the start.
 set -euo pipefail
 
-# fail WHY: the harness failed. Every log the run has written so far (this script's and the
-# stack's) goes to the run's prefix as logs.tgz first, so the failure's own words outlive the pod,
-# whose disk goes with it; a copy that fails is said and does not hide the failure itself. A corpus
-# dump the run made and has not copied yet (LISTS_CORPUS_DUMP_OUT: the dump and its record, which
-# stack.sh writes once the dump is whole) goes there too, so a failure after the corpus seed, such
-# as the first boot on it, keeps the hours that seed took for a later run's LISTS_CORPUS_DUMP_IN.
 fail() {
   printf 'lists-run: FAILED: %s\n' "$*" >&2
   if [ -n "${bucket:-}" ] && [ -d "${work:-}" ]; then
     local dirs=()
     [ ! -d "$work/out" ] || dirs+=(out)
     [ ! -d "$work/root/logs" ] || dirs+=(root/logs)
-    # A step's own logs (its dispatch.log among them) are under the root's runs.
     [ ! -d "$work/root/runs" ] || dirs+=(root/runs)
     if ((${#dirs[@]} > 0)) && tar -C "$work" -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
       gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
@@ -116,15 +53,10 @@ events=${LISTS_EVENTS:-20.6}
 warmup=${LISTS_WARMUP:-5m}
 duration=${LISTS_DURATION:-30m}
 
-# Everything the run writes is on the claim: the clone, Go's caches, the stack's root (its Postgres
-# data directory holds the ~14 GB corpus, its template and the step's clone of it) and gcloud's
-# configuration, so nothing fills the node's disk or the container's own.
 export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud
 mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$work/out"
 out=$work/out
 
-# upload FILE...: each file to the run's prefix as it is made. A copy that fails ends the run: a run
-# whose results cannot leave the pod has failed (the bucket is where they outlive it).
 upload() {
   local f
   for f in "$@"; do
@@ -132,8 +64,6 @@ upload() {
   done
 }
 
-# logged NAME CMD...: CMD with its output on this log and in $out/NAME.log; its status is the
-# caller's to read.
 logged() {
   local name=$1
   shift
@@ -147,9 +77,6 @@ printf 'run=%s\nharness_commit=%s\ndispatch_commit=%s\ncpus=%s\nsessions=%s\npad
   "$dump_in" "$dump_out" "$(date -u +%FT%TZ)" >"$out/run.txt"
 upload "$out/run.txt"
 
-# The clone: the two commits alone, each whole (--depth 1, no history): stack.sh builds Dispatch
-# from a `git archive` of LOADTEST_DISPATCH_COMMIT's packages/envoy, which a partial clone would
-# have to fetch a blob at a time.
 src=$work/src
 rm -rf -- "$src"
 git init -q "$src"
@@ -172,8 +99,6 @@ pg=$(jq -r '.postgres_version // ""' "$LOADTEST_ROOT/stack.json")
 [[ $pg == *"(PostgreSQL) 18"* ]] || fail "the stack runs '$pg', not PostgreSQL 18"
 logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
 
-# The corpus: a dump an earlier run kept, copied onto the claim, or cmd/dispatch-seed's, kept
-# for a later run when LISTS_CORPUS_DUMP_OUT asks.
 if [ -n "$dump_in" ]; then
   mkdir -p -- "$work/dump-in"
   gcloud storage cp --quiet -r "$dump_in" "$dump_in.json" "$work/dump-in/" >/dev/null ||
@@ -203,9 +128,6 @@ if [ -n "$dump_out" ]; then
 fi
 [ -z "${LOADTEST_CORPUS_DUMP_IN:-}" ] || rm -rf -- "$LOADTEST_CORPUS_DUMP_IN"
 
-# The roster front, on a port outside the root's block of stack ports (10000 to 11999) and below
-# the ephemeral range: the stack's Postgres port plus 2000. Dispatch's ENVOY_URL names it through
-# LOADTEST_DISPATCH_ENV; loadgen and the stack's checks reach the listener itself.
 listener_port=$(jq -er .ports.listener "$LOADTEST_ROOT/stack.json")
 pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
 front_port=$((pg_port + 2000))
@@ -226,12 +148,6 @@ answered=$(printf 'Authorization: Bearer %s' "$(jq -r .listener_token "$LOADTEST
 printf 'ENVOY_URL=http://127.0.0.1:%s\n' "$front_port" >"$work/dispatch.env"
 export LOADTEST_DISPATCH_ENV=$work/dispatch.env
 
-# The disk the stack's Postgres writes its WAL to, and what the step's commits waited on: the data
-# directory's volume and pg_test_fsync on it before the step; through the step, pg_stat_io's WAL
-# rows every 15 s (stack.sh turns track_wal_io_timing on) and, each second, every backend that
-# holds or waits for PostgreSQL's NOTIFY commit lock with its wait event. Every event write
-# notifies, and that lock is held through each such commit's WAL flush, so a slow flush stalls
-# every writer behind it.
 pgdata=$LOADTEST_ROOT/pg/data
 {
   printf 'data directory: %s\n' "$pgdata"
@@ -264,8 +180,6 @@ notify_sampler=$!
 wal_sampler=$!
 trap 'kill "$front_pid" "$notify_sampler" "$wal_sampler" 2>/dev/null || true' EXIT
 
-# The step: every route of the mix at its rate (the mix's weights are rates a second, so the step's
-# request rate is their sum), the writes at ten times production's, behind the probe.
 mix=$lt/routes-INFRA-7293.txt
 requests=$(awk '$1 !~ /^#/ && NF == 5 { s += $1 } END { printf "%.1f", s }' "$mix")
 step=$LOADTEST_ROOT/runs/lists
@@ -277,7 +191,6 @@ tar -czf "$out/pg-log.tgz" -C "$LOADTEST_ROOT/pg" log || note "could not archive
 upload "$out/notify-lock.tsv" "$out/wal-io.tsv"
 [ ! -s "$out/pg-log.tgz" ] || upload "$out/pg-log.tgz"
 grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
-# A step set aside is no verdict, but its access log is still judged below, for the record.
 set_aside=
 ! grep -q 'IS SET ASIDE' "$out/step.log" || set_aside=1
 grep -q 'step lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
@@ -287,11 +200,6 @@ for f in TABLES.md summary.json meta.json run.log arrivals.json pg-statements.js
 done
 upload "$out/step.log" "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz"
 
-# Dispatch read the front's roster: the roster it stored during the window (route_roster, the
-# listener's answer Dispatch keeps for every process) holds the front's $pad sessions, where the
-# listener's own would hold about a thousand. The list seed's own stored roster is older than the
-# window, so it cannot stand in. The access log's bytes are what went on the wire, which Dispatch
-# compresses for a client that takes gzip, as loadgen's does, so they count no sessions.
 from=$(jq -er .window_start "$step/meta.json")
 to=$(jq -er .window_end "$step/meta.json")
 step_db=$(jq -r '.dispatch_db // "dispatch"' "$LOADTEST_ROOT/stack.json")
@@ -306,8 +214,6 @@ agents=$(awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / stat
 [ -n "$agents" ] || fail "the step's dispatch.log holds no GET /api/v1/agents answered 200"
 note "GET /api/v1/agents answered 200 $(wc -l <<<"$agents") times, a median $(awk '{ b[NR] = $1 } END { print b[int((NR + 1) / 2)] }' <<<"$agents") bytes on the wire"
 
-# The report: each route's offered and completed counts, p50, p95 and p99 of elapsed_ms, the
-# count of 1 s or more and the 5xx count, judged on the read limits.
 verdict=0
 logged report "$lt/stack.sh" loadgen accesslog -log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" \
   -summary "$step/summary.json" -judge || verdict=$?

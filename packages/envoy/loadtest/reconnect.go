@@ -145,10 +145,9 @@ func checkStaleBacklog(ctx context.Context, pgURL string) error {
 }
 
 type refetcher struct {
-	a      *api
-	routes []route
-	issues []seedIssue
-	// eventHead fills a route's {event_head}: the event log's newest id when the run began.
+	a         *api
+	routes    []route
+	issues    []seedIssue
 	eventHead string
 }
 

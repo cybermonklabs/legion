@@ -221,23 +221,6 @@ type userAgentStates map[string]userAgentState
 
 const agentStateCutoffSkew = time.Minute
 
-// userAgentStatesQuery is a viewer's per-session state read from three sources, so a session
-// named by any one of them is in the answer: `direct_marks`, every session with a Clear
-// (user_agent_state, keyed on the raw actor id $2) or a read mark (user_agent_read, keyed on the
-// canonical login $1); `unread`, the kept unread counter (user_agent_unread, migration
-// 20261223201206, keyed on $1, which triggers hold equal to unreadDirectRepliesCTE's count); and
-// `pinned`, every session the viewer pinned (user_agent_pin, keyed on $1). A pinned session with
-// neither a mark nor an unread reply is named by `pinned` alone, which is why the join is three
-// ways and not two. userAgentStateOneQuery is the same read of the one session $3 names, with
-// userAgentStateNarrow after each source's filter, so neither statement holds an optional $3 arm
-// and each keeps its primary-key plan on both custom and generic plans. Both are constants built
-// from the parts below, which the keyed-write guard reads as text (keyed_write_guard_test.go).
-//
-// The kept count (user_agent_unread_count, migration 20261223201206) reads the Clear by the
-// canonical login, where this statement reads it by the raw actor id $2, so the two name one
-// Clear only on the assumption that every Clear's login is already canonical: every identity
-// names a person by a lowercase login, which TestClearIsKeyedOnTheCanonicalPerson
-// (direct_messages_test.go) holds.
 const (
 	userAgentStatesQuery = userAgentStatesMarks + userAgentStatesClears + userAgentStatesUnread +
 		userAgentStatesPinned + userAgentStatesSelect

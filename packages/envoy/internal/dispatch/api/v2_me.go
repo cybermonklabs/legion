@@ -120,13 +120,6 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, me)
 }
 
-// meOf is the identity and the cut GET /api/v2/me answers for actor, the caller r's credential
-// resolved as (human for a person at a browser): the one builder of them, which getMeV2 answers
-// and the Dispatch-Caller header of every answer names (caller_header.go), so the two cannot
-// drift. It reads the caller and r's Authorization scheme alone, which says whether the caller is
-// a broker-issued token (signInRequiredOf), so it resolves nothing again and reads no database.
-// member_kind, the membership of the person the credential acts for rather than the credential's
-// identity or cut, is no part of it: getMeV2 reads it from the request's viewer and adds it.
 func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
 	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
 	switch {
@@ -352,8 +345,6 @@ func markTargetID(kind, id string) string {
 	return id
 }
 
-// textMarkKind is that kind's target ids are text, an issue key or a session id, where every other
-// kind's are uuids.
 func textMarkKind(kind string) bool {
 	return kind == "issue" || kind == "agent"
 }
@@ -403,15 +394,10 @@ func agentMark(session string, state userAgentState) markV2 {
 	}
 }
 
-// storedDocumentMark is the document mark of a read of version at readAt. The four stored kinds'
-// constructors are named for the row they are built from, which a mark list and a mark's own read
-// both scan.
 func storedDocumentMark(id string, version int, readAt time.Time) markV2 {
 	return markV2{Kind: "document", ID: id, ReadVersion: &version, ReadAt: new(timestampValue(readAt))}
 }
 
-// storedThreadMark is the thread mark of a read through readThrough at version, dismissed where
-// dismissedAt is not nil.
 func storedThreadMark(id string, readThrough time.Time, dismissedAt *time.Time, version int64) markV2 {
 	return markV2{
 		Kind: "thread", ID: id, ReadThrough: new(timestampValue(readThrough)),
@@ -419,12 +405,10 @@ func storedThreadMark(id string, readThrough time.Time, dismissedAt *time.Time, 
 	}
 }
 
-// storedMessageMark is the message mark of a dismissal at dismissedAt.
 func storedMessageMark(id string, dismissedAt time.Time) markV2 {
 	return markV2{Kind: "message", ID: id, Dismissed: new(true), DismissedAt: new(timestampValue(dismissedAt))}
 }
 
-// storedAskMark is the ask mark of a snooze until snoozedUntil.
 func storedAskMark(id string, snoozedUntil time.Time) markV2 {
 	return markV2{Kind: "ask", ID: id, SnoozedUntil: new(timestampValue(snoozedUntil))}
 }
@@ -441,11 +425,6 @@ func defaultMark(kind, id string) markV2 {
 	return markV2{Kind: kind, ID: id}
 }
 
-// The caller's stored mark of a kind but agent's on one target, read from the kind's own table:
-// $1 the caller's login, and $2 the target's id. A document's mark is left out while an earlier
-// build's delete marks the document, as every list of documents leaves it out; that delete kept
-// the mark. A read or a write of one such mark by its id is refused 410 ARTIFACT_DELETED before
-// this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and issue_key = $2`
@@ -554,22 +533,14 @@ func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string)
 	return marks[0], nil
 }
 
-// marksPageSpec describes one of the six mark kinds for buildMarksPageQueries.
 type marksPageSpec struct {
-	kind string
-	// kindOrd is the kind's place in markKinds, counted from 1, which a statement across kinds
-	// orders its rows by.
-	kindOrd int
-	// isUUID is that the kind's ids are uuids, the opposite of textMarkKind.
-	isUUID bool
-	// table and idColumn are where the kind's marks are stored and which column holds their
-	// target's id, and rawLogin is that the table is keyed on the raw actor id rather than the
-	// canonical login. The agent kind has none of the three: it reads four tables (agentIDsCTE).
+	kind            string
+	kindOrd         int
+	isUUID          bool
 	table, idColumn string
 	rawLogin        bool
 }
 
-// marksPageSpecs are the specs of markKinds by kind.
 var marksPageSpecs = func() map[string]marksPageSpec {
 	stored := map[string]marksPageSpec{
 		"issue":    {table: "user_issue_state", idColumn: "issue_key", rawLogin: true},
@@ -587,8 +558,6 @@ var marksPageSpecs = func() map[string]marksPageSpec {
 	return specs
 }()
 
-// login is the parameter that keys the kind's table: rawParam where the table is keyed on the raw
-// actor id, canonicalParam otherwise.
 func (spec marksPageSpec) login(canonicalParam, rawParam string) string {
 	if spec.rawLogin {
 		return rawParam
@@ -596,9 +565,6 @@ func (spec marksPageSpec) login(canonicalParam, rawParam string) string {
 	return canonicalParam
 }
 
-// idFilter is the predicate that keeps the ids the request names, on the kind's id column:
-// textParam's array for a kind whose ids are text and uuidParam's for the others, and nothing
-// where that parameter is empty because the request names no ids.
 func (spec marksPageSpec) idFilter(textParam, uuidParam string) string {
 	param, element := textParam, "text"
 	if spec.isUUID {
@@ -610,10 +576,6 @@ func (spec marksPageSpec) idFilter(textParam, uuidParam string) string {
 	return " and " + spec.idColumn + " = any(" + param + "::" + element + "[])"
 }
 
-// kept is the predicate that leaves out the marks the kind's list does not answer: a document's
-// mark while an earlier build's delete marks the document, as documentMarksQuery leaves it out.
-// It names the kind's table whole, since the subquery's own artifact_id would take an unqualified
-// one.
 func (spec marksPageSpec) kept() string {
 	if spec.kind != "document" {
 		return ""
@@ -622,9 +584,6 @@ func (spec marksPageSpec) kept() string {
 		` and d.deleted_at is not null)`
 }
 
-// marksPageKey identifies one static statement text of listMarksV2: the kind narrowed to (empty
-// for every kind) and which id arrays are bound. Each optional filter shape has its own statement
-// text with no `($n is null or ...)` arm so generic plans keep their primary-key index scans.
 type marksPageKey struct {
 	kind       string
 	filterText bool
@@ -633,9 +592,6 @@ type marksPageKey struct {
 
 var marksPageQueries = buildMarksPageQueries()
 
-// buildMarksPageQueries builds every static statement text listMarksV2 sends: one per single kind
-// with and without id=, all six kinds with and without id=, and the text-only kinds (issue and
-// agent) for an id= list containing no uuid.
 func buildMarksPageQueries() map[marksPageKey]string {
 	queries := make(map[marksPageKey]string, 15)
 	textKinds := slices.DeleteFunc(slices.Clone(markKinds), func(kind string) bool { return marksPageSpecs[kind].isUUID })
@@ -650,10 +606,6 @@ func buildMarksPageQueries() map[marksPageKey]string {
 	return queries
 }
 
-// agentIDsCTE is the distinct session ids a caller holds any agent mark for: read mark, Clear,
-// kept unread counter or pin. Each branch is ordered by session_id so PostgreSQL reads every
-// branch through an index-only scan of `(login, session_id)` even when one caller owns most rows
-// of a narrow table, and materialized so `page` and `total` scan the four indexes once.
 func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
 	filter := ""
 	if textParam != "" {
@@ -670,10 +622,6 @@ func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
 	)`
 }
 
-// markKindTotalExpr is the count expression for one kind, from the kind's index alone but for a
-// document mark's probe of artifact_deletions (kept). Ordering the subquery by the index's second
-// key keeps PostgreSQL on an index-only scan even when one caller owns almost every row of a
-// narrow table, where a plain `count(*)` chooses a sequential scan on a custom plan.
 func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, uuidParam string) string {
 	if spec.kind == "agent" {
 		return `(select count(*) from agent_ids)`
@@ -682,13 +630,6 @@ func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, 
 		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + `) c)`
 }
 
-// markKindHydrateArm selects the hydrated columns of one kind for the ids in `page`. Every kind
-// probes its tables through `lateral`, once per page row (at most one row each), so it reads the
-// page's rows and no other. A stored kind's probe asks for the first row at or after (login, id)
-// in (login, id) order, which only the table's index on those two columns in that order serves
-// without a sort, and keeps it where it is that row. With `login = ... and id = p.id`, a plan
-// could take an index on the id column alone, user_document_reads_artifact_id or
-// user_threads_thread, and read every person's mark of the page's ids.
 func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, multiKind bool) string {
 	pageFilter := ""
 	idExpr := "id"
@@ -729,8 +670,6 @@ func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, mul
 	if spec.isUUID {
 		id += "::text"
 	}
-	// The columns the kind's table gives, and a null of each other kind's, in the one order every
-	// arm of the statement answers them in.
 	var columns string
 	switch spec.kind {
 	case "issue":
@@ -793,10 +732,6 @@ const marksPageOuterSelectHead = `
 	from (values (true)) as one (present)
 	left join hydrated on true`
 
-// buildSingleKindMarksQuery builds one statement for a single mark kind. Non-agent kinds take
-// $1 login, $2 limit, $3 offset, and optional $4 id array; the agent kind takes $1 canonical
-// login, $2 raw actor id, $3 limit, $4 offset, and optional $5 id array so every bound parameter
-// is referenced and typed.
 func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
 	var canonicalParam, rawParam, limitParam, offsetParam, textParam, uuidParam string
 	if spec.kind == "agent" {
@@ -836,9 +771,6 @@ func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
 	return "with " + strings.Join(ctes, ",\n") + marksPageOuterSelectHead + orderBy
 }
 
-// buildMultiKindMarksQuery builds one statement across multiple mark kinds in markKinds order,
-// with $1 canonical login, $2 raw actor id, $3 limit, $4 offset, optional $5 text id array and
-// optional $6 uuid id array.
 func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) string {
 	var textParam, uuidParam string
 	nextParam := 5
@@ -853,10 +785,6 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 	if slices.Contains(kinds, "agent") {
 		ctes = append(ctes, agentIDsCTE("$1", "$2", textParam))
 	}
-	// Each arm reads at most limit + offset ids of its kind, all a page at that offset can take
-	// from one kind. The decoder accepts any offset up to 2^63 - 1, where the sum would overflow
-	// bigint and fail the read, so the cap stops at 2^63 - 1: the comparison runs first, and the
-	// sum only where it fits.
 	capLimit := fmt.Sprintf("(case when $4::bigint > %[1]d - $3::bigint then %[1]d else $3::bigint + $4::bigint end)", int64(math.MaxInt64))
 	var pageArms, totalTerms, hydrateArms []string
 	for _, kind := range kinds {
@@ -886,8 +814,6 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 	return "with " + strings.Join(ctes, ",\n") + marksPageOuterSelectHead + orderBy
 }
 
-// uniqueMarkIDs deduplicates ids into text targets (preserving written spelling for issue and
-// agent) and canonical uuid targets (for document, thread, message and ask, skipping non-uuids).
 func uniqueMarkIDs(ids []string) (textIDs, uuidIDs []string) {
 	seenText := make(map[string]struct{}, len(ids))
 	seenUUID := make(map[string]struct{}, len(ids))
@@ -907,8 +833,6 @@ func uniqueMarkIDs(ids []string) (textIDs, uuidIDs []string) {
 	return textIDs, uuidIDs
 }
 
-// scanMarksPageRow reads one row of a marksPageQueries statement, answering the total and the
-// mark (ok false on the one sentinel row an empty page answers).
 func scanMarksPageRow(rows pgx.Rows) (total int, mark markV2, ok bool, err error) {
 	var kind, id *string
 	var pinned *bool
@@ -961,7 +885,6 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[markListV2Query](r)
 	canonical := model.CanonicalLogin(actor.ID)
-	// Every kind and the agent kind take both logins; the other kinds take the one that keys them.
 	args := []any{canonical, actor.ID, query.Limit, query.Offset}
 	key := marksPageKey{}
 	if query.Kind != nil {

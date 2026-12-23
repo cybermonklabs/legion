@@ -27,9 +27,6 @@ var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
-// exemptFixtures is how many writers issuecolumns.Writers exempts as imported by no package of the
-// server: the delivery history fixture, the lists' corpus fixture and the command bar evaluation
-// seed.
 const exemptFixtures = 3
 
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {

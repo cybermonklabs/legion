@@ -1,13 +1,5 @@
 package main
 
-// lists_built_test.go holds c-identity of dispatch://INFRA-7293 (R2) on a built server: the
-// envoy-dispatch this tree builds, booted on a database of its own, names the caller of each
-// answer in the Dispatch-Caller header, in the identity and cut GET /api/v2/me answers the same
-// credential, on the read the command lines make first and on a comment list answered from what
-// the server kept. The header is read with callerheadertest's parser of RFC 9651's Dictionary,
-// the one the routes package's test reads it with, so the test holds the built server's header to
-// the standard rather than to whatever the server's own serializer writes.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -27,22 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// builtServerOrigin is DISPATCH_SERVER_URL of the built server: the origin a broker token's proof
-// names in its htu (proofOrigins), whatever loopback port the test reaches the process at.
 const builtServerOrigin = "http://dispatch.test"
 
-// builtCredential is one credential a request to the built server presents: present puts it on a
-// request's header for method and path (a broker token with a fresh proof of the rig's key, signed
-// for that target), and me is GET /api/v2/me's answer to it, its JSON decoded.
 type builtCredential struct {
 	name    string
 	present func(t *testing.T, header http.Header, method, path string)
 	me      map[string]any
 }
 
-// builtServer is the process under test with what reaches it: the secrets broker it asks about
-// broker tokens, the key every broker token of the test is bound to, and the count of requests
-// sent, which gives each its own User-Agent so its access-log line is found by it.
 type builtServer struct {
 	process *dispatchProcess
 	broker  *ciphertokentest.StubBroker
@@ -50,15 +34,11 @@ type builtServer struct {
 	sent    int
 }
 
-// builtAnswer is one answer of the built server, with the User-Agent its request carried.
 type builtAnswer struct {
 	httpAnswer
 	userAgent string
 }
 
-// startBuiltServer builds this tree's envoy-dispatch (cmdtest.Build, through
-// startDispatchProcessWith) and boots it on a database of its own, with a secrets broker of the
-// test's for its broker tokens (DISPATCH_AGENT_SECRETS_URL), and waits for it to serve.
 func startBuiltServer(t *testing.T) *builtServer {
 	t.Helper()
 	database := storetest.Open(t)
@@ -72,8 +52,6 @@ func startBuiltServer(t *testing.T) *builtServer {
 	return server
 }
 
-// read sends GET path as credential presents it, under a User-Agent of its own, and answers what
-// the process answered.
 func (s *builtServer) read(t *testing.T, credential builtCredential, path string) builtAnswer {
 	t.Helper()
 	s.sent++
@@ -83,7 +61,6 @@ func (s *builtServer) read(t *testing.T, credential builtCredential, path string
 	return builtAnswer{httpAnswer: s.process.send(t, http.MethodGet, path, "", header), userAgent: userAgent}
 }
 
-// withMe is credential with me, GET /api/v2/me's answer to it, decoded.
 func (s *builtServer) withMe(t *testing.T, credential builtCredential) builtCredential {
 	t.Helper()
 	answer := s.read(t, credential, "/api/v2/me")
@@ -96,16 +73,12 @@ func (s *builtServer) withMe(t *testing.T, credential builtCredential) builtCred
 	return credential
 }
 
-// bearerCredential is a credential of token under the Bearer scheme.
 func bearerCredential(name, token string) builtCredential {
 	return builtCredential{name: name, present: func(_ *testing.T, header http.Header, _, _ string) {
 		header.Set("Authorization", "Bearer "+token)
 	}}
 }
 
-// brokerCredential is a credential of token, which the test's broker answers as answer, under the
-// DPoP scheme with a fresh proof of the holder's key for each request it is put on, signed for
-// builtServerOrigin and the request's path.
 func (s *builtServer) brokerCredential(name, token string, answer ciphertoken.Introspection) builtCredential {
 	s.broker.Says(token, answer)
 	return builtCredential{name: name, present: func(t *testing.T, header http.Header, method, path string) {
@@ -117,9 +90,6 @@ func (s *builtServer) brokerCredential(name, token string, answer ciphertoken.In
 	}}
 }
 
-// personalToken mints login's personal token holding person (POST /api/v1/me/agent-tokens, sent
-// as login through the header identity every process of this package trusts) and answers its
-// plaintext. The v1 comparison (lists_v1_compare_test.go) mints its people's tokens with it too.
 func (p *dispatchProcess) personalToken(t *testing.T, login string) string {
 	t.Helper()
 	answer := p.send(t, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"lists-built","scopes":["person"]}`, asUser(login))
@@ -132,9 +102,6 @@ func (p *dispatchProcess) personalToken(t *testing.T, login string) string {
 	return minted.Token
 }
 
-// statements is the count of statements answer's request sent, as its access-log line counts
-// them (db_calls), and the line, waiting for it, since the process writes it once the handler has
-// returned.
 func (s *builtServer) statements(t *testing.T, answer builtAnswer) (int64, string) {
 	t.Helper()
 	marks := []string{`msg="` + accesslog.Message + `"`, " user_agent=" + answer.userAgent + " "}
@@ -148,8 +115,6 @@ func (s *builtServer) statements(t *testing.T, answer builtAnswer) (int64, strin
 	return accesslogtest.Timings(t, line)[1], line
 }
 
-// requireCallersApart fails the test where GET /api/v2/me answers two of credentials alike: a
-// header naming the other one's caller would then pass for this one's.
 func requireCallersApart(t *testing.T, credentials ...builtCredential) {
 	t.Helper()
 	for index, one := range credentials {
@@ -183,16 +148,10 @@ func TestEachAnswerNamesItsCallerOnABuiltServer(t *testing.T) {
 	const project = "CALL"
 	server.process.createProject(t, project, "The caller header")
 	issue, _ := server.process.createIssueIn(t, project, "The issue each credential reads", "# Spec\n\nThe read a command line makes first.\n")
-	// The comments make the list longer than a kilobyte (api's compressibleMinimum), so it goes out
-	// compressed to a client that takes gzip, as Go's does, and is kept: a shorter list goes out
-	// plain to such a client and is kept under no key (writeListAnswer).
 	for _, ordinal := range []string{"first", "second", "third"} {
 		body := "The " + ordinal + " comment. " + strings.Repeat("It says what the issue's readers keep reading again. ", 8)
 		server.process.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", fmt.Sprintf(`{"body":%q}`, body), http.StatusCreated)
 	}
-	// The cut stands after the issue and its comments were written, so the issue read at it
-	// answers the issue rather than 404, and before every read below. The token is the machine
-	// login's read token with a cut, as the broker's own test holds its answer to the golden file.
 	cut := time.Now().UTC().Truncate(time.Microsecond)
 	cutAnswer := ciphertokentest.NarrowedAnswers(t, server.holder.JKT(), "ses_lists_built", time.Now().Add(time.Hour).Unix())["machine-login-with-a-cut"]
 	if cutAnswer.AsOf == "" {

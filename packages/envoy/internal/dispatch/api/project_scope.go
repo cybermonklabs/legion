@@ -409,10 +409,6 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 	return signInRequiredOf(actor)
 }
 
-// signInRequiredOf is signInRequired's decision on actor, the caller of a broker-issued token that
-// resolved: the service it names, and whether it needs a person signed in. It reads the caller
-// alone and resolves nothing, so the header that names a request's caller (meOf) decides it on the
-// caller the request already resolved.
 func signInRequiredOf(actor model.Actor) (string, bool) {
 	if actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {
 		return "", false
