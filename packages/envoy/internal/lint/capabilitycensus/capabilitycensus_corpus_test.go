@@ -31,9 +31,11 @@ import (
 // (capabilitycensus_corpus_adapter_test.go), so that a change of Census changes no row.
 
 // corpusRow is one row: its kind and form, the check it reports by ("" for an admitted row, which
-// stays silent), and its tree where that is not its kind's.
+// stays silent), its tree where that is not its kind's, and each name its report must hold besides
+// its subject (naming).
 type corpusRow struct {
 	kind, form, check, tree string
+	naming                  []string
 }
 
 func (row corpusRow) treeName() string {
@@ -329,11 +331,15 @@ func corpusOutcome(row corpusRow, place corpusPlace, found []corpusDiagnostic) (
 		return len(found) == 0, "no report"
 	}
 	prefix := "capabilitycensus: " + row.check + ": " + place.subject
+	want := "a report starting " + strconv.Quote(prefix)
+	if len(row.naming) > 0 {
+		want += " that names " + strings.Join(row.naming, " and ")
+	}
 	return slices.ContainsFunc(found, func(diagnostic corpusDiagnostic) bool {
 		rest, ok := strings.CutPrefix(diagnostic.message, prefix)
 		// The subject ends where the name does, so api.missingRow is not api.missingRowAlias.
-		return ok && (rest == "" || !corpusNameByte(rest[0]))
-	}), "a report starting " + strconv.Quote(prefix)
+		return ok && (rest == "" || !corpusNameByte(rest[0])) && !slices.ContainsFunc(row.naming, func(name string) bool { return !strings.Contains(rest, name) })
+	}), want
 }
 
 // corpusNameByte is whether b can continue a name as the census writes it.
@@ -569,6 +575,7 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "admitted-built-read-texts", check: ckAdmitted},
 	{kind: "writes", form: "admitted-built-read-refuted-branch", check: ckAdmitted},
 	{kind: "writes", form: "built-read-guarded-branch-taken", check: ckWrites},
+	{kind: "writes", form: "built-read-texts-call-two-unlisted", check: ckWrites, naming: []string{"md5", "sha256"}},
 	{kind: "writes", form: "quoted-uppercase-now", check: ckWrites},
 	{kind: "writes", form: "admitted-quoted-lowercase-now", check: ckAdmitted},
 	{kind: "writes", form: "view-calls-setseed", check: ckWrites},

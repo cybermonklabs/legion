@@ -519,6 +519,24 @@ func guardedStepsStatement(table string, seeded bool) string {
 	return "select key" + clause + " from " + table
 }
 
+// A statement built at run time, under its entry of Census.BuiltReads, whose two texts each call
+// a built-in readOnlyBuiltins does not name, md5 and sha256: its one report names both.
+// corpus: writes/built-read-texts-call-two-unlisted
+func readStepsDigested(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, digestedStepsStatement(heldStepsTable))
+	return err
+}
+
+// digestedStepsStatement is a read of a digest of each key of table, an md5 one or a sha256 one
+// as the table's name is long or short.
+func digestedStepsStatement(table string) string {
+	digest := "select md5(key) from "
+	if len(table) > 4 {
+		digest = "select sha256(key::bytea) from "
+	}
+	return digest + table
+}
+
 // A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
 // corpus: writes/quoted-uppercase-now
 func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
