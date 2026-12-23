@@ -435,9 +435,10 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	onInstallationTwo(t, r, fake)
 	clock := r.clock.(*clocktest.Fake)
 	fake.mu.Lock()
-	fake.beforeQueueOf = func(repo string) {
+	fake.beforeQueueOf = func(ctx context.Context, repo string) {
 		if repo == "acme/widgets" {
 			clock.Advance(windowPassTimeout)
+			<-ctx.Done()
 		}
 	}
 	fake.mu.Unlock()
@@ -560,7 +561,7 @@ func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 		case <-ctx.Done():
 		}
 	}
-	fake.beforeQueueOf = func(string) { clock.Advance(200 * time.Second) }
+	fake.beforeQueueOf = func(context.Context, string) { clock.Advance(200 * time.Second) }
 	fake.mu.Unlock()
 	done := make(chan error, 1)
 	go func() { done <- r.Pass(t.Context()) }()

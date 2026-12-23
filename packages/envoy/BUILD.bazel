@@ -183,7 +183,7 @@ _CIPHER_VET_INPUTS = [
 ] + vet_subpackages("internal/cipher")
 
 _VET_TAG_SETS = [
-    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,twobuild",
+    "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,onepasswordlive,serverchange,smoke,taskprogressroll,testhooks,twobuild",
     "basebuild,bazel,cipher_test_backoff,cipher_test_time_unit,e2e,failover,farm,intake_image,memory,moto,multiprocess,natslive,serverchange,smoke,taskprogressroll,twobuild",
 ]
 

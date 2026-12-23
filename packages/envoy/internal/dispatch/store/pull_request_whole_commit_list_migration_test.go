@@ -19,16 +19,16 @@ import (
 // of the history that proved a head row, taking an at-risk attribution no whole read wrote out of
 // trust; and the delivery_pull_requests attribution inputs.
 const (
-	commitPullReadsWholeAnswerVersion    = 20261223050001
-	pullRequestHeadsWholeReadVersion     = 20261223050002
-	deliveryPullRequestsWholeReadVersion = 20261223050003
+	commitPullReadsWholeAnswerVersion    = 20261223150001
+	pullRequestHeadsWholeReadVersion     = 20261223150002
+	deliveryPullRequestsWholeReadVersion = 20261223150003
 )
 
 // TestTheWholeCommitListMigrationsLockOneTableEach: the statements of each of the three
 // migrations, and of each of their down files, name one table alone above ACCESS SHARE
 // (pgmigrate.TouchedTables, which reads statement text; a down file's delete of its own version
 // row aside), so neither the runner nor an operator's rollback holds two of the three. The test
-// sees no lock a trigger takes: 20261223050002's one-time update fires one that takes ACCESS SHARE
+// sees no lock a trigger takes: 20261223150002's one-time update fires one that takes ACCESS SHARE
 // and ROW EXCLUSIVE on other tables, modes no writer conflicts with. The release before's writers
 // take the three in orders that would close a cycle with a file that held two: a head write holds
 // the pull request's advisory lock and then reads commit_pull_reads, the walk of the stored pull
@@ -372,12 +372,12 @@ func TestThePullRequestWholeCommitListMigration(t *testing.T) {
 }
 
 // TestThePullRequestWholeCommitListMigrationAppliesBesideAHeadWrite: a head write of the release
-// before that holds commit_pull_reads when 20261223050001 starts finishes beside the three
+// before that holds commit_pull_reads when 20261223150001 starts finishes beside the three
 // migrations. That write reads the commit's commit_pull_reads rows and deletes them
 // (endCommitPullReads), then reads and writes pull_request_heads (storedHeadSpelling, its
 // upsert), each statement below as that release sends it. The runner waits for commit_pull_reads
 // holding no lock on pull_request_heads or delivery_pull_requests that a read or a write waits
-// for, since 20261223050001 changes commit_pull_reads alone in a transaction of its own, so the
+// for, since 20261223150001 changes commit_pull_reads alone in a transaction of its own, so the
 // write's read of pull_request_heads waits for nothing, the write commits, and the runner applies
 // the three.
 //

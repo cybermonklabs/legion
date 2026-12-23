@@ -227,17 +227,6 @@ func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
 }
 
-func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
-	if !ReturnsPastImplementing(held) {
-		return held
-	}
-	implementing, at := slices.Index(steps, phase.Implementing), slices.Index(steps, held)
-	if implementing < 0 || at <= implementing {
-		return held
-	}
-	return steps[implementing+1]
-}
-
 type ParkedDecision struct {
 	Issue     string
 	Ref       string

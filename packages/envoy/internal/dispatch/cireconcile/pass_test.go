@@ -223,9 +223,7 @@ func TestAPassStampsAHeadItsWebhooksRecordedWithNoGitHubRead(t *testing.T) {
 }
 
 // A head is taken up only once its event is UnreadGrace old, so its own webhooks have reached the
-// listener first: a head whose event is moments old is neither taken up nor stamped. A new head
-// commit of a pull request a pass took up is unread again, with no writer saying so: the row's head
-// moved and its CI read did not. A closed and a merged pull request are taken up by no pass.
+// listener first: a head whose event is moments old is neither taken up nor stamped.
 func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -272,8 +270,8 @@ func TestAPassTakesUpAnOpenHeadOnlyOnceItsGraceHasRunOutAndOnlyAtANewCommit(t *t
 	// The pull request is pushed to: a new head commit is unread again. Its event is a minute after
 	// the row's, so the write is the newer and applies, and it is still past the grace.
 	h.seedHead(gitHubRepository, fresh.number, pushed.sha, "open", pastGrace.Add(time.Minute))
-	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != fresh.sha {
-		t.Fatalf("the head write touched the CI read: %q, want it left at %q", read, fresh.sha)
+	if read := h.ciReadSHA(gitHubRepository, fresh.number); read != "" {
+		t.Fatalf("the head write kept the old CI read stamp %q, want it cleared", read)
 	}
 	h.pass()
 	if line := h.passLine(); number(t, line, "heads_unread") != 1 || number(t, line, "heads_recorded") != 1 {
@@ -1220,10 +1218,11 @@ func (h *harness) expireRecord(repository string, number int64, sha string) {
 func (h *harness) storeHeads(repository string, from, to int64, stamped bool, expires string) {
 	h.t.Helper()
 	h.exec(`
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_read_sha, ci_record_expires_at,
-			attribution_whole_read_at)
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at,
+		  ci_read_sha, ci_read_version, ci_record_expires_at, attribution_whole_read_at)
 		select $1, n, lpad(to_hex(n), 40, '0'), 'topic-' || n, 'main', 'open', $2, now(),
-		  case when $3::boolean then lpad(to_hex(n), 40, '0') end, `+expires+`, clock_timestamp()
+		  case when $3::boolean then lpad(to_hex(n), 40, '0') end,
+		  case when $3::boolean then 1 end, `+expires+`, clock_timestamp()
 		from generate_series($4::integer, $5::integer) n
 	`, repository, longAgo, stamped, from, to)
 }
@@ -1249,6 +1248,26 @@ func (h *harness) push(repository string, number int64, before, after string) {
 		h.t.Fatalf("push %s#%d from %s to %s: %v", repository, number, before, after, err)
 	}
 	h.requireFormerHead(repository, number, before)
+}
+
+func (h *harness) writeHeadAtSameSecond(before, after string, reopened bool) {
+	h.t.Helper()
+	if err := delivery.UpsertPullRequestHead(h.ctx, h.pool, nil, delivery.PullRequestHead{
+		Repo: gitHubRepository, Number: 7, HeadSHA: after, HeadRef: "topic-7", BaseRef: "main",
+		State: "open", EventAt: &longAgo, FromEvent: before != "" || reopened, Before: before, Reopened: reopened,
+	}); err != nil {
+		h.t.Fatalf("write the pull request head from %s to %s: %v", before, after, err)
+	}
+}
+
+func (h *harness) requireHeadAtSameSecond(sha string) {
+	h.t.Helper()
+	var stored string
+	var at time.Time
+	if err := h.pool.QueryRow(h.ctx, `select head_sha, event_at from pull_request_heads
+		where repo = $1 and number = 7`, gitHubRepository).Scan(&stored, &at); err != nil || stored != sha || !at.Equal(longAgo) {
+		h.t.Fatalf("stored head at the original event time = %s at %v, %v; want %s at %v", stored, at, err, sha, longAgo)
+	}
 }
 
 // requireFormerHead fails the test unless sha is a former head of repository's pull request number
