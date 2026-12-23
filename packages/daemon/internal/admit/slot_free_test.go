@@ -63,13 +63,14 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	})
 }
 
-// A fact that releases no slot wakes nobody, even while a slot has stood free all along: the
-// controller learned of the free slot at the release that emptied it, and a wake on every fact
-// would be a wake on every Dispatch event of the project.
+// A fact that releases no slot wakes nobody, even while a slot has stood free all along and a
+// controller is registered to be woken: the controller learned of the free slot at the release
+// that emptied it, and a wake on every fact would be a wake on every Dispatch event of the project.
 func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	registerController(t, pool)
 	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
 
 	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})

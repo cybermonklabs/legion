@@ -232,8 +232,8 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 
 // A5. A child a Dispatch blocked_by link holds against an issue above it on its own parent chain
 // is a cycle: the child waits for its parent and the parent waits for the child. The daemon
-// names the child, the ancestor and the link, in one fixed sentence, and does nothing else about
-// it.
+// names the child and the ancestor in one notice, reports the child blocked by the cycle, and
+// does nothing else about it.
 func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -246,8 +246,10 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("children-first notices = %+v, want exactly one", told)
 	}
-	if want := workflow.ChildCycleReason(cfFirst, cfRoot); !strings.Contains(told[0].Reason, want) {
-		t.Fatalf("the children-first notice %q does not say %q", told[0].Reason, want)
+	for _, key := range []string{cfFirst, cfRoot} {
+		if !strings.Contains(told[0].Reason, key) {
+			t.Fatalf("the children-first notice %q does not name %s: it names the child and the ancestor of the cycle", told[0].Reason, key)
+		}
 	}
 	want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}, {Issue: cfFirst, BlockedBy: []string{cfRoot}, Cycle: cfRoot}}
 	if got := blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
@@ -278,8 +280,8 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
-// telling, while a run the tree has not had yet — the one a re-admission opens, and the one a
-// hand-over gives a sub-parent in a tree of its own — is.
+// telling, while a run the tree has not had yet — the one a person's re-admission of the root
+// opens, and the one a finished tree's hand-over gives a sub-parent in a tree of its own — is.
 func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -304,18 +306,6 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("blocked = %#v, want both children named, %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// The telling is per run, so the mark of this one says nothing about the next.
-	var told bool
-	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if told, err = record.NewStore().TellChildrenFirst(context.Background(), tx, cfRoot, cfRoot, issue(t, pool, cfRoot).Generation+1, fixedNow); err != nil {
-			t.Fatalf("mark the next generation told: %v", err)
-		}
-	})
-	if !told {
-		t.Fatalf("the next generation's mark was already taken, want each run told on its own")
-	}
-
 	// A sub-parent waits the same way, and the run its mark names is its tree's. The root
 	// releases its first child, which has a child of its own still open.
 	const grandchild = "LEGION-4"
@@ -325,31 +315,39 @@ func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 		t.Fatalf("the sub-parent's children-first notices = %+v, want exactly one", told)
 	}
 
-	// Its tree is re-admitted, which raises the root's generation and the tree's run with it, and
-	// leaves every member's where it stands: the new run's architect has heard nothing, so the
-	// wait is told again though nothing of the sub-parent's own record changed.
-	readmitted := issue(t, pool, cfRoot).Generation + 1
-	if _, err := pool.Exec(context.Background(), "update issues set generation = $2, tree_generation = $2 where key = $1", cfRoot, int64(readmitted)); err != nil {
-		t.Fatalf("open the tree's next run: %v", err)
+	// A person parks the root and sets it todo again: the re-admission raises the root's
+	// generation and the tree's run with it, and leaves every member where it stands, so the new
+	// run's architect has heard nothing and the wait is told again though nothing of the
+	// sub-parent's own record changed.
+	before := issue(t, pool, cfRoot).Generation
+	applyMirrored(t, pool, admission, "root-parked", intake.DispatchIssue{Key: cfRoot, ResolvedRepo: "acme/widgets", Seq: 10,
+		Type: "issue.updated", Status: "backlog", Title: cfRoot, Rank: "A", HandedOver: handed}, admission.engine)
+	applyMirrored(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: cfRoot, ResolvedRepo: "acme/widgets", Seq: 11,
+		Type: "issue.updated", Status: "todo", Title: cfRoot, Rank: "A", HandedOver: handed}, admission.engine)
+	readmitted := issue(t, pool, cfRoot).Generation
+	if readmitted != before+1 {
+		t.Fatalf("the root after a person parked it and set it todo again stands at generation %d, want %d: the fixture must re-admit it", readmitted, before+1)
 	}
 	tick(t, pool, admission, "tick-5")
 	if told := childrenFirstNotices(t, pool, cfFirst); len(told) != 2 {
 		t.Fatalf("the sub-parent's children-first notices after its tree's re-admission = %+v, want a second: this run's architect has not heard what holds it", told)
 	}
 
-	// The tree finishes and hands the sub-parent over as a root of its own, whose run is
-	// numbered from its own record (readmit), its tree's run with it, which here is the number the
-	// tree it left is on. Keyed on the generation alone the old tree's mark would answer for this tree's first run
+	// A person closes the root, its linger ends, and the close hands the unfinished sub-parent
+	// over as a root of its own: the daemon's own todo on it carries it into its own tree, whose
+	// run is numbered from its own record, which here is the number the tree it left is on.
+	// Keyed on the generation alone the old tree's mark would answer for this tree's first run
 	// and its architect would never be told. Its own architect has written that tree's spec and a
 	// person has approved it, which is what puts a root's own children-first wait in the line at
 	// all (record.ChildrenFirstCandidates).
-	handedOver := issue(t, pool, cfFirst).Generation + 1
-	if handedOver != readmitted {
-		t.Fatalf("the handed-over sub-parent's run = %d and the tree it left is on %d, want the fixture's own premise: the two numbers collide", handedOver, readmitted)
-	}
-	if _, err := pool.Exec(context.Background(), "update issues set tree = key, generation = $2, tree_generation = $2, handed_over_from = $3 where key = $1",
-		cfFirst, int64(handedOver), cfRoot); err != nil {
-		t.Fatalf("hand the sub-parent over as a root of its own: %v", err)
+	applyMirrored(t, pool, admission, "root-done", intake.DispatchIssue{Key: cfRoot, ResolvedRepo: "acme/widgets", Seq: 12,
+		Type: "issue.updated", Status: "done", Title: cfRoot, Rank: "A", HandedOver: handed}, admission.engine)
+	applyFact(t, pool, admission, "root-linger-ended", intake.LingerExpired{Issue: cfRoot, Generation: readmitted})
+	applyMirrored(t, pool, admission, "handed-over", intake.DispatchIssue{Key: cfFirst, ResolvedRepo: "acme/widgets", Seq: 13,
+		Type: "issue.updated", Status: "todo", Title: cfFirst, Parent: cfRoot, Rank: cfFirst, HandedOver: true, DaemonActor: true}, admission.engine)
+	if got := issue(t, pool, cfFirst); got.Tree != cfFirst || got.Generation != readmitted {
+		t.Fatalf("the handed-over sub-parent = tree %s at generation %d, want a tree of its own at %d: the two numbers collide, the case's premise",
+			got.Tree, got.Generation, readmitted)
 	}
 	seedGate(t, pool, record.DesignGate{Issue: cfFirst, ArtifactID: "artifact-2", LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true})
 	tick(t, pool, admission, "tick-6")

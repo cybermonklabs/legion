@@ -123,7 +123,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	})
 
 	// handOverHeldChild is a hand-over of child, held from testing, out of root's finished tree,
-	// seeded as the store holds such a child (TestACarriedRootResumesFromTheApprovedHeadAndTheHold),
+	// seeded as the store holds such a child (TestACarriedRootHeldFromAPhaseTellsItsArchitectOfTheHold),
 	// and the daemon's own todo on it that consumes the hand-over. It answers the hold the child
 	// carries.
 	handOverHeldChild := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
