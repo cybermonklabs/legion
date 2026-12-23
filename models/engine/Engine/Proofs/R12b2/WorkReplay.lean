@@ -5,11 +5,15 @@ namespace Engine.V7.Proofs.R12b2
 open Engine.V6 Contracts TimedFleet FairContinuation
 
 inductive WorkFault where
-  | duplicate | late
+  | duplicate | late | heartbeat | budget | activity | silence
 
 def WorkFault.profile : WorkFault → TimedFleet.Audit.Variant
   | .duplicate => .redeliversWorkerFirstTurn
   | .late => .acceptsUnapprovedLateReport
+  | .heartbeat => .restartsWorkerProgressOnHeartbeat
+  | .budget => .ignoresSpentWorkerBudget
+  | .activity => .restartsDeadlineOnActivity
+  | .silence => .dropsSilentReplacement
 
 def WorkFault.rules (fault : WorkFault) : Rules := { fleet := fault.profile }
 
@@ -21,6 +25,8 @@ inductive CommonWorkEvent : RuleRunner.Event → Prop where
   | ingress (e : RuleRunner.Ingress) : CommonWorkEvent (.ingress e)
   | ready (id : SessionId) : CommonWorkEvent (.acceptReady id)
   | choice (key : EscalationKey) (owed : Nat) : CommonWorkEvent (.openChoice key owed)
+  | duties (e : NativeDuties.Event) : CommonWorkEvent (.duties e)
+  | dutyInput (duty : NativeDuties.Duty) (id : SessionId) : CommonWorkEvent (.dutyInput duty id)
 
 private theorem normalRetag (fault : WorkFault) (s : RuleRunner.NativeState)
     (normal : Original.allowsNormal s) : fault.rules.allowsNormal s := by
@@ -87,6 +93,16 @@ private theorem sharedWorkStep (fault : WorkFault) {s t : RuleRunner.State} {par
   | choice key owed =>
     cases edge
     exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  | duties e =>
+    cases edge with
+    | duties internal move keepsMode => exact .duties _ internal move keepsMode
+    | creditWrongDelivery =>
+      simp [RuleRunner.Rules.creditsWrongDelivery] at *
+    | dropFinalization =>
+      cases ‹Original.fleet = .dropsFinalizationRecord›
+  | dutyInput duty id =>
+    cases edge with
+    | dutyInput move keepsMode allowed => cases fault <;> exact .dutyInput _ move keepsMode allowed
 
 private theorem commonWorkUrgency (fault : WorkFault) {s : RuleRunner.State} {event}
     (common : CommonWorkEvent event) (original : RuleRunner.NativeUrgency.permits Original s event) :

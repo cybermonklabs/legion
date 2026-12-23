@@ -12,3 +12,5 @@ import Engine.Proofs.R12b2.ClockPolicy
 import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.WorkStop
 import Engine.Proofs.R12b2.WorkReplay
+import Engine.Proofs.R12b2.NoticeFair
+import Engine.Proofs.R12b2.DeadlineActivity
