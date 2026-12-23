@@ -21,7 +21,7 @@
    Read that version with `dispatch doc-read --issue KEY --artifact SLUG --version VERSION`.
    Read earlier plans for this issue from the same `Documents:` list and from `plan.document_ref` in the work record when present.
    Choose the steps yourself. Use the launch sentence “The roles of this deployment” and any plan guidance after the addressing.
-   Keep each continuing task's `task_id`. If task B uses task A's work, name A in B's `needs` and request B only after A's planned test or review passes.
+   Keep each continuing task's `task_id`. If task B uses task A's work, name A in B's `needs`. Request B after A's planned test or review passes, unless you choose an early start in the plan.
 2. Write one JSON file with `obligation_ids` for the items you decide, `defer` entries of `{"obligation_id": ID, "until": TIME}` for items that need more time, and `actions` for the work you decide to do. Use an RFC 3339 time for `until`. An item that needs no action still goes in `obligation_ids`; use `actions: []` if there are no actions. Give each action a new `action_id` from `uuidgen`.
 3. Set `expected_record_revision` to the record revision you read and run `dispatch work decide --issue KEY --file FILE`. For the request envelope, use a fresh `request_id` from `uuidgen`, the record's `run_epoch`, `mode_epoch` and `authority_epoch`, and set `expected_revision` to the issue's `last_seq` from `dispatch read --issue KEY --json`. On `record_revision_moved`, read again and write a new decision from the new state. If the reply was lost in transit, resend the same file with the same ids.
 4. Read the work record again. This wake is handled when every owed item you saw is decided or deferred and the requests you meant to make are recorded. If nothing is ready, call the `legion` tool's `declare_wait` with a fresh `waitId` from `uuidgen`, `endsOn: [{"type":"work.obligation_opened"}]`, `waiting_on` describing what you need and a `wake_at` deadline, then end the turn. If the reply is lost, retry with the same arguments.
@@ -83,15 +83,16 @@
 - To assign a task to a child architect, set `sub_owner: {"child_issue":"CHILD_KEY"}` on that task in `plan_select`.
   Check `tasks[].sub_owner` for the child and the `request_id` it will use as `session_request_id` in its report.
   Request the parent-owned steps when their dependencies hold. Leave the child architect to plan and request its own steps, then report the joined work against the parent request.
-- To take in an issue, read `dispatch read --issue SOURCE --json` for `claim` and `dispatch work read --issue SOURCE` for `plan`.
-  When both are absent, run `dispatch issue-update --issue SOURCE --parent KEY`. Keep the original issue key and any task IDs.
+- To take in unclaimed work, run `dispatch read --issue SOURCE --json` and check that `claim` is null.
+  Run `dispatch issue-update --issue SOURCE --parent KEY`. Keep the source issue key and existing tasks.
+  Once you hold its custody, read `dispatch work read --issue SOURCE`. Select a first plan only if `plan` is null.
 - Before moving an issue that has a session claim, find `claim.actor.id` with `dispatch read --issue SOURCE --json`.
   Use `envoy_sessions` to find that session. If it holds the live claim, use `envoy_send` to ask it to acknowledge handover. A missing session listing does not remove a Dispatch claim.
   The outgoing architect records `kind: handover_acknowledge` and your issue key as `parent_issue` in `dispatch work decide` on the source.
-  Confirm the matching action in the source's `decisions[].actions`, then run `dispatch issue-update --issue SOURCE --parent KEY`.
+  Ask that session to send you the committed decision ID. After it confirms the acknowledgment, run `dispatch issue-update --issue SOURCE --parent KEY`.
   Read the source again. Check the parent, original plan, attempts and reports.
 - To claim only selected work, use a source issue with a common ancestor in the same project and mode.
-  Run `dispatch work read --issue SOURCE`. For each source task, check `tasks[].state` is `open` and its `needs` have passed as the source plan requires.
+  Ask the source architect for the open task IDs and the prerequisites that hold. Use the session ID in `claim.actor.id` from `dispatch read --issue SOURCE --json`.
   Add a `needs` entry to your selected task, for example `{"issue_key":"ACME-1","task_id":"build"}`.
-  Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Read the report in `ACME-1`'s work record.
+  Request the original with `task_issue_key: "ACME-1"` and `task_id: "build"`. Check the request and report in your own work record. The source architect sees the report in its record under the original task.
   If Dispatch refuses the claim, resolve the stated prerequisite or coordinate with its holder. The source keeps its plan and other tasks.

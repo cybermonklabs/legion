@@ -123,7 +123,7 @@ func architectInstructions(work *ArchitectWork) string {
 			"- Set `attests` and `failed_tasks` to `[]`, and `rating` to null.\n\n" +
 			"Submit the file with `dispatch work report --issue PARENT --file FILE`. The receipt must report `late: false`. " +
 			"If it reports `late: true`, read `sub_owner_of` with `dispatch work read --issue KEY` before you report again. " +
-			"Tell the parent architect about the late receipt. Find the parent session ID in `custodian` from its work record and use `envoy_send`.")
+			"Tell the parent architect about the late receipt. Find its session in `claim.actor.id` from `dispatch read --issue PARENT --json` and use `envoy_send`.")
 	}
 	return out.String()
 }
