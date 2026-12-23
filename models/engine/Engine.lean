@@ -12,6 +12,7 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.Proofs.R9A.Reusable
 import Engine.Proofs.Ownership.Mode
 import Engine.Proofs.Ownership.GrantHandover
 import Engine.Proofs.R9ADelivery.All
