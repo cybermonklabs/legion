@@ -10,7 +10,7 @@
 // Nothing of a role's path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, so the role block
 // of each version is read by Dispatch's own parser. The daemon is the whole daemon (run, through
-// startDaemonLogging) with dispatch_url at that server, no role of the deployment and the listed
+// startDaemonLogging) with dispatch_url at that server and the listed
 // models [prober-model], so register_plan reads the plan's version and its blocks from Dispatch with
 // the daemon's own client and judges the role's model against that list, and each step record goes
 // through the daemon's outbox to the real route. The issues walk as the package's whole-daemon test
@@ -63,11 +63,11 @@ func TestPlanRolesLive(t *testing.T) {
 	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
 	proof.cfg.Models = []string{planProberModel}
 	root := liveCLICheckout(t)
-	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, nil, 3)
+	rig := newPlanRolesRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, 3)
 	l := &planRolesLive{planRolesRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
 	l.reads.mintReader("plan-roles-reader")
 	runs, noBlock, otherModel := l.issues[0].key, l.issues[1].key, l.issues[2].key
-	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with no role of the deployment and the listed models %v",
+	l.note("Dispatch %s (database of its own), project %s mapped to %s, issues %s, %s and %s; daemon at dispatch_url %s with the listed models %v",
 		l.dispatch.base, l.cfg.Project, liveRepo, runs, noBlock, otherModel, l.cfg.DispatchURL, l.cfg.ListedModels())
 
 	l.on(runs)
@@ -80,7 +80,7 @@ func TestPlanRolesLive(t *testing.T) {
 	l.check("plan-role-runs", func() { l.planRoleRuns(plan) })
 	l.check("control-no-role-block", func() {
 		l.on(noBlock)
-		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither the deployment nor the plan defines.")
+		l.refused(planWithProber("", false), "step 2 of task a names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines.")
 	})
 	l.check("model-not-listed", func() {
 		l.on(otherModel)
@@ -127,7 +127,7 @@ func (l *planRolesLive) roleBlockStored() string {
 	if id == "" {
 		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 with its blocks as the daemon: %v", id, err)
 	}

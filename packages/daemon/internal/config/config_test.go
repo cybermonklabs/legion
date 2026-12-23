@@ -1157,6 +1157,40 @@ func TestLoadReadsPrivateKeyCommand(t *testing.T) {
 	}
 }
 
+func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
+	const url = "https://cipher.example.com"
+	const token = "/var/run/legion/account-token"
+	const endpoint = "app_operations_url: " + url
+	const tokenFile = "app_operations_token_file: " + token
+	for _, tc := range []struct {
+		name, app, wantError string
+	}{
+		{"token mode", "token_command: exit 1\n    " + endpoint + "/\n    " + tokenFile, ""},
+		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
+		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
+		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", tc.app, 1)
+			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("LoadForValidation = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.GitHubApps.Implement.AppOperationsURL != url || cfg.GitHubApps.Implement.AppOperationsTokenFile != token ||
+				cfg.GitHubApps.Review.AppOperationsURL != "" || cfg.GitHubApps.Review.AppOperationsTokenFile != "" {
+				t.Error("the loader did not keep the route and account token file on the implement App alone")
+			}
+		})
+	}
+}
+
 func TestLoadAcceptsPrivateKeyCommandWithUnpaddedBase64Output(t *testing.T) {
 	privateKey := "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
 	encoded := strings.TrimRight(base64.StdEncoding.EncodeToString([]byte(privateKey)), "=")
@@ -2550,6 +2584,34 @@ func TestLoadRefuses(t *testing.T) {
 				t.Errorf("Load error = %q, want %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+// A file that sets `roles` is refused whatever its value, a role, no role or null among them, with
+// a refusal that names the setting and the two places a role comes from instead: a plan_role block
+// of an issue's plan and a repository's role file under .legion/roles. The same file without the
+// key loads, `role_types` beside it included, so the refusal is of `roles` alone.
+func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"{checker: {type: testing, prompt_file: checker.md}}",
+		"{}",
+		"null",
+		"checker",
+	} {
+		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
+		if err == nil {
+			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+			continue
+		}
+		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
+			if !strings.Contains(err.Error(), named) {
+				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			}
+		}
+	}
+	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
+		t.Errorf("Load without roles: %v, want the file to load", err)
 	}
 }
 

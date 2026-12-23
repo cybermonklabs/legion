@@ -27,6 +27,7 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import { inboxRead } from "./pick-writes";
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -73,22 +74,16 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   void after.then(() => {
     answered = true;
   });
-  const request = await page.waitForRequest((request) => {
-    const url = new URL(request.url());
-    return (
-      answered &&
-      request.method() === "GET" &&
-      url.pathname === "/api/v1/me/replies" &&
-      url.searchParams.get("state") === "inbox"
-    );
-  });
+  const request = await page.waitForRequest(
+    (request) => answered && request.method() === "GET" && inboxRead(new URL(request.url()))
+  );
   const response = await request.response();
   expect(response?.ok(), "the page read its Inbox back after the Reply's response").toBe(true);
   await response?.finished();
 }
 
-/** Opens alice's Inbox at 1440 px with the threads `listed` as its rows, and steps into
- *  the reading column of `thread` by keys alone. */
+/** Opens alice's Inbox at 1440 px with the threads `listed` as its rows, steps into the reading
+ *  column of `thread` by keys alone, and waits until the column draws the thread's Reply box. */
 async function openColumnOf(page: Page, listed: readonly string[], thread: string): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/");
@@ -101,6 +96,10 @@ async function openColumnOf(page: Page, listed: readonly string[], thread: strin
   await selectWithKeys(page, replyRowId(thread));
   await page.keyboard.press("l");
   await expect(paneScroller(page)).toBeFocused();
+  // `l` focuses the column at once, and the column draws the thread from a read of that thread
+  // alone, which can answer after the focus moved: a Tab before it passes a column that holds no
+  // Reply box yet, and walks the whole page round before it comes back.
+  await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toBeVisible();
 }
 
 /** Presses Enter on the focused Send of a Reply and holds the page's POST to `commentsPath` once
@@ -178,18 +177,7 @@ for (const { dismissWhilePending, title } of cases) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      await page.setViewportSize({ height: 900, width: 1440 });
-      await page.goto("/");
-      await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
-      await expect(row(page, replyRowId(thread))).toBeVisible();
-      await expect(row(page, replyRowId(next))).toBeVisible();
-      // The pointer leaves the list, so it holds no row under it, and the keymap takes the keys
-      // from the body.
-      await page.mouse.move(0, 0);
-      await page.locator("body").focus();
-      await selectWithKeys(page, replyRowId(thread));
-      await page.keyboard.press("l");
-      await expect(paneScroller(page)).toBeFocused();
+      await openColumnOf(page, [thread, next], thread);
       const pane = inboxPane(page);
       const box = pane.getByRole("textbox", { name: "Reply" });
       const tab = tabWalk(page, 40);
@@ -525,6 +513,8 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
     await expect(paneScroller(page)).toBeFocused();
     const pane = inboxPane(page);
     const box = pane.getByRole("textbox", { name: "Reply" });
+    // The Tab waits for the thread's Reply box, as in `openColumnOf`.
+    await expect(box).toBeVisible();
     const tab = tabWalk(page, 40);
     await tab(box, "Tab reaches the reply box");
     await page.keyboard.type(REPLY);

@@ -1,5 +1,5 @@
 kind: Removed
-body: Legion no longer treats the destination branch of a task’s own merged pull request as a separate outcome. The merge counts for the task wherever it went, and Legion no longer sends a branch-specific merge notice.
+body: The daemon counts the merge of a task’s own pull request regardless of its destination branch. It no longer sends a notice for a merge into another issue’s branch or waits for a later merge to carry that change.
 time: 2026-12-22T17:49:50.174041697Z
 custom:
     Issue: pr12247

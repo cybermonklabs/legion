@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PodRelease is one release of an issue pod: which roles were in it and when their claims were
@@ -20,6 +21,8 @@ type PodRelease struct {
 	// Project and Issue name the pod.
 	Project string
 	Issue   string
+	// PodUID is the uid of the released pod, "" where the runtime could not read its identity.
+	PodUID string
 	// Generation is the issue's generation at the release.
 	Generation uint64
 	// Roles are the roles of the claims the release suspended, each once, sorted.
@@ -90,8 +93,9 @@ type PodResume struct {
 // which would otherwise be 1,440 rows a day saying the same thing.
 //
 // A streak ends when the pod is released (RecordPodRelease), when the rule reads another reason
-// for that pod, and when a pass of the rule holds it for no reason worth a row
-// (EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
+// for that pod, when a pass of the rule holds it for no reason worth a row (EndPodHoldStreaks), and
+// when a project release deletes the pod (internal/daemon's stopAndDelete, through
+// EndPodHoldStreaks): the next pass of that reason then opens a streak of its own, with its own
 // FirstAt and Passes. That is what makes the rows of a window the holds of that window, rather
 // than one row per pod and reason carrying every hold there has ever been.
 type PodHold struct {
@@ -245,6 +249,9 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
 			return err
 		}
+		if err := s.queuePodReleased(ctx, tx, rel, named); err != nil {
+			return err
+		}
 		wrote = true
 		return endPodHoldStreaks(ctx, tx, rel.Project, rel.Issue, "")
 	})
@@ -255,14 +262,15 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 }
 
 // SettleUnrecordedRelease is the last write of a teardown that gives up on the release's record
-// (internal/daemon's releaseIssue): a write of the record that still fails at or past
-// workflow.WakeHeldForRelease after the release's mark. It writes nothing to pod_releases, so the
-// release records hold no row of this release, and it clears the mark, in place of
-// ClearIssueRelease. release is the mark the record names, or 0 for the issue's mark, as for
-// RecordPodRelease. Where a record names that mark after all (a write that committed and then
-// answered an error), the record stands: this writes nothing, leaves the mark, and answers
-// recorded true, and the teardown runs again and reads that record (ReleaseDecision.PodTaken). So
-// no resume that a record pointed at its release is changed here.
+// (internal/daemon's releaseIssue): a write of the record rel that still fails at or past
+// workflow.WakeHeldForRelease after the release's mark. rel is that record, with At the time of
+// the give-up. It writes nothing to pod_releases, so the release records hold no row of this
+// release, and it clears the mark, in place of ClearIssueRelease. rel.Release is the mark the
+// record names, or 0 for the issue's mark, as for RecordPodRelease. Where a record names that mark
+// after all (a write that committed and then answered an error), the record stands: this writes
+// nothing, leaves the mark, and answers recorded true, and the teardown runs again and reads that
+// record (ReleaseDecision.PodTaken). So no resume that a record pointed at its release is changed
+// here, and no release event is queued a second time.
 //
 // Otherwise it settles each wake taken while the release stood, the resumes the record would
 // point at itself: a resume of the issue above the mark's wake_row, with no first turn and not
@@ -276,19 +284,29 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // still reads it. Its seen_release stays the issue's newest release when the wake was taken
 // (RecordPodWakeTx). While the mark stands, a record of the issue's release names that mark
 // (RecordPodRelease), none does, and this writes none, so that is still the issue's newest
-// release. Its time and its stuck clock (clock_at) move to at where they were earlier, as the
-// record moves them, because the pod starts to come back at the release's end, and at is the
+// release. Its time and its stuck clock (clock_at) move to rel.At where they were earlier, as the
+// record moves them, because the pod starts to come back at the release's end, and rel.At is the
 // time of this release's give-up, which the close compares strictly with a resume's own time. So
 // the role's next wake does not close the resume as one whose pod went away (ClosePodGoneResume),
 // the open resume refuses that wake's take (pod_resumes_one_open_per_claim), and the role gets no
 // second start. A release recorded later, or a later release that gives up on its record, takes
 // the pod again and lets the next wake close it, as it does for every such resume. A held wake
 // keeps its pause. The same transaction retells the start of each such wake in the release's
-// words (retellWakesUnderRelease, wakeTask), since the pod is gone, ends every running hold streak
-// of the pod, as the record does, records that the teardown gave up on the record of the mark at
-// at (recordReleaseGiveUp, pod_release_give_ups), and then deletes the mark (deleteIssueRelease).
-// With no mark, or no such resume, it changes no resume, and with no mark it records no give-up.
-// The rule of the resumes it settles is the record's own (wakeTakenUnderMark).
+// words (retellWakesUnderRelease, rel.WakeTask), since the pod is gone, ends every running hold
+// streak of the pod, as the record does, queues the worker lane's release events that the record
+// would have queued (queuePodReleased), records that the teardown gave up on the record of the
+// mark at rel.At (recordReleaseGiveUp, pod_release_give_ups), and then deletes the mark
+// (deleteIssueRelease), and with it the sessions the release events are read from. With no mark,
+// or no such resume, it changes no resume, and with no mark it records no give-up. The rule of the
+// resumes it settles is the record's own (wakeTakenUnderMark).
+//
+// The release events are queued by a Transact that joins this transaction under a savepoint
+// (TransactWith): the record may have failed for want of them, and the give-up exists so that the
+// teardown ends. A queue that fails is rolled back to that savepoint, with the after-commit hooks
+// it registered, and answered as unqueued, and the rest of the settle commits, unless the settle's
+// own context has ended, as the daemon's stop ends it, when nothing commits (TransactWith). A
+// rollback or a release of that savepoint that fails itself fails the settle, which then commits
+// nothing (TransactWith).
 //
 // The settle, the retell, the give-up's row and the delete of the mark are one transaction, under
 // the mark's lock, so each wake of the issue is taken either before it or after it. A take locks
@@ -307,14 +325,13 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // row `for share` (LockOpenPauseByTokenTx). So it orders against a take, a cancel and a project's
 // resume as the record does (PodRecords.TakePodWake gives the whole lock order), and it reads the
 // record that names the mark under the mark's lock.
-func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue string, release int64, at time.Time,
-	wakeTask func(kind, detail, task string) string) (recorded bool, err error) {
-	if project == "" || issue == "" {
-		return false, errors.New("settling the wakes of an unrecorded release needs its project and issue")
+func (s *Store) SettleUnrecordedRelease(ctx context.Context, rel PodRelease) (recorded bool, unqueued, err error) {
+	if rel.Project == "" || rel.Issue == "" {
+		return false, nil, errors.New("settling the wakes of an unrecorded release needs its project and issue")
 	}
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		recorded = false
-		_, last, record, err := lockMarkForRecord(ctx, tx, project, issue, release)
+		recorded, unqueued = false, nil
+		named, last, record, err := lockMarkForRecord(ctx, tx, rel.Project, rel.Issue, rel.Release)
 		if err != nil {
 			return err
 		}
@@ -327,7 +344,7 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 			from issue_releases m where m.project = $1 and m.issue = $2 and `+wakeTakenUnderMark+`
 			returning r.claim)
 			select distinct claim from settled`,
-			project, issue, at)
+			rel.Project, rel.Issue, rel.At)
 		if err != nil {
 			return fmt.Errorf("settle the wakes taken during the release: %w", err)
 		}
@@ -335,21 +352,24 @@ func (s *Store) SettleUnrecordedRelease(ctx context.Context, project, issue stri
 		if err != nil {
 			return fmt.Errorf("settle the wakes taken during the release: %w", err)
 		}
-		if err := retellWakesUnderRelease(ctx, tx, issue, woken, last, wakeTask); err != nil {
+		if err := retellWakesUnderRelease(ctx, tx, rel.Issue, woken, last, rel.WakeTask); err != nil {
 			return err
 		}
-		if err := endPodHoldStreaks(ctx, tx, project, issue, ""); err != nil {
+		if err := endPodHoldStreaks(ctx, tx, rel.Project, rel.Issue, ""); err != nil {
 			return err
 		}
-		if err := recordReleaseGiveUp(ctx, tx, project, issue, at); err != nil {
+		unqueued = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return s.queuePodReleased(ctx, tx, rel, named)
+		})
+		if err := recordReleaseGiveUp(ctx, tx, rel.Project, rel.Issue, rel.At); err != nil {
 			return err
 		}
-		return deleteIssueRelease(ctx, tx, project, issue)
+		return deleteIssueRelease(ctx, tx, rel.Project, rel.Issue)
 	})
 	if err != nil {
-		return false, fmt.Errorf("settle the wakes of the unrecorded release of %s: %w", issue, err)
+		return false, nil, fmt.Errorf("settle the wakes of the unrecorded release of %s: %w", rel.Issue, err)
 	}
-	return recorded, nil
+	return recorded, unqueued, nil
 }
 
 // wakeTakenUnderMark is the rule of which resumes are the wakes taken while a release stood, over
@@ -613,6 +633,9 @@ func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project s
 // its resume starts the clock again.
 // A queued launch has not been let out, so its clock is not running either.
 func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, podResumesWithoutAFirstTurnQuery(unmarked), project, before)
 	if err != nil {
 		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
@@ -682,7 +705,8 @@ func RecordPodHoldTx(ctx context.Context, tx pgx.Tx, hold PodHold) error {
 // idle rule that held the pod for no reason worth a row — it was released, it is not idle yet,
 // or it has no pod at all — after which the next pass that does read a reason opens a streak of
 // its own. A pass that reads a reason records it instead (RecordPodHold), which ends the
-// streaks of every other reason in the same transaction.
+// streaks of every other reason in the same transaction. The project release calls it too, for each
+// pod it deletes (internal/daemon's stopAndDelete).
 func (s *Store) EndPodHoldStreaks(ctx context.Context, project, issue string) error {
 	if project == "" || issue == "" {
 		return errors.New("ending a pod's hold streaks needs its project and issue")
@@ -738,6 +762,9 @@ func scanPodHold(row pgx.Row, hold *PodHold) error {
 // the newest pass, which is the reason the rule read last. A row's detail is answered whole:
 // what of it a reader is shown is that reader's to cut.
 func (s *Store) StandingPodHoldsTx(ctx context.Context, tx pgx.Tx, project string) (map[string]PodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select distinct on (issue) `+podHoldColumns+`
 		from pod_holds where project = $1 and not ended order by issue, at desc, id desc`, project)
 	if err != nil {
@@ -791,6 +818,9 @@ func (s *Store) PodReleaseRecords(ctx context.Context, project string, since tim
 }
 
 func podReleaseRecords(ctx context.Context, tx pgx.Tx, project string, since time.Time) (PodReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return PodReleaseRecords{}, err
+	}
 	var out PodReleaseRecords
 	releases, err := tx.Query(ctx, `select id, project, issue, generation, roles, claims, at, bundle_bytes, coalesce(issue_release_id, 0)
 		from pod_releases where project = $1 and at >= $2 order by id`, project, since)

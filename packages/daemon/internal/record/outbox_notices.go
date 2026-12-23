@@ -13,7 +13,7 @@ import (
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
-// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the deployment). A
+// worker's own summary and, beside it, the verdict it gave (the pass or fail of the tester or of a role of the issue's plan). A
 // review-stuck notice's summary names the fact that wrote it, and its topic is the reviewer's role
 // topic, which the architect asks for the decision.
 type Notice struct {
@@ -113,13 +113,10 @@ type Notice struct {
 	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
 	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
-	// dedupe key (Notice.PublishKey: that row's id, and its created_at, which the copy's row takes
-	// as its own), so the listener's report of a failed forward names the original row, whichever
-	// copy failed (exceptionNotice), and the listener's role lane drops a copy that reaches the
-	// holder the original reached within its delivery caches
-	// (packages/envoy/cmd/listener/delivery.go). The stream and the hosts treat the key as no dedupe
-	// key (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts). The row is the daemon's own
-	// bookkeeping: the executor publishes the notice without it.
+	// publish key (Notice.PublishKey), which names its id and created_at. A listener's report of a
+	// failed forward therefore names the same source row for each copy (exceptionNotice). A copy
+	// has its own Resends count, so the listener does not mistake its bytes for a retry of the
+	// original. ResendOf is local bookkeeping and is stripped before the publish.
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
 	CatchUp *CatchUp `json:"catch_up,omitempty"`
@@ -168,6 +165,10 @@ type Notice struct {
 	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
 	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
+	// StalledMerges is the tick's list of merge tasks whose recorded pull request is overdue and open.
+	// The prior release decodes strictly, so its rollback strips this field from unsent ticks first
+	// (docs/rollbacks/sections/rolling-back-the-release-that-lists-overdue-merges.md).
+	StalledMerges []StalledMerge `json:"stalledMerges,omitempty"`
 	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
 	// spent on, the started work that waits without a slot and the holders that rank below the
 	// first issue that waits for one, with the sentence `legion state` prints for it. Only a tick
@@ -638,6 +639,14 @@ func (b BlockedIssue) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// StalledMerge identifies a merge the controller should ask its merger to check.
+type StalledMerge struct {
+	Issue  string `json:"issue"`
+	Task   string `json:"task"`
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+}
+
 // SilentIssue is one issue whose phase worker nothing will prompt, as the tick notice above
 // carries it: the issue, the role whose claim is silent, the moment that claim's agent last
 // stepped (supervise.StepRecord.LastStep), and how long it has been quiet. For a plain silence
@@ -782,7 +791,7 @@ func CatchUpBasisOf(basis GateBasis) *CatchUpBasis {
 
 // CatchUpIssue is one issue of the tree as a catch-up lists it. StepRole is the role that runs the
 // issue's step where it stands at step (Issue.RunWorkerAt over its open runs), a role the
-// deployment defines, which the phase alone does not name; it is absent at every other phase.
+// issue's plan defines, which the phase alone does not name; it is absent at every other phase.
 type CatchUpIssue struct {
 	Key      string      `json:"key"`
 	Parent   string      `json:"parent,omitempty"`
@@ -816,10 +825,10 @@ func (n Notice) Published(id int64) (Notice, string) {
 	return n, OutboxKey(copied)
 }
 
-// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey): a
-// re-held copy goes out under the key of the row it copies, so a session that did get the first
-// forward recognises the copy. The copy's row keeps the created_at of the row it copies (the
-// daemon's reholdNotice), since that row is gone by the time its copy runs.
+// PublishKey is the dedupe key the runner publishes the notice of row under (OutboxPublishKey).
+// A re-held copy uses the source row's id and carries its created_at, since the source may be gone
+// before the copy runs. If a legacy report has no timestamp, the first copy gets its own
+// created_at from the store and subsequent copies keep that timestamp.
 func (n Notice) PublishKey(row OutboxRow) string {
 	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }

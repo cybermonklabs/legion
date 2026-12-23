@@ -110,8 +110,6 @@ const (
 	// unregisteredLogEvery is how often the renewal loop says again that the broker has no
 	// registration for this pod's session yet, after saying so at the first such refusal.
 	unregisteredLogEvery = 30 * time.Minute
-	// tradeTimeout bounds one trade, the token endpoint being one request.
-	tradeTimeout = 30 * time.Second
 	// maxRetryAfter caps the wait a 503's Retry-After asks for (UnavailableError.RetryAfter), as
 	// agent-secrets-helper caps a 429's (internal/cipher/helper, maxRetryAfter), so no answer's
 	// large value, the broker's or a proxy's before it, holds a trade back for longer than a
@@ -408,13 +406,14 @@ type Config struct {
 	After func(time.Duration) <-chan time.Time
 }
 
-// Client trades Config's identity for the broker's access tokens and keeps one live.
+// Client presents broker access tokens, either exchanged here or issued by the session runtime.
 type Client struct {
 	brokerURL cipheraddr.Address
 	key       *ecdsa.PrivateKey
 	subject   Source
 	actor     Source
 	session   string
+	file      *tokenFile
 	// projects is Config.Projects in its form spelling (oauthwire.JoinProjects), empty for none.
 	projects string
 	// noLauncherCredential is Config.NoLauncherCredential: this trade declines the credential.
@@ -529,6 +528,12 @@ func (c *Client) Now() time.Time { return c.now() }
 // answered after one trade; a caller that waits for a registration to land runs Run, which
 // trades again.
 func (c *Client) Token(ctx context.Context) (*Token, error) {
+	if c.file != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return c.file.token(c.session, c.now)
+	}
 	return waitOut(ctx, c, func() (*Token, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -694,6 +699,9 @@ func (c *Client) Drop(token *Token) {
 // a wait the broker asked for has passed, whichever call's answer asked for it (waitOutage). Such a
 // wait holds no lock, and the loop keeps the token in hand through it, as through any outage.
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
+	if c.file != nil {
+		return errTokenFileTrade
+	}
 	wait := defaultRetryWait
 	// since is when the broker first refused this pod's session as unregistered, and logged when
 	// the loop last said so; both are zero until such a refusal, and again once a trade lands.
@@ -1138,17 +1146,35 @@ type placeholderAnswer struct {
 	Proxy           *oauthwire.AirlockRelease `json:"proxy"`
 }
 
+// resultsPrefix opens every placeholder of a result grant the broker mints
+// (cipheraddr.MintedPlaceholderPrefix of oauthwire.AirlockResultsWord).
+var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
+
+// ErrPlaceholderForm is AirlockPlaceholder's refusal of an answer whose placeholder is not of the
+// form the broker mints a result grant's in: resultsPrefix, then cipheraddr.PlaceholderLength
+// characters of cipheraddr.PlaceholderAlphabet (cipheraddr.WholePlaceholder). A command puts the
+// placeholder into its child's environment and its proxy's URL, and `agent-secrets result-grant`
+// prints it in a GitHub job's `::add-mask::` workflow command, so a line break in it would let the
+// broker's answer write workflow commands of its own into the job's log. Its text names the form
+// by its public prefix and length and quotes no part of the answer.
+var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
+
 // AirlockPlaceholder trades a GitHub workflow run's token at the broker's token endpoint for the
 // proxy placeholder of a result grant (requested_token_type
 // oauthwire.TokenTypeProxyPlaceholder), with a DPoP proof of this client's key, and never for
 // an access token: the broker keeps the grant and its proxy holds the run's results token. It
 // declines the launcher credential when Config.NoLauncherCredential says to. A refusal the
 // broker answered with an OAuth error is a RefusedError; an answer that is no placeholder of a
-// live grant - an access token among them - is refused, so a command is never run on one. A 503
-// that asks for a wait is waited out inside ctx as Token waits it out (waitOut): no trade before
-// the wait has passed, then the trade again, for as long as ctx's deadline, or callBound where it
-// has none, leaves room, and then the outage, an UnavailableError naming how long it tried.
+// live grant - an access token among them - is refused, and so is a placeholder that is not of
+// the form the broker mints a result grant's in (ErrPlaceholderForm), so a command is never run
+// on one. A 503 that asks for a wait is waited out inside ctx as Token waits it out (waitOut): no
+// trade before the wait has passed, then the trade again, for as long as ctx's deadline, or
+// callBound where it has none, leaves room, and then the outage, an UnavailableError naming how
+// long it tried.
 func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
+	if c.file != nil {
+		return nil, errTokenFileTrade
+	}
 	return waitOut(ctx, c, func() (*AirlockGrant, error) { return c.placeholder(ctx) })
 }
 
@@ -1190,14 +1216,16 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
-	// A legacy reply uses the application placeholder as its password. The command
-	// checks that placeholder's minted form before using or masking it.
+	// A legacy reply uses the application placeholder as its password, whose minted form
+	// the last case checks before the command uses or masks it.
 	case answer.Proxy.ProxyPassword != answer.AccessToken &&
 		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
 			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
 		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
 		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
+	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
+		return nil, ErrPlaceholderForm
 	}
 	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil

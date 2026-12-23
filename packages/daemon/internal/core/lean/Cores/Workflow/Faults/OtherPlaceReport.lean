@@ -5,8 +5,9 @@ import Cores.Workflow.Proofs
 
 Rule 9a (doc.go): a report of the phase its task stands at is current only of the task's active place and of the task's
 own current run there; any other is refused `HANDOFF_NOT_CURRENT_STEP`, its key unspent, and nothing moves. `byPhase` is
-the copy's `step` with every report read by `reportByPhase`, the copy's `report` without rule 9a: it reads current by the
-report's phase alone, and at step where any task runs the role.
+the copy's `step` with every report read by `reportByPhase`, the copy's `report` without rule 9a: it judges the report at
+the copy's place (`reportPlace`) and keeps `ofStanding`, but in place of rule 9a it reads current by the report's phase,
+and at step by any task running the role (`runsAt`).
 
 Each fault below plants that reading on a task whose own pull request is open, so the failure is a plain one:
 
@@ -27,8 +28,8 @@ namespace Workflow.Faults.OtherPlaceReport
 
 open Workflow
 
-/-- The copy's `report` without rule 9a: a report of its task's phase is current, at step where some task runs its role,
-whichever place of the task it is of. -/
+/-- The copy's `report` without rule 9a: at the copy's place, a report of the role's place (`ofStanding`) of its task's
+phase is current, at step where some task runs its role (`runsAt`), whatever run of the task it is of. -/
 def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -51,7 +52,7 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
@@ -74,20 +75,21 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
+        phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
+      if freeTaskAt s.tasks entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  let current := reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
+  let ofStanding := place == rolePlace t r.role
+  let current := ofStanding && reported == stands && (stands != StepPhase || runsAt s StepPhase r.role)
   if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE"
+      (if ofStanding then notCurrentPhaseWords r.role stands s.issue else leftStepWords r.role place t.id s.issue t.«at»)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -112,13 +114,9 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
+  row := { row with reviews := reviewHistory s t row }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -171,7 +169,7 @@ def reportByPhase (s : State) («at» : Core.Time) (r : Report) : State × List 
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then

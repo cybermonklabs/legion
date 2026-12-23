@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A session is held to the first claim that recorded it before anything records, launches or
@@ -184,7 +186,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.store.setHold(sessionID(session), claim.Token("legion-legion-LEGION-209-tester"))
 		h.restart()
 		h.helloWithIdentity()
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if got := h.conn.Enrollments(); len(got) != handed {
 			t.Fatalf("the new connection was handed enrollments %v, want none beyond the %d before: the claim does not hold %s", got[handed:], handed, session)
 		}
@@ -210,7 +212,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		for range 3 {
 			h.observe(runtime.Alive)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if enrolled := broker.enrolled(); len(enrolled) != 1 {
 			t.Fatalf("enrollments %+v, want no new one", enrolled)
 		}
@@ -248,7 +250,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.restart()
 		h.helloWithIdentity()
 		for attempt := 1; attempt <= revokeAttempts; attempt++ {
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if revoked := broker.revocations(); len(revoked) != 0 {
 				t.Fatalf("revoked %v while the broker failed every revocation", revoked)
 			}
@@ -268,7 +270,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		} else {
 			h.observe(runtime.Alive)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if revoked := broker.revocations(); !slices.Equal(revoked, []string{enrollment.ID}) {
 			t.Fatalf("revoked %v once the broker answered, want %s", revoked, enrollment.ID)
 		}
@@ -946,7 +948,7 @@ func TestACompactionWhoseHoldTheStoreDoesNotAnswerSaysSo(t *testing.T) {
 	h.store.fail("HoldSessions", errors.New("the store is down"))
 	h.restart()
 	h.helloWithIdentity()
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	err := h.m.Compact(h.ctx, testCompactInstructions)
 
@@ -1340,5 +1342,114 @@ func TestIsSessionHeldElsewhereMatchesTheHeldRefusalAlone(t *testing.T) {
 	}
 	if IsSessionHeldElsewhere(nil) {
 		t.Fatal("IsSessionHeldElsewhere(nil) = true, want false")
+	}
+}
+
+// A session's hold that the store did not answer refuses nothing and holds nothing: the task waits
+// unsent, and the enrollment and the registration wait for a later decision (after a stop, the
+// shim's next hello at the latest). Its line names the store's failure at Warn, or, where the
+// daemon's own stop cut the hold short (cutByStop), the stop's cut at Info (storeFailureLine), on
+// each of these four paths: a send (sendPending), a hello's enrollment, before a claim's first
+// enrollment and of one it holds already (ensureEnrolled), and a hello's registration of the
+// session for its pod to trade (ensureRegistered, a pod's claim alone). Each row restarts the
+// daemon first, so the new machine holds no name and asks the store; the stop, where there is one,
+// comes while the hold runs.
+func TestASessionHoldTheStoreDidNotAnswerSaysWhy(t *testing.T) {
+	hello := func(h *harness) {
+		_ = h.m.Handle(h.ctx, StreamHello{Claim: h.token, Generation: h.generation(),
+			AgentSecrets: &AgentSecretsIdentity{Thumbprint: testIdentity.Thumbprint, PodToken: testIdentity.PodToken}})
+	}
+	for _, path := range []struct {
+		name string
+		// rig builds the claim and restarts the daemon over it; ask is the decision that asks
+		// the hold.
+		rig, ask func(t *testing.T, h *harness)
+		lines    storeFailureLines
+	}{
+		{
+			name: "a send's hold",
+			rig: func(t *testing.T, h *harness) {
+				h.reach(StateReady)
+				h.restart()
+				h.helloWithIdentity()
+			},
+			ask: func(t *testing.T, h *harness) {
+				_ = h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"})
+			},
+			lines: sendHoldUnanswered,
+		},
+		{
+			name: "a hello's enrollment of a claim not enrolled",
+			rig: func(t *testing.T, h *harness) {
+				broker := h.withSecrets()
+				broker.enrollErr = errors.New("the broker is down")
+				h.launch()
+				h.helloWithIdentity()
+				h.register()
+				h.ready()
+				if h.claim().Enrollment != nil {
+					t.Fatal("premise: the claim enrolled, want no enrollment while the broker is down")
+				}
+				h.restart()
+			},
+			ask:   func(t *testing.T, h *harness) { hello(h) },
+			lines: enrollHoldUnanswered,
+		},
+		{
+			name: "a hello's hand-over of a claim enrolled",
+			rig: func(t *testing.T, h *harness) {
+				h.withSecrets()
+				h.launch()
+				h.helloWithIdentity()
+				h.register()
+				h.ready()
+				if h.claim().Enrollment == nil {
+					t.Fatal("premise: the claim did not enroll")
+				}
+				h.restart()
+			},
+			ask:   func(t *testing.T, h *harness) { hello(h) },
+			lines: handOverHoldUnanswered,
+		},
+		{
+			name: "a hello's registration for the pod to trade",
+			rig: func(t *testing.T, h *harness) {
+				const pod = "pod-uid-54"
+				h.withSecrets()
+				h.deps.Registrar = &sessionRecorder{}
+				h.start(h.store.load(h.token))
+				h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+					Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+					Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
+				}})
+				h.launch()
+				h.helloWithIdentity()
+				h.register()
+				h.ready()
+				h.restart()
+			},
+			ask:   func(t *testing.T, h *harness) { hello(h) },
+			lines: registerHoldUnanswered,
+		},
+	} {
+		for _, stopped := range []bool{false, true} {
+			name := path.name + ", the store down"
+			if stopped {
+				name = path.name + ", the daemon's stop"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newHarness(t)
+				path.rig(t, h)
+				h.m.Wait()
+				if stopped {
+					h.stopIn("HoldSessions")
+				} else {
+					h.store.fail("HoldSessions", errBoom)
+				}
+				path.ask(t, h)
+				h.m.Wait()
+				wantStoreFailureLine(t, h, path.lines, slog.LevelWarn, stopped)
+			})
+		}
 	}
 }

@@ -181,7 +181,13 @@ func (f *timelineFixture) lane(lane string, payload map[string]any) {
 // stored route.
 func (f *timelineFixture) github(event, when string, body map[string]any) {
 	f.t.Helper()
-	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: uuid.NewString(), Body: body,
+	f.githubAs(event, uuid.NewString(), when, body)
+}
+
+// githubAs is github under GitHub's delivery id delivery, which names the delivery's fact key.
+func (f *timelineFixture) githubAs(event, delivery, when string, body map[string]any) {
+	f.t.Helper()
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: body,
 		EventID: uuid.NewString(), TraceID: uuid.NewString()}, "")
 	if len(items) == 0 {
 		f.t.Fatalf("the listener publishes GitHub's %s delivery nowhere", event)
@@ -382,12 +388,13 @@ func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string
 	return store.Query(t, telemetrytest.DispatchReader, query)
 }
 
-// changedView makes the timeline migration's view again with each old text replaced by its new
-// one, as the schema login; each replacement must change the text, so a control cannot pass
-// because its rule moved. restore makes the view as the migration writes it.
+// changedView makes a timeline view again, as its newest migration writes it (timelineStatement),
+// with each old text replaced by its new one, as the schema login; each replacement must change the
+// text, so a control cannot pass because its rule moved. restore makes the view as that migration
+// writes it.
 func changedView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
-	return changedViewOf(t, store, timelineMigration, view, replacements...)
+	return changedViewOf(t, store, newestMigrationHolding(t, "CREATE OR REPLACE VIEW events."+view+"\n"), view, replacements...)
 }
 
 // changedViewOf is changedView for a view of the migration file names (under schema/).
@@ -474,13 +481,36 @@ const (
 // on fills an issue key into one of the queries above, which hold formatDateTime's % signs.
 func on(query, issue string) string { return strings.Replace(query, "'%s'", "'"+issue+"'", 1) }
 
-// timelineMigration is the timeline migration's file under schema/.
-const timelineMigration = "20261222030000_issue_timeline.up.sql"
-
-// timelineStatement is the timeline migration's statement that starts with start.
+// timelineStatement is the statement that holds start in the newest migration that holds one: the
+// timeline migration's, or a later migration's that makes the view again, as the store holds it.
 func timelineStatement(t *testing.T, start string) string {
 	t.Helper()
-	return migrationStatement(t, timelineMigration, start)
+	return migrationStatement(t, newestMigrationHolding(t, start), start)
+}
+
+// newestMigrationHolding is the newest migration file (under schema/) that holds a statement
+// holding start.
+func newestMigrationHolding(t *testing.T, start string) string {
+	t.Helper()
+	files, err := telemetry.SchemaFiles.ReadDir("schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range slices.Backward(files) {
+		text, err := telemetry.SchemaFiles.ReadFile("schema/" + file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements, err := telemetry.Statements(string(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(statements, func(s string) bool { return strings.Contains(s, start) }) {
+			return file.Name()
+		}
+	}
+	t.Fatalf("no migration holds a statement %q", start)
+	return ""
 }
 
 // migrationStatement is the statement of the migration file (under schema/) that holds start.

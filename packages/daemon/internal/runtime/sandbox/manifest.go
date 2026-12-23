@@ -106,6 +106,7 @@ var runtimeOwned = func() map[string]bool {
 		// Owned in every pod so a spec or operator pod env cannot point tests at another server.
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
+		runtime.SystemPromptArmsVariable: true,
 	}
 	// Keep the published Git environment names reserved even when a launch no longer emits them.
 	// The shared configuration and the optional recorded-object reader own their inputs.
@@ -305,10 +306,11 @@ type launch struct {
 	// whatever the spec carries), and any Dispatch token the launch carries, which prepare and
 	// relaunch's dispatchCredential decide.
 	secrets map[string]string
-	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
+	// prompt is the launch's composed system prompt (runtime.ComposeLaunchPrompt), which reaches the agent
 	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
 	// (systemPromptPath says where the launcher writes it and who can read it).
-	prompt string
+	prompt     string
+	promptArms string
 	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
 	// pod but the controller's), which workspace-init is told.
 	cacheURL string
@@ -342,9 +344,8 @@ type gatewayMark struct {
 }
 
 // reviewRole is whether the launch's role is a review role on its issue: the reviewer, or a role of
-// type review the deployment or the issue's plan defines (the plan's type decides for a name both
-// define), by the spec's one answer of whether the role commits in its phase
-// (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
+// type review the issue's plan defines, by the spec's one answer of whether the role commits in its
+// phase (runtime.SpawnSpec.PhaseCommits), which prepare refuses a spec without. Such a role is told the
 // recorded commits it reviews (issuePod.agentEnv) and starts only in a pod whose role-init prepares
 // them (reviewRoleAwaitsCommits).
 func (l launch) reviewRole() bool {
@@ -504,9 +505,8 @@ func (l launch) brokersDispatch(r *Runtime) bool {
 // is the role and variant overlays appended after the operator's. carried names the arms whose
 // every file is present, used in spend attributes so model calls record which arms actually ran.
 // A role the plan of the launch's issue defines takes none of the settings the deployment keys by
-// its name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays role_config_files
-// names for a deployment role of that name, whether the launch keeps a pod (keptOverlays) or builds
-// one.
+// a role's name (runtime.SpawnSpec.OwnConfigFiles), so it names none of the overlays
+// role_config_files names, whether the launch keeps a pod (keptOverlays) or builds one.
 func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant) {
 	if l.kept != nil {
 		return l.kept.told, l.kept.carried
@@ -665,6 +665,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		}
 		l.omp = omp
 	}
+	if r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
+		return launch{}, refuse("session evidence requires a named Oh My Pi session")
+	}
 	if err := l.kind.prepare(&l); err != nil {
 		return launch{}, refuse("%v", err)
 	}
@@ -676,7 +679,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
 	l.roles = named.roles(r.issueRoles)
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return launch{}, refuse("%w", err)
 	}
@@ -691,7 +694,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	}
 	// A launch carries no shared bearer: its role trades its pod's exchange identity at the secrets
 	// broker, and relaunch supplies the transition token to a launch that keeps a pod without one.
-	l.secrets, l.prompt = secrets, prompt
+	l.secrets, l.prompt, l.promptArms = secrets, prompt, promptArms
 	// Fail before touching the pod if the prompt overruns a launcher start frame; relaunch rechecks
 	// the final command.
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {

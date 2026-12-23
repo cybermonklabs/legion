@@ -36,8 +36,6 @@ export interface ReviewSeed {
   readonly priority: string;
   /** The `from=…&to=…` query string, without the leading "?". */
   readonly deliveryQuery: string;
-  /** The `?at=` value the Pipeline page pins its seven days to. */
-  readonly pipelineAt: string;
   /** The read marks the seed wrote before any row (`markWhatTheShotPagesRead`), which the guard on
    *  a shared corpus lets a page write again only exactly as they stand (`e2e/corpus-guard.ts`). */
   readonly readMarks: SeededReadMarks;
@@ -548,22 +546,8 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`web/src/features/delivery/Timeline.tsx:550`, as `e2e/two-builds.multiprocess.e2e.ts`
     // locates it). The page's heading is drawn while that query is still pending, under
     // "Loading delivery timeline…" (`DeliveryPage.tsx:446`), and that is the whole page the
-    // probe found missing in one run: the measure cards, the facets and the chart all wait on
-    // the same answer.
+    // probe found missing in one run: the facets and the chart both wait on the same answer.
     ready: (page) => [page.getByTestId("delivery-chart").locator("canvas").first()],
-  },
-  {
-    kind: "reviewed",
-    layers: bothLayers,
-    name: "pipeline",
-    path: (seed) => `/pipeline?at=${seed.pipelineAt}`,
-    pattern: "/pipeline",
-    // Both tables draw only from seeded rows, and a reading of their widths needs them drawn.
-    ready: (page) => [
-      page.getByRole("heading", { level: 1, name: "Pipeline" }),
-      page.getByRole("table", { name: "PR CI: slowest jobs" }),
-      page.getByRole("table", { name: "PR CI: jobs that failed in the last 24 hours" }),
-    ],
   },
   {
     kind: "reviewed",
@@ -612,6 +596,22 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     reason:
       "It needs a fake-GitHub repository and a synced architecture source, and without one the " +
       "tab does not render at all (e2e/architecture.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-delivery",
+    pattern: "/projects/:key/delivery",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
+  },
+  {
+    kind: "excluded",
+    name: "project-pipeline",
+    pattern: "/projects/:key/pipeline",
+    reason:
+      "Its numbers come from the telemetry store, which the review stack runs without, so the " +
+      "tab draws only the words telemetry not configured (e2e/pipeline.e2e.ts).",
   },
   {
     kind: "excluded",
@@ -884,19 +884,19 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
- *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
- *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
- *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
- *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
- *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
- *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
- *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
- *  count among them, answer the number too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its two parts: the one
+ *  Inbox read (`GET /api/v2/me/inbox`: its counts alone off the Inbox, `?shape=counts`, asked once
+ *  `/auth/whoami` says the viewer is a person, and its list on the Inbox page and in its drawer,
+ *  whose counts the number takes), and the pending credential requests the viewer may still
+ *  decide. The writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's
+ *  read mark (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix answer the number's
+ *  refresh too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
     pathname === "/api/v1/credential-requests" ||
+    pathname === "/api/v2/me/inbox" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")
   );

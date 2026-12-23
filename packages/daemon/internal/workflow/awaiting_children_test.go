@@ -153,7 +153,7 @@ func cwVerdict(trigger TriggerKind) string {
 // completion, a review, or a worker's or the architect's move back — and the parent waits in
 // awaiting_children holding that start, with no worker started and the one awaiting-children
 // notice in place of the phase-finished the start would have sent. The rule holds step too, the
-// phase of a role the deployment defines. Today's line has no step, so the table this test walks
+// phase of a role the issue's plan defines. Today's line has no step, so the table this test walks
 // holds no row of it: TestAnOpenChildHoldsTheStartOfADeploymentStep and
 // TestAParentAtADeploymentStepWaitsForAnOpenChild hold step on a plan that names such a role.
 func TestAnOpenChildHoldsEveryPhaseStartFromPlanningThroughAccepting(t *testing.T) {
@@ -635,10 +635,12 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Each release of a hold is a phase start (R9): the architect's retry, the operator's restart and
-// a todo on a held root each move a parent with an open child to awaiting_children, holding the
-// retried phase with the retry's reason, and start nobody; the todo's release writes in_progress
-// over the todo Dispatch shows. An escalation stays as it is today.
+// Releasing a hold is a phase start. An architect's retry or a todo on a held root moves a
+// parent with an open child to awaiting_children. The retried phase is held with the retry's
+// reason, and no worker starts. A todo release writes in_progress over the todo in Dispatch.
+// An escalation does not release the hold. Retrying a worker in a phase that is not held
+// resends the worker's entry without releasing a hold. The workflow core decides whether a
+// parent should wait for its children when it moves between phases.
 func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	heldFrom := func(from phase.Phase) func(*record.Issue) {
@@ -660,10 +662,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
 			start: phase.Testing, reason: "the runner is back",
 			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
-		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
-			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
-			start: phase.Reviewing, reason: "the operator retried this phase's worker",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", "")}},
 		{name: "a todo on a held root", at: phase.Held, change: heldFrom(phase.Implementing),
 			fact: intake.DispatchIssue{Key: cwParent, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 				Title: "parent", Rank: "U", HandedOver: true},
@@ -825,8 +823,8 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 // A retried start of a task's step is held by an open Dispatch child unless the entry of that
 // step's own role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption),
 // whatever entry the role of an earlier step at the same phase stands on. The issue's one task
-// runs `checker linter`, two steps of roles the deployment defines (deploymentEngine's checker and
-// linter) at the one phase step, and is held at the linter's step 2 for a failed claim under an
+// runs `checker linter`, two steps of roles the plan defines (planRolesOf) at the one phase step,
+// and is held at the linter's step 2 for a failed claim under an
 // open child. The architect's retry starts the linter's step again. Where the checker's ended run
 // stands on an entry a move out of retro raised and the linter's on none, the child holds the
 // start: the issue waits in awaiting_children holding step, and no linter is started. Where the
@@ -852,7 +850,7 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := deploymentEngine()
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Step)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"checker", "linter"}, agents: []claim.Agent{"checker", "linter"}, state: record.TaskHeld, place: stepPlace(2)})

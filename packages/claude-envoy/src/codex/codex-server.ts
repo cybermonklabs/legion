@@ -350,6 +350,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
+  config: SESSION_COMMAND,
   constraint: SESSION_COMMAND,
   constraints: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
@@ -402,7 +403,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
-  "project-update": SESSION_COMMAND,
   projects: SESSION_COMMAND,
   proposed: SESSION_COMMAND,
   proxy: {
@@ -526,6 +526,7 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   AGENT_SECRETS_MACHINE_TOKEN_FILE: true,
   AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE: true,
   AGENT_SECRETS_SIGNIN_DIR: false,
+  CIPHER_TOKEN_FILE: true,
   DISPATCH_BROKER_DPOP_KEY_FILE: false,
   DISPATCH_BROKER_TOKEN_FILE: false,
   DISPATCH_STATE_DIR: false,

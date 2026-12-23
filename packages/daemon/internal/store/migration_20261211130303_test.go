@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -186,7 +185,7 @@ type phaseWorkShapeResult struct {
 // keeps the production page count with only the production live rows, as a plain VACUUM leaves
 // INFRA's. pending_task_deliveries holds one delivery for each live claim. On it, two rounds each
 // time the control (phaseWorkInlineChecks) and the migration's text, each in a transaction rolled
-// back, then the daemon applies the migration (Store.apply) and that is timed. The control reads
+// back, then the daemon applies the migration (pg.Pool.Migrate) and that is timed. The control reads
 // every row of both tables and takes longer than any run of the migration's text, which reads none
 // (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside 30 s.
 // The results go to the build Job's artifacts as phase-work-revision-shapes.json.
@@ -369,9 +368,13 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.Pool().Exec(ctx, `insert into pending_task_deliveries
+		(claim_token, delivery_id, task, phase, generation, queued_at, phase_assignment_id, phase_assignment_entry, phase_assignment_revision)
+		values ($1, 'phase-task', 'test', 'testing', 1, now(), 'phase-task', 4, 1)`, string(c.Token))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2,
@@ -385,7 +388,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	}
 	var session, name, task, assignment string
 	var generation, entry, assignmentEntry int64
-	err := st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
+	err = st.Pool().QueryRow(ctx, `select c.completed_phase_session, c.completed_phase_generation,
 		c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 		d.phase_assignment_id, d.phase_assignment_entry from claims c
 		join pending_task_deliveries d on d.claim_token=c.token where c.token=$1`, string(c.Token)).

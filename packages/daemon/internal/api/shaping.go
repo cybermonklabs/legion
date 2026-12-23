@@ -263,11 +263,14 @@ func recordedContractAtOrBelow(n int) int {
 // Two more rows take keys off, below pauseContract, which added keys to two answers beside the
 // state and the record: the release records' row serves every resume without its `pause`
 // (withoutResumePauses), and the refusal's row serves a PauseFailure as its Failure alone, with
-// no `setting`, `pause` or `lastPause`. The refusal's row does the same below OwnerPlanContract
-// for a PlanRefusal, which loses its `reasons`. These follow strip, as every band of
-// stateNarrowings does, and placedByPod places the caller of each by its pod, so a band here
-// reaches the caller of a pod as the state's do. A plain refusal, a claim.Refusal or a Failure,
-// carries no key of either contract and is the identity at every contract.
+// no `setting`, `pause` or `lastPause`. The refusal's row takes one key more, below the project
+// release entry's number (entryNumber(projectReleaseContract)), the entry that added `heldPods` to
+// a PauseFailure: a caller from pauseContract to below that number is served the PauseFailure
+// without that list (withoutHeldPods). It does the same below OwnerPlanContract for a PlanRefusal,
+// which loses its `reasons`. Each follows strip, as every band of stateNarrowings does, and
+// placedByPod places the caller of each answer by its pod, so a band here reaches the caller of a
+// pod as the state's do. A plain refusal, a claim.Refusal or a Failure, carries no key of any of
+// these contracts and is the identity at every contract.
 //
 // The two registration rows take off `replaces`, the one key the replaces entry
 // (contract_20261125170509_replaces.go) added to a role's registration answer and to the
@@ -349,6 +352,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			if strip < pauseContract {
 				return refusal.Failure, took
 			}
+			if strip < entryNumber(projectReleaseContract) {
+				return withoutHeldPods(refusal), took
+			}
 			return refusal, took
 		case PlanRefusal:
 			if strip < OwnerPlanContract {
@@ -406,6 +412,14 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		if strip < entryNumber(claimStartContract) {
 			action.PhaseNotRestarted = ""
+		}
+		if strip < entryNumber(projectReleaseContract) {
+			if action.SuspendedBy == string(supervise.SuspendedByProjectRelease) {
+				action.SuspendedBy = ""
+			}
+			if action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease) {
+				action.SuspensionHeldBy = ""
+			}
 		}
 		if strip < entryNumber(claimIdentitiesContract) {
 			action.Claim = ""
@@ -640,8 +654,9 @@ const narrowedTheState = "api: narrowed the state to the caller's plugin contrac
 
 // leftAClaimOut is the message of the line the daemon writes for each claim a band leaves out of
 // the body (stateNarrowing.left): a stranded claim, a waiting wake, a pause stop or a worker of a
-// role the deployment defines, which a caller below deploymentRolesContract cannot parse.
-const leftAClaimOut = "api: left a claim of a role of the deployment out of the state for the caller's plugin contract"
+// role outside Legion's six, such as one the issue's plan defines, which a caller below
+// deploymentRolesContract cannot parse.
+const leftAClaimOut = "api: left a claim of a role outside Legion's six out of the state for the caller's plugin contract"
 
 // stateNarrowing is one band of the serving-down: the contract that added its keys to this
 // route, what that band takes off the state's own keys, what it takes off each issue of the
@@ -1239,8 +1254,9 @@ const repositoryAppsContract = 152
 // after strips the key instead, so each band keeps the body its own contract's record describes.
 // The pause's codes are values of the refusal's `code`, which no reader enumerates. The one
 // enumerated field it added is `paused.waitsOn.*.role`, which a reader below
-// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role of
-// the deployment is left out of the body served it (withoutDeploymentRoleClaims).
+// deploymentRolesContract reads with an enumeration of Legion's six roles, so a stop of a role
+// outside the six, one the issue's plan defines, is left out of the body served it
+// (withoutDeploymentRoleClaims).
 //
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the keys arrived at stays where it is.
@@ -1431,7 +1447,7 @@ func withoutRanksAndSlotStates(issue Issue) (Issue, bool) {
 // task at step as one at implementing, and `stepRole` is cleared. Its `workers` holds no worker of
 // a role outside floorRoles (deploymentRoleWorkers): a plugin below memoryContract reads `workers`
 // with a key enumeration of Legion's six, which refuses the whole state for any other key, and no
-// caller below the entry is served a claim of a role of the deployment anywhere in the state. The
+// caller below the entry is served a claim of a role outside Legion's six anywhere in the state. The
 // worker map and the views it changes are copied (withEachClaimView), so the state the source
 // answered is left as it was.
 func withoutDeploymentRoles(issue Issue) (Issue, bool) {
@@ -1522,7 +1538,7 @@ func floorRole(role claim.Role) bool { return slices.Contains(floorRoles, role) 
 
 // ofFloorRoles is list split by the role of each entry (floorRole): kept, the entries of a role of
 // floorRoles, and left, every other entry, each in list's order. kept is list itself where left is
-// empty, so a list that names no role of the deployment is served as the source answered it, and
+// empty, so a list that names no role outside floorRoles is served as the source answered it, and
 // a new list otherwise, never nil, as `strandedClaims`, `wakesWaiting` and a pause's `waitsOn` are
 // never null on the wire. The band keeps what it keeps and the log names what it leaves, so the
 // two read one decision.
@@ -2473,6 +2489,25 @@ func withoutIntakeGiveUps(state State) (State, bool) {
 	return state, true
 }
 
+// withoutProjectRelease is state with no `projectRelease`, the one key the project release entry
+// added to the state; the routes and the shim frame that entry added are not on this route. The key
+// is a pointer with `omitempty`, absent while the project has recorded no release, so the band
+// reports a move only for a state that carries one. The field is the state's own value, so the
+// state the source answered is left as it was, as withoutPause leaves it.
+func withoutProjectRelease(state State) (State, bool) {
+	moved := state.ProjectRelease != nil
+	state.ProjectRelease = nil
+	return state, moved
+}
+
+// withoutHeldPods is refusal with no `heldPods`, the one key the project release entry added to a
+// PauseFailure, which only the project release's refusal while a pause holds the project carries.
+// The refusal is a value of its own, so the body the route built is left as it was.
+func withoutHeldPods(refusal PauseFailure) PauseFailure {
+	refusal.HeldPods = nil
+	return refusal
+}
+
 // withoutP0Start is state with no `admission.p0Holders` or `admission.p0Bound`, the two keys
 // p0BoundContract added to the state; its routes are no keys of this one. `cap` stays, and says to
 // every reader what it always said: the cap of the slots, which now counts no P0 holder. Both are
@@ -2834,17 +2869,11 @@ func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID
 // by the claims of its pod: true for the release records, for a refusal whose body is a
 // PauseFailure or a PlanRefusal, for a registration, a role's or the controller's, that carries
 // `replaces`, for the controller's registration that carries `watchedWorkflows` or
-// `repositorySkills`, and for an agent action's answer that carries `phaseNotRestarted` or
-// `claim`, and false for every other answer. Those answers' shapes moved at pauseContract, at
-// OwnerPlanContract, at the replaces, claim start, claim-identities, watched-workflows and
-// repository-role entries, and their writers answer from no snapshot of their own, so writeAnswer
-// reads the claims for them (placingClaims). A registration
-// that carries no such key is the same body at every contract, so it reads none. Every other
-// answer writeAnswer writes is the identity at every contract, and so is a plain refusal (a
-// claim.Refusal or a Failure), so a read of the claims for one of them would decide nothing. A
-// serving-down added to one of them reaches the caller of a pod only once this answers true for
-// it. The state and the record are no question for it: their routes hand in their own snapshot's
-// claims (writeAnswerFrom).
+// `repositorySkills`, and for an agent action carrying `phaseNotRestarted`, `claim`, or
+// a project-release suspension source. These fields need contract shaping even on a request
+// that states no contract, so writeAnswer reads the caller's claims (placingClaims).
+// For other answers there is no claim read here: state and record provide their own snapshot,
+// and plan registration shapes `running` only for a caller that states its contract.
 func placedByPod(id AnswerID, body any) bool {
 	switch id {
 	case AnswerReleaseRecords, AnswerOwed:
@@ -2864,7 +2893,9 @@ func placedByPod(id AnswerID, body any) bool {
 		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
 	case AnswerAgentAction:
 		action, isAction := body.(AgentActionResponse)
-		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
+		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "" ||
+			action.SuspendedBy == string(supervise.SuspendedByProjectRelease) ||
+			action.SuspensionHeldBy == string(supervise.SuspendedByProjectRelease))
 	default:
 		return false
 	}

@@ -40,7 +40,7 @@ import (
 // is answered in results_comparison.go.
 
 // checkResultRole accepts 1 to 32 lowercase letters, digits or hyphens. The requested role is
-// never stored (resultRoleOf); the response reports when it differs from the held role.
+// never stored; the response reports when it differs from the held role.
 var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 // The two values of a check's `when`, beside before_merge (docs.CheckWhenBeforeMerge), that the
@@ -91,11 +91,9 @@ type resolvedCheck struct {
 }
 
 // checkResultInput is the body POST /api/v1/issues/{key}/results and POST
-// /api/v2/issues/{key}/results take. Role is optional and never stored: the stored role is the one
-// the recording session holds on {key}, taken only from a credential that proves the session while
-// the project records proven sessions (resultRoleOf), and a named role only earns the answer's
-// notice, the count and the log line (answerRole). A later release refuses a body that names it
-// (dispatch://INFRA-3994).
+// /api/v2/issues/{key}/results take. The optional Role only earns the answer's notice, count
+// and log line (answerRole); Dispatch stores the recording session's role on {key}, not the
+// check's issue's role. A later release refuses a body that names a role (dispatch://INFRA-3994).
 type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
@@ -212,13 +210,13 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 //   - a role named and stored: that Dispatch records the role that the session holds;
 //   - a role named and not stored: that Dispatch did not take it, as notTaken, and the role it
 //     stored;
-//   - a session's result stored with no role, named or not: why, which is the project's
-//     proven-sessions setting where the credential does not prove the session, and else a role
-//     the Legion daemon has not published yet.
+//   - a session's result stored with no role, named or not: why the role was not taken. The
+//     credential did not prove the session, the daemon did not prove its publication in a
+//     project that requires proof, or the daemon has not published the session's role.
 //
 // A person's result that names no role, and a result stored under the role the session holds
 // that names none, answer nothing.
-func (s *server) answerRole(issueKey, named string, stored resultRole, session string) (notice, notTaken string) {
+func (s *server) answerRole(issueKey, named string, stored issueActorRole, session string) (notice, notTaken string) {
 	const later = " A later release refuses a result that names a role."
 	taken := named != "" && named == stored.role
 	if named != "" {
@@ -234,6 +232,8 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 	case stored.unproven:
 		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
 			stored.project, session, issueKey)
+	case stored.unprovenRole != "":
+		reason = unprovenRoleHolderNotice(issueKey, stored.unprovenRole, session)
 	default:
 		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
 			session, issueKey)
@@ -242,7 +242,7 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 		return reason, ""
 	}
 	notice = fmt.Sprintf("Dispatch did not take the role %s that this call named.", named)
-	if !stored.unproven {
+	if !stored.unproven && stored.unprovenRole == "" {
 		held := stored.role
 		if held == "" {
 			held = "no role"
@@ -253,52 +253,6 @@ func (s *server) answerRole(issueKey, named string, stored resultRole, session s
 		notice += " " + reason
 	}
 	return notice + later, named
-}
-
-// resultRole is the role a result stores, and why it stores none where the session holds one.
-type resultRole struct {
-	// role is the stored role: the one the session holds on the recording issue, or "".
-	role string
-	// unproven says that the recording issue's project, project, records proven sessions and the
-	// credential does not prove the actor's session, so no role of the session was taken.
-	unproven bool
-	project  string
-}
-
-// resultRoleOf is the role a result recorded on issueKey by actor stores: the role actor's session
-// holds on issueKey, as the Legion daemon published it (issue_role_session_holders), and "" for a
-// session that holds none and for a person, whose actor names no session. It reads the by-session
-// table, so a result a second session of a role records stores that role. While the issue's project
-// records proven sessions, a session's role is taken only from a credential that proves that
-// session (model.Actor.Proven), as refuseNewChildP0WithoutScope takes an architect's, so a
-// credential that proves no session, such as the shared token, records with no role whatever
-// session it names. It is the recording issue's role, not the check's issue's: a
-// Legion session holds its role on the issue it works, and a child's run of a parent's check is
-// recorded on the child. The request's own role never enters it (dispatch://INFRA-3994).
-func resultRoleOf(ctx context.Context, q queryer, issueKey string, actor model.Actor) (resultRole, error) {
-	session := sessionOf(actor)
-	if session == "" {
-		return resultRole{}, nil
-	}
-	var held resultRole
-	var provenSessions bool
-	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, '')
-		from issues i
-		join projects p on p.key = i.project_key
-		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2
-		where i.key = $1
-	`, issueKey, session).Scan(&held.project, &provenSessions, &held.role)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return resultRole{}, nil
-	}
-	if err != nil {
-		return resultRole{}, err
-	}
-	if provenSessions && !actor.Proven {
-		return resultRole{unproven: true, project: held.project}, nil
-	}
-	return held, nil
 }
 
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
@@ -340,7 +294,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	role, err := resultRoleOf(r.Context(), pool, request.issueKey, request.actor)
+	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -425,14 +379,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// commit no repository the result may name holds. That refusal answers the linked repository
 	// the commit is taken to be of, if any, and the read-through of the pull requests GitHub
 	// names for that commit reads after the write through it, or through this one. It is
-	// nil when there is nothing to ask GitHub about — a deployment with no App key, an issue that
-	// resolves to no repository, and a read of Dispatch's own row of the issue's repository that
-	// failed, which is logged; with no repository to ask about, none of the refusals below is
-	// asked, and the result is stored, as with no App key. A failed read of Dispatch's own rows of
-	// the issue's links is another read, which the
-	// refusal below makes where there is a repository to ask about and GitHub does not say it
-	// holds the commit, and it refuses the record with 500 and stores nothing
-	// (refuseUnknownCommit, results_linked.go).
+	// nil when there is nothing to ask GitHub about — a deployment with no results reader, an
+	// issue that resolves to no repository, or a failed read of Dispatch's own repository row.
+	// In those cases the result can be stored without a GitHub read.
+	// A failed read of the issue's links when GitHub has not confirmed the commit refuses the
+	// record with 500 and stores nothing (refuseUnknownCommit, results_linked.go).
 	//
 	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
@@ -441,9 +392,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
 	// repository the read reads the commit from.
 	//
-	// The App key is checked here and not in the helper: every use of the answer below is a
-	// GitHub round trip, while the results read needs the repository even with no App key, for
-	// the default-branch answers it reads from Dispatch's own stored rows.
+	// The reader is checked here and not in the helper: every use of the answer below is a
+	// GitHub round trip, while the results read needs the repository even without GitHub access,
+	// to read default-branch answers from Dispatch's own stored rows.
 	//
 	// The helper says whether its resolve answered at all, which the results read needs to tell
 	// a check that compares with nothing from one it could not compare (results_comparison.go,
@@ -452,10 +403,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// earn one answer here anyway. Only GitHub's proof that the repository holds no such commit,
 	// a read of a linked repository that did not answer and a failed read of the issue's links
 	// refuse a record, and none of them is asked of a nil repository, so a resolve that did not
-	// answer stores the result, exactly as a deployment with no App key and an issue with no
-	// repository do.
+	// answer stores the result as it would with no repository to read.
 	var checkRepo *string
-	if s.deps.GitHub != nil {
+	if s.deps.resultsGitHub() != nil {
 		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
@@ -503,7 +453,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return unknownCheck(check)
 	}
 	return nil
@@ -529,7 +479,7 @@ type recordedCheckResult struct {
 	result displaymodel.CheckResult
 	event  model.Event
 	check  resolvedCheck
-	role   resultRole
+	role   issueActorRole
 }
 
 // recordResultWithFreshWords records one result against the check as the transaction that writes
@@ -664,11 +614,9 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	// The stored role is the one the session holds on the recording issue, taken only from a
-	// credential that proves the session while the issue's project records proven sessions. It is
-	// read under the issue's owner lock in the transaction that writes the row, so a read error
-	// stores nothing and no publication of the set lands between the read and the write.
-	role, err := resultRoleOf(ctx, tx, issueKey, actor)
+	// Read the role under the issue's owner lock in the transaction that writes the result so no
+	// publication of the set lands between the read and the write.
+	role, err := readIssueActorRole(ctx, tx, issueKey, actor)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -842,7 +790,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	var reader *comparisonReader
 	ciHeads := 0
 	if !atCut {
-		if s.deps.GitHub != nil {
+		if s.deps.resultsGitHub() != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
 				return issueCheckResults{}, nil, 0, err
 			}
@@ -868,7 +816,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checksAtTheCut(ctx, checks)
 	} else {
 		for index := range checks {
-			reader.answer(ctx, &checks[index])
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, nil, 0, err
+			}
 		}
 	}
 	body.Checks = checks
@@ -1466,9 +1416,8 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 // (results_linked.go), and else the repository the check's issue resolves to. So the pull
 // request of a linked repository is learned from that repository, not from the one the issue
-// resolves to, which does not hold the commit. A nil repo — a deployment with no App key, an
-// issue resolving to no repository, or a resolve that failed — leaves nothing to read through,
-// and it is answered before the database is read, since no head this read found could be used.
+// resolves to, which does not hold the commit. A nil repo — no results reader, no issue repository,
+// or a resolve that failed — leaves nothing to read through and returns before reading the database.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
 // the result read exactly as it would have been without the call.
@@ -1485,7 +1434,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		return
 	}
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}

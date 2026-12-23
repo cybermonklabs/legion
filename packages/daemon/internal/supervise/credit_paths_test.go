@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The write of a delivery made before a second rendering of its news goes out stores the shim's
@@ -60,7 +61,7 @@ func TestTheWriteBeforeASecondRenderingStoresTheShimRecordUnknown(t *testing.T) 
 	}
 
 	gated.release <- struct{}{}
-	old.Wait()
+	testwait.Returns(t, "the old machine's decisions in flight to end", old.Wait)
 }
 
 // One function decides the news a turn's confirmation credits (Machine.creditNews): the news every
@@ -96,7 +97,7 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 		h.conns.Register(testToken, c)
 		h.must(tc.start)
 		h.advance(testRPC)
-		c.agent(shimwire.Response{ID: "request-1", Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
+		c.agent(shimwire.Response{ID: c.sendID(1), Command: shimwire.TypePrompt, Success: false, Error: "pre-turn failure"})
 		if moved {
 			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
 		}
@@ -162,7 +163,7 @@ func TestEachPathThatCreditsATurnAsksTheOneRule(t *testing.T) {
 					t.Fatal(err)
 				}
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				return h
 			},
 		},

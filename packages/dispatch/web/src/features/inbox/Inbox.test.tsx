@@ -62,11 +62,11 @@ import {
 } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import {
-  asksWaitingCountQuery,
   askThreadQuery,
   dismissedThreadsQuery,
   inboxThreadsQuery,
   myAnswersQuery,
+  myInboxCountQuery,
   projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -712,7 +712,7 @@ test("below 1280 px with no row open, `y` reads as moving nobody on a thread row
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/", { asksReadBefore: rows });
   const effectOfY = () => appKeymap.effectOf(new KeyboardEvent("keydown", { key: "y" }));
 
   try {
@@ -950,20 +950,18 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    const chip = await screen.findByRole("button", { name: "Remove Asks from Planner filter" });
-    expect(chip.textContent).toBe("Asks from Planner×");
-    // The agent's live link sits beside the chip, in the chip's own box, never inside it.
-    const box = chip.parentElement?.parentElement;
-    if (box === null || box === undefined) throw new Error("the agent chip is drawn in no box");
-    const live = within(box).getByRole("link", { name: "Open live conversation with Planner" });
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    const remove = within(panel).getByRole("button", { name: "Remove Asks from Planner filter" });
+    const live = within(panel).getByRole("link", { name: "Open live conversation with Planner" });
     expect(live).toHaveAttribute("href", "/agents/session-1/live");
-    expect(chip.contains(live)).toBe(false);
+    expect(remove.contains(live)).toBe(false);
     // The switch counts the whole inbox, which would contradict the filtered list, so it is not
     // drawn beside an agent filter.
     expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Blocked on you\b/ })).not.toBeInTheDocument();
 
-    await user.click(chip);
+    await user.click(remove);
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
   } finally {
     view.unmount();
@@ -1005,10 +1003,13 @@ test("an address with an agent and section=needs-you lists every ask of the agen
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)
     ).toEqual(["Waiting on you (1)", "Waiting on agents (1)"]);
-    // No live agent carries the title, so the chip falls back to the asks' author label.
+    // No live agent carries the title, so the filter falls back to the asks' author label.
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
     expect(
-      screen.getByRole("button", { name: "Remove Asks from session:session-… filter" }).textContent
-    ).toBe("Asks from session:session-…×");
+      within(await screen.findByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Remove Asks from session:session-… filter",
+      })
+    ).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Inbox section" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "History back" }));
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/agents"));
@@ -1052,8 +1053,10 @@ test("Inbox filtered to an agent with no open asks says so and still offers to c
     // A session the registry does not list and no listed ask names reads by its short id.
     expect(within(emptyState).getByText("No open asks from session:idle-ses…")).toBeTruthy();
     expect(screen.queryByText("Which approach?")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Filter.*1$/ }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
     await user.click(
-      screen.getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
+      within(panel).getByRole("button", { name: "Remove Asks from session:idle-ses… filter" })
     );
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/"));
   } finally {
@@ -1084,29 +1087,13 @@ function plannerAgents(title = "Planner") {
   );
 }
 
-/** Tailwind's own definitions of the utilities the chips line and the agent chip's box are laid
- *  out by. happy-dom applies a stylesheet it is given but lays nothing out, so how wide a box may
- *  be is read from its computed style with these in the document. */
-const CHIP_WIDTH_CSS =
-  ".flex{display:flex}.inline-flex{display:inline-flex}.shrink-0{flex-shrink:0}.min-w-0{min-width:0}.max-w-full{max-width:100%}" +
-  String.raw`.\[\&\>\*\]\:shrink-0>*{flex-shrink:0}`;
-
-// The chips line holds no control wider than itself: a chip whose words do not fit is cut short
-// with an ellipsis by its own `max-w-full`. The agent narrowing's chip sits in a box with the
-// agent's live link, and the line keeps each box it holds from shrinking, so that box must be no
-// wider than the line itself, and the chip's own box must give way to the link inside it, so the
-// link stays in the line too. Each box from the line's child down to the chip is read from its
-// computed style: it is no wider than the box it is in where its `max-width` is that box's width,
-// or where it may shrink (`flex-shrink` above 0) below its words (`min-width: 0`) in a flex box.
-test("an agent title longer than the chips line draws the agent chip no wider than the line, beside its live link", async () => {
+test("Filter keeps the full accessible agent name beside its live link", async () => {
+  const user = userEvent.setup();
   const title = `Planner of ${"the release train ".repeat(12).trim()}`;
   const fromPlanner = issueAsk({ id: "ask-planner", question: "Planner question" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([fromPlanner]);
   const getAsk = mockAskReads([fromPlanner]);
   const listAgentStates = plannerAgents(title);
-  const css = document.createElement("style");
-  css.textContent = CHIP_WIDTH_CSS;
-  document.head.appendChild(css);
   const view = render(
     <MemoryRouter initialEntries={["/?agent=session-1"]}>
       <QueryClientProvider
@@ -1118,54 +1105,21 @@ test("an agent title longer than the chips line draws the agent chip no wider th
   );
 
   try {
-    const chip = await screen.findByRole("button", { name: `Remove Asks from ${title} filter` });
-    await waitFor(() => expect(chip.textContent).toBe(`Asks from ${title}×`));
-    const strip = chip.closest<HTMLElement>("[data-chip-strip]");
-    if (strip === null) throw new Error("the agent chip is drawn outside the chips line");
-    // Each box from the line's own child down to the chip, outermost first, by its tag and mark.
-    const boxes: HTMLElement[] = [];
-    for (
-      let box: HTMLElement | null = chip;
-      box !== null && box !== strip;
-      box = box.parentElement
-    ) {
-      boxes.unshift(box);
-    }
-    const named = (box: HTMLElement) =>
-      `${box.tagName.toLowerCase()}${box.hasAttribute("data-agent-name") ? "[data-agent-name]" : ""}${box === chip ? '[data-control="chip"]' : ""}`;
-    const gives = (box: HTMLElement) => {
-      const style = getComputedStyle(box);
-      const parent = box.parentElement;
-      const inFlex = parent !== null && getComputedStyle(parent).display.endsWith("flex");
-      return inFlex && style.flexShrink !== "0" && style.minWidth === "0";
-    };
-    const [agentBox, chipBox] = boxes;
-    const link = within(strip).getByRole("link", {
-      name: `Open live conversation with ${title}`,
-    });
-    expect({
-      boxes: boxes.map(
-        (box) =>
-          `${named(box)}: ${getComputedStyle(box).maxWidth === "100%" || gives(box) ? "no wider than its box" : "as wide as its words"}`
-      ),
-      link:
-        agentBox?.contains(link) && chipBox !== undefined && gives(chipBox)
-          ? "the chip gives way to the live link in its box"
-          : "the chip keeps its words' width beside the live link",
-    }).toEqual({
-      boxes: boxes.map((box) => `${named(box)}: no wider than its box`),
-      link: "the chip gives way to the live link in its box",
-    });
+    await user.click(await screen.findByRole("button", { name: "Filter · 1" }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    const remove = within(panel).getByRole("button", { name: `Remove Asks from ${title} filter` });
+    const link = within(panel).getByRole("link", { name: `Open live conversation with ${title}` });
+    expect(link).toHaveAttribute("href", "/agents/session-1/live");
+    expect(remove.contains(link)).toBe(false);
   } finally {
     view.unmount();
-    css.remove();
     listAgentStates.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
 });
 
-test("the agent narrowing is the row's shared chip, and its press leaves for the Inbox it narrowed as a link does", async () => {
+test("removing the agent narrowing in Filter leaves for the Inbox it narrowed as a link does", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1174,17 +1128,11 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   const narrowed = "/?agent=session-1&q=Planner&assignee=everyone&group=waiting-on&type=question";
   const { unmount } = renderInbox(["/agents", narrowed]);
   try {
-    // Found by its name alone, so a chip drawn as anything but the shared one is read, not missed.
-    const chip = await screen.findByLabelText("Remove Asks from Planner filter");
-    const type = screen.getByRole("button", { name: "Remove Type: Question filter" });
-    expect([chip.tagName, chip.getAttribute("data-control"), chip.className]).toEqual([
-      "BUTTON",
-      "chip",
-      type.className,
-    ]);
-    expect(chip.textContent).toBe("Asks from Planner×");
-
-    await user.click(chip);
+    await user.click(await screen.findByRole("button", { name: "Filter · 3" }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    const remove = within(panel).getByRole("button", { name: "Remove Asks from Planner filter" });
+    expect(within(panel).getByRole("button", { name: "Filter by type" })).toBeInTheDocument();
+    await user.click(remove);
     // The agent, the Type narrowing and the banding go; who the list is for and the text stay.
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe("/?q=Planner&assignee=everyone")
@@ -1201,7 +1149,7 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   }
 });
 
-test("under a host that owns the filter, the agent chip's press tells the host and leaves the address", async () => {
+test("under a host that owns the filter, removing the agent narrowing tells the host and leaves the address", async () => {
   const user = userEvent.setup();
   const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -1223,8 +1171,11 @@ test("under a host that owns the filter, the agent chip's press tells the host a
     </MemoryRouter>
   );
   try {
-    await user.click(await screen.findByLabelText("Remove Asks from Planner filter"));
-    // The host is told what every other chip's removal tells it, and the page under it stays.
+    await user.click(await screen.findByRole("button", { name: "Filter · 2" }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    await user.click(
+      within(panel).getByRole("button", { name: "Remove Asks from Planner filter" })
+    );
     expect(changes).toEqual([{ assignees: [], item: undefined, q: "Planner" }]);
     expect(screen.getByTestId("location").textContent).toBe("/agents");
   } finally {
@@ -4900,14 +4851,15 @@ async function handOnFromMenu(user: UserEvent, scope: HTMLElement, login: string
 /** The bar's one **Filter** button, which reveals the five fields it opens. The caller hands its
  *  own user: this file's rows read where the pointer rests, and a user of this helper's own would
  *  leave it somewhere the test does not know about. */
-async function openFilterFields(user: UserEvent): Promise<void> {
-  const filter = screen.getByRole("button", { name: /^Filter(?: · \d+)?$/ });
+async function openFilterFields(user: UserEvent): Promise<HTMLElement> {
+  const filter = await screen.findByRole("button", { name: /^Filter(?: · \d+)?$/ });
   if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
+  return screen.findByRole("dialog", { name: "Filter" });
 }
 
 async function filterTrigger(user: UserEvent): Promise<HTMLElement> {
-  await openFilterFields(user);
-  return screen.getByRole("button", { name: "Filter by assignee" });
+  const panel = await openFilterFields(user);
+  return within(panel).getByRole("button", { name: "Filter by assignee" });
 }
 
 /** Opens the assignee filter if it is shut and toggles one of its rows. The popover is portalled
@@ -5112,13 +5064,17 @@ async function openAssignee(user: UserEvent): Promise<HTMLElement> {
   return trigger;
 }
 
-/** Each row of the assignee control's own listbox, as its whole text: the tick, the label, then
- *  the muted detail the reader's own row carries. Read from that listbox rather than from the
- *  screen, because every open ask's card carries a people picker of its own. */
+/** Each option's visible label and detail, scoped to the Filter panel's assignee listbox. */
 async function assigneeOptionTexts(): Promise<string[]> {
   const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
   return within(listbox)
     .getAllByRole("option")
+    .map((option) => option.textContent ?? "");
+}
+
+function selectedAssigneeOptionTexts(listbox: HTMLElement): string[] {
+  return within(listbox)
+    .queryAllByRole("option", { selected: true })
     .map((option) => option.textContent ?? "");
 }
 
@@ -5220,8 +5176,8 @@ test("text typed that hides a row leaves that row counted in the Filter panel", 
  *  name it is read out as (`optionNames`). Escape closes the list again, so the next read opens
  *  its own. */
 async function fieldOptionNames(user: UserEvent, label: string): Promise<string[]> {
-  await openFilterFields(user);
-  await user.click(screen.getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
+  const panel = await openFilterFields(user);
+  await user.click(within(panel).getByRole("button", { name: `Filter by ${label.toLowerCase()}` }));
   const names = optionNames(await screen.findByRole("listbox", { name: `${label} options` }));
   await user.keyboard("{Escape}");
   return names;
@@ -5236,7 +5192,9 @@ const COUNTED = /, \d+ rows?$/;
 // is a Question - and while the reader's thread read is out or refused no Type value carries a
 // count, the asks' types included: "Question, 2 rows" would leave out the question threads still
 // to come. Every other field counts asks and threads together, so none of its values carries a
-// count until the thread read has answered either.
+// count until the thread read has answered either. A cold load reads the asks with the threads in
+// one request, so the held and refused passes start from asks an earlier read left
+// (`asksReadBefore`: Done, which reads the asks and not the threads, then the list).
 test("no field draws a count while the thread read is out or refused, the Type list's ask types included, and the read's counts once it answers", async () => {
   const user = userEvent.setup();
   const asks = [
@@ -5260,7 +5218,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           new ApiError(500, { code: "TEST_REFUSED", error: "test refusal" })
         );
       }
-      const { queryClient, unmount } = renderInbox();
+      const { queryClient, unmount } = renderInbox("/", { asksReadBefore: asks });
       try {
         await screen.findByText("Second question?");
         // The read is out, or Dispatch has refused it.
@@ -5311,11 +5269,16 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Message, 0 rows",
         "Agent message, 0 rows",
       ]);
-      for (const label of ["Priority", "Assignee"]) {
-        const names = await fieldOptionNames(user, label);
-        expect(names.length, `${label}'s values`).toBeGreaterThan(0);
-        expect(names.filter((name) => !COUNTED.test(name))).toEqual([]);
-      }
+      const priorities = await fieldOptionNames(user, "Priority");
+      expect(priorities.length, "Priority's values").toBeGreaterThan(0);
+      expect(priorities.filter((name) => !COUNTED.test(name))).toEqual([]);
+      // The reader's own list holds their asks alone, so the reader is the one person counted
+      // (`countsAssignee`); everyone else is offered with no count.
+      const people = await fieldOptionNames(user, "Assignee");
+      expect(people.length, "Assignee's values").toBeGreaterThan(1);
+      expect(people.filter((name) => COUNTED.test(name))).toEqual([
+        expect.stringMatching(/^alice, you, /),
+      ]);
     } finally {
       unmount();
     }
@@ -5345,7 +5308,12 @@ test.each([
     const rows = [issueAsk()];
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
     const getAsk = mockAskReads(rows);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () => {
+    // The case's read is Done's dismissed threads alone. Every other replies read - the Inbox's
+    // threads and its count, both in its one read with the asks - answers as the shell does, so
+    // the asks the page opens on are drawn whatever the case does to Done's read.
+    const listReplies = api.listMyReplies.bind(api);
+    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) => {
+      if (page.state !== "dismissed") return listReplies(page);
       if (dismissed === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
       if (dismissed === "out") return new Promise<never>(() => {});
       return {
@@ -5433,14 +5401,122 @@ test("a failed people read says so and leaves the assignee filter working from t
     await screen.findByText("Nothing matches this filter");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
-    // What the address filters by is still there to see and to switch off.
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "✓carol@example.com0"]);
+    // What the address filters by is still there to see and to switch off. The list is carol's
+    // asks alone, so she is the one counted (`countsAssignee`).
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "carol@example.com0"]);
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
-    await user.click(within(listbox).getByRole("option", { name: /carol/ }));
+    await user.click(
+      within(listbox).getByRole("option", { name: "carol@example.com, 0 rows", selected: true })
+    );
     expect(screen.getByTestId("location").textContent).toBe("/?assignee=everyone");
     await user.click(within(listbox).getByRole("option", { name: /Unassigned/ }));
     expect(screen.getByTestId("location").textContent).toBe("/?assignee=unassigned");
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// Each Assignee choice reads the asks of whom it names (`inboxWaitingOn`), so a pick sends a read
+// of its own. While that read is out the page stays as it was - the controls and the open panel,
+// with the last choice's rows narrowed by the new one - and says nothing that read can take back:
+// no field counts and no empty state, only the list's loading skeleton where no row is left.
+test("while an Assignee pick's read is out the page and its panel stay, with no count and no empty state, and its rows and counts once it answers", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine, bobs] = rows;
+  if (mine === undefined || bobs === undefined) throw new Error("filterRows lost its first rows");
+  // What the server answers for whom the read names (this suite's one read ignores `waiting_on`,
+  // so the test sets it before each pick): the reader's own asks first.
+  let answer: InboxRow[] = [mine];
+  const held: (() => void)[] = [];
+  // The first read answers at once; each later one waits until the test lets it go.
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    const answered = answer;
+    if (getInbox.mock.calls.length > 1) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.push(resolve);
+      await promise;
+    }
+    return answered;
+  });
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await screen.findByText("Which approach?");
+    await openAssignee(user);
+    // The control: the reader's own list answered, so the reader is counted, and nobody else,
+    // whose asks it does not hold.
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou · 1", "bob"]);
+    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+    expect(selectedAssigneeOptionTexts(listbox)).toEqual(["aliceyou · 1"]);
+
+    // Two people: every open ask is read, and that read is held.
+    answer = rows;
+    await user.click(within(listbox).getByRole("option", { name: /bob/ }));
+    expect(address()).toBe("/?assignee=alice&assignee=bob");
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(listbox.isConnected).toBe(true);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou", "bob"]);
+    expect(selectedAssigneeOptionTexts(listbox)).toEqual(["aliceyou", "bob"]);
+    expect(rowIds()).toEqual(["ask-mine"]);
+
+    // Bob alone: his asks are read, and that read is held too. The rows on screen are the
+    // reader's own, of which none is his, and no empty state says so.
+    answer = [bobs];
+    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    expect(address()).toBe("/?assignee=bob");
+    await waitFor(() => expect(held).toHaveLength(2));
+    expect(listbox.isConnected).toBe(true);
+    expect(rowIds()).toEqual([]);
+    expect(screen.queryByText("Nothing matches this filter")).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+
+    for (const release of held) release();
+    await screen.findByText("Bob's question?");
+    expect(rowIds()).toEqual(["ask-bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou", "bob1"]);
+    expect(selectedAssigneeOptionTexts(listbox)).toEqual(["bob1"]);
+  } finally {
+    unmount();
+    listUsers.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// A person's count is drawn only where the list's read holds that person's asks: the reader's own
+// list holds only theirs, one person's list only that person's, and Everyone every open ask.
+// Anyone else is offered with no count, never a zero the read cannot know.
+test("the Assignee panel counts a person only where the list's read holds their asks: the reader on their own list, every person under Everyone", async () => {
+  const user = userEvent.setup();
+  const rows = filterRows();
+  const [mine] = rows;
+  if (mine === undefined) throw new Error("filterRows lost its first row");
+  // What the server answers for whom the read names (this suite's one read ignores `waiting_on`,
+  // so the test sets it before each pick): the reader's own asks first.
+  let answer: InboxRow[] = [mine];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => answer);
+  const getAsk = mockAskReads(rows);
+  const listUsers = mockPeople();
+  const { unmount } = renderInbox("/");
+  try {
+    await screen.findByText("Which approach?");
+    await openAssignee(user);
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou · 1", "bob"]);
+
+    // Everyone: every open ask is read, so every person is counted.
+    answer = rows;
+    const listbox = screen.getByRole("listbox", { name: "Assignee options" });
+    expect(selectedAssigneeOptionTexts(listbox)).toEqual(["aliceyou · 1"]);
+    await user.click(within(listbox).getByRole("option", { name: /alice/ }));
+    expect(address()).toBe("/?assignee=everyone");
+    await screen.findByText("Bob's question?");
+    expect(await assigneeOptionTexts()).toEqual(["Unassigned0", "aliceyou · 1", "bob1"]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -5459,12 +5535,17 @@ test("a selected person the people list does not hold is still a row of the assi
   try {
     await screen.findByText("Nothing matches this filter");
     await openAssignee(user);
+    // The list is carol's asks alone, so she is the one counted (`countsAssignee`).
     expect(await assigneeOptionTexts()).toEqual([
-      "Unassigned0",
-      "aliceyou · 1",
-      "bob1",
-      "✓carol@example.com0",
+      "Unassigned",
+      "aliceyou",
+      "bob",
+      "carol@example.com0",
     ]);
+    const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
+    expect(
+      within(listbox).getByRole("option", { name: "carol@example.com, 0 rows", selected: true })
+    ).toBeInTheDocument();
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -6087,8 +6168,7 @@ test("a press on a card's More actions closes the open Filter panel, and another
   const menus = () => screen.queryAllByRole("menu", { name: "More actions" });
   try {
     await screen.findByText("Second question?");
-    await openFilterFields(user);
-    expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
+    expect(await openFilterFields(user)).toBeTruthy();
     await user.click(moreActions("ask-a"));
     expect(
       screen.queryByRole("dialog", { name: "Filter" }),
@@ -6223,12 +6303,16 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   } finally {
     everyone.unmount();
   }
+  // One other person's list holds none of the reader's questions: the control counts them from
+  // the one read's count of the asks waiting on the reader, which the server answers as one.
+  const waitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
     await screen.findByText("Orphan question?");
-    expect(screen.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
+    waitingCount.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -6314,8 +6398,9 @@ test("Clear filters under Blocked on you takes the field off and keeps the secti
   );
   try {
     await screen.findByText("Which approach?");
-    expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    const panel = await screen.findByRole("dialog", { name: "Filter" });
+    await user.click(within(panel).getByRole("button", { name: "Clear filters" }));
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe(
         "/?section=needs-you&q=approach&sort=urgency&group=none"
@@ -7007,7 +7092,7 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
       const count = document.querySelectorAll("[data-inbox-row]").length;
       return new DOMRect(0, above() - window.scrollY, 200, count * LAID_ROW_PX);
     }
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches(`[data-inbox-row], ${ROW_MARK_SELECTOR}`)
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -7021,13 +7106,20 @@ function layRowsDown(scrollY: number, above: () => number = () => 0): () => void
   };
 }
 
+const ROW_MARK_SELECTOR =
+  '[data-row-part="selection"] button[role="checkbox"], input[type="checkbox"]:not([aria-hidden="true"])';
+
 /** The mark of the row `id` names, as the list draws it now. */
 function markOf(id: string): HTMLElement {
-  const mark = document.querySelector<HTMLElement>(
-    `[data-inbox-row="${id}"] input[type="checkbox"]`
-  );
-  if (mark === null) throw new Error(`${id} mark missing`);
+  const mark = shortRow(id).querySelector<HTMLElement>(ROW_MARK_SELECTOR);
+  if (mark === null) throw new Error(`No selection mark on Inbox row ${id}`);
   return mark;
+}
+
+function markIsChecked(box: HTMLElement): boolean {
+  return box instanceof HTMLInputElement
+    ? box.checked
+    : box.getAttribute("aria-checked") === "true";
 }
 
 /** Lists `count` comment threads in the Inbox, and `asks`, each card's issue, comments and thread
@@ -9457,6 +9549,7 @@ const childPriority = { ...inheritedP0, priority: null } as const;
 const ownP0 = { priority: 0, resolved_priority: 0, priority_from: null } as const;
 
 test("the Inbox ask and Reply tags show P0 and give the source in their name and tooltip", async () => {
+  const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const rows = [
     inboxIssue("own-p0", "ACME-1", "Root question", ownP0),
@@ -9472,19 +9565,26 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?group=priority&item=own-p0");
+  const { unmount } = renderInbox("/?group=priority&item=own-p0", { asksReadBefore: rows });
   try {
     await threads.land([inheritedReply]);
     await screen.findByText("Root", { exact: true });
     expect(headings(), "Inbox priority band for the own P0, inherited ask and Reply").toContain(
       "P0 (3)"
     );
+    const name = "P0 · from ACME-1";
     for (const id of ["child", "reply:child-thread"]) {
-      const tag = within(shortRow(id)).getByTitle("P0, from ACME-1");
+      const tag = within(shortRow(id)).getByRole("img", { name });
       expect(tag, `Inbox ${id} priority tag text`).toHaveTextContent(/^P0$/);
-      expect(tag, `Inbox ${id} priority tag accessible name`).toHaveAccessibleName(
-        "P0, from ACME-1"
+      expect(tag, `Inbox ${id} priority tag accessible name`).toHaveAccessibleName(name);
+      await user.hover(tag);
+      const tooltip = await screen.findByRole("tooltip", { name });
+      expect(tag, `Inbox ${id} priority tag tooltip`).toHaveAttribute(
+        "aria-describedby",
+        tooltip.id
       );
+      await user.unhover(tag);
+      await waitFor(() => expect(tooltip).not.toBeInTheDocument());
     }
   } finally {
     unmount();
@@ -9752,7 +9852,7 @@ test("?item= naming a thread row whose read lands after the asks' selects that r
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?item=reply:c1");
+  const { unmount } = renderInbox("/?item=reply:c1", { asksReadBefore: rows });
 
   try {
     // The asks' read has landed; the threads' read, where the named row is, is still out, so
@@ -9783,7 +9883,7 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?item=reply:c1");
+  const { unmount } = renderInbox("/?item=reply:c1", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -9822,7 +9922,7 @@ test("a thread read held during a row press cannot open the default pane before 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone", { asksReadBefore: rows });
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -9883,12 +9983,14 @@ test("a thread read that answers no rows at all (`rows: null`) still lets the co
   }
 });
 
-// The thread read starts only once the sign-in read has answered, so it can land after the asks
-// read. A view whose rows are threads cannot say nothing needs the reader until it has: the next
-// commit would take that back. Here the asks read lands last, once the thread read is out and the
-// credential read has answered, so the first list the view draws over it is one that could say
-// so; in each row below but the column's, the view's filters drop its one ask, so the view lists
-// none of it.
+// A view whose rows are threads cannot say nothing needs the reader until its thread read has
+// answered: the next commit would take that back. A cold load reads the asks with the threads in
+// one request, so the rows below start from asks an earlier read left (`asksReadBefore`: a reader
+// who opened Done, which reads the asks and not the threads, then the list), with the first
+// thread read out. This waits until that read is out and the credential read has answered, so the
+// list drawn then is one that could say so; in each row below but the column's, the view's filters
+// drop its one ask, so the view lists none of it. The asks' own answer, which the suite composes
+// beside the threads' (`__tests__/network.ts`), is let go here too.
 async function landAsksWhileThreadsAreOut(
   asks: ReturnType<typeof Promise.withResolvers<InboxRow[]>>,
   rows: InboxRow[],
@@ -9911,7 +10013,7 @@ test("a view of thread rows says nothing needs the reader only once its thread r
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=reply");
+  const { queryClient, unmount } = renderInbox("/?type=reply", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -9937,7 +10039,7 @@ test("a view of thread rows whose thread read answers none says nothing needs th
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=reply");
+  const { queryClient, unmount } = renderInbox("/?type=reply", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -9963,7 +10065,7 @@ test("a view of Questions waits for the thread read, since an answered question'
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question");
+  const { queryClient, unmount } = renderInbox("/?type=question", { asksReadBefore: rows });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -9985,26 +10087,29 @@ test("a view of Questions waits for the thread read, since an answered question'
   }
 });
 
-test("a view whose assignee filter names somebody else says nothing matches it without waiting for the thread read", async () => {
-  // The reader's own question, which a view of bob's rows does not list; a thread row is the
-  // reader's alone, so that view lists none whatever the thread read answers.
+// A view of another person's asks reads them in one request with the reader's threads, and lists
+// no thread row whatever that answers: a thread row is the reader's alone. So it says nothing
+// matches as soon as that read answers, with nothing left to wait for.
+test("a view whose assignee filter names somebody else says nothing matches it once its one read answers", async () => {
+  // The reader's own question, which a view of bob's rows does not list.
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
-  const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?assignee=bob");
+  const { unmount } = renderInbox("/?assignee=bob");
 
   try {
-    // The thread read is out, and stays out to the end of the row.
-    await landAsksWhileThreadsAreOut(asks, rows, queryClient);
+    await act(async () => {
+      asks.resolve(rows);
+      await asks.promise;
+    });
+    await screen.findByRole("region", { name: "Inbox list" });
     const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
     expect(within(emptyState).getByText("Nothing matches this filter")).toBeTruthy();
     expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
     expect(rowIds()).toEqual([]);
   } finally {
     unmount();
-    threads.restore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -10018,7 +10123,7 @@ test("a view whose Urgency filter leaves out none says nothing needs the reader 
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?urgency=high");
+  const { queryClient, unmount } = renderInbox("/?urgency=high", { asksReadBefore: rows });
 
   try {
     // The thread read is out, and stays out to the end of the row.
@@ -10048,7 +10153,7 @@ test.each([
     const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
     const getAsk = mockAskReads(rows);
     const threads = holdThreadsRead();
-    const { queryClient, unmount } = renderInbox(path);
+    const { queryClient, unmount } = renderInbox(path, { asksReadBefore: rows });
 
     try {
       // The thread read is out, and stays out to the end of the row.
@@ -10075,7 +10180,9 @@ test("a view whose Priority filter admits none over Agent rows says nothing need
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent&priority=none");
+  const { queryClient, unmount } = renderInbox("/?type=agent&priority=none", {
+    asksReadBefore: rows,
+  });
 
   try {
     await landAsksWhileThreadsAreOut(asks, rows, queryClient);
@@ -10107,7 +10214,9 @@ test("a view whose Urgency filter leaves out none selects its first row beside t
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med");
+  const { queryClient, unmount } = renderInbox("/?type=question&urgency=med", {
+    asksReadBefore: rows,
+  });
 
   try {
     // The thread read is out, and stays out to the end of the row.
@@ -10138,7 +10247,9 @@ test("a view whose Urgency filter leaves out none over Agent rows and questions 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b");
+  const { queryClient, unmount } = renderInbox("/?type=agent,question&urgency=high&item=ask-b", {
+    asksReadBefore: rows,
+  });
 
   try {
     // The thread read is out, and stays out to the end of the row.
@@ -10393,7 +10504,7 @@ test("j and k move the selection down and up the list, the address following eac
     ] as const) {
       await user.click(shortRow(id));
       await user.keyboard("x");
-      const marked = rowIds().map((row) => (markOf(row) as HTMLInputElement).checked);
+      const marked = rowIds().map((row) => markIsChecked(markOf(row)));
       const scroller = screen.getByTestId("inbox-pane-scroller");
       act(() => scroller.focus());
       for (const press of [key, `{Shift>}${key}{/Shift}`]) {
@@ -10401,7 +10512,7 @@ test("j and k move the selection down and up the list, the address following eac
         expect(selectedIds()).toEqual([id]);
         expect(address()).toBe(`/?item=${id}`);
         expect(scroller).toHaveFocus();
-        expect(rowIds().map((row) => (markOf(row) as HTMLInputElement).checked)).toEqual(marked);
+        expect(rowIds().map((row) => markIsChecked(markOf(row)))).toEqual(marked);
       }
     }
   } finally {
@@ -10713,32 +10824,6 @@ test.each(["Enter", "o", "e", "x"] as const)(
   }
 );
 
-test("a click on a row selects it", async () => {
-  const user = userEvent.setup();
-  const narrow = widenToReadingPane();
-  const rows = [
-    inboxIssue("ask-a", "CORE-1", "Which approach?"),
-    inboxIssue("ask-b", "CORE-2", "Which format?"),
-  ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
-  const getAsk = mockAskReads(rows);
-  const getIssue = mockIssueReads();
-  const { unmount } = renderInbox();
-
-  try {
-    await screen.findByTestId("inbox-pane");
-    await user.click(shortRow("ask-b"));
-    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
-    expect(address()).toBe("/?item=ask-b");
-  } finally {
-    unmount();
-    narrow();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
-  }
-});
-
 /** The Inbox on a route of its own, as the app mounts it (`app.tsx`): a link out of the list
  *  unmounts it, so the address a followed link leaves behind is the link's. */
 function renderRoutedInbox() {
@@ -10816,9 +10901,7 @@ test("a short row's checkbox marks the row without selecting it or writing the a
 
     await user.click(within(shortRow("ask-b")).getByRole("checkbox"));
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-b")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(markOf("ask-b")).toBeChecked();
     // The mark is the checkbox's whole doing: the column is still on the row it was showing.
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
@@ -10850,24 +10933,24 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
 
   try {
     await screen.findByTestId("inbox-pane");
-    const mark = within(shortRow("ask-b")).getByRole<HTMLInputElement>("checkbox");
+    const mark = markOf("ask-b");
     await user.click(mark);
     await screen.findByText("1 selected");
 
     const trigger = screen.getByRole("button", { name: "View" });
     await user.click(trigger);
-    const menu = screen.getByRole("dialog", { name: "View" });
-    const [choice] = within(menu).getAllByRole("radio");
-    act(() => choice?.focus());
+    const menu = await screen.findByRole("dialog", { name: "View" });
+    const field = within(menu).getByRole("button", { name: "Sort by" });
+    act(() => field.focus());
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "View" })).not.toBeInTheDocument();
     await waitFor(() => expect(trigger).toHaveFocus());
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    expect(mark.checked).toBe(true);
+    expect(mark).toBeChecked();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByText("1 selected")).not.toBeInTheDocument());
-    expect(mark.checked).toBe(false);
+    expect(mark).not.toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -10899,9 +10982,7 @@ test("the reader's own answer takes its row off the list and selects the next on
   });
   const { queryClient, unmount } = renderInbox();
   // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
-  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
-    () => {}
-  );
+  const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -10951,9 +11032,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const { queryClient, unmount } = renderInbox();
   // Stands in for the shell's count reader (`useInboxCount`), which `renderInbox` does not mount.
-  const stopCountReader = new QueryObserver(queryClient, asksWaitingCountQuery()).subscribe(
-    () => {}
-  );
+  const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -11810,9 +11889,7 @@ test("the keys act on the selected row and the pane: Enter, 1-9, x, h and Escape
     shortRow("ask-a").focus();
     await user.keyboard("x");
     await screen.findByText("1 selected");
-    expect((within(shortRow("ask-a")).getByRole("checkbox") as HTMLInputElement).checked).toBe(
-      true
-    );
+    expect(markOf("ask-a")).toBeChecked();
   } finally {
     unmount();
     narrow();
@@ -11859,9 +11936,7 @@ test("the Inbox's range keys", async () => {
     await user.keyboard("{Shift>}X{/Shift}{Shift>}J{/Shift}{Shift>}K{/Shift}");
     expect(document.activeElement).toBe(document.body);
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).not.toBeInTheDocument();
-    expect(
-      screen.getAllByRole("checkbox").filter((box) => (box as HTMLInputElement).checked)
-    ).toEqual([]);
+    expect(screen.getAllByRole("checkbox").filter(markIsChecked)).toEqual([]);
     // With no anchor, a shift-click marks its own row alone.
     await user.keyboard("{Shift>}");
     await user.click(markOf("ask-c"));
@@ -11871,7 +11946,7 @@ test("the Inbox's range keys", async () => {
     expect(
       screen
         .getAllByRole("checkbox")
-        .filter((box) => (box as HTMLInputElement).checked)
+        .filter(markIsChecked)
         .map((box) => box.closest("[data-inbox-row]")?.getAttribute("data-inbox-row"))
     ).toEqual(["ask-c"]);
 
@@ -13714,7 +13789,7 @@ function layRowsInBox(
     this: Element
   ) {
     if (this === list) return new DOMRect(0, 0, 600, height);
-    const row = this.matches('[data-inbox-row], input[type="checkbox"]')
+    const row = this.matches(`[data-inbox-row], ${ROW_MARK_SELECTOR}`)
       ? this.closest("[data-inbox-row]")
       : null;
     if (row === null) return real.call(this);
@@ -15590,14 +15665,14 @@ test("on a phone, Filter opened from Inbox options nests in its panel: a press i
       { name: "Filter" }
     );
     await user.click(filter);
-    const fields = screen.getByRole("dialog", { name: "Filter" });
+    const fields = await screen.findByRole("dialog", { name: "Filter" });
     const type = within(fields).getByRole("button", { name: pickNamed("Filter by type") });
     await user.click(type);
     const list = await screen.findByRole("listbox", { name: "Type options" });
     await user.click(within(list).getAllByRole("option")[0] as HTMLElement);
     expect(options).toHaveTextContent("1");
     expect(options).toHaveAttribute("aria-description", "1 active filter");
-    expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+    expect(within(fields).getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
     expect(screen.getByRole("dialog", { name: "Inbox options" })).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "Filter" })).toBeTruthy();
 
@@ -15669,7 +15744,7 @@ function focusPlace(): string {
   const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
   const what = focused.matches("[data-inbox-row]")
     ? "the row"
-    : focused.matches('input[type="checkbox"]')
+    : focused.matches(ROW_MARK_SELECTOR)
       ? "the mark"
       : (focused.getAttribute("aria-label") ?? focused.tagName);
   return row === undefined ? what : `${what} of ${row}`;
@@ -17278,16 +17353,12 @@ describe("the Dismissed window", () => {
       await user.keyboard("{Shift>}k{/Shift}");
       const range = [anchor, dismissedId(n - 1), endpoint];
       expect(shortRow(endpoint)).toHaveFocus();
-      expect(range.map((id) => (markOf(id) as HTMLInputElement).checked)).toEqual([
-        true,
-        true,
-        true,
-      ]);
+      expect(range.map((id) => markIsChecked(markOf(id)))).toEqual([true, true, true]);
       await scrollDismissed(window, window.scrollY);
       await afterFrameAndTasks();
       expect(selectedIds()).toEqual([]);
       expect(shortRow(endpoint)).toHaveFocus();
-      expect(rowIds().filter((id) => (markOf(id) as HTMLInputElement).checked)).toEqual(range);
+      expect(rowIds().filter((id) => markIsChecked(markOf(id)))).toEqual(range);
       const rect = shortRow(endpoint).getBoundingClientRect();
       expect(rect.top).toBeGreaterThanOrEqual(0);
       expect(rect.bottom).toBeLessThanOrEqual(DISMISSED_BOX_PX);
