@@ -849,6 +849,7 @@ class CopyJob:
         cookie = rows.get("DISPATCH_DEV_SIGNIN") == "1"
         env = self.env | {"HOME": str(home), "DATABASE_URL": self.database, "DISPATCH_AGENT_TOKEN": self.bearer,
                           "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_NATS_DISABLED": "1",
+                          "DISPATCH_NATIVE_REMOVAL_STEP": "off",
                           "DISPATCH_IDENTITY": "cookie" if cookie else "header:X-Dispatch-User"}
         if not cookie:
             env.update(DISPATCH_IDENTITY_HEADER_TRUSTED="1", DISPATCH_SIGNING_KEY=self.signing_key)

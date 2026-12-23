@@ -291,6 +291,9 @@ environment=(
   DISPATCH_AGENT_TOKEN="$agent_token"
   DISPATCH_LISTEN_HOST=127.0.0.1
   DISPATCH_NATS_DISABLED=1
+  # A release with the native removal step refuses to start without its value; an earlier one
+  # ignores it.
+  DISPATCH_NATIVE_REMOVAL_STEP=off
   DISPATCH_WEB_DIST="$work/web"
   # No listener answers there, so a delivery reaches no real Envoy listener of this machine.
   ENVOY_URL="http://127.0.0.1:$envoy_port"

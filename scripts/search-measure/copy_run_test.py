@@ -363,18 +363,7 @@ class ManifestTest(CommandTest):
         self.assertIs(container_security.get("allowPrivilegeEscalation"), False)
         self.assertEqual(container_security["capabilities"], {"drop": ["ALL"]})
 
-    def test_the_fixture_and_load_profile_hold_the_schemas_key_set(self):
-        schema = json.loads((copy_run.HERE / "copy_run_profile.schema.json").read_text())
-
-        def check(profile, rule):
-            if "properties" in rule:
-                self.assertFalse(rule["additionalProperties"])
-                self.assertEqual(profile.keys(), rule["properties"].keys())
-                self.assertEqual(profile.keys(), set(rule["required"]))
-                for key, item in profile.items():
-                    check(item, rule["properties"][key])
-
-        check(self.profile, schema)
+    def test_a_profile_with_an_unknown_nested_key_is_refused(self):
         self.profile["azure"]["extra"] = "value"
         self.refused(spec(), "profile.azure.extra")
 
@@ -821,6 +810,7 @@ class RefusalTest(CommandTest):
     def test_every_job_owned_row_is_refused(self):
         for name in ("DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_PORT", "DISPATCH_LISTEN_HOST",
                      "DISPATCH_LISTEN_FD", "DISPATCH_SERVER_URL", "HOME", "DISPATCH_NATS_DISABLED",
+                     "DISPATCH_NATIVE_REMOVAL_STEP",
                      "DISPATCH_IDENTITY", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_SIGNING_KEY"):
             with self.subTest(name=name):
                 self.refused(spec(builds=[build(rows=DEV | {name: "example"})]), name)

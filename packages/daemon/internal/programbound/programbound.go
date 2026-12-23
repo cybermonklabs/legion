@@ -9,12 +9,11 @@
 // script, can take longer to start and answer than the real program's bound allows: at a box load
 // of about 1,100 a git behind a one-line script ran past `legion gh`'s 30 s for its configuration
 // read, and the row read the kill as a refusal. A program that never answers still fails its row by
-// name, at the deadline less a margin. A binary such a test builds and runs carries the deadline in
-// at link time (linkedDeadline), which no environment or flag of a released binary can set.
+// name, at the deadline less a margin. The standalone CLI and pre-push test fixtures
+// read their deadlines from files that only their test builds know how to read.
 package programbound
 
 import (
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -25,13 +24,6 @@ import (
 // test's alarm panics the binary. It is testwait.Receive's.
 const Margin = 30 * time.Second
 
-// linkedDeadline is the deadline of the test binary that built this binary, in RFC 3339 with
-// nanoseconds, linked in by the tests that build `legion` alone (`-ldflags "-X
-// github.com/sjawhar/legion/daemon/internal/programbound.linkedDeadline=<t>"`): cmd/legion's
-// (legionLinkFlags); empty in every
-// other build, release and image builds included.
-var linkedDeadline string
-
 var (
 	mu sync.RWMutex
 	// registered is each registered bound and the value it held when it was registered.
@@ -39,19 +31,6 @@ var (
 	// deadline is the test binary's deadline, zero in a legion binary.
 	deadline time.Time
 )
-
-// init reads linkedDeadline. A value that is set and does not parse is a broken link of the
-// tests' build, which would quietly give the built binary the product bounds back, so it panics.
-func init() {
-	if linkedDeadline == "" {
-		return
-	}
-	linked, err := time.Parse(time.RFC3339Nano, linkedDeadline)
-	if err != nil {
-		panic(fmt.Sprintf("programbound: linkedDeadline %q is no RFC 3339 time: %v", linkedDeadline, err))
-	}
-	deadline = linked
-}
 
 // Register records each of bounds, with the value it holds now as the product's own. A package
 // registers its bounds in an init, before any test can set one.

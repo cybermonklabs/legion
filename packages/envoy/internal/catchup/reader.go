@@ -494,7 +494,7 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	gapDue := f.retentionAbove != nil && out.retentionFirst == 0 && seq > *f.retentionAbove
 	var frame native.Frame
 	if f.view != nil || gapDue {
-		if frame, err = native.DecodeFrame(headers.Map()); err != nil {
+		if frame, err = native.DecodeFrame(headers.Map(), msg.Data); err != nil {
 			return fmt.Errorf("read back the frame of %d: %w", seq, err)
 		}
 	}
@@ -572,5 +572,5 @@ func storedFrame(msg bus.SubjectMessage, identity, requestID string) (native.Fra
 	if err != nil {
 		return native.Frame{}, err
 	}
-	return native.DecodeFrame(headers.Map())
+	return native.DecodeFrame(headers.Map(), msg.Data)
 }
