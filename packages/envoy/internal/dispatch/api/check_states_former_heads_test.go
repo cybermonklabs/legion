@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// check_states_former_heads_test.go holds the former heads of an issue's open pull requests
-// (pull_request_former_heads) as the head writes leave them, the marks those writes add for the
-// check states settler (check_states_owed), and what the settler computes and publishes at them:
-// which heads a pull request's pushes record as former heads, and how its close, merge and reopen
-// end them. Each write goes through the writer the intake, the delivery reconcile and the
-// read-through share (delivery.UpsertPullRequestHead), as each of them makes it.
-
 // The heads of the cases: whole commits in lower-case hex, none GitHub's zero commit.
 var (
 	formerA = strings.Repeat("a", 40)
@@ -336,29 +329,49 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	})
 }
 
-// TestAPullRequestsFormerHeadsEndWithItsOpenLifetime holds the end of a pull request's former
-// heads to its open lifetime: a merge and a close end them, a reopen ends those of the lifetime
-// before it, and a push belongs to the lifetime only when it is strictly after the
-// later of the close and the reopen, in whatever order the events arrive. A reopen that ends a
-// former head another pull request's open head shares marks the issue from the reopen alone, and a
-// close of a pull request an issue links marks that issue; each publishes the head's new state
-// from that write alone. The settler computes and publishes states at exactly the heads each
-// write leaves. Each case runs in a rig of its own. Each fails where no write records a former head
-// or bounds a lifetime, and each case that waits for a state fails at a settler that appends no
-// check.state_changed.
+func TestAMergedPullRequestKeepsItsFormerHeads(t *testing.T) {
+	t.Parallel()
+	const repo = marksOwnRepo
+	r := newMarksRig(t, 1)
+
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("opened", formerA, 0))
+	r.writeHead(t, repo, 70, "ACME-1", pushOf(formerA, formerB, 10))
+	r.writeHead(t, repo, 70, "ACME-1", pushOf(formerB, formerC, 20))
+	r.requireFormerHeads(t, "two pushes", repo, 70, formerA, formerB)
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("merged", formerC, 30))
+	r.requireHead(t, "the merge", repo, 70, "merged", formerC)
+	r.requireFormerHeads(t, "the merge", repo, 70, formerA, formerB)
+
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("closed", formerB, 25))
+	r.requireFormerHeads(t, "a delayed close after the merge was stored", repo, 70, formerA, formerB)
+	r.writeHead(t, repo, 70, "ACME-1", prEventOf("reopened", formerC, 40))
+	r.requireHead(t, "an attempted reopen", repo, 70, "merged", formerC)
+	r.requireFormerHeads(t, "an attempted reopen", repo, 70, formerA, formerB)
+
+	r.writeHead(t, repo, 71, "ACME-1", prEventOf("opened", formerA, 0))
+	r.writeHead(t, repo, 71, "ACME-1", pushOf(formerA, formerB, 10))
+	r.requireFormerHeads(t, "the push to #71", repo, 71, formerA)
+	r.writeHead(t, repo, 71, "ACME-1", prEventOf("closed", formerB, 20))
+	r.requireHead(t, "the unmerged close", repo, 71, "closed", formerB)
+	r.requireFormerHeads(t, "the unmerged close", repo, 71)
+}
+
+// A former head stops being a settlement subject when the open lifetime ends,
+// even when a merge leaves it stored.
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
 
-	t.Run("a merge ends them", func(t *testing.T) {
+	t.Run("a merge ends settlement at the retained former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 2)
 		r.writeHead(t, repo, 80, "ACME-1", prEventOf("opened", formerA, 0))
 		r.writeHead(t, repo, 80, "ACME-1", pushOf(formerA, formerB, 10))
 		r.settle(t)
+		r.requireSubjects(t, "the push", "ACME-1", repo, map[string][]int{formerA: {80}, formerB: {80}})
 		before := lastMark(t, r.database)
 		r.writeHead(t, repo, 80, "ACME-1", prEventOf("merged", formerB, 20))
-		r.requireFormerHeads(t, "the merge", repo, 80)
+		r.requireFormerHeads(t, "the merge", repo, 80, formerA)
 		requireMarks(t, marksAfter(t, r.database, before), []string{"ACME-1"}, nil)
 		r.settle(t)
 		r.requireSubjects(t, "the merge", "ACME-1", repo, map[string][]int{})

@@ -82,49 +82,48 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
             `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.`,
           ],
         };
-  // Each optional field is omitted rather than passed as `undefined`: the input's optional
-  // properties are exact (`exactOptionalPropertyTypes`, which claude-envoy compiles this
-  // file under), so `{ surface: undefined }` is not the same shape as `{}`.
-  const optional = {
-    ...defined("surface", optionalString(args, "surface")),
-    ...defined("run", optionalString(args, "run")),
-    ...defined("observed", optionalString(args, "observed")),
-    ...defined("negative_control", optionalString(args, "negative_control")),
-    ...defined("failed", optionalNumber(args, "failed")),
-    ...defined("skipped", optionalNumber(args, "skipped")),
-    ...defined("excluded", optionalNumber(args, "excluded")),
-    ...defined("screenshots", optionalStringArray(args, "screenshots")),
-  };
-  const input = {
-    actor,
-    check: stringArg(args, "check"),
-    verdict: stringArg(args, "verdict") as "pass" | "fail",
-    commit: stringArg(args, "commit"),
-    ...optional,
-  };
-  if (context.input.dryRun === true) {
-    const dry = await client.dryRunResult(issue, input);
-    return {
-      text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
-      details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
-      ...unsent,
-    };
-  }
+  const carriedFrom = optionalString(args, "carried_from");
+  const target = { actor, check: stringArg(args, "check"), commit: stringArg(args, "commit") };
+  const input =
+    carriedFrom === undefined
+      ? {
+          ...target,
+          verdict: stringArg(args, "verdict") as "pass" | "fail",
+          ...defined("surface", optionalString(args, "surface")),
+          ...defined("run", optionalString(args, "run")),
+          ...defined("observed", optionalString(args, "observed")),
+          ...defined("negative_control", optionalString(args, "negative_control")),
+          ...defined("failed", optionalNumber(args, "failed")),
+          ...defined("skipped", optionalNumber(args, "skipped")),
+          ...defined("excluded", optionalNumber(args, "excluded")),
+          ...defined("screenshots", optionalStringArray(args, "screenshots")),
+        }
+      : {
+          ...target,
+          verdict: "pass" as const,
+          carried_from: carriedFrom,
+          reason: stringArg(args, "reason"),
+        };
   let recorded: CheckResultRecorded;
   try {
+    if (context.input.dryRun === true) {
+      const dry = await client.dryRunResult(issue, input);
+      return {
+        text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
+        details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
+        ...unsent,
+      };
+    }
     recorded = await client.recordResult(issue, input);
   } catch (error) {
-    // CHECK_CONTENDED is the one refusal of this route that asks for nothing but the same
-    // call again: a document version reworded the check at both of the write's attempts, so
-    // nothing was recorded and the next call resolves the check afresh. Every other refusal
-    // it can give asks the caller to change something first, and reaches them as Dispatch
-    // wrote it. Untouched, this one reaches them as prose with its code hidden, which reads
-    // as a failure to work out rather than a write to repeat.
-    if (dispatchAnswered(error, 409) && error.code === "CHECK_CONTENDED") {
-      throw refusalWithCode(
-        error,
-        "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
-      );
+    if (dispatchAnswered(error, 409)) {
+      if (error.code === "CHECK_CONTENDED" && context.input.dryRun !== true) {
+        throw refusalWithCode(
+          error,
+          "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
+        );
+      }
+      if (carriedFrom !== undefined) throw refusalWithCode(error);
     }
     throw error;
   }

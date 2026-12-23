@@ -10,6 +10,13 @@
         }
       ]
     },
+    "carried_from": {
+      "description": "An earlier head of the same pull request where the pass still stands.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "check": {
       "type": "string"
     },
@@ -23,16 +30,29 @@
       "type": "integer"
     },
     "negative_control": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "observed": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "description": "One nonblank line explaining why the pass still holds, required with carried_from.",
       "type": "string"
     },
     "role": {
       "type": "string"
     },
     "run": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "screenshots": {
       "items": {
@@ -47,7 +67,10 @@
       "type": "integer"
     },
     "surface": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "verdict": {
       "type": "string"

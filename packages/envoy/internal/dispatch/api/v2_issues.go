@@ -137,6 +137,9 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
+		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
+		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
+		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
 		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 	}...), more...)

@@ -98,12 +98,14 @@ type checkResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
 	Role            string       `json:"role"`
-	Surface         string       `json:"surface"`
-	Run             string       `json:"run"`
-	Observed        string       `json:"observed"`
+	Surface         *string      `json:"surface"`
+	Run             *string      `json:"run"`
+	Observed        *string      `json:"observed"`
 	Commit          string       `json:"commit" required:"true"`
-	NegativeControl string       `json:"negative_control"`
+	NegativeControl *string      `json:"negative_control"`
 	Verdict         string       `json:"verdict" required:"true"`
+	CarriedFrom     *string      `json:"carried_from" description:"An earlier head of the same pull request where the pass still stands."`
+	Reason          string       `json:"reason" description:"One nonblank line explaining why the pass still holds, required with carried_from."`
 	Failed          int          `json:"failed"`
 	Skipped         int          `json:"skipped"`
 	Excluded        int          `json:"excluded"`
@@ -187,11 +189,13 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	// the pull request row landed would show this result standing at no basis until something
 	// else happened. It reads through the repository the commit is taken to be of: the linked
 	// one, and else repo.
-	readThrough := request.repo
-	if request.linkedCommitRepo != nil {
-		readThrough = request.linkedCommitRepo
+	if request.input.CarriedFrom == nil {
+		readThrough := request.repo
+		if request.linkedCommitRepo != nil {
+			readThrough = request.linkedCommitRepo
+		}
+		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	s.publish(r.Context(), written.event)
 	s.storeDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
@@ -294,13 +298,19 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if request.input.CarriedFrom != nil {
+		if _, err := prepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	role, err := readIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
-		Role: role.role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
+		Role: role.role, Observed: deref(request.input.Observed), CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
 
@@ -309,7 +319,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 // asks it again under its locks, after the closed-issue refusal, against the check version those
 // locks confirm.
 func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
-	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+	if input.CarriedFrom == nil && input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(deref(input.NegativeControl)) == "" {
 		return errorf(apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
@@ -324,15 +334,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
-	// The reading is markdown every reader of the result is shown as the tree the server reads it
-	// into, so it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is, and the
-	// dry run's line reads the same text the record's does.
-	input.Observed = pmdoc.LineFeeds(input.Observed)
-	// The surface, the run and the negative control are stored with line feeds alone too, as every
-	// text a write stores is.
-	input.Surface = pmdoc.LineFeeds(input.Surface)
-	input.Run = pmdoc.LineFeeds(input.Run)
-	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	for _, field := range []*string{input.Observed, input.Surface, input.Run, input.NegativeControl} {
+		if field != nil {
+			*field = pmdoc.LineFeeds(*field)
+		}
+	}
 	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
@@ -371,8 +377,10 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	}
 	// A check CI proves takes no result from a role, refused here, before refuseUnknownCommit,
 	// so no GitHub read is spent on it.
-	if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
-		return refused(err)
+	if input.CarriedFrom == nil {
+		if err := refuseCheckProvedByCI(r.Context(), pool, check); err != nil {
+			return refused(err)
+		}
 	}
 
 	// The one repository the check's issue resolves to, read once for the refusal below of a
@@ -408,8 +416,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// refuse a record, and none of them is asked of a nil repository, so a resolve that did not
 	// answer stores the result, exactly as a deployment with no App key and an issue with no
 	// repository do.
-	var checkRepo *string
-	if s.deps.GitHub != nil {
+	var checkRepo, linkedCommitRepo *string
+	if input.CarriedFrom == nil && s.deps.GitHub != nil {
 		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
@@ -422,9 +430,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// read that did not answer, where no repository was shown to hold the commit, refuses the
 	// record for now rather than storing it under a repository no read showed to hold it
 	// (refuseUnknownCommit, results_linked.go).
-	linkedCommitRepo, err := s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
-	if err != nil {
-		return refused(err)
+	if input.CarriedFrom == nil {
+		linkedCommitRepo, err = s.refuseUnknownCommit(r.Context(), pool, check.IssueKey, checkRepo, input.Commit)
+		if err != nil {
+			return refused(err)
+		}
 	}
 
 	// The project keys the line drops issue keys by are read before the transaction too, so a
@@ -596,7 +606,13 @@ func (s *server) recordResultUnderOwnerLocks(
 	// resolve, and a result recorded since takes the block back from CI. Both are read in this
 	// transaction, so whichever of a racing result and a racing ci_check commits, every reader
 	// reads the block as one kind of check.
-	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: resolved}); err != nil {
+	current := resolvedCheck{checkBlockRef: check, checkResolution: resolved}
+	if input.CarriedFrom != nil {
+		linkedCommitRepo, err = prepareResultCarry(ctx, tx, current, &input)
+	} else {
+		err = refuseCheckProvedByCI(ctx, tx, current)
+	}
+	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	// A closed issue takes a result only for a check that runs after the merge or on the default
@@ -629,9 +645,10 @@ func (s *server) recordResultUnderOwnerLocks(
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
 		CheckVersion: resolved.Version, CheckSHA256: resolved.SHA256,
 		CheckSubject: resolved.Attributes.Subject, CheckProgram: resolved.Attributes.Program,
-		Role: role.role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
-		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: input.NegativeControl,
-		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
+		Role: role.role, Surface: deref(input.Surface), Run: deref(input.Run), Observed: deref(input.Observed),
+		CommitSHA: input.Commit, CommitRepo: linkedCommitRepo, NegativeControl: deref(input.NegativeControl),
+		CarriedFrom: input.CarriedFrom,
+		Failed:      input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: sessionOf(actor), Actor: actor,
 	}
@@ -845,6 +862,9 @@ func (input checkResultInput) refusal() error {
 	}
 	if !commitid.Valid(input.Commit) {
 		return errorf(apicode.ResultInput, "commit is the commit the check ran at: "+commitid.Words)
+	}
+	if err := input.refuseCarryInput(); err != nil {
+		return err
 	}
 	for _, count := range []struct {
 		name  string

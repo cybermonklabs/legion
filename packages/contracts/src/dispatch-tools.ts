@@ -20,6 +20,7 @@ import {
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
@@ -1105,6 +1106,24 @@ const RESULT_RECORD_FIELDS = [
   "excluded",
   "screenshots",
 ] as const;
+const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
+
+const RESULT_CARRY_REQUIRED = ["issue", "check", "commit"] as const;
+const RESULT_CARRY_REFUSED = [
+  ["verdict", "--verdict"],
+  ["run", "--run"],
+  ["surface", "--surface"],
+  ["observed", "--observed"],
+  ["negative_control", "--negative-control"],
+  ["failed", "--failed"],
+  ["skipped", "--skipped"],
+  ["excluded", "--excluded"],
+  ["screenshots", "--screenshot or --clear-screenshots"],
+] as const;
+const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
+const RESULT_CARRY_RULE =
+  "Use --carried-from <earlier commit> with --issue, --check, --commit and --reason to carry a pass. " +
+  `Give a reason that the pass still holds. ${RESULT_CARRY_REASON} Omit ${RESULT_CARRY_REFUSED.map(([, flag]) => flag).join(", ")}.`;
 
 /** The arguments a CI job's record of a check of the spec files carries beside project. */
 const RESULT_PROJECT_FIELDS: readonly string[] = ["check", "verdict", "commit", "observed"];
@@ -1129,15 +1148,15 @@ const RESULT_PROJECT_RULE =
  *  them belongs in a CI job's record. */
 const RESULT_NOT_PROJECT_FIELDS = [
   ...RESULT_RECORD_FIELDS.filter((field) => !RESULT_PROJECT_FIELDS.includes(field)),
+  "carried_from",
   "retract",
   "reason",
 ] as const;
 
-/** The whole rule a call of this tool keeps: one shape records a result, the other retracts one. */
 const RESULT_SHAPE_RULE =
-  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. A call ` +
-  "without retract records a result, and it takes issue, check, verdict and commit. " +
-  RESULT_PROJECT_RULE;
+  `${RESULT_RETRACT_RULE} A call with retract takes reason and no other argument. ` +
+  "A new result based on a run takes issue, check, verdict and commit. " +
+  `${RESULT_CARRY_RULE} ${RESULT_PROJECT_RULE}`;
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
@@ -1190,18 +1209,9 @@ function deployProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-/** The refusal of the first rule a result call breaks, or undefined when it keeps them. The two
- *  shapes are one command because a retraction answers for one recorded result: the reader of
- *  `dispatch results` sees the result and its retraction together. A CI job's record is the
- *  third shape, named by project. */
 function resultProblem(value: unknown): string | undefined {
-  const input = value as Record<string, unknown> & {
-    readonly retract?: unknown;
-    readonly reason?: unknown;
-  };
-  // Destructured, not read as `input.project`: claude-envoy compiles this file under
-  // noPropertyAccessFromIndexSignature, and Biome asks for no `input["project"]`.
-  const { project, verdict } = input;
+  const input = value as Record<string, unknown>;
+  const { carried_from, project, reason, retract, verdict } = input;
   if (project !== undefined) {
     const others = RESULT_NOT_PROJECT_FIELDS.filter((field) => input[field] !== undefined);
     if (others.length > 0) {
@@ -1213,22 +1223,39 @@ function resultProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  if (verdict === "could_not_run") {
-    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
-  }
-  const carried = RESULT_RECORD_FIELDS.filter((field) => input[field] !== undefined);
-  if (typeof input.retract === "string") {
-    const reason = input.reason;
+  if (typeof retract === "string") {
     if (typeof reason !== "string" || goTrimSpace(reason) === "") {
       return "retract needs reason, the words that say why the result is wrong.";
     }
+    const carried = RESULT_NOT_RETRACT_FIELDS.filter((field) => input[field] !== undefined);
     if (carried.length > 0) {
       return `retract takes reason alone, and this call also carries ${carried.join(", ")}. Retract the result, then record a new one with a call of its own.`;
     }
     return undefined;
   }
-  if (input.reason !== undefined) {
-    return "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.";
+  if (carried_from !== undefined) {
+    const refused = RESULT_CARRY_REFUSED.filter(([field]) => input[field] !== undefined);
+    if (refused.length > 0) {
+      return `--carried-from cannot be used with ${refused.map(([, flag]) => flag).join(", ")}.`;
+    }
+    if (
+      typeof reason !== "string" ||
+      goTrimSpace(reason) === "" ||
+      /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
+      [...reason].length > RESULT_CARRY_REASON_MAX
+    ) {
+      return `--carried-from needs --reason. ${RESULT_CARRY_REASON}`;
+    }
+    const missing = RESULT_CARRY_REQUIRED.filter((field) => input[field] === undefined);
+    return missing.length === 0
+      ? undefined
+      : `--carried-from needs ${missing.map((field) => `--${field}`).join(", ")}.`;
+  }
+  if (verdict === "could_not_run") {
+    return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (reason !== undefined) {
+    return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
   }
   const missing = RESULT_REQUIRED_FIELDS.filter((field) => input[field] === undefined);
   if (missing.length > 0) {
@@ -2950,8 +2977,9 @@ export const dispatchToolSpecs = [
       negative_control: "Removed the guard and the test failed.",
     },
     description:
-      "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "Record one result of one check of an issue's Verification document. You can also carry a " +
+      "pass to a new commit or retract a result. A record prints the line Dispatch writes for it " +
+      "under `Result line:`, " +
       "then where the pull request body names the results: its one `Checks:` line names " +
       "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
       "at its handoff, in place of a line per result. The result line carries no link to " +
@@ -2995,15 +3023,22 @@ export const dispatchToolSpecs = [
       "of the check's issue, the result is recorded as before only when every linked read " +
       "answers and no linked repository holds the commit: a linked read that does not answer " +
       "is 502 GITHUB_UNREADABLE and nothing is recorded. " +
+      `${RESULT_CARRY_RULE} Both commits must be heads or former heads of the same open or merged pull request of the issue. ` +
+      "Otherwise Dispatch refuses with 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST. A pass must still " +
+      "stand at the earlier commit for the current check revision. Otherwise Dispatch refuses " +
+      "with 409 CARRY_SOURCE_HAS_NO_PASS. Dispatch refuses live checks with 409 CHECK_CANNOT_BE_CARRIED. " +
+      "Dispatch does not compare the commits. It records the earlier commit, copies the run, " +
+      "surface and negative control, and records why the pass still holds. " +
       "The result is recorded against the check's own issue, so a child's run of a parent's " +
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check states a negative_control that breaks the behaviour proved: " +
-      "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
-      "A pass with no negative_control, or one of " +
-      "whitespace alone, is 400 NEGATIVE_CONTROL_REQUIRED, which names the field and the " +
-      "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
+      "A new pass of a before_merge check that does not use --carried-from states a negative_control " +
+      "that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. " +
+      "Merely wrong, empty or missing input is insufficient. " +
+      "For that form, an empty or blank negative_control is 400 NEGATIVE_CONTROL_REQUIRED, " +
+      "which names the field and the check. A pass of an after_merge or default_branch check " +
+      "and any fail may leave it out. " +
       "A check a document version rewords while the result is being written is 409 " +
       "CHECK_CONTENDED, with nothing recorded: run the same command again. " +
       RESULT_RETRACT_RULE +
@@ -3074,7 +3109,13 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
+        .describe(`The commit to record the result at: ${COMMIT_ID_RULE_WORDS}.`)
+        .optional(),
+      carried_from: z
+        .string()
+        .describe(
+          `The earlier pull request head where the pass still stands: ${COMMIT_ID_RULE_WORDS}. Use reason to say why the pass holds at commit.`
+        )
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -3082,7 +3123,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a before_merge pass."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a before_merge pass unless it uses carried_from."
         )
         .optional(),
       failed: z
@@ -3111,7 +3152,9 @@ export const dispatchToolSpecs = [
         .optional(),
       reason: z
         .string()
-        .describe("Why the retracted result is wrong. It goes with retract and with nothing else.")
+        .describe(
+          `Why the pass still holds with carried_from, or why the result is wrong with retract. For a carry: ${RESULT_CARRY_REASON}`
+        )
         .optional(),
     }),
     validation: {

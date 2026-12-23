@@ -758,7 +758,7 @@ describe("dispatchToolSpecs", () => {
     ]);
     expect(schema.safeParse({ retract: "res-2", reason: "\uFEFF" }).success).toBe(true);
     expect(refusal({ ...record, reason: "Stale build." })).toEqual([
-      "reason goes with retract, and this call carries no retract. Name the result to retract, or drop reason.",
+      "Use --reason with --retract or --carried-from. Otherwise omit --reason.",
     ]);
     const { check: _check, commit: _commit, ...partial } = record;
     expect(refusal(partial)).toEqual([

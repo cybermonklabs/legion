@@ -420,6 +420,7 @@ func markHeadNotStored(err error) error {
 // read of GitHub, and the strict rule records no former head for it in any order of arrival: its
 // head stays the open head, and a push one second later keeps its former head. A head the
 // delivery reconcile or a read-through learns, which carry no `before`, records no former head.
+// A merge ends settlement at those heads but keeps them as sources for carried passes.
 //
 // Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
 // events was written, and the caller may write all three again.
@@ -647,30 +648,12 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 	return readVia, nil
 }
 
-// writeHeadLifetime keeps the open lifetime of head's pull request and the former heads of that
-// lifetime, on the row the write landed on, whether or not its event-time guard applied the write
-// (upsertHeadRow):
-//
-//   - a write that says closed or merged advances closed_at to its event time, now where it
-//     carries none. Where the write applied a close, the row's own trigger did so already and
-//     deleted every former head (20261206090015_pull_request_former_heads); a close the guard
-//     refused, behind a newer push, or a close of the row's own second that stored open, still
-//     ends the lifetime it closed;
-//   - a `reopened` write advances opened_at the same way, also where the row already says open or
-//     holds a newer push;
-//   - either then deletes each former head of the pull request, under every case spelling of its
-//     repository, whose push is not strictly after the later of the two, or carries no time: a
-//     head of the lifetime the close or the reopen ended. Each deletion marks the issues that hold
-//     the pull request (20261206090024_check_states_owe_pull_request_former_heads);
-//   - a `synchronize` write records its `before` as a former head of the row while the row is open
-//     and the push belongs to the current lifetime: no bound is set, or the push carries a time
-//     strictly after the later one. It records it whether or not the push's head is the row's
-//     head, so a push delivered after a newer one still names the head it replaced, and keeps the
-//     later of two times a duplicate delivery carries. The push's own head is never a former head.
+// writeHeadLifetime records the bounds even for out-of-order events: a close or
+// reopen can end the lifetime of a push that arrived first. A merge ends the
+// open lifetime without discarding the former heads that a pass can carry from.
 func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	closes := head.State != "open"
-	if closes || head.Reopened {
-		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, closes, head.Reopened, head.EventAt); err != nil {
+	if head.State != "open" || head.Reopened {
+		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, head.State, head.Reopened, head.EventAt); err != nil {
 			return fmt.Errorf("%w: bound the open lifetime of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 		}
 	}
@@ -682,25 +665,24 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) err
 	return nil
 }
 
-// endHeadLifetime advances closed_at where $3 and opened_at where $4 of the row ($1, $2) to the
-// event time $5, now() where it is null, and deletes each former head of the pull request under
-// every case spelling of $1 whose push is not strictly after the later of the two
-// (writeHeadLifetime). The update names no state, so the row's closed_at trigger does not run on
-// it.
+// endHeadLifetime ignores a close or reopen that cannot change a merged row.
+// The update does not name state, so it does not fire the close trigger again.
 const endHeadLifetime = `
 	with bounds as (
 		update pull_request_heads h set
-			closed_at = case when $3::boolean
+			closed_at = case when $3::text <> 'open'
 				then greatest(coalesce(h.closed_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
 				else h.closed_at end,
 			opened_at = case when $4::boolean
 				then greatest(coalesce(h.opened_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
 				else h.opened_at end
 		where h.repo = $1 and h.number = $2
+			and (h.state <> 'merged' or $3::text = 'merged')
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
 	delete from pull_request_former_heads f using bounds
 	where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
+		and $3::text <> 'merged'
 		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
 
 // recordFormerHead records $3, a push's `before`, as a former head of the row ($1, $2) at the

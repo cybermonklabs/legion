@@ -461,11 +461,11 @@ type winningRow struct {
 
 // authoritativeHeadQuery reads the row of pull request $2 that wins across the case spellings of
 // $1: the first in the order of the repository, the order of authoritativeRow and
-// check_states_owe_pull_request. It reads whether $3 is a former head of the pull request under
-// any of those spellings.
+// check_states_owe_pull_request. Only an open winning row can identify $3 as
+// a former head for reconciliation, even if another state keeps it stored.
 const authoritativeHeadQuery = `
 	select w.repo, w.state, coalesce(w.head_sha, ''), w.event_at,
-	  exists (select 1 from pull_request_former_heads f
+	  w.state = 'open' and exists (select 1 from pull_request_former_heads f
 	          where lower(f.repo) = lower($1) and f.number = $2 and f.head_sha = $3)
 	from pull_request_heads w
 	where lower(w.repo) = lower($1) and w.number = $2
