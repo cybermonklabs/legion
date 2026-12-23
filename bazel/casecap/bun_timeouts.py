@@ -314,7 +314,10 @@ def compare_sources(path, prior, current, commands, caps, problems):
             previous = before_map.get(key, after)
             allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
             legacy = old and old.get("resolved", old["literal"]) == value
-            unlisted = call["kind"] == "row" and value > allowed and not legacy
+            # A table's template is not a JUnit case ID. Its existing source site
+            # may retain the prior native bound; JUnit enforces listed rows only.
+            old_table = old and old["table"] and call["table"]
+            unlisted = call["kind"] == "row" and value > allowed and not (legacy or old_table)
             if value > previous or (bound is not None and value > MAX_MS and (call["kind"] == "default" or unlisted)):
                 problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed")
                 break

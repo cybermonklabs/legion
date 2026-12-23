@@ -79,6 +79,15 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(self.compare(base, edited), [])
         self.assertIn("rose", self.compare(base, edited.replace("730_000", "730_001"))[0])
 
+    def test_table_literal_preserves_but_cannot_raise_old_timeout(self):
+        imports = 'import { test as row } from "bun:test";'
+        old = imports + "row.each([{name: 'one'}, {name: 'two'}])('$name', () => {});"
+        bounded = old.replace("() => {}", "() => {}, 120_000")
+        self.assertEqual(self.compare(old, bounded), [])
+        raised = bounded.replace("120_000", "120_001")
+        self.assertIn("rose", self.compare(bounded, raised)[0])
+        self.assertIn("rose", self.compare(imports, bounded)[0])
+
     def test_unrelated_shadowed_function_is_not_a_test(self):
         imports = 'import {test as row} from "bun:test";'
         source = imports + "function f(row: Function) { row('unrelated', () => {}, external()); }"

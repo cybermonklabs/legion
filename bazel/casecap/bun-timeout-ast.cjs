@@ -153,6 +153,7 @@ function scan(file, text) {
     const kind = hooks.has(root) ? "hook" : root === "setDefaultTimeout" || api === "jest.setTimeout" ? "default" :
       root === "test" || root === "it" ? "row" : root === "describe" ? "describe" : null;
     if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes));
+    const table = kind === "row" && api.split(".").includes("each");
     const slot = kind === "hook" ? 1 : kind === "default" ? 0 : optionsSlot;
     let operand = node.arguments[slot];
     const spread = node.arguments.find(ts.isSpreadElement);
@@ -182,14 +183,14 @@ function scan(file, text) {
     if (api.split(".").includes("unknown")) problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
     // The ordinal is the site's position within this describe path and hook phase.
     // Changing the callback must not create a new allowance or lose the old one.
-    const identity = kind === "hook" || kind === "default" ? [...scopes, root] : [...scopes, label];
+    const identity = kind === "hook" || kind === "default" ? [...scopes, root] : table ? [...scopes, label, "each"] : [...scopes, label];
     const key = JSON.stringify([kind, ...identity]);
     const ordinal = (occurrence.get(key) ?? 0) + 1;
     occurrence.set(key, ordinal);
     const raw = spreadRaw ?? operand?.getText(source) ?? null;
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
-    calls.push({ kind, key: JSON.stringify([...identity, ordinal]), id: [file, ...scopes, label], raw, literal, resolved,
+    calls.push({ kind, table, key: JSON.stringify([...identity, ordinal]), id: [file, ...scopes, label], raw, literal, resolved,
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node), start: operand?.getStart(source) ?? null, end: operand?.end ?? null,
       append: node.arguments.end, trailing: node.arguments.hasTrailingComma === true });
