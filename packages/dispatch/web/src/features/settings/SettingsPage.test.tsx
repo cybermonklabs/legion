@@ -2,8 +2,10 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
@@ -52,6 +54,93 @@ function stubUnrelatedQueries() {
     }),
   };
 }
+
+test.each([
+  { start: "full", target: "restricted", refused: true },
+  { start: "restricted", target: "full", refused: false },
+])(
+  "an administrator changes a member from $start to $target",
+  async ({ start, target, refused }) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries();
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const email = "member@example.com";
+    let member = { email, member_kind: start };
+    const writes: unknown[] = [];
+    answerRequests(
+      http.get("/api/v2/members", () =>
+        Response.json({ items: [member], total: 1, offset: 0, limit: 100 })
+      ),
+      http.put("/api/v2/members/:email", async ({ params, request }) => {
+        const input = (await request.json()) as { member_kind: "full" | "restricted" };
+        writes.push([params.email, input]);
+        if (refused) {
+          return Response.json(
+            {
+              code: "RESTRICTED_MEMBER_UNAVAILABLE",
+              error: "making a person a restricted member is not yet available in this release",
+            },
+            { status: 409 }
+          );
+        }
+        member = { ...member, member_kind: input.member_kind };
+        return Response.json(member);
+      })
+    );
+    try {
+      renderPage();
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${email}` });
+      expect(kind).toHaveValue(start);
+      await user.selectOptions(kind, target);
+      if (refused) {
+        expect(await screen.findByRole("alert")).toHaveTextContent(
+          `Limited members are not available yet. ${email} is still a full member.`
+        );
+      }
+      await waitFor(() => expect(kind).toHaveValue("full"));
+      expect(writes).toEqual([[email, { member_kind: target }]]);
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("the Members pager keeps focus while loading an unread page", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries();
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const nextPage = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/members", async ({ request }) => {
+      const offset = Number(new URL(request.url).searchParams.get("offset"));
+      if (offset > 0) await nextPage.promise;
+      const email = offset === 0 ? "first@example.com" : "last@example.com";
+      return Response.json({
+        items: [{ email, member_kind: "full" }],
+        total: 101,
+        offset,
+        limit: 100,
+      });
+    })
+  );
+  try {
+    renderPage();
+    const next = await screen.findByRole("button", { name: "Next members" });
+    await user.click(next);
+    expect(next).toHaveFocus();
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    nextPage.resolve();
+    await screen.findByText("last@example.com");
+    expect(next).toHaveFocus();
+  } finally {
+    nextPage.resolve();
+    cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
 
 test("hides the Live grants section on a Dispatch with no secrets broker", async () => {
   const unrelated = stubUnrelatedQueries();
