@@ -4,9 +4,8 @@
 #
 #   e2e/cross-build-run.sh previous
 #
-# The previous build is the directory DISPATCH_PREVIOUS_BUILD names where the caller sets it, and
-# passes it by --test_env. Where it is unset, as in ci.yaml's test-x86_64 legs, the target prepares
-# the build itself into its own $TEST_TMPDIR with
+# If the caller does not supply DISPATCH_PREVIOUS_BUILD, the target builds the previous
+# release under its own TEST_TMPDIR with
 # packages/envoy/scripts/dispatch-build-prepare.sh (a verified copy of a DISPATCH_BUILD_CACHE entry,
 # else the build), so no other test has to run first and no two targets share a directory.
 #
@@ -20,6 +19,10 @@
 #
 # Run from packages/dispatch, as the targets run it (bazel/sh/checkout.sh --in packages/dispatch).
 set -euo pipefail
+
+if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" && -n "${PGBIN:-}" ]]; then
+  export DISPATCH_E2E_PG_BIN=$PGBIN
+fi
 
 case "${1:-}" in
 previous) variable=DISPATCH_PREVIOUS_BUILD target=e2e_cross_build_previous ;;

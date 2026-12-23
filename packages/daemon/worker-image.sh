@@ -7,13 +7,8 @@
 #   LEGION_REVISION        the commit the build builds: the checkout's HEAD.
 #   LEGION_CONTRACT_ORDER  that commit's daemon API contract entries in main's merge order: the
 #                          stamp that `scripts/daemon-contract-order.sh --stamp <HEAD>` prints. That
-#                          script reads main's first-parent line from refs/remotes/origin/main and
-#                          the whole history of HEAD, and refuses a shallow clone, naming the fetch
-#                          it needs. In a CI leg, the step "Fetch HEAD's and main's history,
-#                          without their files" fetches HEAD's whole history right after the
-#                          checkout, and `.github/scripts/ci-leg.sh validate` points origin/main at
-#                          the change base, before any test runs. This script fetches nothing, so
-#                          the checkout does not change while other tests run in it.
+#                          script needs main's first-parent line from refs/remotes/origin/main
+#                          and the full history of HEAD. This wrapper fetches nothing.
 #   PI_LEGION_VERSION      the @sjawhar/pi-legion and @sjawhar/pi-envoy versions a release resolved
 #   PI_ENVOY_VERSION       for this commit: each the value this environment holds, which a person
 #                          sets only to reproduce a release's build, else the empty string. Empty is
@@ -26,7 +21,7 @@
 # Usage: packages/daemon/worker-image.sh <command> [<argument>...]
 # It runs from the root of its checkout, wherever it is started.
 # Exit: the command's status; 1 when a variable cannot be set; 2 a usage error.
-# LEGION_WORKER_TAR_CACHE, when set, names main's restored BuildKit cache for the tar compile.
+# LEGION_WORKER_TAR_CACHE can supply a local BuildKit cache for the tar compile.
 set -euo pipefail
 
 name=worker-image.sh

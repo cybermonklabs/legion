@@ -19,13 +19,12 @@
 // which refuses what the replaces lines above refuse and nothing more: the statement rule reads
 // Postgres's tokens, and the event store's files are ClickHouse's SQL.
 //
-//	LEGION_BASE_SHA=<commit> bazel test //packages/envoy:edited_migrations
+//	bazel test --repo_env=LEGION_BASE_SHA=<commit> //packages/envoy:edited_migrations
 //	edited-migrations --base-state <state file>
 //
-// The base is the commit edited-migrations-base.sh picks: the first parent of a pull request's
-// test merge, the merge base with main for a merge group or a branch dispatch, or the bypass
-// run's migration-base, which CI's test legs export as LEGION_BASE_SHA. The command reads the base
-// from a change-base repository (bazel/change_base.bzl), MODULE.bazel's envoy_migrations_base,
+// Bazel reads the comparison commit from LEGION_BASE_SHA. The pull request workflow passes the
+// merge base with the target branch; the merge bot supplies the base for its full suite.
+// The command reads the base from @envoy_migrations_base (bazel/change_base.bzl),
 // whose state file --base-state names: its files/ hold the base's bytes under each store's
 // directory and former directory, its paths file names those directories, and its named file
 // lists every file the base holds, anywhere, whose name matches its names, *.up.sql. It reads this
@@ -40,10 +39,9 @@
 // existed: the command says so and compares nothing for it. Built and run it keeps those codes;
 // `go run` reports every failure as exit 1.
 //
-// With the no-base fact CI_COMPARISON_KIND=none, the state none, no migration can be compared and
-// none is invented: it loads this tree's set of each store, as a comparison does, prints that the
-// store has no base to compare with and exits 0, or 2 where a set does not load. A base that is
-// unset, as in a run that names no LEGION_BASE_SHA, exits 2, naming the variable.
+// If the state file says none, the command loads each store's head, reports that nothing was
+// compared, and exits 0, or 2 if a store's set cannot load. If LEGION_BASE_SHA is unset and the
+// state is unset, it exits 2 and names the missing variable.
 package main
 
 import (
@@ -163,7 +161,7 @@ func readChangeBase(stateFile string) (*changeBase, error) {
 	case "none":
 		return nil, nil
 	case "unset":
-		return nil, errors.New("no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. CI's test legs export it (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //packages/envoy:edited_migrations")
+		return nil, errors.New("no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. Run bazel test --repo_env=LEGION_BASE_SHA=<commit> //packages/envoy:edited_migrations")
 	default:
 		return nil, fmt.Errorf("the change-base repository's state file %s holds %q, not base, none or unset", stateFile, state)
 	}

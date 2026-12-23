@@ -14,8 +14,8 @@
  *  is each stack's log directory, the only record of what its servers said, which a run of more
  *  than one stack writes and a run of one does not have at all; the data directories, which are
  *  the bulk of what the run wrote, go either way (`e2e/harness-pool.ts`). A run given
- *  `DISPATCH_E2E_KEEP_LOGS=1` keeps them whatever it did: dispatch-browser.yaml's shard legs set it
- *  (.github/scripts/dispatch-browser-shard-suite.sh), so the leg's record holds each stack's
+ *  `DISPATCH_E2E_KEEP_LOGS=1` keeps them whatever it did. The browser and layout shard runners
+ *  set it so the Bazel target's outputs hold each stack's
  *  `postgres.log`, with every reset's own lines (e2e/reset.ts), red or green.
  *
  *  It also removes the manifest `e2e/global-setup.ts` wrote, because a second setup in this same

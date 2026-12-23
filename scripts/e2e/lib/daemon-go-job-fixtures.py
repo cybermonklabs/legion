@@ -9,7 +9,7 @@ from collections import defaultdict
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[3]
-sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / ".github/scripts"), str(TOOLS / ".github/scripts/ci-targets")]
+sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / "bazel/go")]
 from bazel_patterns import QueryFailed, RuleGraph, values  # noqa: E402
 from daemon_go_job_test_selection import select, selectors  # noqa: E402
 
@@ -155,8 +155,7 @@ def migration_build_env(ref, notices):
     env = os.environ.copy()
     if not ref or env.get("LEGION_BASE_SHA"):
         return env
-    # Like edited-migrations-base.sh on a branch dispatch, compare to the merge base with main.
-    # A Job testing a commit already on main has no branch change base.
+    # Compare branch commits to their merge base with main. A commit on main has no branch base.
     base = subprocess.run(["git", "merge-base", ref, "refs/remotes/origin/main"],
                           stdout=subprocess.PIPE, text=True, check=False)
     if base.returncode == 0 and (commit := base.stdout.strip()) and commit != ref:

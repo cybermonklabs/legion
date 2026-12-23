@@ -1,4 +1,4 @@
-// golangci-lint, which tools/quality's report and .github/scripts/dispatch-boundary.sh build with
+// golangci-lint, which the quality report and module boundary checker build with
 // `go build github.com/golangci/golangci-lint/v2/cmd/golangci-lint` here (GOWORK=off: no Go
 // workspace of the repository lists this module), with the toolchain of the code it lints, whose
 // Go version a release binary's own may be below. The tool directive's module is this module's one

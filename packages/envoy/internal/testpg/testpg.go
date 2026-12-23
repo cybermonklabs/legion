@@ -23,11 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.5.1
-// preloaded (.github/ci-images.yaml's pgvector-textsearch row). CI's test-arm64 job reads this
-// declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
-// the test container images"), so no test fetches it mid-run; keep it a single-line string
-// constant.
+// Image is PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.5.1 preloaded. Bazel targets
+// that run this image load it before the test and pass its loaded tag in LEGION_TEST_PG_IMAGE.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 
 const imageEnv = "LEGION_TEST_PG_IMAGE"

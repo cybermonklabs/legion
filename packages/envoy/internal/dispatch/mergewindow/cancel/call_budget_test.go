@@ -222,7 +222,7 @@ func jsonText(t *testing.T, v any) string {
 }
 
 // TestEverySharedCaseCountsCancelRequests runs the claiming worker through every case of the shared
-// table (.github/merge-group-cancels.cases.json) as TestMergeGroupCancelCases does
+// table (packages/envoy/mergegroupcancel/merge-group-cancels.cases.json) as TestMergeGroupCancelCases does
 // (runSharedCase), on a database of its own, the fake GitHub and the fake clock, with a fresh
 // worker each, so each case pays for its tokens cold. It counts every attempt the case's event
 // sent by kind, by identity and by rate budget, 304 answers apart from charged ones, from the

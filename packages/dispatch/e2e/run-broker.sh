@@ -33,7 +33,7 @@ set -euo pipefail
 # that the caller built, which this run execs instead of building them from this checkout (the
 # build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). A Bazel browser target
 # sets it to //packages/envoy:dispatch_e2e_binaries in its runfiles
-# (.github/scripts/dispatch-browser-built-inputs.sh): the shard legs run in a container with no Go
+# (packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh): the shard legs run in a container with no Go
 # toolchain. Unset, this script builds the three into packages/envoy/out/dispatch-e2e-broker,
 # which is what a developer's machine and an issue pod do. The alone legs run in such a container
 # too, but their projects select no row of e2e/broker-approval.e2e.ts, so they start no run of

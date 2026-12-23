@@ -247,14 +247,3 @@ exports_files(
     ["testdata/main-record.json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
-
-# workflow-expressions.test.sh matches the bot's verdict names to both workflow layouts.
-# ci-route.test.sh checks their setup inventories against the steps each staging push runs.
-# keep
-exports_files(
-    [
-        "ready.go",
-        "staging_recovery.go",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)

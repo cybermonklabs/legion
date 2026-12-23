@@ -37,12 +37,11 @@
 # 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
 #    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
 #    a later step.
-# 4. Main pushes, relevant CI completions and main dispatches share one production queue. The
-#    packages workflow calls both other publishers with the successful intake's pin,
-#    only their existing scopes, and exactly the release Environment secrets their jobs read,
-#    each passed by its own name (an Environment secret a call does not pass is an empty string
-#    in the called job). The separate intake can read main and CI, never an
-#    Environment, secret, triggering checkout, cache or artifact.
+# 4. Main pushes, main dispatches and successful `legion/full-suite` status events from the
+#    configured bot share one production queue. The packages workflow calls both other publishers
+#    with the successful intake's pin and only their existing scopes. The intake can read commit
+#    statuses, main and release runs. It uses no Environment, secret, event commit checkout, cache
+#    or artifact. A status event starts the check, but its payload does not prove the tree passed.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -144,8 +143,7 @@
 # intake job and calling edges. Rule 5 reads job conditions, with and without steps.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it as //.github/scripts:check_release_credentials, and its tests as
-# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
+# Bazel runs this check as //:check_release_credentials.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -985,21 +983,18 @@ def required_job(path: Path, name: str, must: str) -> tuple[Mapping, int] | None
 
 
 def check_production() -> None:
-    read_only = {"actions": "read", "checks": "read", "contents": "read"}
+    intake_permissions = {"actions": "read", "contents": "read", "statuses": "read"}
     pin = "${{ needs.tree_tested.outputs.release_sha }}"
     required_terms = {"needs.tree_tested.result == 'success'", "needs.tree_tested.outputs.release_sha != ''"}
     cue = (
-        "github.event_name != 'workflow_run' || "
-        "(github.event.workflow_run.path == '.github/workflows/ci.yaml' && "
-        "github.event.workflow_run.head_repository.full_name == github.repository && "
-        "github.event.workflow_run.conclusion == 'success' && "
-        "((github.event.workflow_run.event == 'push' && "
-        "startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) || "
-        "(github.event.workflow_run.event == 'merge_group' && "
-        "startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))"
+        "github.event_name != 'status' || "
+        "(github.event.context == 'legion/full-suite' && "
+        "github.event.state == 'success' && "
+        "format('{0}', github.event.sender.id) == vars.LEGION_FULL_SUITE_STATUS_ACTOR_ID)"
     )
+    relevant = "github.ref == 'refs/heads/main' && (" + cue + ")"
     for path, events in {
-        RELEASE: {"push", "workflow_run", "workflow_dispatch"},
+        RELEASE: {"push", "status", "workflow_dispatch"},
         LISTENER: {"workflow_call", "workflow_dispatch"},
         INFRA: {"workflow_call"},
         TREE: {"workflow_call"},
@@ -1017,30 +1012,31 @@ def check_production() -> None:
 
     if RELEASE in loaded:
         doc, jobs = loaded[RELEASE]
-        on = doc.get("on", doc.get(True))
-        if not isinstance(on, Mapping) or on.get("workflow_run") != {
-            "workflows": ["CI"], "types": ["completed"],
-            "branches": ["automation/merge-bot/**", "gh-readonly-queue/main/**"],
-        }:
-            problem(RELEASE, 1, "release completion trigger must listen only for staging and native merge queue CI")
-        concurrency = doc.get("concurrency") or {}
+        concurrency = doc.get("concurrency")
+        if not isinstance(concurrency, Mapping):
+            concurrency = {}
         group = (
-            "${{ github.ref == 'refs/heads/main' && (" + cue + ") && "
+            "${{ " + relevant + " && "
             "'release-production' || format('release-ignored-{0}', github.run_id) }}"
         )
-        if (not isinstance(concurrency, Mapping) or " ".join(str(concurrency.get("group", "")).split()) != group
-                or concurrency.get("cancel-in-progress") is not False or "queue" in concurrency):
+        if " ".join(str(concurrency.get("group", "")).split()) != group:
+            problem(RELEASE, doc.lines.get("concurrency", 1),
+                    "production concurrency must use the full-suite status cue to select release-production")
+        if concurrency.get("cancel-in-progress") is not False or "queue" in concurrency:
             problem(RELEASE, doc.lines.get("concurrency", 1),
                     "production concurrency must use release-production with cancel-in-progress: false and the default pending slot")
         if found := required_job(RELEASE, "tree_tested", "must do read-only release intake"):
             job, line = found
-            if (job.get("uses") != f"./{TREE}" or job.get("permissions") != read_only or "secrets" in job
-                    or " ".join(str((job.get("with") or {}).get("relevant", "")).split()) != "${{ " + cue + " }}"):
-                problem(RELEASE, line, "tree_tested must call the same-commit read-only intake for a main arrival, dispatch or relevant CI completion")
+            if job.get("uses") != f"./{TREE}" or job.get("permissions") != intake_permissions or "secrets" in job:
+                problem(RELEASE, line,
+                        "tree_tested must call the same-commit intake with exactly actions, contents and statuses: read and no secrets")
+            inputs = job.get("with")
+            if (not isinstance(inputs, Mapping)
+                    or " ".join(str(inputs.get("relevant", "")).split()) != "${{ " + relevant + " }}"):
+                problem(RELEASE, line, "tree_tested must use the full-suite status cue for its relevant input")
         for name, file, cap, keys in (
-            ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
+            ("listener", LISTENER, {"attestations", "contents", "id-token", "packages"},
              ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")),
-            # packages: release-envoy-infra.yaml's nats_hub_publish pushes the nats-hub image.
             ("infra", INFRA, {"attestations", "contents", "id-token", "packages"}, ("DEPLOY_KEY",)),
         ):
             if not (found := required_job(RELEASE, name, "must publish inside release-production")):
@@ -1071,8 +1067,9 @@ def check_production() -> None:
     if TREE in loaded and (found := required_job(TREE, "check", "must prove the release source")):
         doc, jobs = loaded[TREE]
         job, line = found
-        if (len(jobs) != 1 or job.get("permissions") != read_only or doc.get("permissions") != {}
-                or job.get("cache-mode") != "none" or "environment" in job
+        if job.get("permissions") != intake_permissions:
+            problem(TREE, line, "production intake must use exactly actions, contents and statuses: read")
+        if (len(jobs) != 1 or doc.get("permissions") != {} or job.get("cache-mode") != "none" or "environment" in job
                 or any(re.search(r"(?<![\w./-])secrets\b", text, re.I) for _, _, text in texts_of(doc))):
             problem(TREE, line, "production intake must be read-only without an Environment, secrets, or cache access")
         steps = job.get("steps") or []

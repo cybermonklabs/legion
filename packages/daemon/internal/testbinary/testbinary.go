@@ -16,9 +16,7 @@ const forbidden = "github.com/testcontainers/"
 // internal/daemon's test binary on a machine that ran 13,000 to 20,000 processes.
 // A test binary pays it at every start, so one that starts itself again
 // pays it at each child; the test that calls this says which starts its package makes. It reads
-// the modules the binary was built from, as `go version -m` prints them. CI's
-// .github/scripts/testcontainers_links.py holds every such binary to the same rule from the
-// outside and names the import chain.
+// the modules the binary was built from, as `go version -m` prints them.
 func LinksNoTestcontainers(t testing.TB) {
 	t.Helper()
 	info, ok := debug.ReadBuildInfo()
@@ -31,7 +29,7 @@ func LinksNoTestcontainers(t testing.TB) {
 	pkg := strings.TrimSuffix(info.Path, ".test")
 	for _, dep := range info.Deps {
 		if strings.HasPrefix(dep.Path, forbidden) {
-			t.Errorf("the test binary of %s links %s %s, and every start of it pays that module's package init; `go list -deps -test -f '{{.ImportPath}} {{.Imports}}' %s` names the package that imports it, and .github/scripts/testcontainers_links.py the whole chain", pkg, dep.Path, dep.Version, pkg)
+			t.Errorf("the test binary of %s links %s %s; `go list -deps -test -f '{{.ImportPath}} {{.Imports}}' %s` lists its imports", pkg, dep.Path, dep.Version, pkg)
 		}
 	}
 }

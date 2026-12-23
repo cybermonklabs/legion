@@ -1,8 +1,8 @@
-/** `bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>] [--via job|local]`:
+/** `bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>]`:
  *  a planted fault fails the tests it is planted for, each with the failure it is planted to cause.
  *
  *  - `--patch <file>`: the fault, a patch that applies from the repository root with
- *    `patch --batch --forward --fuzz=0 -p1`, as `e2e_planted_faults_apply` applies it.
+ *    `patch --batch --forward --fuzz=0 -p1`.
  *  - `--transplant <sha>`: the fault is that commit's change, `git diff <sha>^1 <sha>`, applied with
  *    `git apply --3way`: the merge-group change of a defect that once reached the queue.
  *  - `--expect <json>`: a file, or the JSON itself, naming each destination and the tests the fault
@@ -13,25 +13,18 @@
  *    (`e2e/tools/row-identity.ts`). A Bun identity is `<test file> › <test name>` of its JUnit
  *    case, with the describe titles between them where a name alone is ambiguous. A Go identity is
  *    the test's name with its subtest, `TestName/subtest`.
- *  - `--base <sha>`: the tree the fault is planted in, the head whose test harness stays the
- *    head's (default: HEAD). `--via job` runs at that commit as GitHub has it, so push it first.
- *  - `--via job` (default): one build Job runs every destination's target, through
- *    `e2e/tools/browser-job.sh`. `--via local` runs `bazel test` of each target on this machine,
- *    with its own output base under the run's temporary directory; the Bun and Go targets with a
- *    `--test_filter` of the expected tests. A whole browser suite runs only through a Job.
+ *  - `--base <sha>`: the commit the fault is planted in (default: HEAD).
  *
- *  The tool makes a private worktree at `--base` under a temporary directory, applies the change
- *  there (to its index alone for a Job, which checks the base out itself, so a change that does
- *  not apply stops the run before any Job), runs the targets, and reads
- *  each one with its own runner's record: a browser target's blob reports merged with
- *  `bunx playwright merge-reports --reporter=json`, a Bun or Go target's `test.xml`. The worktree
- *  and the directory are removed at exit.
+ *  The tool makes a private worktree at `--base`, applies the change there, and runs `bazel test`
+ *  for each target in a private output base. It sets `--test_filter` for Bun and Go targets.
+ *  It reads each runner's record: the merged Playwright blob reports or Bun and Go's `test.xml`.
+ *  The worktree and temporary directory are removed at exit.
  *
  *  Exit 0 only when every expected test matched at least one result, every target's setup
  *  succeeded, and each expected test failed with its declared assertion on every attempt. Exit 1
  *  names each expected test that matched nothing, passed (a row that failed and then passed on
  *  retry passed), or failed some other way. Exit 2 on a setup failure, which outranks the rest:
- *  a bad command line, a change that does not apply, a Job that did not run, a target with no
+ *  a bad command line, a change that does not apply, a target with no
  *  test result or one Bazel ended other than PASSED, FAILED or FLAKY, a report that holds an error
  *  outside every row or no row at all, a skipped expected test. */
 import {
@@ -62,13 +55,12 @@ import {
 } from "./row-identity";
 
 const usage =
-  "usage: bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>] [--via job|local]\n" +
+  "usage: bun e2e/tools/planted-fault.ts (--patch <file> | --transplant <sha>) --expect <json> [--base <sha>]\n" +
   "  --patch       the fault: a patch applied from the repository root with patch -p1 --fuzz=0\n" +
   "  --transplant  the fault: that commit's change, git diff <sha>^1 <sha>, applied with git apply --3way\n" +
   '  --expect      a file or JSON: {"runner": "playwright"|"bun"|"go", "target": "//<package>:<name>",\n' +
   '                "tests": [{"id": <identity>, "assertion": <text of the failure>}]}, or a list of them\n' +
-  "  --base        the commit the fault is planted in (default HEAD; --via job needs it pushed)\n" +
-  "  --via         job (default): one build Job through e2e/tools/browser-job.sh; local: bazel test here";
+  "  --base        the commit the fault is planted in (default HEAD)";
 
 const runners = ["playwright", "bun", "go"] as const;
 export type Runner = (typeof runners)[number];
@@ -501,7 +493,6 @@ interface Arguments {
   readonly change: { readonly patch: string } | { readonly transplant: string };
   readonly destinations: readonly Destination[];
   readonly base: string;
-  readonly via: "job" | "local";
 }
 
 function refuse(message: string): never {
@@ -518,7 +509,6 @@ function readArguments(): Arguments {
         expect: { type: "string" },
         patch: { type: "string" },
         transplant: { type: "string" },
-        via: { type: "string" },
       },
       strict: true,
     }).values;
@@ -526,7 +516,7 @@ function readArguments(): Arguments {
     console.error(usage);
     process.exit(2);
   }
-  if (values.expect === undefined || !["job", "local", undefined].includes(values.via)) {
+  if (values.expect === undefined) {
     console.error(usage);
     process.exit(2);
   }
@@ -549,7 +539,6 @@ function readArguments(): Arguments {
         ? { patch: resolve(values.patch) }
         : { transplant: values.transplant as string },
     destinations,
-    via: (values.via ?? "job") as "job" | "local",
   };
 }
 
@@ -574,7 +563,6 @@ function output(command: readonly string[], cwd: string): string {
 }
 
 const packageDirectory = fileURLToPath(new URL("../../", import.meta.url));
-const browserJob = fileURLToPath(new URL("./browser-job.sh", import.meta.url));
 
 /** The merged JSON report of one target's blob reports, written beside the run. */
 function mergedReport(logs: string, label: string, scratch: string): string | undefined {
@@ -583,7 +571,14 @@ function mergedReport(logs: string, label: string, scratch: string): string | un
     return undefined;
   const merged = join(scratch, `${label.replace(/\W+/gu, "_")}.report.json`);
   const result = run(
-    ["bunx", "playwright", "merge-reports", "--reporter=json", blobs],
+    [
+      "bunx",
+      "playwright",
+      "merge-reports",
+      "--config=e2e/playwright.merge.config.cjs",
+      "--reporter=json",
+      blobs,
+    ],
     packageDirectory,
     {
       PLAYWRIGHT_JSON_OUTPUT_NAME: merged,
@@ -624,7 +619,7 @@ if (import.meta.main) {
     // Twice forced, so a worktree that git or a wrapper of it locked on add is removed as well.
     if (existsSync(tree))
       run(["git", "worktree", "remove", "--force", "--force", tree], repository);
-    // Bazel's outputs, and the records a Job copies back, are read-only.
+    // Bazel's outputs are read-only.
     run(["chmod", "-R", "u+w", scratch], repository);
     try {
       rmSync(scratch, { force: true, recursive: true });
@@ -650,27 +645,9 @@ if (import.meta.main) {
   }
   if (readFileSync(change, "utf8").trim() === "")
     refuse(`setup failure: ${named} is empty, so it plants nothing`);
-  // A Job checks out the base itself and applies the change with `git apply --3way`, so a run via
-  // a Job needs only the worktree's index, read at the base, to learn that the change applies: a
-  // checkout of the whole tree is half a gigabyte of files nothing here reads.
-  const indexOnly = args.via === "job";
-  output(
-    [
-      "git",
-      "worktree",
-      "add",
-      "--detach",
-      "--quiet",
-      ...(indexOnly ? ["--no-checkout"] : []),
-      tree,
-      base,
-    ],
-    repository
-  );
-  if (indexOnly) output(["git", "read-tree", base], tree);
-  const applied = indexOnly
-    ? run(["git", "apply", "--cached", ...("patch" in args.change ? [] : ["--3way"]), change], tree)
-    : "patch" in args.change
+  output(["git", "worktree", "add", "--detach", "--quiet", tree, base], repository);
+  const applied =
+    "patch" in args.change
       ? run(["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", change], tree)
       : run(["git", "apply", "--3way", change], tree);
   const transplantHint =
@@ -694,7 +671,7 @@ if (import.meta.main) {
   // A three-way apply of a change the base already holds succeeds and changes nothing; its run
   // would test the base and could only pass. A checkout's new files are staged first, since a
   // diff of the working tree does not see an untracked file.
-  if (!indexOnly) output(["git", "add", "--all"], tree);
+  output(["git", "add", "--all"], tree);
   const changed = run(["git", "diff", "--cached", "--quiet", base], tree);
   if (changed.code === 0) {
     refuse(
@@ -702,74 +679,40 @@ if (import.meta.main) {
         `holds it, so it plants nothing.\n${"patch" in args.change ? "" : transplantHint}`
     );
   }
-  console.error(`planted-fault: ${named}, planted in ${base}, run via ${args.via}`);
+  console.error(`planted-fault: ${named}, planted in ${base}`);
 
   const outcomes: DestinationOutcome[] = [];
-  const browsers = args.destinations.filter((destination) => destination.runner === "playwright");
-  if (args.via === "job") {
-    const records = join(scratch, "out");
-    const labels = [...new Set(args.destinations.map((destination) => destination.target))];
-    const job = Bun.spawnSync(
+  for (const [index, destination] of args.destinations.entries()) {
+    const records = join(scratch, `local-${index}`);
+    mkdirSync(records);
+    const filter = testFilter(destination);
+    const bazel = Bun.spawnSync(
       [
-        "bash",
-        browserJob,
-        "--commit",
-        base,
-        "--targets",
-        labels.join(","),
-        "--patch",
-        change,
-        "--out",
-        records,
+        "bazel",
+        `--output_base=${outputBase}`,
+        "test",
+        `--build_event_json_file=${join(records, "bep.json")}`,
+        "--nozip_undeclared_test_outputs",
+        ...(filter === undefined ? [] : [`--test_filter=${filter}`]),
+        destination.target,
       ],
-      { cwd: repository, stderr: "inherit", stdout: "inherit" }
+      { cwd: tree, stderr: "inherit", stdout: "inherit" }
     );
-    if (job.exitCode !== 0)
-      refuse(`setup failure: e2e/tools/browser-job.sh exited ${job.exitCode}, so no target ran`);
+    writeFileSync(join(records, "bazel-exit"), `${bazel.exitCode}\n`);
+    symlinkSync(
+      output(["bazel", `--output_base=${outputBase}`, "info", "bazel-testlogs"], tree),
+      join(records, "testlogs")
+    );
     const reports = new Map<string, string>();
-    for (const destination of browsers) {
-      // browser-job.sh merges each target's blob reports in the pod, with the image's own
-      // Playwright, into reports/<name>.json.
-      const own = join(records, "reports", `${destination.target.split(":")[1]}.json`);
-      const merged = existsSync(own)
-        ? own
-        : mergedReport(testlogsOf(records, destination.target), destination.target, scratch);
+    if (destination.runner === "playwright") {
+      const merged = mergedReport(
+        testlogsOf(records, destination.target),
+        destination.target,
+        scratch
+      );
       if (merged !== undefined) reports.set(destination.target, merged);
     }
-    outcomes.push(...judgeRecords(args.destinations, records, reports));
-  } else {
-    for (const [index, destination] of args.destinations.entries()) {
-      const records = join(scratch, `local-${index}`);
-      mkdirSync(records);
-      const filter = testFilter(destination);
-      const bazel = Bun.spawnSync(
-        [
-          "bazel",
-          `--output_base=${outputBase}`,
-          "test",
-          `--build_event_json_file=${join(records, "bep.json")}`,
-          "--nozip_undeclared_test_outputs",
-          ...(filter === undefined ? [] : [`--test_filter=${filter}`]),
-          destination.target,
-        ],
-        { cwd: tree, stderr: "inherit", stdout: "inherit" }
-      );
-      writeFileSync(join(records, "bazel-exit"), `${bazel.exitCode}\n`);
-      symlinkSync(
-        output(["bazel", `--output_base=${outputBase}`, "info", "bazel-testlogs"], tree),
-        join(records, "testlogs")
-      );
-      const reports = new Map<string, string>();
-      if (destination.runner === "playwright") {
-        const merged = mergedReport(
-          testlogsOf(records, destination.target),
-          destination.target,
-          scratch
-        );
-        if (merged !== undefined) reports.set(destination.target, merged);
-      }
-      outcomes.push(...judgeRecords([destination], records, reports));
-    }
+    outcomes.push(...judgeRecords([destination], records, reports));
   }
 
   for (const line of outcomeLines(outcomes)) console.log(line);
