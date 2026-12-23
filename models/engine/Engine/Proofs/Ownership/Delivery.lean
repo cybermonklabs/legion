@@ -140,6 +140,7 @@ private theorem nativeBasisGuard {s : RuleRunner.State} {t : TimedFleet.State} {
   have shape := permits
   rw [RuleRunner.Rules.permitsNativeFleet, config] at shape
   exact fun x y old new => (shape.2 x y old new).2
+  all_goals intro _ impossible; cases impossible
 
 private theorem observedDelivery {s t : TimedFleet.State} {e}
     (move : AdmissionControls.DispatchObservation s e t) :

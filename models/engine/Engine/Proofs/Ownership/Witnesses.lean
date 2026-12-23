@@ -394,27 +394,12 @@ private theorem trainIdleBase {n : Nat} {action : Fleet.Action} {next : Fleet.St
       cases h
     all_goals
       cases move
-      cases ‹V7.Step _ _ _ _› <;> first
-      | (have evidence : ∃ id duty, (fleet (trainIdle n)).engine.pending id = some duty := by
-           refine ⟨_, _, ?_⟩
-           assumption
-         obtain ⟨_, _, h⟩ := evidence
-         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
-      | (have evidence : ∃ key choice, (fleet (trainIdle n)).engine.parentChoices key = some choice := by
-           refine ⟨_, _, ?_⟩
-           assumption
-         obtain ⟨_, _, h⟩ := evidence
-         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
-      | (have evidence : ∃ key choice, (fleet (trainIdle n)).engine.decisions key = some choice := by
-           refine ⟨_, _, ?_⟩
-           assumption
-         obtain ⟨_, _, h⟩ := evidence
-         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
-      | (have evidence : ∃ key, ((fleet (trainIdle n)).engine.owed key).isSome := by
-           refine ⟨_, ?_⟩
-           assumption
-         obtain ⟨_, h⟩ := evidence
-         unfold fleet trainIdle at h; rw [tickFleet] at h; cases h)
+      cases ‹V7.Step _ _ _ _› <;> expose_names
+      all_goals
+        first | have impossible := sent | have impossible := decided | have impossible := received
+        unfold fleet trainIdle at impossible
+        rw [tickFleet] at impossible
+        cases impossible
 
 private theorem trainIdleTimed {n : Nat} {event : TimedFleet.Event} {next : TimedFleet.State}
     (move : TimedFleet.Step (trainIdle n).fleet .dispatch event next) (selected : DispatchTimed event) :
@@ -518,10 +503,10 @@ private theorem trainNoDispatch {n : Nat} {event : RuleRunner.Event} {next : Rul
   case finalization =>
     expose_names
     cases event <;> simp at selected
-    have original : NativeFinalization.Step _ _ .dispatch (.publish _ _) _ _ := by
-      simpa only [show decide (Original.fleet = Audit.Variant.acceptsSelfPass) = false by decide] using move
-    have found := NativeFinalization.Step.publishEffects original |>.2.1
-    have missing := (original.publishedAt_iff _ _).mpr rfl |>.1
+    cases move
+    expose_names
+    have found : (trainIdle n).native.finalization.recorded key = some result := by assumption
+    have missing : (trainIdle n).native.finalization.published key = none := by assumption
     rw [fields.2.2.2.1] at found missing
     change put (fun _ => none) delivery (some Result.landedProtected) _ = some _ at found
     change put (fun _ => none) delivery (some Result.landedProtected) _ = none at missing
