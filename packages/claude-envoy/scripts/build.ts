@@ -17,7 +17,8 @@
 // scripts/build-inputs.txt must name every file this build reads, since
 // release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers that list and a build input missing from it is
 // one no release bumps a version for. tests/build-inputs.test.ts checks it against what
-// buildBundles and buildLegionPlugin report reading; a file this script reads by path or
+// buildBundles and buildLegionPlugin report reading, which `--out` records where
+// CLAUDE_ENVOY_BUILD_READS names a file (`buildOut`); a file this script reads by path or
 // imports from outside the listed packages (.bun-version, scripts/third-party-notices.ts, the
 // scripts it runs) is listed by hand.
 import { existsSync } from "node:fs"
@@ -29,6 +30,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises"
@@ -635,15 +637,30 @@ async function outRefusal(out: string): Promise<string | null> {
 /** `out` as a runnable plugin directory: the package's plugin files, with each `skills/<name>`
  *  link to the repository's skill copied as the files it points at (file modes kept, so
  *  `bin/dispatch` stays executable) and its package.json as `pluginManifest()`, then a fresh
- *  `dist/` and `legion/`. */
+ *  `dist/` and `legion/`.
+ *
+ *  Where CLAUDE_ENVOY_BUILD_READS names a file, it also writes there what the two halves read,
+ *  `{ "bundles": [...], "legion": [...] }`, each path from the repository's root and sorted, which
+ *  tests/build-inputs.test.ts reads; a failed build leaves no record there. The record is no file
+ *  of `out` and no argument: the release publishes `out`'s dist/ and legion/, check-built refuses
+ *  any other member of their tar, and verify-build.sh runs `--out` itself. */
 async function buildOut(out: string): Promise<void> {
+  const record = process.env["CLAUDE_ENVOY_BUILD_READS"]
+  if (record) await rm(record, { force: true })
   await mkdir(out, { recursive: true })
   for (const source of PLUGIN_SOURCES) {
     await cp(join(packageRoot, source), join(out, source), { recursive: true, dereference: true })
   }
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
-  await buildBundles(join(out, "dist"))
-  await buildLegionPlugin(join(out, "legion"))
+  const bundles = await buildBundles(join(out, "dist"))
+  const legion = await buildLegionPlugin(join(out, "legion"))
+  if (!record) return
+  const reads = Object.entries({ bundles, legion }).map(([half, paths]) => [
+    half,
+    paths.map((path) => relative(repoRoot, path)).sort(),
+  ])
+  await mkdir(dirname(record), { recursive: true })
+  await writeFile(record, `${JSON.stringify(Object.fromEntries(reads), null, 2)}\n`)
 }
 
 /** What the Codex plugin, `@sjawhar/codex-envoy`, takes from `codex/`: its npm

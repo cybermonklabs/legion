@@ -14,7 +14,8 @@
 #   .gitattributes files and the .github paths) are not among them, as no plugin's version
 #   arguments carry theirs: a lockfile or runner change alone releases nothing, and the next
 #   source commit publishes whatever it built.
-# - tests/build-inputs.test.ts, which runs the build and fails when a file the bundles or the
+# - tests/build-inputs.test.ts, which reads the build's record of what it read (build.ts --out
+#   with CLAUDE_ENVOY_BUILD_READS set) and fails when a file the bundles or the
 #   Legion plugin read is not matched: each bundle's sources, the manifest, tsconfig and license
 #   files of each workspace package they reach, the lockfile, root manifest and patches that decide
 #   what bun install puts in node_modules, and the skills and agents buildLegionPlugin reads. The
