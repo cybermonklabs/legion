@@ -228,7 +228,7 @@ const LegionStateIntake = 1
 // and prune delete a process's row there with its server_processes row; a row that an earlier
 // build's delete of a server_processes row leaves behind counts for nothing, since every reader
 // reads from the live server_processes rows.
-const VersionForms = 2
+const VersionForms = 1
 
 // selectEarlierLegionIntake finds a row at legion_state_intake 0 whose heartbeat is within
 // $1 seconds of the database's now().
