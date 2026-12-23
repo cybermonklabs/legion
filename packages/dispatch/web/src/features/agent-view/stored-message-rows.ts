@@ -287,10 +287,6 @@ function shellReported(message: StreamMessage): StreamMessage {
   return message;
 }
 
-/** Each person's turn's row as `shellReported` gives it, by the converted message, which
- *  `toThreadMessages` keeps while its frame is unchanged. */
-const REPORTED = new WeakMap<StreamMessage, StreamMessage>();
-
 /** Each tagged turn that is a person's `!command` report, as their line and the report in a
  *  terminal part (`shellReported`): the parts the stored command draws in (`shellContent`), so the
  *  row has that form before any stored read names the command. */
@@ -300,12 +296,7 @@ export function withShellReports(
 ): StreamMessage[] {
   for (const [index, message] of stream.entries()) {
     if (turns.get(message.id)?.via !== "turn") continue;
-    let reported = REPORTED.get(message);
-    if (reported === undefined) {
-      reported = shellReported(message);
-      REPORTED.set(message, reported);
-    }
-    stream[index] = reported;
+    stream[index] = shellReported(message);
   }
   return stream;
 }

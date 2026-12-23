@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 
 import { nextFrame } from "../../__tests__/frames";
@@ -107,6 +107,52 @@ test("a thread behind the one in front lays no held box out until it comes in fr
     layouts.inFront(true);
     await waitFor(() => expect(watched.marks()).toEqual(["kept+", "kept-"]));
   } finally {
+    layouts.inFront(false);
+    watched.stop();
+  }
+});
+
+test("a held box whose estimate changes after it was laid out is laid out again, as one whose words changed", async () => {
+  const layouts = heldLayouts();
+  const watched = watchMarks();
+  try {
+    const held = box("held", 2_000);
+    held.style.containIntrinsicBlockSize = "auto 40px";
+    layouts.add(held);
+    layouts.inFront(true);
+    await waitFor(() => expect(watched.marks()).toEqual(["held+", "held-"]));
+
+    held.style.containIntrinsicBlockSize = "auto 60px";
+    await waitFor(() => expect(watched.marks()).toEqual(["held+", "held-", "held+", "held-"]));
+  } finally {
+    layouts.inFront(false);
+    watched.stop();
+  }
+});
+
+test("a thread whose own layout takes as long after one box as after many lays more boxes out each frame, not fewer", async () => {
+  const layouts = heldLayouts();
+  const watched = watchMarks();
+  // The page's clock, which only a layout of the thread moves.
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    for (let index = 0; index < 100; index += 1) {
+      const held = box(`held-${index}`, 2_000 + index * 50);
+      const rect = held.getBoundingClientRect;
+      // A read after the layout ahead marked boxes lays the whole thread out, in 30 ms.
+      held.getBoundingClientRect = () => {
+        if (held.hasAttribute(HELD_LAYOUT_ATTRIBUTE)) clock += 30;
+        return rect();
+      };
+      layouts.add(held);
+    }
+    layouts.inFront(true);
+    // The frame that draws the boxes, then 4, 8, 16, 32 and 64 boxes a frame.
+    for (let frame = 0; frame < 6; frame += 1) await nextFrame();
+    expect(watched.marks().filter((mark) => mark.endsWith("+"))).toHaveLength(100);
+  } finally {
+    now.mockRestore();
     layouts.inFront(false);
     watched.stop();
   }

@@ -5,7 +5,7 @@ import { type ReactNode, useContext, useMemo } from "react";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions } from "../native-question";
-import { callMember } from "../thread-runs";
+import { callMember, type RunsStore } from "../thread-runs";
 import { type Held, XS_LINE_PX } from "../turn-frames";
 import {
   CALL_BOX_WORDS_INDENT,
@@ -23,7 +23,7 @@ import { LeftOut } from "./left-out";
 import { FormWords } from "./question-form";
 import { TerminalBlock } from "./terminal-block";
 import { ToolFallback, ToolFallbackResult } from "./tool-fallback";
-import { RunMemberBox } from "./tool-group";
+import { HELD_RUN_LINE, RunMemberBox } from "./tool-group";
 
 /** What each kind is called in a call's header. */
 export const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
@@ -117,11 +117,17 @@ function HeldToolPart({
   );
 }
 
-/** A call `part` in its turn's held form (`HeldToolPart`): one line. */
+/** A call `part` in its turn's held form (`HeldToolPart`): one line, under its run's line where it
+ *  is the first of a run, and none where its run is folded, which hides it until found; by the
+ *  thread's `runs` (`useHeldRuns`). */
 export function heldCall(
-  part: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">
+  part: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">,
+  runs: RunsStore
 ): Held {
-  return { height: HELD_CALL_LINE.down + XS_LINE_PX, node: <HeldToolPart {...part} /> };
+  const view = runs.view(callMember(part.toolCallId));
+  const line = view?.first === true ? HELD_RUN_LINE.down : 0;
+  const own = view?.open === false ? 0 : HELD_CALL_LINE.down + XS_LINE_PX;
+  return { height: line + own, node: <HeldToolPart {...part} /> };
 }
 
 interface CallProps {

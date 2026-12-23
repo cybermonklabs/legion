@@ -110,6 +110,17 @@ export function useContinuedTurn(key: string): boolean {
   return useSyncExternalStore(store.subscribe, continued, continued);
 }
 
+/** The thread's runs as a held turn reads them for its estimate of its calls' height
+ *  (`heldCall`): in the render that draws it, which reads the runs that render computed
+ *  (`RunsProvider`). */
+export function useHeldRuns(): RunsStore {
+  return useContext(RunsContext);
+}
+
+/** The class of a held run's line, and its height in px, which its first call's estimate counts
+ *  (`heldCall`): the height a press needs, as its control has. */
+export const HELD_RUN_LINE = { className: "flex min-h-11 items-center", down: 44 } as const;
+
 /**
  * One call or notice in its box, the same element whether or not it is a member of a run, so a
  * call that the next call of its kind makes a member keeps its element and what the person opened
@@ -157,7 +168,7 @@ export function RunMemberBox({
               the flex gap does not. */}
           {held ? (
             <span
-              className={`flex min-h-11 items-center text-sm font-medium ${textSecondaryOnCanvas}`}
+              className={`${HELD_RUN_LINE.className} text-sm font-medium ${textSecondaryOnCanvas}`}
             >
               {view.label}
             </span>

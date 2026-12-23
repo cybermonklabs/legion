@@ -26,6 +26,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import { PICTURE_PLACEHOLDER } from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
+import { sameValue } from "./kept-rows";
 import { type RenderableFrame, readRenderableFrame } from "./renderable-frame";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make
@@ -763,28 +764,6 @@ interface Converted extends ConversionInputs {
 /** Each message's last conversion, by the frame's message object: a conversation change keeps
  *  the object of every message it does not change. */
 const CONVERTED = new WeakMap<AgentStreamMessage, Converted>();
-
-/** Whether two plain values hold the same data: one primitive, two dates of one time, or two
- *  arrays or objects whose own entries are each the same. */
-export function sameValue(left: unknown, right: unknown): boolean {
-  if (Object.is(left, right)) return true;
-  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
-    return false;
-  }
-  if (left instanceof Date || right instanceof Date) {
-    return left instanceof Date && right instanceof Date && left.getTime() === right.getTime();
-  }
-  if (Array.isArray(left) !== Array.isArray(right)) return false;
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every(
-      (key) =>
-        Object.hasOwn(right, key) &&
-        sameValue((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key])
-    )
-  );
-}
 
 /** `message` as assistant-ui renders it (`toThreadMessages`), from it and `inputs` alone; none
  *  where it draws no row. */

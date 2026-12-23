@@ -6,7 +6,7 @@ import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { thePageLeftItThere } from "../doc/readers-place";
 import type { LivePlace } from "./live-views";
-import { HELD_LAYOUT_ATTRIBUTE } from "./readers-line";
+import { HELD_LAYOUT_ATTRIBUTE, TURN_PART_ATTRIBUTE } from "./readers-line";
 import {
   atLiveEnd,
   LIVE_SCROLL_FLOOR,
@@ -201,6 +201,8 @@ function installHitTest(geometry: Geometry): () => void {
       (drawn) => offset >= drawn.top && offset < drawn.top + drawn.height
     );
     if (hit === undefined) return null;
+    // A turn the browser skips the contents of as it comes on screen is hit as its own box.
+    if (hit.turn.hasAttribute("data-skipped")) return hit.turn;
     let partTop = hit.top;
     for (const part of partsOf(hit.turn)) {
       if (offset < partTop + heightOf(part)) return part;
@@ -275,8 +277,9 @@ interface LiveFollowHarness {
   /** Whether the hook reports the viewport following the live end. */
   readonly atEnd: () => boolean;
   readonly count: () => number;
-  /** A hold on the reader's line, as a part that comes near the reader takes one. */
-  readonly holdLine: () => () => void;
+  /** A hold on the reader's line, as a part that comes near the reader takes one, or a turn that
+   *  swaps from its held form (`kind`). */
+  readonly holdLine: (kind?: "swap") => () => void;
   readonly jumpToEnd: () => void;
   /** A layout change, with the browser's clamp applied but no scroll event dispatched yet. */
   readonly layout: (change: Partial<Geometry>) => void;
@@ -354,7 +357,7 @@ function startHarness(
   return {
     atEnd: () => read().atEnd,
     count: () => read().newCount,
-    holdLine: () => read().holdLine(),
+    holdLine: (kind) => read().holdLine(kind),
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
@@ -1034,6 +1037,60 @@ test("growth during the reader's scroll of another box is held when that scroll 
   }
 });
 
+test("a block under the reader's line that shrinks during their wheel scroll while a hold is out keeps the line once that scroll ends, so it stays put as it grows back", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.holdLine();
+    // The reader's wheel leaves the middle of the viewport in `c`, 70 px under the top edge, and
+    // `c` shrinks 60 px meanwhile, so the middle now stands in `d`.
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 130 });
+    await formatIn(live, { c: -60 }, "c");
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "c")).toBe(70);
+
+    // `c` grows back: a line moved to `d` would carry `c` 60 px up.
+    await formatIn(live, { c: 0 }, "c");
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "c")).toBe(70);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a hold taken while the reader's wheel may still be moving the page, after a turn above their reading line was laid out taller, holds the words where their last scroll left them", async () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    // The reader's wheel leaves `c` 70 px under the top edge, the reading line, 100 px under it, in
+    // `c`. Then the browser lays out `b` above it 40 px taller than it stood, as a held turn that
+    // comes on screen, before a turn coming near takes its hold to swap.
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ scrollTop: 130 });
+    live.layout({ grown: { b: 40 } });
+    live.holdLine("swap");
+    expect(offsetOf(live, "c")).toBe(110);
+
+    frames.frame();
+    frames.frame();
+    frames.frame();
+    await settle();
+    expect(offsetOf(live, "c")).toBe(70);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
 test("a press while parts format takes the line at what the reader pressed, so it stays put", async () => {
   const live = startHarness([...SIX]);
 
@@ -1067,6 +1124,173 @@ test("a press on no turn, or a key whose focus is off the screen, leaves the lin
     expect(offsetOf(live, "c")).toBe(80);
   } finally {
     live.stop();
+  }
+});
+
+/** The line height of a part's words in the rows below: each line of a part's text is one line of
+ *  this height under the part's top. */
+const WORDS_LINE_PX = 20;
+
+/** Where the character at `offset` of `text` stands, as the browser reports it: a line under its
+ *  part's top for each line break before it. */
+function charTop(text: Text, offset: number): number {
+  const part = text.parentElement;
+  if (part === null) throw new Error("the words stand in no part");
+  const breaks = text.data.slice(0, offset).split("\n").length - 1;
+  return part.getBoundingClientRect().top + breaks * WORDS_LINE_PX;
+}
+
+/** The box of a range of a part's words, as a browser answers it: happy-dom answers none. */
+function installWords(): () => void {
+  const rects = spyOn(Range.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Range
+  ) {
+    const text = this.startContainer;
+    return text instanceof Text ? box(charTop(text, this.startOffset), WORDS_LINE_PX) : box(0, 0);
+  });
+  return () => rects.mockRestore();
+}
+
+/** A part of a turn, `index` among its message's parts, drawn `height` px tall, holding `words`. */
+function partOf(index: number, height: number, words = ""): HTMLElement {
+  const part = document.createElement("div");
+  part.setAttribute(TURN_PART_ATTRIBUTE, String(index));
+  part.setAttribute("data-height", String(height));
+  if (words !== "") part.append(words);
+  return part;
+}
+
+/** Where `word` stands from the viewport's top edge in the words of `part`. */
+function wordTop(live: LiveFollowHarness, part: Element, word: string): number {
+  const text = part.firstChild;
+  if (!(text instanceof Text)) throw new Error("the part holds no words");
+  const range = document.createRange();
+  range.setStart(text, text.data.indexOf(word));
+  return range.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top;
+}
+
+const ANSWER_LINES = Array.from({ length: 20 }, (_, index) => `line ${index}`);
+
+/** The reader's own wheel to `scrollTop`, ended: the frame of its scroll and two with none
+ *  (`heldFrames`). */
+async function wheelTo(
+  live: LiveFollowHarness,
+  frames: { frame: () => void },
+  scrollTop: number
+): Promise<void> {
+  window.dispatchEvent(new Event("wheel"));
+  live.scroll({ scrollTop });
+  frames.frame();
+  frames.frame();
+  frames.frame();
+  await settle();
+}
+
+/** `c`'s full form: its reasoning 40 px taller than held, and its answer with a blank line between
+ *  each two of its lines, so `line 12` stands 240 px further into the part. */
+function swappedC(): HTMLElement {
+  const full = document.createElement("div");
+  full.setAttribute("data-message-id", "c");
+  full.append(partOf(0, 100), partOf(1, 800, ANSWER_LINES.join("\n\n")));
+  return full;
+}
+
+// `c` draws 60 px of reasoning, then an answer of twenty lines of words, 400 px, from 260 px into
+// the transcript. At `scrollTop` 405 the reading line, 100 px under the viewport's top edge, runs
+// through `line 12`, whose top stands 95 px under it, and the middle of the viewport, 150 px under
+// it, through `line 14`, at 135 px.
+
+test("a turn that swaps while the reading line the reader scrolled to stands deep in one of its tall parts keeps the words at that line where they stood, however its full form draws the words above them", async () => {
+  const frames = heldFrames();
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+
+  try {
+    const held = drawnTurn(live, "c");
+    held.append(partOf(0, 60), partOf(1, 400, ANSWER_LINES.join("\n")));
+    await settle();
+    await wheelTo(live, frames, 405);
+    expect(wordTop(live, held.children[1], "line 12")).toBe(95);
+
+    // Holding the part's top would leave `line 12` 240 px lower.
+    live.holdLine("swap");
+    const full = swappedC();
+    held.replaceWith(full);
+    await settle();
+    expect(wordTop(live, full.children[1], "line 12")).toBe(95);
+  } finally {
+    live.stop();
+    restoreWords();
+    frames.restore();
+  }
+});
+
+test("a turn whose contents the browser skips as it comes on screen, so a hit test lands on its own box, keeps the words at the reading line deep in its part where they stood across its swap", async () => {
+  const frames = heldFrames();
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+
+  try {
+    const held = drawnTurn(live, "c");
+    held.append(partOf(0, 60), partOf(1, 400, ANSWER_LINES.join("\n")));
+    await settle();
+    await wheelTo(live, frames, 405);
+    held.setAttribute("data-skipped", "");
+
+    live.holdLine("swap");
+    const full = swappedC();
+    held.replaceWith(full);
+    await settle();
+    expect(wordTop(live, full.children[1], "line 12")).toBe(95);
+  } finally {
+    live.stop();
+    restoreWords();
+    frames.restore();
+  }
+});
+
+test("a turn that swaps after a jump none of the reader's inputs made, as a link or a find, keeps the top of the turn at the reading line where the jump put it", async () => {
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+
+  try {
+    const held = drawnTurn(live, "c");
+    held.append(partOf(0, 60), partOf(1, 400, ANSWER_LINES.join("\n")));
+    await settle();
+    live.scroll({ scrollTop: 405 });
+    expect(offsetOf(live, "c")).toBe(-205);
+
+    // Holding the words at the reading line would carry `c` 280 px up.
+    live.holdLine("swap");
+    held.replaceWith(swappedC());
+    await settle();
+    expect(offsetOf(live, "c")).toBe(-205);
+  } finally {
+    live.stop();
+    restoreWords();
+  }
+});
+
+test("a part whose words format taller above the reader's line while a hold is out keeps the words at that line where they stood", async () => {
+  const restoreWords = installWords();
+  const live = startHarness([...SIX]);
+
+  try {
+    const answer = partOf(1, 400, ANSWER_LINES.join("\n"));
+    drawnTurn(live, "c").append(partOf(0, 60), answer);
+    await settle();
+    live.scroll({ scrollTop: 405 });
+    live.holdLine();
+    expect(wordTop(live, answer, "line 14")).toBe(135);
+
+    // The answer's body formats in place, a blank line between each two of its lines.
+    answer.setAttribute("data-height", "800");
+    answer.replaceChildren(ANSWER_LINES.join("\n\n"));
+    await settle();
+    expect(wordTop(live, answer, "line 14")).toBe(135);
+  } finally {
+    live.stop();
+    restoreWords();
   }
 });
 

@@ -1,8 +1,7 @@
 import { type ThreadMessage, useAuiState } from "@assistant-ui/react";
-import { useQueryClient } from "@tanstack/react-query";
 import { type CSSProperties, memo, type ReactNode, useContext, useRef } from "react";
 import { heldWords } from "../refs/held-text";
-import { cachedReferenceNames } from "../refs/held-text-references";
+import { useCachedReferenceNames } from "../refs/held-text-references";
 import type { ReferenceNameLookup } from "../refs/markdown-engine";
 import { DeletedBody } from "../refs/PostMarks";
 import {
@@ -22,10 +21,11 @@ import {
   personPartOf,
   useCorrection,
 } from "./parts/stored-message";
-import { useContinuedTurn } from "./parts/tool-group";
+import { useContinuedTurn, useHeldRuns } from "./parts/tool-group";
 import { heldCall } from "./parts/tool-parts";
 import { heldText, sessionPartOf } from "./parts/turn-parts";
 import { ReasoningThread } from "./reasoning-body";
+import type { RunsStore } from "./thread-runs";
 import {
   AssistantFrame,
   BUBBLE_INSET,
@@ -53,9 +53,10 @@ import {
  * plain text, line breaks kept, each part in its `TurnPart` as its own module holds it beside its
  * full component: the author line, an answer's and a reasoning part's words without their
  * Markdown marks (`heldWords`), each reference the page's cache names drawn by that name where
- * the full form names it, once its turn has settled (`cachedReferenceNames`), the reasoning muted
- * beside a bar, each call one muted line, an event's sender and the words its row shows; no
- * per-message state, no Markdown and no control.
+ * the full form names it, once its turn has settled, and drawn again as a read it was named from
+ * answers anew (`useCachedReferenceNames`), the reasoning muted beside a bar, each call one muted
+ * line, an event's sender and the words its row shows; no per-message state, no Markdown and no
+ * control.
  * Its text blocks say their formatting is owed (`data-markdown-pending`), and its reasoning blocks
  * that they are held (`data-markdown-held`), as a held reasoning part's block does
  * (`ReasoningBody`). Why its words are drawn as plain text is the reading list's
@@ -88,12 +89,13 @@ function heldParts(
 }
 
 /** A part of a turn the session wrote, held, in a column `width` px wide, its references drawn by
- *  the `names` known, none while the session writes it: a picture draws nothing, having no
- *  words. */
+ *  the `names` known, none while the session writes it, its calls by the thread's `runs`: a
+ *  picture draws nothing, having no words. */
 function heldSessionPart(
   part: Content[number],
   width: number | null,
-  names: ReferenceNameLookup | undefined
+  names: ReferenceNameLookup | undefined,
+  runs: RunsStore
 ): Held | null {
   const drawn = sessionPartOf(part);
   switch (drawn?.type) {
@@ -102,7 +104,7 @@ function heldSessionPart(
     case "reasoning":
       return heldReasoning(drawn.text, width, names);
     case "tool-call":
-      return heldCall(drawn);
+      return heldCall(drawn, runs);
     default:
       return null;
   }
@@ -113,7 +115,7 @@ function heldSessionPart(
 function heldPersonPart(
   part: Content[number],
   width: number | null,
-  names: ReferenceNameLookup
+  names: ReferenceNameLookup | undefined
 ): Held | null {
   const drawn = personPartOf(part);
   if (drawn === undefined) return null;
@@ -136,7 +138,7 @@ function heldPersonPart(
 function useHeldPersonParts(width: number | null): { height: number; nodes: ReactNode[] } {
   const content = useAuiState((state) => state.message.content);
   const { deleted } = useCorrection();
-  const names = cachedReferenceNames(useQueryClient());
+  const names = useCachedReferenceNames(true);
   const inPlace = deletedInPlace(holdsStored(content), deleted);
   return inPlace === null
     ? heldParts(content, (part) => heldPersonPart(part, width, names))
@@ -196,9 +198,9 @@ function HeldAssistantTurn({ box, turn }: { box: HeldBox; turn: string }): React
   const continued = useContinuedTurn(turn);
   const { width } = useContext(ReasoningThread);
   const running = useAuiState((state) => state.message.status?.type === "running");
-  const client = useQueryClient();
-  const names = running ? undefined : cachedReferenceNames(client);
-  const held = heldParts(content, (part) => heldSessionPart(part, width, names));
+  const names = useCachedReferenceNames(!running);
+  const runs = useHeldRuns();
+  const held = heldParts(content, (part) => heldSessionPart(part, width, names, runs));
   const modelLine = model !== undefined && !continued ? XS_LINE_PX : 0;
   return (
     <AssistantFrame

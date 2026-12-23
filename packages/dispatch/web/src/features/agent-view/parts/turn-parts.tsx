@@ -4,9 +4,12 @@ import {
   type ThreadMessage,
   useAuiState,
 } from "@assistant-ui/react";
-import { type ReactNode, useContext, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useContext, useState } from "react";
 
 import { rumTracking } from "../../../lib/rum";
+import { heldWords } from "../../refs/held-text";
+import { cachedReferenceNames } from "../../refs/held-text-references";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AGENT_IMAGES_PART, type AgentImagesData } from "../conversation";
@@ -26,7 +29,12 @@ import { ToolPart } from "./tool-parts";
  *  re-parse reads the whole turn so far (about 3.6 ms per KB), so the text is read once per
  *  animation frame (`useFrameCoalesced`) rather than once per delta: the publisher sends at most
  *  ten snapshots a second, and a frame is the most anyone can see anyway. A module constant, as
- *  `Reasoning` is: a component minted per render would remount every part. */
+ *  `Reasoning` is: a component minted per render would remount every part.
+ *
+ *  Drawn as its turn swaps from its held form, under the hold the swap handed over
+ *  (`TurnHoldsTheLine`), it draws its held words in their place until its body has formatted, and
+ *  only then its body: a body whose parse is owed holds its raw Markdown, its line breaks dropped
+ *  and its marks shown, so the words would reflow twice under the reader's line. */
 // Resolve references from the settled text prop in the same commit. The coalesced draft can
 // still end in a partial address even when the turn's status is already complete.
 // No `source` here or on the reasoning (`reasoning-body.tsx`): why a session's own turn is no
@@ -35,14 +43,20 @@ import { ToolPart } from "./tool-parts";
 export const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const turnHoldsTheLine = useContext(TurnHoldsTheLine);
+  const client = useQueryClient();
+  const [swapped] = useState(turnHoldsTheLine && !running);
+  const [formatted, setFormatted] = useState(!swapped);
+  const showBody = useCallback(() => setFormatted(true), []);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
-  return (
+  const body = (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
       elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
       keepsPlace={!turnHoldsTheLine}
       markdown={markdown}
+      onPaintFailed={formatted ? undefined : showBody}
+      onRendered={formatted ? undefined : showBody}
       preservePaintedNodes
       resolveReferences={!running}
       softBreaks="line"
@@ -50,19 +64,31 @@ export const MarkdownText: TextMessagePartComponent = ({ text }) => {
       wholeText
     />
   );
+  if (!swapped) return body;
+  return (
+    <>
+      {formatted ? null : (
+        <HeldTextWords words={heldWords(markdown, cachedReferenceNames(client))} />
+      )}
+      <div hidden={!formatted}>{body}</div>
+    </>
+  );
 };
+
+/** A text part's words without their Markdown marks as its held form draws them, plain text with
+ *  its formatting owed: one element for both its forms, so the swap moves none of its words. */
+function HeldTextWords({ words }: { words: string }): ReactNode {
+  return (
+    <div className={HELD_TEXT} data-markdown-pending="true">
+      {words}
+    </div>
+  );
+}
 
 /** A text part, `words` without their Markdown marks, in its turn's held form: plain text at
  *  `text-sm` in a column `width` px wide, with its formatting owed. */
 export function heldText(words: string, width: number | null): Held {
-  return {
-    height: smLines(words, width) * SM_LINE_PX,
-    node: (
-      <div className={HELD_TEXT} data-markdown-pending="true">
-        {words}
-      </div>
-    ),
-  };
+  return { height: smLines(words, width) * SM_LINE_PX, node: <HeldTextWords words={words} /> };
 }
 
 /** How long this view watched a reasoning part stream, in whole seconds and at least one: from

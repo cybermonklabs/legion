@@ -1945,6 +1945,46 @@ describe("a tool call as the thread hands it to its renderers", () => {
       },
     ]);
   });
+
+  test("a frame about another message hands on the converted object of every message it leaves alone", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "Reading.", false),
+      call(2, "a20", 20),
+    ]);
+    const drawn = toThreadMessages(before);
+    const after = toThreadMessages(applyFrames(before, [message(3, "a30", 30, "Done.", false)]));
+    expect(after).toHaveLength(3);
+    expect(after[0]).toBe(drawn[0]);
+    expect(after[1]).toBe(drawn[1]);
+  });
+
+  test("a subagents frame that changes one call's child converts that call's message again and hands on the converted object of the message whose call's children it leaves alone", () => {
+    const child = (id: string, toolCallId: string, state = "running") => ({
+      id,
+      state,
+      title: id,
+      toolCallId,
+    });
+    const subagents = (seq: number, state: string): unknown => ({
+      kind: "subagents",
+      seq,
+      subagents: [child("own", "a10-call"), child("other", "a20-call", state)],
+      v: 1,
+    });
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call(1, "a10", 10, { kind: "subagent" }),
+      call(2, "a20", 20, { kind: "subagent" }),
+      subagents(3, "running"),
+    ]);
+    const drawn = toThreadMessages(before);
+    const after = applyFrames(before, [subagents(4, "completed")]);
+    const converted = toThreadMessages(after);
+    expect(converted[0]).toBe(drawn[0]);
+    expect(converted[1]).not.toBe(drawn[1]);
+    expect(artifactOf(after, "a20-call")?.children).toEqual([
+      { id: "other", state: "completed", title: "other" },
+    ]);
+  });
 });
 
 // A new chain (a `/clear`, a branch move) replaces the conversation it ends: its turns, its to-do

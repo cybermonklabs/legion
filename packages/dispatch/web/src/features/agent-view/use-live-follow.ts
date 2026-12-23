@@ -32,6 +32,7 @@ import {
   LineHolds,
   lineThrough,
   measuredLine,
+  onThePage,
   placedTurn,
   ROW_CHANGES,
   readingLineAt,
@@ -225,6 +226,10 @@ export function useLiveFollow({
   const reading = useRef<HeldLine | null>(null);
   const readingWidth = useRef(0);
   const widthHeld = useRef(false);
+  // Whether the place was last taken at a scroll none of the reader's inputs made (a link, a
+  // find, a jump of the page's), which a swap's hold answers by the top of the turn at the reading
+  // line (`LineHolds.lineIn`), until the reader's own next scroll or the live end.
+  const jumped = useRef(false);
   const landing = useRef<Landing>(NO_LANDING);
   // Where the box was when an anchored landing last read it, so a move of the reader's own
   // settles the landing.
@@ -280,7 +285,7 @@ export function useLiveFollow({
    *  under the line does not hand it to the turn below. */
   const takeLine = useCallback(
     (element: HTMLElement) => {
-      line.current = holds.lineIn(element);
+      line.current = holds.lineIn(element, jumped.current);
     },
     [holds]
   );
@@ -293,15 +298,12 @@ export function useLiveFollow({
   const keepReading = useCallback(
     (element: HTMLElement) => {
       const kept = reading.current;
-      const onPage = ({ element: on }: HeldLine[number]) => on.isConnected && element.contains(on);
+      const onPage = (point: HeldLine[number]) => onThePage(element, point);
       if (kept === null || !kept.every(onPage)) {
         takeReading(element);
         return;
       }
-      reading.current = measuredLine(
-        element,
-        kept.map(({ element: on }) => on)
-      );
+      reading.current = measuredLine(element, kept);
       readingWidth.current = element.clientWidth;
     },
     [takeReading]
@@ -338,6 +340,7 @@ export function useLiveFollow({
       heldAt.current = null;
       reading.current = null;
       widthHeld.current = false;
+      jumped.current = false;
       takeAsSeen();
       setAtEnd(true);
       setNewCount(0);
@@ -453,6 +456,7 @@ export function useLiveFollow({
       // a row above can grow before it with no DOM change, as a picture loads, ahead of the
       // resize observer: measuring there would take that growth for the reader's place.
       if (wasFollowing || (source === "scroll" && top !== heldAt.current)) {
+        if (source === "scroll") jumped.current = !theReaderIsScrolling();
         remember(rememberTurn(element));
         heldAt.current = element.scrollTop;
         takeLine(element);
@@ -570,7 +574,7 @@ export function useLiveFollow({
       }
       const held = line.current;
       if (held === THE_TOP) return;
-      const onPage = ({ element: on }: HeldLine[number]) => on.isConnected && element.contains(on);
+      const onPage = (point: HeldLine[number]) => onThePage(element, point);
       const relined = held != null && !held.some(onPage) ? relinedTurn(element, held) : null;
       const lineKept = (relined ?? held)?.find(onPage);
       const block = widthHeld.current ? reading.current?.find(onPage) : undefined;
@@ -581,10 +585,7 @@ export function useLiveFollow({
         reading.current = holdTheLine(element, reading.current, block);
         readingWidth.current = element.clientWidth;
         if (held != null) {
-          line.current = measuredLine(
-            element,
-            held.map(({ element: on }) => on)
-          );
+          line.current = measuredLine(element, held);
         }
       } else {
         const turn = placedTurn(element, place);
@@ -620,7 +621,10 @@ export function useLiveFollow({
    *
    * A hold a turn takes to swap from its held form to its full one (`kind` "swap") holds the block
    * at the reading line instead (`LineHolds`). A line whose turn swapped is held by the same part
-   * of the turn's new element (`relinedTurn`).
+   * of the turn's new element (`relinedTurn`). One taken while the reader's own scroll may still
+   * be moving the page holds that block where their last scroll left it (`reading`): the browser
+   * lays out the held turns that scroll brought on screen before their swaps take their holds, and
+   * a line read then would keep the words where those turns' own heights moved them.
    */
   const holdLine = useCallback(
     (kind?: "swap"): (() => void) => {
@@ -628,7 +632,10 @@ export function useLiveFollow({
       const { first, only } = holds.take(swap);
       if (first && viewport !== null && inFront.current && !following.current) {
         if (only) holdPlace(viewport);
-        line.current = holds.lineIn(viewport);
+        line.current =
+          swap && theReaderIsScrolling() && reading.current !== null
+            ? reading.current
+            : holds.lineIn(viewport, jumped.current);
       }
       let held = true;
       return () => {
@@ -807,7 +814,7 @@ export function useLiveFollow({
     element.addEventListener("keydown", pressed, { capture: true, passive: true });
     const stopWatching = watchTheReadersScroll(() => {
       holdPlace(element);
-      takeLine(element);
+      if (!holds.out) line.current = null;
     });
     return () => {
       sizes.disconnect();
@@ -817,7 +824,7 @@ export function useLiveFollow({
       stopWatching();
       resizeWatcher.current = null;
     };
-  }, [holdPlace, holds, moveToLiveEnd, observe, settleRebuild, takeLine, viewport]);
+  }, [holdPlace, holds, moveToLiveEnd, observe, settleRebuild, viewport]);
 
   // One effect for all four inputs, for the reason `use-follow-latest.ts:72-79` documents: a
   // send's own callback and the refreshed transcript land in either order across renders, so an

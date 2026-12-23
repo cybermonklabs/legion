@@ -19,6 +19,7 @@ import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import * as heldText from "../refs/held-text";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
 import type { SendAgainControl, StopPresentation } from "./AgentThread";
 import { type AgentConversation, applyFrames, EMPTY_CONVERSATION } from "./conversation";
@@ -364,6 +365,81 @@ test("a person's `!command` row a frame elsewhere leaves alone is not drawn agai
     expect(heldDraws(words)).toEqual([]);
   } finally {
     words.mockRestore();
+    viewport.restore();
+  }
+});
+
+test("a turn that swaps to its full form under the reader's line shows its answer's held words, not the raw Markdown its body holds while its parse is owed, until that body has formatted", async () => {
+  const viewport = installIntersectionObserver();
+  const worker = installFakeParseWorker();
+  // Long enough for the parse worker, so the body formats only once the row answers its parse.
+  const answer = "**Heron.** A tall bird waits in the shallows.\n\n".repeat(60);
+  const shown = () =>
+    [...turnById("far").querySelectorAll("[data-markdown-pending], .dispatch-markdown")].filter(
+      (body) => body.closest("[hidden]") === null
+    );
+  try {
+    render(
+      <View
+        conversation={applyFrames(EMPTY_CONVERSATION, [
+          said(1, "far", STREAM_AT, answer),
+          ...laterTurns(2),
+          newest(30, "Writing"),
+        ])}
+        stored={[]}
+      />
+    );
+    await waitFor(() => expect(viewport.observed()).toContain(turnById("far")));
+    expect(turnById("far")).toHaveAttribute("data-turn-held", "");
+
+    act(() => viewport.show(turnById("far")));
+    await waitFor(() => expect(turnById("far")).not.toHaveAttribute("data-turn-held"));
+    await act(() => worker.waitForRequests(1));
+    expect(shown().map((body) => body.textContent)).toEqual([heldText.heldWords(answer)]);
+
+    await act(() => worker.answer(0));
+    await waitFor(() =>
+      expect(turnById("far").querySelector("strong")).toHaveTextContent("Heron.")
+    );
+    expect(shown()).toHaveLength(1);
+    expect(turnById("far").querySelector("[data-markdown-pending]")).toBeNull();
+  } finally {
+    restoreParseWorker();
+    viewport.restore();
+  }
+});
+
+test("a held turn whose calls make a folded run is estimated at its run's line, 44 px, and none of its folded calls' lines", async () => {
+  const viewport = installIntersectionObserver();
+  const read = (call: string) =>
+    ({
+      argsText: "{}",
+      kind: "read",
+      toolCallId: call,
+      toolName: "read",
+      type: "tool-call",
+    }) as const;
+  try {
+    render(
+      <View
+        conversation={applyFrames(EMPTY_CONVERSATION, [
+          turnFrame(1, "calls", STREAM_AT, [
+            { text: "Reading the notes.", type: "text" },
+            read("read-1"),
+            read("read-2"),
+            read("read-3"),
+          ]),
+          ...laterTurns(2),
+          newest(30, "Writing"),
+        ])}
+        stored={[]}
+      />
+    );
+    await waitFor(() => expect(viewport.observed()).toContain(turnById("calls")));
+    expect(turnById("calls")).toHaveAttribute("data-turn-held", "");
+    // The words' one line, 20 px, and the run's line.
+    expect((turnById("calls") as HTMLElement).style.containIntrinsicBlockSize).toBe("auto 64px");
+  } finally {
     viewport.restore();
   }
 });

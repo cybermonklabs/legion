@@ -14,18 +14,22 @@ import { ReasoningThread } from "./reasoning-body";
  * read would move those words by however far its estimate was off, until the scroll ends. So each
  * box is laid out once before a scroll can bring it near, at the thread's width: from the frame
  * after it is drawn, the nearest the screen first, a few each frame in which the reader's own
- * scroll is not moving the page, as many as keep the frame's work near `FRAME_TARGET_MS`. The
- * follow hook holds the reader's place across each in the task it is laid out in
- * (`HELD_LAYOUT_ATTRIBUTE`), and the box keeps the height it took when the browser skips its words
- * again (`contain-intrinsic-size: auto`), which goes on skipping the style, layout and paint of a
- * box far from the screen at each later change of the page. A thread behind the one in front lays
- * nothing out: the shell lays it out at a width no reader reads it at.
+ * scroll is not moving the page, as many as keep what they add to the frame's work near
+ * `FRAME_TARGET_MS`. The follow hook holds the reader's place across each in the task it is laid
+ * out in (`HELD_LAYOUT_ATTRIBUTE`), and the box keeps the height it took when the browser skips
+ * its words again (`contain-intrinsic-size: auto`), which goes on skipping the style, layout and
+ * paint of a box far from the screen at each later change of the page. That kept height is stale
+ * once the box's estimate or what it draws changes, as its words do or a run it holds folds, so
+ * such a box is laid out again. A thread behind the one in front lays nothing out: the shell lays
+ * it out at a width no reader reads it at.
  */
 
-/** What the boxes a frame lays out, and the thread's layout around them, take of that frame: the
- *  count doubles while a frame takes less and halves once one takes more than twice as long. The
- *  thread's own layout after a box costs most of a frame's work in a long thread, and about the
- *  same after one box as after several, so a long thread lays out several a frame. */
+/** What the boxes a frame lays out add to that frame's work, over the thread's own layout around
+ *  them: the count doubles while they add less and halves once they add more than twice as much.
+ *  The thread's own layout after a box costs most of a frame's work in a long thread, and about
+ *  the same after one box as after several, so it is counted as the least any frame of the layout
+ *  ahead has taken, and a long thread lays out several boxes a frame, however slow its own layout
+ *  is. */
 const FRAME_TARGET_MS = 8;
 
 /** The most boxes one frame lays out. */
@@ -62,11 +66,22 @@ export function heldLayouts(): HeldLayouts {
   let ordered = true;
   // The boxes laid out in the last frame, whose height the browser took for them as it drew it.
   let laidOut: HTMLElement[] = [];
-  // How many boxes a frame lays out (`FRAME_TARGET_MS`).
+  // How many boxes a frame lays out, and the least a frame of them has taken (`FRAME_TARGET_MS`).
   let perFrame = 4;
+  let leastTook = Number.POSITIVE_INFINITY;
   let front = false;
   let frame: number | undefined;
   let scrollEnds: (() => void) | undefined;
+  // Every box added and not taken away, and the changes to them that stale their kept heights.
+  const added = new Set<HTMLElement>();
+  const changes = new MutationObserver((records) => {
+    for (const { target } of records) {
+      let box: Node | null = target;
+      while (box !== null && !(box instanceof HTMLElement && added.has(box))) box = box.parentNode;
+      if (box instanceof HTMLElement && !waiting.has(box)) drawn.add(box);
+    }
+    next();
+  });
 
   const next = () => {
     if (!front || frame !== undefined || scrollEnds !== undefined) return;
@@ -103,8 +118,10 @@ export function heldLayouts(): HeldLayouts {
       // A read, so the boxes are laid out now and their time is this frame's.
       laidOut[0]?.getBoundingClientRect();
       const took = performance.now() - started;
-      if (took < FRAME_TARGET_MS) perFrame = Math.min(MOST_PER_FRAME, perFrame * 2);
-      else if (took > 2 * FRAME_TARGET_MS) perFrame = Math.max(1, Math.floor(perFrame / 2));
+      leastTook = Math.min(leastTook, took);
+      const boxesTook = took - leastTook;
+      if (boxesTook < FRAME_TARGET_MS) perFrame = Math.min(MOST_PER_FRAME, perFrame * 2);
+      else if (boxesTook > 2 * FRAME_TARGET_MS) perFrame = Math.max(1, Math.floor(perFrame / 2));
     }
     if (drawn.size > 0) {
       for (const box of drawn) waiting.add(box);
@@ -116,9 +133,17 @@ export function heldLayouts(): HeldLayouts {
 
   return {
     add: (box) => {
+      added.add(box);
       drawn.add(box);
+      changes.observe(box, {
+        attributeFilter: ["hidden", "style"],
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
       next();
       return () => {
+        added.delete(box);
         drawn.delete(box);
         waiting.delete(box);
       };
@@ -136,7 +161,8 @@ const NO_LAYOUTS: HeldLayouts = { add: () => () => {}, inFront: () => {} };
 export const LaidOutAhead = createContext<HeldLayouts>(NO_LAYOUTS);
 
 /** Lays the held turn's box `root` out ahead of the reader, again at each new width of the
- *  thread's column; none before a width is measured, which the box is drawn at already. */
+ *  thread's column and whenever its estimate or what it draws changes (`heldLayouts`); none before
+ *  a width is measured, which the box is drawn at already. */
 export function useLaidOutAhead(root: RefObject<HTMLElement | null>): void {
   const layouts = useContext(LaidOutAhead);
   const { width } = useContext(ReasoningThread);
