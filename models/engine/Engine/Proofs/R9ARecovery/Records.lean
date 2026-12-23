@@ -8,6 +8,7 @@ import Engine.Proofs.R9ARecovery.ActionHistory
 import Engine.Proofs.R9ARecovery.AskCutover
 import Engine.Proofs.R9ARecovery.IssueFootprint
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R9ARecovery.DecisionService
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 

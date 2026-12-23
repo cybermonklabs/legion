@@ -141,10 +141,10 @@ theorem unwritableDecisionReceivesExactRefusal (merge : OpaqueMerge.State) :
   refine ⟨s, t, .next (reachesDebt merge 10 (by decide)) (authors merge 1),
     .fleet s (.native base) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) native drain,
     ⟨decision 1, rfl, by decide, rfl⟩, rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, rfl⟩, rfl,
-    (fun _ allowed => by cases allowed.2.2.2.2.2),
+    (fun _ allowed => by cases allowed.2.2.2.2.2.1),
     (fun allowed => by cases allowed.2.2.2.1), ?_⟩
   rintro ⟨_, _, _, _, _, _, _, allowed, _, _⟩
-  cases allowed.2.2.2.2.2
+  cases allowed.2.2.2.2.2.1
 
 #print axioms unwritableDecisionReceivesExactRefusal
 
@@ -414,5 +414,51 @@ theorem sameReportKeyDoesNotAliasWorkTransport (merge : OpaqueMerge.State) :
       .lose _ .committed rfl rfl, .replay _ commitDuty .committed rfl rfl rfl rfl rfl rfl, rfl⟩⟩
 
 #print axioms sameReportKeyDoesNotAliasWorkTransport
+
+private abbrev decisionAddress : NativeDrain.Addr := (.workDecision, 4)
+private def decisionStamp : OpaqueModeDrain.Effect := ⟨4, .workDecision, .a2, 0⟩
+
+private noncomputable def cancelledDecision (s : RuleRunner.State) : RuleRunner.State :=
+  { s with native := { s.native with
+      drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose decisionAddress .cancelled)
+      dutyDrain := Original.afterNativeDutyDrain s 0 s.fleet (.cancel 0 decisionAddress) } }
+
+/-- The original configured runner can dispose the exact authored work
+decision before any transport is submitted. The later direct refusal handler
+cannot invent another answer after that typed disposition. -/
+theorem authoredWorkDecisionCancelsWithoutWorkReply (merge : OpaqueMerge.State) :
+    ∃ signed down done : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) signed ∧
+      RuleRunner.Step Original signed .dispatch (.drain (.fence 0 .a1)) down ∧
+      RuleRunner.Step Original down .dispatch (.drain (.cancel 0 decisionAddress)) done ∧
+      (world signed).agents.decisions 4 = some (decision 0) ∧
+      (world done).agents.decisions 4 = some (decision 0) ∧
+      (world done).dispatch.decided 4 = none ∧
+      (world done).dispatch.workRejections 4 = none ∧
+      (∀ id, (fleet done).workRequests id = none ∧ (fleet done).workReplies id = none) ∧
+      done.fleet.current key ∧
+      (done.native.drain.rows 0).dispositions decisionAddress = some .cancelled ∧
+      ∀ id next, ¬ Original.permitsNativeFleet done (.base (.work (.rejectDecision 4 id))) next := by
+  let signed := authored (R9.dutyDepartureState merge 10) 0
+  let down := fenced signed
+  let done := cancelledDecision down
+  let row := ((world signed).dispatch.issues 0).getD { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+  have fence : RuleRunner.Step Original signed .dispatch (.drain (.fence 0 .a1)) down :=
+    .drain signed rfl (.fence _ _ 0 row .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+      (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+  have cancel : RuleRunner.Step Original down .dispatch (.drain (.cancel 0 decisionAddress)) done :=
+    .drain down rfl (.cancel _ _ 0 decisionAddress decisionStamp
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro impossible; cases impossible)
+      (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
+      (Or.inr (Or.inl rfl)) trivial
+  refine ⟨signed, down, done, .next (reachesDebt merge 10 (by decide)) (authors merge 0),
+    fence, cancel, rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, ?_⟩
+  rintro _ _ ⟨_, d, found, _, _, notDisposed⟩
+  have exactDecision : decision 0 = d := Option.some.inj found
+  subst d
+  cases notDisposed
+
+#print axioms authoredWorkDecisionCancelsWithoutWorkReply
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
