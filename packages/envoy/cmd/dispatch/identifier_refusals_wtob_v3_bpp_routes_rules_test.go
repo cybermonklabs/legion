@@ -422,4 +422,20 @@ func wtobV3TestWB77(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB77Answer))
 	}
+	// The approval token rides in the request's own Authorization; WB-54 reads its row by that
+	// header (identifierSentRequest.Token), whatever credential kind carried it, and WB-77's take-out
+	// of B's key row holds the expiry the row keeps to the same token (wtobFxStoredHeaders).
+	const expires = "2027-03-17T12:01:00.5Z"
+	expiring := func(token identifierSentToken, stored string) identifierWToBCase {
+		c := put(changed("person_added", listed, personalAct, nil), added)
+		c.Request.Token = token
+		c.B.Header[wtobWB54Header] = []string{expires}
+		wtobFxImage(c.B.RequestEffects.Tables["request_keys"][0], "after")["headers"].(map[string]any)[wtobWB54Header] = []any{stored}
+		return c
+	}
+	wtobFxExpect(t, "beside WB-54's token expiry", true, wtobFxAnswers(compareWToB, expiring(identifierSentToken{Expires: expires}, expires), wtobWB54Answer, wtobWB77Answer))
+	wtobV3ExpectNamed(t, "a kept expiry not the token's", "WB-54: the kept row stores", wtobFxAnswers(compareWToB,
+		expiring(identifierSentToken{Expires: expires}, "2027-03-18T12:01:00.5Z"), wtobWB54Answer, wtobWB77Answer))
+	wtobV3ExpectNamed(t, "a token whose row was not read", "WB-54: B names a token expiry, and B's row of the token the request presented was not read", wtobFxAnswers(compareWToB,
+		expiring(identifierSentToken{Unread: "no row"}, expires), wtobWB54Answer, wtobWB77Answer))
 }
