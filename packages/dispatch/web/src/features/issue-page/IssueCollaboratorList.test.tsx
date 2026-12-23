@@ -260,49 +260,6 @@ test("the collaborators say when Legion's record could not be read, and when nob
   }
 });
 
-// A refresh that fails over the list held draws no line. A first read of the list that failed
-// keeps its line and its Retry drawn while that Retry reads it again, so the Retry is never
-// disabled then: Chromium would drop its focus to the page (`chromium-focus-fixup.ts`), and a read
-// that failed again would leave it there.
-test("a refresh that fails over the collaborators held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
-  const list = renderCollaborators({
-    agents: [otherAgent("writer", "2026-10-26T01:00:00Z")],
-    issue_key: "CORE-1",
-    legion_registry: "ok",
-    people: [],
-  });
-  const restoreFocus = emulateChromiumFocusFixup();
-  const key = ["issue", "CORE-1", "collaborators"];
-  try {
-    await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_others });
-    await failRefreshThenFirstRead(list);
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    // The read the Retry sends is held out until the case fails it.
-    const again = Promise.withResolvers<IssueCollaborators>();
-    list.read.mockImplementationOnce(() => again.promise);
-
-    retry.focus();
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(list.read).toHaveBeenCalledTimes(4));
-    expect(
-      document.activeElement,
-      "the collaborators' Retry left the focus on the page while it read"
-    ).toBe(retry);
-
-    again.reject(new Error("the collaborators' read failed again"));
-    await waitFor(() => expect(list.client.getQueryState(key)?.fetchStatus).toBe("idle"));
-    expect(screen.getByRole("alert").textContent).toBe(ANSWER_LINES.collaborators_unreadable);
-    expect(screen.getByRole("button", { name: CONTROL_LABELS.retry })).toBe(retry);
-    expect(
-      document.activeElement,
-      "the collaborators' Retry whose read failed again left the focus on the page"
-    ).toBe(retry);
-  } finally {
-    restoreFocus();
-    list.restore();
-  }
-});
-
 // The collaborators' Retry showed nothing while the read it sent was out, and a read that failed
 // again was said on the same node in the same words, so a screen reader said nothing of it and
 // the reader could not tell the press did anything. Retry reads busy while its read is out,

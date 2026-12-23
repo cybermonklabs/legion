@@ -343,6 +343,8 @@ type Config struct {
 	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
 	// raises it to quiet the controller slows that repair by as much.
 	ControllerWakeInterval time.Duration
+	// BlockerMergeEndsWait is on only after the project removes its deploy-only start holds.
+	BlockerMergeEndsWait bool
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
@@ -589,6 +591,9 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
+
+	BlockerMergeEndsWait *bool
+
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
@@ -1679,6 +1684,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if strings.ContainsAny(absolute, "\n\r") {
 		return Config{}, errors.New("state_dir, as the daemon resolves it, holds a line break, which a state directory may not hold: under tmux the working copy line every phase task opens with names a workspace directory under it and ends at its line break")
 	}
+	// A workspace under workspace.VirtualRoot is read everywhere as a virtual one (its clone under
+	// /legion, the shim's --session-id), so a state directory whose workspaces would be laid out
+	// there, /vws itself or one under /vws/workspaces, would lay ordinary checkouts out as virtual
+	// ones. Any other state directory, /vws/legion among them, lays out nothing there.
+	if root := workspace.WorkspaceRoot(absolute); root == workspace.VirtualRoot || strings.HasPrefix(root, workspace.VirtualRoot+string(filepath.Separator)) {
+		return Config{}, fmt.Errorf("state_dir %s lays its workspaces out at %s, under %s, where every workspace is read as a virtual-mode pod's", absolute, root, workspace.VirtualRoot)
+	}
 	cfg.StateDir = absolute
 
 	cfg.PostgresDSN = env("LEGION_POSTGRES_DSN")
@@ -1809,6 +1821,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
+	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}

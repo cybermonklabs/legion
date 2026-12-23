@@ -3,6 +3,7 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspace: virtual` too, runs vwsd's `vws` sidecar before `workspace-init`, and its roles work in the workspace vwsd mounts under `/vws/workspaces` ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)); the rest of this page describes the pod of a checkout.
 Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
@@ -366,7 +367,7 @@ Where the pod that ended kept its test database in the `testpg` `emptyDir`, whic
 The daemon reads that from the ended pod's own spec (`testDatabaseCounted`, `end_reading.go`) and not from the setting, so a pod made before `runtime.kubernetes.test_postgres_disk` was set is told what its own limit counted, and a pod whose test database is on a disk of its own ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod), "A disk of its own"), or that runs none, is told of no database.
 For a `roles` container killed for memory that sentence is the task's one statement that the pod ran out of memory: the note behind it keeps its guidance, that the work can be another role's and the pointer to the worker guide, and drops its own `Your pod ran out of memory.` and the sentence after it (`outOfMemoryNote`), which it still carries whole where the daemon names no limit.
 The claim's `lastDeathCause` opens with the same sentence, as `<sentence>. The runtime's detail: <detail>`.
-So when those deaths fail the claim, the hold notice its architect gets and the `worker-died` beside it carry it as `failure.death`, and for the tree's own architect so does the `worker-died` the controller gets.
+So when those deaths fail the claim, the `worker-died` its architect gets carries it as `failure.death` (a phase worker's failure holds nothing, so no hold notice goes beside it), and for the tree's own architect so does the `worker-died` the controller gets.
 A death of any other cause carries the runtime's detail alone, as before.
 
 Every container carries a reservation, a cpu and memory limit with a request no greater than it, and an ephemeral-storage limit over a smaller request:
@@ -835,6 +836,8 @@ A new clone runs these steps, in this order:
 
 - where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
+
+- where the cache is a git cache, which only a virtual workspace's checkout instead reads ([A virtual workspace](a-virtual-workspace.md#the-cache)), `git-cache-fetch` in place of the steps above: one `git fetch` of the default branch from the git cache, under the provisioning token as HTTP Basic auth;
 
 - `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;
 

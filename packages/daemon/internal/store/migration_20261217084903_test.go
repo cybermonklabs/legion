@@ -8,7 +8,7 @@ import (
 
 // coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
 // release that runs the composed workflow core: the ways back above coreRunnerVersion-1 roll a
-// database back to the release before it, but 20261222064339_commit_id_formats' leaves its wider
+// database back to the release before it, but 20261222193707_commit_id_formats' leaves its wider
 // head checks standing.
 const coreRunnerVersion = 20261217084903
 
@@ -19,8 +19,10 @@ const coreRunnerVersion = 20261217084903
 // coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
 // migration, delete each core_outage and core_point row and each of the three notices, take the
 // three keys off each queued start and keep every other row and key, the alert's message on its
-// issue among them, and leave the schema of the release before. The control is each way back
-// without its delete or its strip, under which that row or that key stays.
+// issue among them, and leave the schema of the release before, with what
+// 20261221094715_project_release adds standing: it carries no way back, so a rollback leaves its
+// table, its check and its version row (applyVersion). The control is each way back without its
+// delete or its strip, under which that row or that key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -49,8 +51,9 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
-	// The way back of 20261222064339 deletes its version row alone, so the release before's schema
-	// holds its wider head checks (TestMigration20261222064339WayBackLeavesTheWideChecksAndRollsForward).
+	applyVersion(t, before, projectReleaseVersion)
+	// The way back of 20261222193707 deletes its version row alone, so the release before's schema
+	// holds its wider head checks (TestMigration20261222193707WayBackLeavesTheWideChecksAndRollsForward).
 	applyVersion(t, before, commitIDFormatsVersion)
 	execAll(t, before, wayBackOf(t, commitIDFormatsVersion, commitIDFormatsRelease))
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {

@@ -12,7 +12,8 @@ body: >-
   git directory that is not there rather than making a SHA-1 one. The read of origin's branches and
   tags reads origin's capability advertisement first and sends its `ls-refs` request in the object
   format origin advertises, since origin answers a request in no format with nothing for a SHA-256
-  repository.
+  repository. A virtual-mode pod checks a SHA-256 repository out instead of mounting it, since its
+  mount names a commit in a SHA-1 commit's 20 bytes.
 time: 2026-12-18T23:00:00Z
 custom:
     Issue: sha256-clones
