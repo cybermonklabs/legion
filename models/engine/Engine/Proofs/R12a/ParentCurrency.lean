@@ -133,6 +133,11 @@ private theorem observationCurrency {s t : TimedFleet.State} {e}
     ∀ key, CurrencyAt s.fleet.engine t.fleet.engine key := by
   cases move <;> exact fun _ => unchanged rfl rfl rfl rfl
 
+private theorem workerRedecisionCurrency (f : TimedFleet.State) (source : NativeDrain.CommittedWorker)
+    (successor : Option Nat) :
+    ∀ key, CurrencyAt f.fleet.engine (NativeDrain.writeWorkerRedecision f source successor).fleet.engine key := by
+  cases successor <;> exact fun _ => unchanged rfl rfl rfl rfl
+
 private theorem originalParentStep {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) : ∀ key, CurrencyAt (fleet s).engine (fleet t).engine key := by
   cases move <;> try exact fun _ => unchanged rfl rfl rfl rfl
@@ -156,6 +161,7 @@ private theorem originalParentStep {s t : RuleRunner.State} {p e}
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact fun _ => unchanged rfl rfl rfl rfl
     | exact timedCurrency (by assumption)
+    | exact workerRedecisionCurrency _ _ _
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
     | exact fun _ => unchanged rfl rfl rfl rfl
