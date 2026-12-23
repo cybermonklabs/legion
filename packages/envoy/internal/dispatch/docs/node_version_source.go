@@ -20,20 +20,11 @@ import (
 
 // LegacyVersion is a stored document version a source view is built from (BuildLegacySourceView).
 type LegacyVersion struct {
-	// ArtifactID is the document's id.
 	ArtifactID uuid.UUID
-	// Number is the version's number, 1 or more.
-	Number int
-	// RefKey is the document's ref_key, which the store address of each block a saved id names
-	// is read under (refs.BlockAddress).
-	RefKey string
-	// Markdown is the version's markdown exactly as it was stored.
-	Markdown string
-	// Recovered is each block id a reader recovered for a block the markdown names no id for, from
-	// the version's own records alone, keyed by the block's path (pmdoc.SourceBlock.Path): such an
-	// id is the version's saved metadata, as an id the markdown names is. A recovered id for a
-	// path no block of the version has, or for a block whose markdown names an id, is refused.
-	Recovered map[string]string
+	Number     int
+	RefKey     string
+	Markdown   string
+	Recovered  map[string]string
 }
 
 // LegacySourceView is a stored document version read from its own bytes, which no write of the
@@ -43,16 +34,10 @@ type LegacyVersion struct {
 // document, so every read of the version builds the same view, in any process, before or after
 // any later write.
 type LegacySourceView struct {
-	// ArtifactID is the document's id, a UUID in lower case.
 	ArtifactID string
-	// Number is the version's number.
-	Number int
-	// Markdown is the version's markdown exactly as it was stored, which each typed block's range
-	// indexes (pmdoc.TypedSource).
-	Markdown string
-	// Blocks is every block of the version's whole parse, in document order, a block ahead of the
-	// blocks it holds (pmdoc.VersionSource).
-	Blocks []LegacySourceBlock
+	Number     int
+	Markdown   string
+	Blocks     []LegacySourceBlock
 }
 
 // LegacySourceBlock is one block of a source view: the block as the version's bytes list it, and
@@ -122,9 +107,6 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 	return view, nil
 }
 
-// savedBlockIDs is the saved id of each of listed's blocks, "" for one that has none: the id its
-// markdown names, or the one recovered names for its path. It refuses a recovered id that is empty,
-// names a path no block has, or names a block whose markdown names an id.
 func savedBlockIDs(listed []pmdoc.SourceBlock, recovered map[string]string) ([]string, error) {
 	saved := make([]string, len(listed))
 	matched := 0
@@ -153,8 +135,6 @@ func savedBlockIDs(listed []pmdoc.SourceBlock, recovered map[string]string) ([]s
 	return saved, nil
 }
 
-// freeBlockID is candidate, or candidate followed by "-c1", "-c2" and so on, the first that held
-// does not hold, which it then holds. held is finite and the counter grows, so it ends.
 func freeBlockID(candidate string, held map[string]int) string {
 	id := candidate
 	for counter := 1; held[id] > 0; counter++ {
@@ -182,10 +162,6 @@ func (e *VersionWithoutMarkdownError) Error() string {
 	return fmt.Sprintf("version %d of document %s stores no markdown and no file's bytes", e.Number, e.ArtifactID)
 }
 
-// legacyVersionStatement reads version $2 of document $1: its text (versions.TextOf, null for a
-// file version), whether the row records a byte version (its bytes, or the hash of the object
-// holding them), the schema version it declares (versions.SchemaVersionOf, 0 for none), and the
-// document's ref_key.
 var legacyVersionStatement = `
 		select ` + versions.TextOf("v") + `, v.content is not null or v.sha256 is not null, coalesce(` + versions.SchemaVersionOf("v") + `, 0), a.ref_key
 		from artifact_versions v join artifacts a on a.id = v.artifact_id

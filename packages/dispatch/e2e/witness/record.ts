@@ -71,7 +71,7 @@ export interface ProcessBuild {
 }
 
 /** What one process reports it serves: its `/healthz` commit and its dashboard build. */
-export interface ServingBuild {
+interface ServingBuild {
   readonly commit: string | null;
   readonly dashboardEntry: string | null;
 }
@@ -213,7 +213,7 @@ export interface WitnessRecord {
 }
 
 /** Each field of the plan's "Witness record" table, with the keys it must hold. */
-export const recordFields: Readonly<Record<string, readonly string[]>> = {
+const recordFields: Readonly<Record<string, readonly string[]>> = {
   admitted: [],
   afterMerge: [],
   case: ["id", "className", "seed"],
@@ -285,7 +285,7 @@ function fieldsOf(value: unknown): Record<string, unknown> {
 /** Each field of the table `record` lacks, and each key a field holds that the field lacks, as
  *  `<field>` or `<field>.<key>`. A field whose value is `null` where it must hold keys lacks them
  *  all; `judgement` is `null` only where the run never judged, which `errors` says why. */
-export function missingFields(record: unknown): string[] {
+function missingFields(record: unknown): string[] {
   const fields = fieldsOf(record);
   return Object.entries(recordFields).flatMap(([field, keys]) => {
     if (!Object.hasOwn(fields, field)) return [field];

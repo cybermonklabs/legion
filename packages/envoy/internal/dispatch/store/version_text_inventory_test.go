@@ -2104,6 +2104,7 @@ var versionTextPinnedTriggers = map[string]string{
 	"search_coverage_artifact_versions_insert":     `CREATE TRIGGER search_coverage_artifact_versions_insert AFTER INSERT ON public.artifact_versions REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_count_rows('document_version')`,
 	"search_coverage_artifact_versions_rows":       `CREATE TRIGGER search_coverage_artifact_versions_rows AFTER INSERT OR DELETE OR UPDATE OF markdown ON public.artifact_versions FOR EACH ROW EXECUTE FUNCTION search_coverage_artifact_versions_refresh()`,
 	"search_coverage_artifact_versions_truncate":   `CREATE TRIGGER search_coverage_artifact_versions_truncate AFTER TRUNCATE ON public.artifact_versions FOR EACH STATEMENT EXECUTE FUNCTION search_coverage_truncated('document_version')`,
+	"task_progress_owe_versions":                   `CREATE CONSTRAINT TRIGGER task_progress_owe_versions AFTER INSERT ON public.artifact_versions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION task_progress_owe()`,
 }
 
 var (

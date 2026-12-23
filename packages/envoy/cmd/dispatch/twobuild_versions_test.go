@@ -735,28 +735,31 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // an ETag's value, since both builds send an ETag or neither does and its value is each build's own
 // validator; and its body, decoded from its Content-Encoding, but the members a server makes again
 // on each read (unreadMembers) and each member the previous release does not send, an addition a
-// deployed client ignores, which the test names in its output and does not compare. So does every
-// answer of the previous build, which still serves beside it, where a member one answer holds and
-// the other lacks differs; each version keeps its id and raw SHA-256 and each approval its content
-// hash; and none the previous build wrote before the record holds a schema version. A difference
-// names the build, the version or list, the route and the request. The subtest restore dumps the
-// database whole (storetest.Dump, whose tools storetest.RequireDumpTools finds before the first
-// write), restores the dump into an empty database and starts this build on it with no pass and a
-// NATS of its own, while the pair still serves: every read of the manifest answers there as the
-// manifest holds it, the as-of reads at the cut and each document's live text, which its room
-// loads from its stored updates, among them. Its control restores a dump without the version
-// forms' rows, where the read of each version the pass made a delta differs from the manifest.
-// Outside that comparison, this build answers a change set from a former file version of a
-// document, on both APIs, with 400 NOT_DOCUMENT naming that version: a change set compares two
-// versions that store document text, and the previous release can answer that one otherwise. Then
-// this build approves each version the previous build approved, and its approval's content hash is
-// the one the previous build's holds. Last, this build writes the chain's next versions
-// (writeHeadVersions): an upload, an edit through the document's socket where its page may write,
-// and an unchanged named save, the version before it approved. Once the pass has nothing left
-// again, every version is in its rule's form, both builds read each new version as this build
-// wrote it, and the approval's content hash is its text's SHA-256. Each control first finds this
-// build's answer to its read equal to the manifest's, then changes one answer, or one byte of the
-// stored delta it reads, and must fail the comparison with a line naming that version and route.
+// deployed client ignores, which the test names in its output and does not compare; a read at the
+// cut of a route that answers no as_of is refused QUERY_KEY_UNKNOWN by both builds, and a query key
+// this build's route declares beside the previous release's keys is such an addition
+// (declaredKeysAdded). So does every answer of the previous build, which still serves beside it,
+// where a member one answer holds and the other lacks differs; each version keeps its id and raw
+// SHA-256 and each approval its content hash; and none the previous build wrote before the record
+// holds a schema version. A difference names the build, the version or list, the route and the
+// request. The subtest restore dumps the database whole (storetest.Dump, whose tools
+// storetest.RequireDumpTools finds before the first write), restores the dump into an empty
+// database and starts this build on it with no pass and a NATS of its own, while the pair still
+// serves: every read of the manifest answers there as the manifest holds it, the as-of reads at the
+// cut and each document's live text, which its room loads from its stored updates, among them. Its
+// control restores a dump without the version forms' rows, where the read of each version the pass
+// made a delta differs from the manifest. Outside that comparison, this build answers a change set
+// from a former file version of a document, on both APIs, with 400 NOT_DOCUMENT naming that
+// version: a change set compares two versions that store document text, and the previous release
+// can answer that one otherwise. Then this build approves each version the previous build approved,
+// and its approval's content hash is the one the previous build's holds. Last, this build writes
+// the chain's next versions (writeHeadVersions): an upload, an edit through the document's socket
+// where its page may write, and an unchanged named save, the version before it approved. Once the
+// pass has nothing left again, every version is in its rule's form, both builds read each new
+// version as this build wrote it, and the approval's content hash is its text's SHA-256. Each
+// control first finds this build's answer to its read equal to the manifest's, then changes one
+// answer, or one byte of the stored delta it reads, and must fail the comparison with a line naming
+// that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)

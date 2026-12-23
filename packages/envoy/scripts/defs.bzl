@@ -57,11 +57,12 @@ cache keeps it too: a run builds it only when the source, the script or the tool
 
 dispatch_next_release_build: release N+1, which the next-release rows boot (nextRelease,
 cmd/dispatch/twobuild_migrations_test.go): for each set of migrations a row edits, this tree's
-envoy-dispatch built offline with those files edited, beside the edited files. The edits are an
-action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the store's
-migrations; the build copies this command's go_source_tree, puts the edits in it and runs the
-declared go with the workspace's modules (@go_module_proxy), so a test gets the binaries and
-compiles nothing.
+envoy-dispatch built offline with those files edited and each baseline that covers one of them
+left out, beside the edited files and <set>.left-out, the list of those baselines. The edits and
+that list are an action's outputs, written by //packages/envoy/cmd/dispatch/nextrelease from the
+store's migrations; the build copies this command's go_source_tree, puts the edits in it, leaves
+those baselines out of it and runs the declared go with the workspace's modules
+(@go_module_proxy), so a test gets the binaries and compiles nothing.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
@@ -458,6 +459,11 @@ for set in "$@"; do
     cp -- "$edited" "$work/src/$migrations/$name"
     cp -- "$edited" "$out/$set/$name"
   done
+  while IFS= read -r name; do
+    [ -f "$work/src/$migrations/$name" ] || { echo "dispatch_next_release_build: this tree has no baseline $migrations/$name" >&2; exit 1; }
+    rm -- "$work/src/$migrations/$name"
+  done <"$edits/$set.left-out"
+  cp -- "$edits/$set.left-out" "$out/$set.left-out"
   (cd "$work/src/packages/envoy" &&
     "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
 done
@@ -509,7 +515,7 @@ dispatch_next_release_build = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True, doc = "The workspace's Go modules (bazel/go/module_proxy.bzl)."),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited, beside the edited files.",
+    doc = "For each set, release N+1: this tree's envoy-dispatch built offline with the set's migrations edited and each baseline that covers one left out, beside the edited files and the list of those baselines.",
 )
 
 _TREE_COMMAND = """

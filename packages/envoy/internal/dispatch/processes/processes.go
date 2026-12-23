@@ -1,4 +1,4 @@
-// Package processes is the registry of live envoy-dispatch server processes (INFRA-555, migration
+// Package processes is the registry of live envoy-dispatch server processes (migration
 // 0135): one server_processes row per process that serves requests, written once the process has
 // bound its port and before it serves anything, kept alive by a heartbeat, and deleted once its
 // HTTP drain has ended. Which rows are live is measured on the database's clock, never a process's
@@ -108,6 +108,13 @@ func LockRegistry(ctx context.Context, tx pgx.Tx) error {
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
 const pruneLease = "server-processes"
+
+// MembershipChannel is the Postgres channel the registry notifies at the commit of each change of
+// its members: a registration, a deregistration and a prune that found a row (migration
+// 20261222175300_server_processes_membership_notify), and the rejoin of a lapsed process (renew).
+// The heartbeat of a live process changes no member and notifies nothing. It is the wake of a loop
+// that reads who the members are (internal/dispatch/startup's announcer).
+const MembershipChannel = "dispatch_server_processes"
 
 // ErrKeySetMismatch is Register refusing to start a process beside a live process whose signing
 // key set does not share this process's both ways, or a heartbeat refusing to count a process that
@@ -878,6 +885,14 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	if refusal != nil {
 		return fmt.Errorf("this server process's heartbeat lapsed, and it cannot count as live again: %w", refusal), nil
+	}
+	// A lapsed row rejoins through admit's upsert, which inserts no row, so the insert trigger of
+	// migration 20261222175300_server_processes_membership_notify sends nothing; a gone row's insert
+	// sends it there.
+	if !gone {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MembershipChannel); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err

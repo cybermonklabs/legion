@@ -17,8 +17,6 @@ import { UsageError } from "../production-check-runtime.ts";
 const ASK = "6f1c0b4a-7d2e-4a19-9f55-2c3d8e4b17a0";
 const KEY = "ACME-12";
 
-/** The move the check looks for: the ask its request opened, the issue it made, and the
- *  Verification document it wrote, asked about at version 1 and standing at version 2. */
 const EXPECTED: ExpectedMove = {
   askID: ASK,
   issueKey: KEY,
@@ -36,8 +34,6 @@ function document(name: string, requested: number, version: number) {
   };
 }
 
-/** The report as the server sends it: the spec the request was opened on, untouched, and the
- *  Verification document the write stored a new version of. */
 function report(overrides: object = {}) {
   return {
     ask_id: ASK,
@@ -47,7 +43,6 @@ function report(overrides: object = {}) {
   };
 }
 
-/** `POST /api/v1/artifacts/{id}/edits` as it answers, with the report on its advice or without. */
 function answer(moved?: object) {
   return {
     applied: 1,
@@ -110,9 +105,6 @@ const SPEC_ID = "2b7f1d90-4c3a-4e58-9b21-7d0e6a5c4f83";
 const VERIFICATION_ID = "c51a7e24-8f60-4b19-83d7-4e2a9c0b6d15";
 const NOTES_ID = "9d3c6b08-2a74-4f51-b6e9-0c8f5a1d7243";
 
-/** Every write of a run whose steps all pass, with the close the test hands it: the issue is
- *  made, its three documents are uploaded, the request is opened on the spec, the write of
- *  `verification.md` carries the report and the write of `notes.md` carries none. */
 function writes(close: DispatchWrites["close"]): DispatchWrites {
   return {
     healthz: async () => ({ ok: true, commit: "0123abcd", schema_version: 88 }),
@@ -133,7 +125,6 @@ function writes(close: DispatchWrites["close"]): DispatchWrites {
   };
 }
 
-/** What Dispatch throws for a write that landed before its answer was lost. */
 function landed(method: string): DispatchWriteLandedError {
   return new DispatchWriteLandedError(
     IDEMPOTENCY_KEY_COMMITTED,
@@ -144,8 +135,6 @@ function landed(method: string): DispatchWriteLandedError {
 }
 
 describe("a write that landed with no answer to give", () => {
-  // The project as the read backs find it: an earlier run's scratch issue, closed; another
-  // issue; and this run's, the newest open issue holding the scratch title, still in triage.
   const issues = [
     { key: "ACME-3", title: WRITTEN.title, status: "done", created_at: "2026-11-17T10:00:00Z" },
     {

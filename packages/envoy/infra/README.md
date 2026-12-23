@@ -159,6 +159,7 @@ reads a role's holder generation in its Cloud Storage object
 Each release is the GitHub release tagged `envoy-infra-v<version>`. For linux and darwin, each on
 amd64 and arm64, it holds an archive of the plugin and one of the command, with `SHA256SUMS` and
 a build provenance attestation for every archive.
+The corrected AWS provider that `aws:NatsService` needs has releases of its own (see below).
 
 ### The plugin
 
@@ -210,6 +211,46 @@ TypeScript program imports `@sjawhar/envoy-infra`, which `package add` adds to `
 program imports `github.com/sjawhar/envoy/infra/sdk/go/envoyinfra/host`, `.../envoyinfra/aws` and
 `.../envoyinfra/gcp`. A Python program imports `sjawhar_envoy_infra`, the generated
 `sjawhar-envoy-infra` package.
+
+### The AWS provider for `aws:NatsService`
+
+`aws:NatsService` needs the corrected AWS provider built by [`aws-provider/build.sh`](aws-provider/build.sh).
+The component sends an empty custom-health configuration so ECS can report task health to Cloud Map without a deprecated failure threshold.
+An unpatched AWS provider drops that empty object, and a preview of an existing service then plans to replace it.
+So the component reads the version the engine recorded for the AWS provider you pass, and refuses before it registers anything when that version is missing, unreadable or not the corrected build its release requires.
+
+Each corrected build is the GitHub release tagged `envoy-infra-aws-v<aws version>`, where `<aws version>` is the `version` in `aws-provider/pins.json`.
+For linux and darwin, each on amd64 and arm64, it holds the plugin archive, with the build's corresponding source, license notices and build record, `SHA256SUMS` and a build provenance attestation.
+Verify the archive, then install it:
+
+```sh
+aws_version=<aws version>
+archive=pulumi-resource-aws-v$aws_version-<os>-<arch>.tar.gz
+gh release download "envoy-infra-aws-v$aws_version" --repo cybermonklabs/legion --pattern "$archive"
+gh attestation verify "$archive" --repo cybermonklabs/legion \
+  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
+  --source-ref refs/heads/main --deny-self-hosted-runners
+pulumi plugin install resource aws "$aws_version" \
+  --server 'https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}' \
+  --checksum "$(sha256sum "$archive" | cut -d' ' -f1)"
+```
+
+Keep the single quotes: Pulumi fills in `${VERSION}` with the AWS plugin's version.
+
+#### The consumer contract
+
+Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration, as the [Python example](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#python-example) of `packages/envoy/infra/README.md` shows.
+Pass that provider in the component's `providers` option.
+Installing an archive or changing the Envoy-infra SDK pin alone does not select an AWS provider for the component.
+
+To move an existing stack, make one update.
+In it, the same `aws` provider registration changes only its version and download URL, with no change to its name or configuration, and the component moves to the Envoy-infra release that requires the corrected provider.
+Run a preview of that update first, and apply it only when the preview shows no replacement of the Cloud Map service or the ECS service.
+The component refuses any other provider version, so an update that moves the component without the provider fails before it changes anything.
+
+Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
+Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
+A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
 
 ### The command
 
@@ -1496,7 +1537,6 @@ The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mo
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
 Production stays in off or print mode until the owner's cutover approval.
-`DISPATCH_MERGE_BOT_RETRY_RECORD` has no separate component input and remains unset, so flaky-test retries stay off. The generated server configuration reference describes its activation and refusals.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
 Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
@@ -2197,12 +2237,18 @@ labelled issue from every credential that may write the project.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
-With it on, both issue-create APIs and external imports require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
+With it on, both issue-create APIs, external imports and the Legion daemon's outage route require `person` or `issue-create` on the authenticated credential before writing an issue, parent link, graph node or event, and a credential that holds `issue-create` without `person` and names one project creates issues only in that project.
 Holding neither scope, or `issue-create` without `person` on a credential that names another project, answers `403 ISSUE_CREATE_SCOPE_REQUIRED` naming `issue-create`.
 Every other access, P0 and parent rule still applies.
 False leaves the variable unset and existing pods unchanged; `clusterOnly` refuses it because that mode runs no Dispatch.
 Leave it false until the rollout prerequisites in `packages/envoy/cmd/dispatch/settings_issue_create.go` hold.
 An image predating the setting ignores it, so deploying the input alone does not establish enforcement.
+
+`issueCreateOutageProjects`, empty by default, renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container, its project keys separated by spaces, in every mode that runs Dispatch.
+Each project it names lets that project's proven Legion daemon open its own outage issue through `POST /api/v2/projects/{key}/legion-outages` while `issueCreateScope` is on; the daemon's broker token never holds `issue-create`, so a project it leaves out gets no outage issue under enforcement, and the daemon retries the join until the project is named.
+The grant covers that one route in that one project: the daemon's create on either issue API is still refused.
+A key that is no Dispatch project key, and a key named twice, are refused naming the input; empty leaves the variable unset, and `clusterOnly` refuses it because that mode runs no Dispatch.
+An image predating the setting ignores it.
 
 `nativeRemovalStep`, `false` by default, renders `DISPATCH_NATIVE_REMOVAL_STEP` on the `envoy-dispatch` container in every mode that runs Dispatch: `on` when true, `off` otherwise.
 The variable is never absent, so that a later Dispatch build that refuses to start without the setting can reach a stack that already renders it; an image that does not read the setting ignores it.
@@ -2396,16 +2442,16 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on every renewal. Those three variables are the embedder's keyless sign-in, so
-`azureEmbedEndpoint` accepts `azureTenantId`, `azureClientId` and `azureFederationAudience`, and
-without it each is refused. The endpoint, the
-deployment, the key secret's path and the two ids
-are Pulumi inputs and may be another resource's outputs (an Azure program's, for the endpoint and
-the identity). Every replica gets the same values, which Dispatch requires: one deployment runs
-one embedder configuration, and a model change on Azure takes a new `azureEmbedDeployment`, since
-the vectors' identity names the deployment, not the model (`docs/site/src/content/docs/dispatch/server/search.md`,
-"Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
-of the embedder's own inputs renders.
+access token on renewal. Either `azureEmbedEndpoint` or `azureChatEndpoint` can use that sign-in.
+Without `azureEmbedEndpoint`, the embedder stays on Bedrock. The endpoint, deployment name,
+key secret path and Azure IDs can come from other resources. Use a new `azureEmbedDeployment`
+when changing the embedding model, because the vectors identify the deployment, not the model
+([Search](../../../docs/site/src/content/docs/dispatch/server/search.md)).
+
+For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
+`azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
+`azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
+for an OpenAI-shaped endpoint. The latter mounts the token from Secret Manager for the app alone.
 
 `legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
 reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
@@ -2502,7 +2548,7 @@ and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint`.
+empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -4733,6 +4779,9 @@ before it registers anything:
 envoy-infra:aws:NatsService needs a "aws" provider in its providers option
 ```
 
+For `aws:NatsService`, select the [corrected AWS provider](#the-aws-provider-for-awsnatsservice) on that registration with its version and `pluginDownloadURL`.
+The component neither replaces the consumer's provider nor selects a binary for it.
+
 A component's children are registered by the plugin, not by your program. `protect` on the
 component reaches each of them, since a child inherits it, and so does a resource transform:
 `transforms` in the component's options, or one your program registers with
@@ -4819,9 +4868,14 @@ import sjawhar_envoy_infra as envoy_infra
 
 region = pulumi.Config("aws").require("region")
 
-# Configure this provider as your default aws provider is configured. The listener makes its API
-# token with the random provider.
-aws_provider = aws.Provider("envoy-aws", region=region)
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="<aws version>",
+        plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
+    ),
+)
 random_provider = random.Provider("envoy-random")
 components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
 
@@ -4881,8 +4935,14 @@ import sjawhar_envoy_infra as envoy_infra
 config = pulumi.Config()
 region = pulumi.Config("aws").require("region")
 
-# Configure this provider as your default aws provider is configured.
-aws_provider = aws.Provider("envoy-aws", region=region)
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="<aws version>",
+        plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
+    ),
+)
 components = pulumi.ResourceOptions(providers=[aws_provider])
 
 arn = f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/"
@@ -5511,7 +5571,14 @@ import pulumi_random as random
 import sjawhar_envoy_infra as envoy_infra
 
 region = pulumi.Config("aws").require("region")
-aws_provider = aws.Provider("envoy-aws", region=region)
+aws_provider = aws.Provider(
+    "envoy-aws",
+    region=region,
+    opts=pulumi.ResourceOptions(
+        version="<aws version>",
+        plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
+    ),
+)
 random_provider = random.Provider("envoy-random")
 
 # The reader's seed, made with envoy-infra seed generate --store aws-secrets-manager, which printed
@@ -5587,8 +5654,9 @@ Pulumi, such as a check that runs a real NATS server on the start script or one 
 filters' patterns against log lines. Each subcommand builds its output with the function the
 component builds it with, and a flag sets the component's input its `--help` names. A value the
 component refuses is refused, naming the flag, as `refused: --<flag>: <reason>` with exit 2; a usage
-error prints the usage and exits 2. It reads only its flags and the file `--authorization-file`
-names, and calls no API.
+error prints the usage and exits 2. A rendering stdout refuses, as a full disk does, is reported as
+`<command>: could not print the rendering: <reason>` with exit 1. It reads only its flags and the
+file `--authorization-file` names, and calls no API.
 
 An nkey seed of any type is never echoed. A flag value that holds one (`bus.HoldsSeed`: whole or
 inside it, in either case, split over `.`, `-`, `_` or whitespace, percent-encoded or not) is
@@ -5988,6 +6056,7 @@ Any other connection error ends the command immediately, and cancellation ends a
 With no bound, a member that stays down, or a hub that stays without a leader, holds `apply` until the command gets SIGINT or SIGTERM, so a caller that sets none needs a deadline of its own, such as a Kubernetes Job's `activeDeadlineSeconds`, which sends the command SIGTERM.
 `check` refuses the flag.
 
+If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an
@@ -6067,20 +6136,6 @@ CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration
 The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
 Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
 They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it, and exit 2 on an `--object` that is not `gs://<bucket>/<name>` before the client reads that file.
-
-`TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
-It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
-Run it alone, in a Kubernetes Job in namespace `builds`, with that Job's Application Default Credentials and `GENERATION_TEST_OBJECT` naming a new rehearsal object, which must not exist yet; the test leaves it in place.
-`-v` prints its log:
-
-```sh
-GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -v -run '^TestGenerationObjectOnARealBucket$' ./rolegeneration
-```
-
-It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
-It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
-Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it sends one upload with `ifGenerationMatch=0`, which Cloud Storage answers 412, and fails with that 412; that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7; and that neither changed the object's bytes or object generation.
-It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
 
 ### The released command
 
@@ -7565,9 +7620,11 @@ notification stream's info request, its stored-message get
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of each durable
 consumer's oldest waiting message, whose time is that consumer's lag; it reads one stored message
 at a time and can create, change or delete nothing), the info, create and next-message requests of
-any consumer of that stream, and their acknowledgements. It subscribes to the daemon's role-lane
-delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the daemon's
-own three,
+any consumer of that stream, and their acknowledgements. It also publishes the daemon's GitHub API
+use, `notifications.envoy.github_rate.>`, and no other notification subject; the notification
+stream stores each such message and acknowledges it on a reply inbox. It subscribes to the daemon's
+role-lane delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the
+daemon's own three,
 so its seed can read, recreate and drain every consumer of the stream, each host's listener
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
@@ -8326,10 +8383,15 @@ whose fixture writes such a path goes into that test's list, or, for a test insi
 into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
-exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
-`.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
-reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the helm, nats-server, config reloader and exporter
+that `gcp_natslive_test` declares (`bazel/tools/defs.bzl`'s `clustered_hub` tool, whose variables
+name each program), so under Bazel they fetch and build nothing and run in the sandbox.
+The pod listener tests dial `127.0.0.2`, which a wildcard bind serves and a bind to `127.0.0.1`
+does not. They need no non-loopback interface. Run by hand with `go test`, the `gcp` tests put
+the same releases in place first: helm and the exporter fetched with the repository's
+`.github/scripts/fetch-ci-tool.sh` (the releases `.github/ci-tools.yaml` pins), nats-server built
+from `packages/envoy`'s module and the config reloader from
+`tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

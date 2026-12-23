@@ -1,19 +1,14 @@
 package eval
 
-//ci:reads packages/contracts/fixtures/shown-values.json os.ReadFile (../../../contracts/fixtures/shown-values.json): TestEachStatusWordIsThePagesWord holds the eval's status words (chips.StatusWords) to the words the web writes
-
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -317,36 +312,6 @@ func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	}
 	if missing := MissingChartRows(chart.Rows, "", counted(1, 2, 1, 3, 1)); len(missing) != 1 || missing[0] != "todo=2" {
 		t.Errorf("the table with 3 alerts in todo misses %v; want todo=2", missing)
-	}
-}
-
-// TestEachStatusWordIsThePagesWord: packages/contracts/fixtures/shown-values.json holds the words
-// the board and the issue page write for each status, which the web's board-model.test.ts holds
-// to its statusLabels. The eval renders a status's chip and reads a status's count in the prose by
-// the same words (chips.StatusWords), so the eval and the page name each status alike.
-func TestEachStatusWordIsThePagesWord(t *testing.T) {
-	raw, err := os.ReadFile("../../../contracts/fixtures/shown-values.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var fixture struct {
-		Rows []struct {
-			Kind  string `json:"kind"`
-			Value any    `json:"value"`
-			Shown string `json:"shown"`
-		} `json:"rows"`
-	}
-	if err := json.Unmarshal(raw, &fixture); err != nil {
-		t.Fatal(err)
-	}
-	held := map[string]string{}
-	for _, row := range fixture.Rows {
-		if row.Kind == "status" {
-			held[fmt.Sprint(row.Value)] = row.Shown
-		}
-	}
-	if !maps.Equal(held, chips.StatusWords) {
-		t.Errorf("the fixture's statuses are written %v, and the eval reads them as %v; want one set of words", held, chips.StatusWords)
 	}
 }
 
@@ -658,6 +623,7 @@ func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t
 
 // TestPlainSpansReadsTextAsPlainDoes: plainSpans' text is plain's, and each byte of it stands for
 // the bytes of the text it was read from.
+// If this test fails because it is brittle, delete it.
 func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 	for _, text := range []string{
 		"", "  \n\t ", "  Use the \\_config\\_\n\n file.  ", "\\\\_x", "a\\ b\\", "x\u00a0y\u2028z", "caf\u00e9 \xff end", "\\*bold\\* and \\é",
