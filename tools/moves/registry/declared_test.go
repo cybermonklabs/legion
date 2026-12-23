@@ -88,7 +88,7 @@ func checkDeclared(t *testing.T) {
 	var r *gitx.Repo
 	if data.ObjectFormat != "" {
 		setupMoveTools(t, runfile(t, "LEGION_REGISTRY_MODULES"))
-		setupSealedBazel(t)
+		sealedBazel(t)
 		var stopBridge func() error
 		ctx, stopBridge = tsbridge.With(tsbridge.WithTypeScript(ctx, runfile(t, "LEGION_REGISTRY_TYPESCRIPT")))
 		t.Cleanup(func() {
@@ -155,34 +155,38 @@ func setupMoveTools(t *testing.T, modules string) {
 	declaredGo(t, modules)
 }
 
-// registryCPUs is the CPUs a nested build runs on, the cpu tag of
-// //tools/moves/registry:bazel_format_test.
+// registryCPUs is the CPUs a nested build runs on, the cpu tag of //tools/moves/registry:registry_test.
 const registryCPUs = "2"
 
-// setupSealedBazel gives the rest of the test the sealed nested Bazel that @registry_inputs made
-// for the head trees of the comparison's bazel_format maps. Where the comparison adds no such map,
-// its Bazel is the empty file @registry_inputs//:unused, and no Bazel runs.
-func setupSealedBazel(t *testing.T) {
-	t.Helper()
-	bazel := runfile(t, "LEGION_REGISTRY_BAZEL")
-	info, err := os.Stat(bazel)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() == 0 {
-		return
-	}
-	sealedBazel(t, bazel, runfile(t, "LEGION_REGISTRY_REPOSITORY_CACHE"), runfile(t, "LEGION_REGISTRY_BAZEL_MODULES"))
-}
+// bazelTools are the programs a bazel_format map runs.
+var bazelTools = []string{"bazel", "buildozer", "buildifier"}
 
-// sealedBazel gives the rest of the test the nested Bazel of the program bazel, the repository
-// cache whose listing is cache and the module tree modules, with the declared buildozer and
-// buildifier (sealedbazel.Setup), and returns the repository cache that Bazel writes.
-func sealedBazel(t *testing.T, bazel, cache, modules string) string {
+// sealedBazel gives the rest of the test the sealed nested Bazel of the head's module graph
+// (@registry_head_bazel) with the declared buildozer and buildifier (sealedbazel.Setup), and returns
+// the repository cache that Bazel writes. Those are the only bazelTools on PATH: each directory of
+// PATH that holds one is left out, so a program the target does not declare is nowhere on PATH, and
+// bazel_format refuses its map naming that program.
+func sealedBazel(t *testing.T) string {
 	t.Helper()
+	var kept []string
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !slices.ContainsFunc(bazelTools, func(name string) bool {
+			_, err := os.Stat(filepath.Join(dir, name))
+			return err == nil
+		}) {
+			kept = append(kept, dir)
+		}
+	}
+	t.Setenv("PATH", strings.Join(kept, string(os.PathListSeparator)))
+	declared := func(variable string) string {
+		if os.Getenv(variable) == "" {
+			return ""
+		}
+		return runfile(t, variable)
+	}
 	return sealedbazel.Setup(t, t.TempDir(), sealedbazel.Inputs{
-		Bazel: bazel, Buildozer: runfile(t, "LEGION_REGISTRY_BUILDOZER"), Buildifier: runfile(t, "LEGION_REGISTRY_BUILDIFIER"),
-		RepositoryCache: cache, Modules: modules, CPUs: registryCPUs,
+		Bazel: declared("LEGION_REGISTRY_BAZEL"), Buildozer: declared("LEGION_REGISTRY_BUILDOZER"), Buildifier: declared("LEGION_REGISTRY_BUILDIFIER"),
+		RepositoryCache: runfile(t, "LEGION_REGISTRY_REPOSITORY_CACHE"), Modules: runfile(t, "LEGION_REGISTRY_BAZEL_MODULES"), CPUs: registryCPUs,
 	})
 }
 

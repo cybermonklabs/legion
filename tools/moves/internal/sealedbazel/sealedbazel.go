@@ -19,7 +19,8 @@ import (
 
 // Inputs are the declared inputs of a sealed nested Bazel, each a path the test reads.
 type Inputs struct {
-	// Bazel, Buildozer and Buildifier are the programs bazel_format runs.
+	// Bazel, Buildozer and Buildifier are the programs bazel_format runs. An empty one is left off
+	// PATH, so bazel_format refuses its map naming that program (no-bazel-tool).
 	Bazel, Buildozer, Buildifier string
 	// RepositoryCache is the listing of a declared repository cache, repository-cache.txt, whose
 	// files are under repository-cache/ beside it (repository_cache.bzl).
@@ -31,8 +32,8 @@ type Inputs struct {
 	CPUs string
 }
 
-// Setup gives the rest of the test, under work, the sealed nested Bazel of in: its three programs
-// first on PATH under their own names, and a HOME whose .bazelrc names a copy of its repository
+// Setup gives the rest of the test, under work, the sealed nested Bazel of in: its programs first
+// on PATH under their own names, and a HOME whose .bazelrc names a copy of its repository
 // cache, which Bazel may write, and its module tree, turns downloads off, and holds a build to
 // in.CPUs and to a disk cache under work. It returns that copy of the repository cache, which
 // holds in's files alone until a download adds one (Cached).
@@ -45,6 +46,9 @@ func Setup(t *testing.T, work string, in Inputs) string {
 		t.Fatal(err)
 	}
 	for name, program := range map[string]string{"bazel": in.Bazel, "buildozer": in.Buildozer, "buildifier": in.Buildifier} {
+		if program == "" {
+			continue
+		}
 		if err := os.Symlink(program, filepath.Join(tools, name)); err != nil {
 			t.Fatal(err)
 		}
