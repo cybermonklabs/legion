@@ -120,7 +120,10 @@ export const AskBlockCard = memo(function AskBlockCard({
         <AskBlockHeaderContent ask={ask} choice={header} facts={facts} owner={owner} />,
         host.header
       )}
-      {createPortal(moved === undefined ? own : moved.host, host.footer)}
+      {createPortal(
+        moved === undefined ? (inboxResult === undefined ? own : null) : moved.host,
+        host.footer
+      )}
     </>
   );
 });
