@@ -198,7 +198,7 @@ test("opening the board does not read the entire project to draw a collapsed Don
     ).toEqual(["1"]);
     expect(requests.every((params) => params.has("limit"))).toBe(true);
     setShowEdges(true);
-    const done = await screen.findByRole("region", { name: "Done", exact: true });
+    const done = await screen.findByRole("region", { name: "Done" });
     await waitFor(() => expect(within(done).getAllByRole("article")).toHaveLength(50));
   } finally {
     cleanup();

@@ -299,7 +299,7 @@ export function shownOn(
         }
         const rows = page.issues ?? [];
         const issues = shown(rows);
-        return issues === rows ? page : { ...page, issues };
+        return issues === rows ? page : { ...page, issues: [...issues] };
       });
       return pages === data.pages ? data : { ...data, pages };
     }
