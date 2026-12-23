@@ -49,13 +49,19 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	for _, name := range names {
 		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
 	}
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, podLoadSettle: tasksRigLoadSettle, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		// Pause needs the real wake pacer. Its burst leaves room for setup and failed launches.
 		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 60, len(names)*4
 	}}, plans, names...)
+	run, wait := subtestsAtOnce(t)
 	for _, issue := range rig.issues {
-		t.Run(issue.name, func(t *testing.T) {
+		runCase := run
+		if issue.name == "paused" {
+			wait()
+			runCase = func(name string, f func(*testing.T)) { t.Run(name, f) }
+		}
+		runCase(issue.name, func(t *testing.T) {
 			target := issue
 			if issue.name == "other-role" {
 				target = rig.startArchitect(issue)
@@ -164,6 +170,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			t.Logf("%s: claim=%+v, pod starts=%d, pod=%t, Sandbox=%t", issue.name, rig.api.claim(rig.token(target)), rig.pods.starts(issue.pod), rig.kube.pod(issue.pod), rig.kube.sandbox(issue.pod) != nil)
 		})
 	}
+	wait()
 	rig.kube.requireServed(t)
 }
 
@@ -310,6 +317,7 @@ func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigI
 	if err := nc.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	acks := idleRigWatchAcks(t, r, "listener-idlerig")
 	status, body := r.listener.publish(map[string]any{"topic": notify.RoleTopicPrefix + string(r.token(issue)), "message": message,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": message})
 	answer := idleRigRoleAnswerOf(t, body)
@@ -342,6 +350,7 @@ func checkerWaitObservedRoleMessage(t *testing.T, r *idleWakeRig, issue idleRigI
 	} else {
 		session := r.session(issue)
 		copied := idleRigStoredCopy(t, r, session, message)
+		idleRigAdvanceListenerWait(t, acks, r, session, copied.EventID, idleRigCopyHold, idleRigAgentWait)
 		event = idleRigAwaitCopyWake(t, sub, session, copied, "held role message "+message)
 		// LIVE-PATH is a test-only mark of a message the listener forwarded while it still read
 		// the receiver live, which the planted controls count to show the window was exercised.

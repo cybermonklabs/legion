@@ -1266,18 +1266,30 @@ func (r *personHandoverRig) basisChangesTold(run basisRun, asked scratchReview, 
 // TestAPendingBasisMeetsARootWaitingOnAPerson (internal/admit).
 func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	t.Parallel()
-	pause, held, drop := &callHold{}, &outboxHold{}, &consumerDrop{}
+	run, wait := subtestsAtOnce(t)
+	run("wait_resolution", testPendingBasisWaitResolution)
+	run("request_actions", func(t *testing.T) { testPendingBasisWaitEndings(t, true) })
+	run("issue_actions", func(t *testing.T) { testPendingBasisWaitEndings(t, false) })
+	run("existing_trees", testPendingBasisExistingTrees)
+	run("recovery_and_registration", testPendingBasisRecoveryAndRegistration)
+	run("invalid_requests", testPendingBasisInvalidRequests)
+	wait()
+}
+
+func newPendingBasisRig(t *testing.T, tune func(*overrides)) *personHandoverRig {
+	t.Helper()
 	r := newPersonHandoverRig(t, 80)
-	r.tune = func(o *overrides) {
-		o.gateRegistrationRead = pause.hook
-		o.holdOutbox = held.holds
-		o.dropConsumedEvent = drop.drops
-	}
+	r.tune = tune
 	r.boot()
 	// The rig's database holds the outbox from the boot's migration on, so the record of what the
 	// daemon writes to it (writtenNotices) starts here, before any issue of the proof exists. The
 	// trigger stays on the database, and the restart below boots on it.
 	recordOutboxWrites(t, r.pool)
+	return r
+}
+
+func testPendingBasisWaitResolution(t *testing.T) {
+	r := newPendingBasisRig(t, nil)
 
 	// The person approves v4: R's step opens, and so does S's.
 	approved := r.pendingWorld([]string{"Canal lock sequencer", "Inland waterway modernisation"},
@@ -1298,11 +1310,15 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	}
 	t.Logf("the person's approval of version %d of %s opened %s and %s; the message on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
+}
+
+func testPendingBasisWaitEndings(t *testing.T, requestActions bool) {
+	r := newPendingBasisRig(t, nil)
 
 	// Each act that ends the wait, and the maker of the act the end names: the person, a session,
 	// or nobody where the daemon's read of Dispatch or its own move ended it (workflow's
 	// judgeBasisRead and endPendingBasis).
-	for _, tc := range []struct {
+	cases := []struct {
 		name  string
 		names []string
 		actor string
@@ -1354,7 +1370,14 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		{"the person's changes request on R's own document", []string{"Library return chute", "Neighbourhood reading rooms"}, "user:smoke", func(run pendingRun) {
 			r.requestChanges(run.root.PrimaryArtifactID, "Name the fallback.")
 		}},
-	} {
+	}
+	mid := len(cases) / 2
+	if requestActions {
+		cases = cases[:mid]
+	} else {
+		cases = cases[mid:]
+	}
+	for _, tc := range cases {
 		run := r.pendingWorld(tc.names, pendingOptions{place: ancestorLive})
 		r.registerOn(run.basisRun)
 		r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
@@ -1374,6 +1397,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		}
 		t.Logf("%s ended the wait of %s", tc.name, run.root.Key)
 	}
+}
+
+func testPendingBasisExistingTrees(t *testing.T) {
+	r := newPendingBasisRig(t, nil)
 
 	// The person's approval of R's own document while the step waits: both notices.
 	own := r.pendingWorld([]string{"Chimney sweep roster", "Historic district upkeep"}, pendingOptions{place: ancestorLive})
@@ -1437,6 +1464,15 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 	r.restsOn(onBacklog.parent.Key, onBacklog.root.Key, phase.Planning)
 	t.Logf("the person's approval of %s on the backlog opened %s and admitted %s, whose architect holds its start task %s of generation %d while %s rests on it",
 		onBacklog.parent.Key, onBacklog.root.Key, onBacklog.parent.Key, started.ID, started.Generation, onBacklog.root.Key)
+}
+
+func testPendingBasisRecoveryAndRegistration(t *testing.T) {
+	pause, held, drop := &callHold{}, &outboxHold{}, &consumerDrop{}
+	r := newPendingBasisRig(t, func(o *overrides) {
+		o.gateRegistrationRead = pause.hook
+		o.holdOutbox = held.holds
+		o.dropConsumedEvent = drop.drops
+	})
 
 	// The daemon stopped after the pending seed ran; the approval while it is down, its event
 	// dropped when it starts again.
@@ -1539,6 +1575,10 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 		t.Fatalf("Dispatch lists no review of %s's primary document after the person's answer", later.parent.Key)
 	}
 	r.basisChangesTold(later.basisRun, reviews[0], true)
+}
+
+func testPendingBasisInvalidRequests(t *testing.T) {
+	r := newPendingBasisRig(t, nil)
 
 	// register_gate on v4 as a pending basis while v4 holds a changes request, and while no
 	// request is open.

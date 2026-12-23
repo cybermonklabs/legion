@@ -268,8 +268,8 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 // implementer's completion through the API), the read of a task's branches and the read of a
 // linked pull request, both through the live outbox. In each, a synchronize, a close, a merge, a
 // dequeue, a review and a check settlement of a pull request the daemon does not record each run
-// in both delivery orders and both commit orders (recordAgainst), one row after another, each row
-// on a pull request, an issue and a repository of its own. Each run's final record is held to R6
+// in both delivery orders and both commit orders (recordAgainst), one apply sequence at a time,
+// each row on a pull request, an issue and a repository of its own. Each run's final record is held to R6
 // (replayCheckRule), and the run whose fact commits first must end in the record of the run whose
 // recorder commits first, the facts and the recording applied one at a time in stream order.
 //
@@ -277,11 +277,9 @@ func replayRecordsEqual(t *testing.T, got, want replayRecord) {
 // before its point describe it, and every later read with the pull request as the facts applied
 // before it describe it (replayGitHub), so no read restores a fact the daemon dropped.
 //
-// The four boots share nothing: each has its own database, NATS server, board and GitHub stand-in,
+// The boots share nothing: each has its own database, NATS server, board and GitHub stand-in,
 // and no two rows of the process share a pull request number, which keys their hooks
-// (replayNumbers). So they run at once (subtestsAtOnce), and end before the named subtests' boot,
-// which is this test's own: a test that holds a NATS server leaves none to its subtests
-// (testnats.take).
+// (replayNumbers).
 func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 	t.Parallel()
 	run, wait := subtestsAtOnce(t)
@@ -309,15 +307,22 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 			}
 			b.boot(nil)
 			began := time.Now()
+			runCase, waitCases := subtestsAtOnce(t)
 			for _, run := range runs {
-				t.Run(run.row.spec.name, func(t *testing.T) {
-					run.row.runs(t)
-					run.row.recordAgainst(recorder, run.kind, run.before, run.factFirst)
+				applied := make(chan struct{})
+				runCase(run.row.spec.name, func(t *testing.T) {
+					func() {
+						defer close(applied)
+						run.row.runs(t)
+						run.row.recordAgainst(recorder, run.kind, run.before, run.factFirst)
+					}()
 					run.row.settle()
 					run.record = replayCheckRule(t, run.row, recorder, run.kind, run.before)
 					run.ran = true
 				})
+				<-applied
 			}
+			waitCases()
 			for i := 0; i+1 < len(runs); i += 2 {
 				first, second := runs[i], runs[i+1]
 				if !first.ran || !second.ran {
@@ -335,6 +340,6 @@ func TestAnUnrecordedPullRequestsFactsApplyInStreamOrder(t *testing.T) {
 				replayRowTimes(rows))
 		})
 	}
+	run("named", replayNamedSubtests)
 	wait()
-	replayNamedSubtests(t)
 }

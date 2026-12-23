@@ -1311,7 +1311,9 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 // merge passes, and the issue still waits for that new check: only its pass closes the issue.
 func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testing.T) {
 	t.Parallel()
-	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, issues: []doneByChecksIssueSpec{
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: func(o *overrides) {
+		o.outboxSweep = doneByChecksOutboxSweep
+	}, issues: []doneByChecksIssueSpec{
 		{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 	}})
 	key := r.key

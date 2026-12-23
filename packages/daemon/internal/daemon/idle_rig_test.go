@@ -75,7 +75,7 @@ const idleRigLinger = 72 * time.Hour
 // idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
 // role process take to exit after its SIGTERM before the launcher kills it (the runtime's
 // LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
-// stop that a test holds past the daemon's 30-second wake retry (idleRigPlan.StopDelaySeconds)
+// stop that a test holds for a wake retry (idleRigPlan.HoldsStop)
 // ends on its own and not by the kill. A role process that holds nothing exits at its SIGTERM, so
 // the longer grace costs every other stop nothing.
 const idleRigStopGrace = 60 * time.Second
@@ -1429,7 +1429,7 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 }
 
 // awaitStopping waits until the issue's role process has begun a held stop
-// (idleRigPlan.StopDelaySeconds): the release has reached that role's stop, the process has
+// (idleRigPlan.HoldsStop): the release has reached that role's stop, the process has
 // deleted its session record, and it still runs. Every claim row of the project is back-dated, at
 // most every two seconds (quiet), because this wait is inside the same release wave as
 // awaitReleased's.

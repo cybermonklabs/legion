@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -72,10 +74,6 @@ const (
 	// outboxLease (30 s), and a row that has waited retries at most 64 s later (fault.Backoff),
 	// so three minutes is twice the longest wait the daemon's own clock gives it.
 	idleRigControllerNoticeWait = 3 * time.Minute
-	// idleRigControllerSettle is how long the count is read again after the first copy arrived:
-	// a second copy of one notice is a kept-lane or takeover copy, which the listener hands over
-	// within seconds of the claim.
-	idleRigControllerSettle = 20 * time.Second
 )
 
 // idleRigHeld is the name the controller cases give the rig's one issue.
@@ -112,7 +110,7 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 	})
 	controller.holdRole()
 
-	controller.awaitGivenOnce("held on " + issue.key)
+	controller.awaitGivenOnce(issue)
 }
 
 // R2 (b): the controller session keeps registering and reads no frame; the hold is published and
@@ -137,7 +135,7 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.beat(nil)
 	controller.holdRole()
 
-	controller.awaitGivenOnce("held on " + issue.key)
+	controller.awaitGivenOnce(issue)
 }
 
 // R2 (c): as (a), but the session that claims the role after the old one's claim was freed, with
@@ -162,7 +160,7 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	successor.beat(nil)
 	successor.holdRole()
 
-	successor.awaitGivenOnce("held on " + issue.key)
+	successor.awaitGivenOnce(issue)
 	if n := old.given("held on " + issue.key); n != 0 {
 		t.Fatalf("the controller session that went away was given the hold %d times, want none: it was gone before the hold", n)
 	}
@@ -548,12 +546,11 @@ func (c *idleRigController) summaries() string {
 	return strings.Join(all, "; ")
 }
 
-// awaitGivenOnce waits for the session to be given summary and then reads the count again once
-// idleRigControllerSettle has passed: it must be one event, given once. A session never given it
-// fails naming the count, 0. For diagnosis, also print the listener's answers on the current
-// controller role topic and the legacy controller topic. The caller records omit the notice text.
-func (c *idleRigController) awaitGivenOnce(summary string) {
+// awaitGivenOnce counts the notices after the outbox, kept lane and receiving session have
+// all passed the hold.
+func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	c.t.Helper()
+	summary := "held on " + issue.key
 	defer func() {
 		roleTopic := notify.RoleTopicPrefix + c.rig.controllerRole()
 		for _, line := range c.rig.listener.publishesTo(roleTopic, c.rig.controllerNoticeTopic()) {
@@ -566,7 +563,50 @@ func (c *idleRigController) awaitGivenOnce(summary string) {
 	if !testwait.Holds(idleRigControllerNoticeWait, idleRigPoll, func() bool { return c.given(summary) != 0 }) {
 		c.t.Fatalf("the controller %s was given %q 0 times in %s, want exactly once", c.session, summary, idleRigControllerNoticeWait)
 	}
-	time.Sleep(idleRigControllerSettle)
+	ctx := testwait.Context(c.t)
+	stream, err := c.rig.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	role := c.rig.controllerRole()
+	const kept = "notifications.envoy.kept."
+	idleRigEventually(c.t, "the hold's outbox row and kept copies to finish", func() bool {
+		if c.rig.controllerNoticeRows(issue) != 0 {
+			return false
+		}
+		last, err := stream.GetLastMsgForSubject(ctx, kept+"role."+role)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return true
+		}
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		cursor, err := stream.GetLastMsgForSubject(ctx, kept+"cursor."+role)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return false
+		}
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		var position struct {
+			Kept uint64 `json:"kept"`
+		}
+		if err := json.Unmarshal(cursor.Data, &position); err != nil {
+			c.t.Fatal(err)
+		}
+		return position.Kept >= last.Sequence
+	})
+	const fence = "sent after the hold's outbox and kept lane finished"
+	status, body := c.rig.listener.send(map[string]any{
+		"target_session": c.session, "message": fence,
+		"source": "agent", "source_session": idleRigSender, "idempotency_key": "controller-hold-fence",
+	})
+	if status/100 != 2 {
+		c.t.Fatalf("send the controller the fence after the notice = %d %s", status, body)
+	}
+	idleRigEventually(c.t, "the controller to consume through the fence after the hold", func() bool {
+		return c.given(fence) == 1
+	})
 	if n := c.given(summary); n != 1 {
 		c.t.Fatalf("the controller %s was given %q %d times, want exactly once", c.session, summary, n)
 	}

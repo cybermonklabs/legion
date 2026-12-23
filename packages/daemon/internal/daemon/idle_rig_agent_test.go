@@ -54,7 +54,7 @@ const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 // idleRigRole is one role process the rig has seen: the claim it registered, the session it
 // became, and every message it was given — the daemon's prompts over the worker stream, and the
 // messages the session's own consumer was relayed. Stopping is how many held stops its processes
-// have begun (idleRigPlan.StopDelaySeconds): each one's session record is gone from the listener
+// have begun (idleRigPlan.HoldsStop): each one's session record is gone from the listener
 // while the process still runs.
 type idleRigRole struct {
 	Claim       string
@@ -72,6 +72,7 @@ type idleRigRole struct {
 	// WirePrompts records stream reads, before the serial handler records Prompts or answers.
 	WirePrompts []idleRigMessage
 	Messages    []idleRigMessage
+	stopGate    chan struct{}
 }
 
 // idleRigMessage is one message a role process recorded, with the moment it arrived. Delivery is
@@ -101,17 +102,13 @@ type idleRigMessage struct {
 // (idleRigRoleProcess.watchActivity), so a test that changes it mid-run is a subagent starting or
 // ending in a live session.
 //
-// StopDelaySeconds is how long the process takes to exit once it is told to stop, as a session
-// whose plugin still has work on its way out does. Such a process does at its SIGTERM what a
-// session's plugin does there: it deletes its session record (DELETE /v1/sessions/<id>, as
-// envoy-client's transport does at its stop) and keeps its interest row, which the listener's
-// reaper ends 10 to 20 minutes later. It then tells the rig's service that it is stopping, and
-// holdStop waits out the delay. run then closes and joins the stream reader and calls os.Exit
-// without the ordinary end hook. With no delay run returns through that hook.
+// HoldsStop makes the process delete its session record at SIGTERM and keep its interest row.
+// The rig answers /agent/stopping once the test clears HoldsStop, then the process exits
+// without the ordinary end hook.
 //
 // ExitsAsReleasedInProduction is a process that ends as a released Oh My Pi does in production:
 // it registers again every idleRigRegistrationRefresh while it runs and deletes nothing when it
-// stops (idleRigRoleProcess.run). A plan sets it or StopDelaySeconds, never both: a held stop
+// stops (idleRigRoleProcess.run). A plan sets it or HoldsStop, never both: a held stop
 // deletes the session record, and this process deletes nothing.
 //
 // HoldsBeforeEnvoy is a process that registers with the daemon and then waits, before it
@@ -152,7 +149,7 @@ type idleRigMessage struct {
 //
 // A process reads Topics and ExitsAsReleasedInProduction once, as it starts
 // (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at each
-// task and each activity report, and StopDelaySeconds at its SIGTERM, so a test can hold one stop
+// task and each activity report, and HoldsStop at its SIGTERM, so a test can hold one stop
 // of a role and no later one. So a plan that sets either of the first two, or HoldsBeforeEnvoy,
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, or to
@@ -165,7 +162,7 @@ type idleRigPlan struct {
 	TakeTurn                    bool                 `json:"takeTurn"`
 	Topics                      []string             `json:"topics"`
 	Background                  []string             `json:"background"`
-	StopDelaySeconds            int                  `json:"stopDelaySeconds"`
+	HoldsStop                   bool                 `json:"holdsStop"`
 	ExitsAsReleasedInProduction bool                 `json:"exitsAsReleasedInProduction"`
 	HoldsBeforeEnvoy            bool                 `json:"holdsBeforeEnvoy"`
 	HoldTurn                    bool                 `json:"holdTurn"`
@@ -254,7 +251,12 @@ func (a *idleRigAgents) setPrivate(pod, role, dir string) {
 func (a *idleRigAgents) setPlan(pod, role string, plan idleRigPlan) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.plans[idleRigKey(pod, role)] = plan
+	key := idleRigKey(pod, role)
+	a.plans[key] = plan
+	if seen := a.roles[key]; !plan.HoldsStop && seen != nil && seen.stopGate != nil {
+		close(seen.stopGate)
+		seen.stopGate = nil
+	}
 }
 
 // planOf is the plan the rig serves the role process of role in pod: its own plan, else the
@@ -464,7 +466,23 @@ func (a *idleRigAgents) stopping(w http.ResponseWriter, r *http.Request) {
 		a.roles[key] = seen
 	}
 	seen.Stopping++
+	var gate <-chan struct{}
+	if a.plans[key].HoldsStop {
+		if seen.stopGate == nil {
+			seen.stopGate = make(chan struct{})
+		}
+		gate = seen.stopGate
+	}
 	a.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-a.t.Context().Done():
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
 	writeIdleRigJSON(w, map[string]string{})
 }
 
@@ -903,8 +921,8 @@ func (p *idleRigRoleProcess) run() error {
 	}
 	// The plan is read at the stop, not at the start, so a test holds the stop it names and no
 	// later one. A plan that cannot be read holds nothing.
-	if held, err := p.plan(); err == nil && held.StopDelaySeconds > 0 {
-		p.holdStop(time.Duration(held.StopDelaySeconds) * time.Second)
+	if held, err := p.plan(); err == nil && held.HoldsStop {
+		p.holdStop()
 		closeReader()
 		// A held stop leaves the listener state it already wrote, without the ordinary end hook.
 		os.Exit(0)
@@ -929,19 +947,13 @@ func (p *idleRigRoleProcess) serveRedialling(ctx context.Context) error {
 	}
 }
 
-// holdStop is a stop that takes delay to end, as a session whose plugin still has work on its way
-// out does. The session record goes at once, as the plugin deletes it at its stop, and the
-// interest row stays for the listener's reaper to end. The rig's service is told once the record
-// is gone: from then on a message sent to the session is stored for a session with no record,
-// while the release that sent this SIGTERM still waits for the process to exit.
-// Frame handling continues during the delay while the worker stream remains open.
-func (p *idleRigRoleProcess) holdStop(delay time.Duration) {
+// holdStop deletes the session record before waiting for the rig to let the process exit.
+func (p *idleRigRoleProcess) holdStop() {
 	if err := p.delete(p.envoy + "/v1/sessions/" + p.session); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: delete the session record of %s: %v\n", p.session, err)
 	} else if err := p.post(p.rig+"/agent/stopping", map[string]any{"pod": p.pod, "role": p.role}, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: tell the rig that %s is stopping: %v\n", p.session, err)
 	}
-	time.Sleep(delay)
 }
 
 // idleRigRedialWait bounds how long a role process redials a daemon that went (redial, which
