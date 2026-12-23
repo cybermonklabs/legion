@@ -4,6 +4,7 @@ import {
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
+  GOING_ERROR_SERVER_RESTARTED,
 } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useMemo } from "react";
@@ -43,6 +44,7 @@ const CARD_FAILURES: Readonly<Record<string, { readonly text: string; readonly s
     step: false,
     text: "Dispatch was too busy to finish this answer. Ask again.",
   },
+  [GOING_ERROR_SERVER_RESTARTED]: { step: false, text: "Dispatch restarted before this answer finished. Ask again." },
 };
 
 const STOPPED_WORDS = "You stopped this answer.";

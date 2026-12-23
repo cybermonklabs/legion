@@ -33,9 +33,9 @@ A time link inside another link's words is reduced to its words and counted in `
 When the 120-word cut falls inside a time link's words, the link's words before the cut go out as plain text with none of its markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
-A run has 30 seconds, and that window belongs to the record:
-`going_requests.ends_at` is written by the `POST`, never held as a timer in the process running the answer.
-A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `ANSWER_DID_NOT_ARRIVE`, as the maintenance sweep does for a run nobody reads [Background loops](/legion/dispatch/server/background-loops/).
+A run has at most 20 minutes from its `POST`. Each server runs at most 32 short answers at once. A new question supersedes the same caller's earlier answer on that server.
+`PUT /api/v2/going-requests/{id}/cancellation` stops the caller's answer. Repeating it returns the first cancellation time and does not replace the ending.
+On shutdown the server stops its outstanding cards with `SERVER_RESTARTED`. If a pod dies without writing its ending, another reader or the [maintenance sweep](/legion/dispatch/server/background-loops/) ends the stream after the recorded `ends_at` with `ANSWER_DID_NOT_ARRIVE`.
 A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;
 then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody: its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
 The sweep takes a run's interaction node row first and then its `going_requests` row, the order every frame takes them in, and deletes no row of `graph_nodes` or `graph_tuples`;

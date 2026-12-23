@@ -21,7 +21,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"nothing. Any pod serves it, since the frames are rows: a run that stored no ending a second past its "+
 			"ends_at is ended by the reader itself, with the error %s. A run whose window ends while no model call waits on a "+
 			"reply, such as one whose call the model's capacity could not fit into the time left, ends with the "+
-			"error %s, Dispatch too busy to finish it. Once a comment or an issue message whose text the run gave "+
+			"error %s, Dispatch too busy to finish it. A server that shuts down ends its outstanding cards with %s. "+
+			"Once a comment or an issue message whose text the run gave "+
 			"its model is deleted, every read of the stream gives none of the run's frames and only the error %s, "+
 			"under the id of the run's ending, and nothing to a reader that already holds that id. A run the record "+
 			"does not hold, an id that is not a uuid, and a run that is another caller's are one answer, 404 %s, so "+
@@ -29,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventReplace,
 			contracts.GoingEventWait, contracts.GoingEventEnd, contracts.GoingEventError, contracts.GoingEventEnd,
 			contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive, contracts.GoingErrorServerBusy,
-			contracts.GoingErrorAnswerWithdrawn, apicode.GoingRequestNotFound.Name()),
+			contracts.GoingErrorServerRestarted, contracts.GoingErrorAnswerWithdrawn, apicode.GoingRequestNotFound.Name()),
 		Handler:  s.streamGoingAnswer,
 		Resource: "stream", Kind: kindStream,
 		Shape: routeShape{

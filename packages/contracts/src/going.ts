@@ -33,6 +33,7 @@ export const GOING_ERROR_ANSWER_WITHDRAWN = "ANSWER_WITHDRAWN";
 export const GOING_ERROR_ANSWER_WITHDRAWN_BY_RUN = "ANSWER_WITHDRAWN_BY_RUN";
 
 export const GOING_ERROR_SERVER_BUSY = "SERVER_BUSY";
+export const GOING_ERROR_SERVER_RESTARTED = "SERVER_RESTARTED";
 
 export const GOING_ANSWER_WORD_MAX = 120;
 
@@ -46,7 +47,7 @@ export const GOING_MODEL_CALL_MAX = 2;
 
 export const GOING_WORDS_MAX = 2000;
 
-export const GOING_RUN_MS = 30_000;
+export const GOING_RUN_MS = 1_200_000;
 
 export const GOING_RUN_HEADER = "Dispatch-Going-Run";
 

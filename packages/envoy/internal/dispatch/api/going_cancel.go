@@ -16,6 +16,7 @@ import (
 
 type serverGoingState struct {
 	goingCancels sync.Map // request ID to context.CancelCauseFunc
+	shortCards   shortCardQueue
 }
 
 // goingCancellation is what the cancel route answers: the run and when it was cancelled, the

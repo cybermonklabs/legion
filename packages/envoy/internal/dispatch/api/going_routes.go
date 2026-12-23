@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +35,103 @@ import (
 const goingStreamPoll = 200 * time.Millisecond
 
 const goingStreamGrace = 5 * time.Second
+
+const shortCardSlots = 32
+
+type shortCardOwner struct {
+	kind, id, owner, service string
+	hasOwner, hasService     bool
+}
+
+func shortCardOwnerOf(actor model.Actor) shortCardOwner {
+	key := shortCardOwner{kind: actor.Kind, id: actor.ID}
+	if actor.Kind == "user" {
+		key.id = model.CanonicalLogin(actor.ID)
+	}
+	if actor.Owner != nil {
+		key.owner, key.hasOwner = model.CanonicalLogin(*actor.Owner), true
+	}
+	if actor.Service != nil {
+		key.service, key.hasService = *actor.Service, true
+	}
+	return key
+}
+
+type shortCardTurn struct {
+	cancel context.CancelCauseFunc
+	asked  time.Time
+}
+
+type shortCardOwnerQueue struct {
+	slot   chan struct{}
+	latest *shortCardTurn
+	refs   int
+}
+
+type shortCardQueue struct {
+	mu     sync.Mutex
+	owners map[shortCardOwner]*shortCardOwnerQueue
+	slots  chan struct{}
+}
+
+// Register before starting the detached worker. A later question may immediately cancel a turn
+// not yet in the model. A per-owner slot stays held until the old provider call actually returns.
+func (q *shortCardQueue) register(owner shortCardOwner, turn *shortCardTurn) (chan struct{}, chan struct{}, func()) {
+	q.mu.Lock()
+	if q.owners == nil {
+		q.owners = make(map[shortCardOwner]*shortCardOwnerQueue)
+		q.slots = make(chan struct{}, shortCardSlots)
+	}
+	person := q.owners[owner]
+	if person == nil {
+		person = &shortCardOwnerQueue{slot: make(chan struct{}, 1)}
+		q.owners[owner] = person
+	}
+	person.refs++
+	if previous := person.latest; previous != nil {
+		superseded := going.Stop{Code: contracts.GoingErrorAnswerSuperseded}
+		if turn.asked.Before(previous.asked) {
+			turn.cancel(superseded)
+		} else {
+			previous.cancel(superseded)
+			person.latest = turn
+		}
+	} else {
+		person.latest = turn
+	}
+	q.mu.Unlock()
+	return person.slot, q.slots, func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if person.latest == turn {
+			person.latest = nil
+		}
+		person.refs--
+		if person.refs == 0 {
+			delete(q.owners, owner)
+		}
+	}
+}
+
+func takeShortCardSlot(ctx context.Context, slot chan struct{}) bool {
+	select {
+	case slot <- struct{}{}:
+		if ctx.Err() == nil {
+			return true
+		}
+		<-slot
+	case <-ctx.Done():
+	}
+	return false
+}
+
+func shortCardEnding(ctx context.Context, otherwise string) string {
+	var stopped going.Stop
+	if errors.As(context.Cause(ctx), &stopped) {
+		return stopped.Code
+	}
+	return otherwise
+}
 
 // Answerer generates one answer from what Dispatch holds. It is declared here, with the one
 // method the server calls, rather than taken as *going.Answerer, so a test injects a fake
@@ -125,14 +223,26 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.detached.Go(func() { s.startGoingRun(answering, origin, request, caller, page) })
+	card, cancel := context.WithCancelCause(answering)
+	ownerSlot, serverSlot, leave := s.shortCards.register(shortCardOwnerOf(caller), &shortCardTurn{cancel: cancel, asked: request.CreatedAt})
+	stopShutdown := context.AfterFunc(s.lifetime, func() {
+		cancel(going.Stop{Code: contracts.GoingErrorServerRestarted})
+	})
+	s.goingCancels.Store(request.ID, cancel)
+	s.detached.Go(func() {
+		defer leave()
+		defer stopShutdown()
+		defer s.goingCancels.Delete(request.ID)
+		defer cancel(nil)
+		s.startGoingRun(answering, card, ownerSlot, serverSlot, origin, request, caller, page)
+	})
 	answer := request
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
+func (s *server) startGoingRun(ctx, card context.Context, ownerSlot, serverSlot chan struct{}, origin searchorigin.Origin, request goingRequest, caller model.Actor, page string) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
@@ -141,22 +251,42 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 		}
 		return
 	}
-	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
+	answering, endAnswering := s.clock().WithDeadline(card, request.EndsAt)
 	defer endAnswering()
-	answering, cancel := context.WithCancelCause(answering)
-	s.goingCancels.Store(request.ID, cancel)
-	defer s.goingCancels.Delete(request.ID)
-	defer cancel(nil)
+	finish := func(otherwise string) {
+		code := shortCardEnding(answering, otherwise)
+		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
+		}
+	}
+	if !takeShortCardSlot(answering, ownerSlot) {
+		finish(contracts.GoingErrorServerBusy)
+		return
+	}
+	defer func() { <-ownerSlot }()
+	if !takeShortCardSlot(answering, serverSlot) {
+		finish(contracts.GoingErrorServerBusy)
+		return
+	}
+	defer func() { <-serverSlot }()
 	if _, err := readGoingTerminalEvent(storing, s.deps.Store.Pool, request.ID); err == nil {
 		return
 	}
 	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
+	terminal := false
 	emit := func(event going.Event) error {
 		if event.Terminal() {
+			if code := shortCardEnding(answering, ""); code != "" {
+				event = going.Fault(code)
+			}
 			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
+			terminal = err == nil
 			if err == nil && event.Name == contracts.GoingEventEnd {
 				record.Outcome, record.Whole = "answered", s.clock().Now().Sub(record.Started)
 			}
+			return err
+		}
+		if err := answering.Err(); err != nil {
 			return err
 		}
 		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
@@ -186,6 +316,9 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 			record = withUsage(record, used)
 		},
 	}, emit)
+	if !terminal && answering.Err() != nil {
+		finish(contracts.GoingErrorAnswerDidNotArrive)
+	}
 	modelrun.Log(s.log(), record)
 	switch {
 	case err == nil:
