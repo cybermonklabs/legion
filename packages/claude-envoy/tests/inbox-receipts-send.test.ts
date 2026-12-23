@@ -446,6 +446,8 @@ async function pane(
   let acceptingSession: string | undefined
   /** Dispatch's refusal of the next `left` taken receipts (`refuseTaken`). */
   let takenRefusal: { readonly error: () => Error; left: number } | undefined
+  /** Dispatch's refusal of the next `left` write receipts (`refuseWritten`). */
+  let writtenRefusal: { readonly error: () => Error; left: number } | undefined
   const accepted = (id: string) => ({
     message_id: id,
     body: "stored words",
@@ -518,6 +520,10 @@ async function pane(
         dispatchCalls.push(["taken", id, attempt])
         posts.push(["taken", id, attempt, input.taken])
         return { ...accepted(id), write_receipt: "taken", taken: input.taken }
+      }
+      if (writtenRefusal !== undefined && writtenRefusal.left > 0) {
+        writtenRefusal.left -= 1
+        throw writtenRefusal.error()
       }
       dispatchCalls.push(["written", id, attempt])
       posts.push(["written", id, attempt])
@@ -715,6 +721,10 @@ async function pane(
     /** Has Dispatch answer the next `times` taken receipts with `error`, and take none of them. */
     refuseTaken: (error: () => Error, times: number) => {
       takenRefusal = { error, left: times }
+    },
+    /** Has Dispatch answer the next `times` write receipts with `error`, and take none of them. */
+    refuseWritten: (error: () => Error, times: number) => {
+      writtenRefusal = { error, left: times }
     },
     /** The Send's attempt as Dispatch's thread of its message holds it. */
     attemptAtDispatch: async () =>
@@ -1758,12 +1768,10 @@ for (const [surface, send] of LATE_TAKES) {
   })
 }
 
-// Dispatch answers every later post of a taken receipt it refused for good as it answered the
-// first: 403 ACCEPT_FORBIDDEN, where the post is not the accepting session's, and 404
-// MESSAGE_NOT_FOUND, where its message is gone. The taken line is then acknowledged once with
-// nothing posted, stderr says why, and the receipts connection stays open and acknowledges a
-// handoff line after it.
-for (const [refusal, error] of [
+/** Dispatch's refusals of a receipt that every later post of it gets too: 403 ACCEPT_FORBIDDEN,
+ *  where the post is not the accepting session's, and 404 MESSAGE_NOT_FOUND, where its message is
+ *  gone. */
+const FINAL_REFUSALS = [
   [
     "403 ACCEPT_FORBIDDEN",
     () =>
@@ -1774,7 +1782,12 @@ for (const [refusal, error] of [
       ),
   ],
   ["404 MESSAGE_NOT_FOUND", () => new DispatchServiceError("MESSAGE_NOT_FOUND", 404, "not found")],
-] as const) {
+] as const
+
+// A taken line whose taken receipt Dispatch refused for good is then acknowledged once with
+// nothing posted, stderr says why, and the receipts connection stays open and acknowledges a
+// handoff line after it.
+for (const [refusal, error] of FINAL_REFUSALS) {
   test(`a taken line whose taken receipt Dispatch refuses with ${refusal} is acknowledged once with nothing posted, as a handoff line after it is`, async () => {
     const { inbox, session } = await unreadUnreported("answer")
     try {
@@ -1843,6 +1856,124 @@ test("a taken line of a restored Send whose write no answer of the restarted plu
     await actOnAttempt(KEY, () => undefined)
     expect(inbox.receipts).toHaveLength(opened + 1)
     expect([...first.posts, ...second.posts]).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
+
+// A /clear moves the session to a new id, and Dispatch takes an attempt's write receipt only from
+// the session that accepted it. A held Send whose transcript_unread line comes after a /clear is
+// watched under the session this process accepted it as, so the bridge's later settled line posts
+// its one write receipt as that session, and the watch ends with nothing left to post again.
+test("a held Send whose transcript_unread line comes after a /clear gets one write receipt from the session that accepted it at the bridge's settled line, and its watch ends", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
+  const session = await pane(directory)
+  try {
+    await unreadAtBridge(session, inbox, async () => session.clearSession("ses_cleared"))
+    await inbox.settle()
+    await until("the write receipt", () => session.posts.some(([post]) => post === "written"))
+    await until(
+      "the watch's end saved",
+      async () => (await session.savedLateWrites()) === undefined,
+    )
+    await session.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// The same holds for a Send the bridge answered taken, which the inbox watches for the settled
+// line of that take: that line, after a /clear, posts its one write receipt as the session that
+// accepted it.
+test("a Send the bridge answered taken whose settled line comes after a /clear gets one write receipt from the session that accepted it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    session.clearSession("ses_cleared")
+    await inbox.settle()
+    await until("the write receipt", () => session.posts.some(([post]) => post === "written"))
+    await until("the watch's end saved", async () => (await session.savedHolds()) === undefined)
+    await session.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([["written", MESSAGE, 1]])
+  } finally {
+    await session.close()
+  }
+})
+
+// A write receipt that Dispatch refuses for good at a watched Send's settled line is answered so
+// by every later post too, so none posts: stderr says why, the settled line is acknowledged once,
+// and the watch ends rather than stay saved for every restart to post again.
+for (const [refusal, error] of FINAL_REFUSALS) {
+  test(`a watched Send whose write receipt Dispatch refuses with ${refusal} at the bridge's settled line posts none, says so, and its watch ends`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
+    const session = await pane(directory)
+    try {
+      await unreadAtBridge(session, inbox)
+      session.refuseWritten(error, Number.POSITIVE_INFINITY)
+      await inbox.settle()
+      await until(
+        "the watch's end saved",
+        async () => (await session.savedLateWrites()) === undefined,
+      )
+      await attemptQuiet(inbox, 2)
+      expect(session.warnings).toContainEqual(
+        expect.stringContaining(`Dispatch refused the write receipt of attempt ${KEY} for good`),
+      )
+      expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
+      expect(
+        inbox.lines.filter((line) => line.kind === "ack" && line.of === "settled"),
+      ).toHaveLength(1)
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// A write receipt whose post at a watched Send's settled line ends short of Dispatch's answer may
+// still be taken by a later post, so its watch stays saved, and the restarted plugin posts it once.
+test("a watched Send whose write receipt fails short of Dispatch's answer at the bridge's settled line keeps its watch saved, and the restarted plugin posts the receipt once", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
+  const first = await pane(directory)
+  try {
+    await unreadAtBridge(first, inbox)
+    first.refuseWritten(() => new Error("Dispatch gave no answer"), 1)
+    await inbox.settle()
+    await until("the failed write receipt", () =>
+      first.warnings.some((line) =>
+        line.includes(`could not confirm the native write of attempt ${KEY}`),
+      ),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    expect(await first.savedLateWrites()).toEqual([
+      expect.objectContaining({ key: KEY, take: true }),
+    ])
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const second = await pane(directory)
+  try {
+    await until("the write receipt", () => second.posts.some(([post]) => post === "written"))
+    await until("the watch's end saved", async () => (await second.savedLateWrites()) === undefined)
+    expect([...first.posts, ...second.posts]).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
   } finally {
     await second.close()
   }

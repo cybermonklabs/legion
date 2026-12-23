@@ -1135,6 +1135,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  receipt of an attempt as the first, leaving the attempt as it stands and adding one more
    *  `message.delivery` event of that state. */
   const takenPosted = new Set<string>()
+  /** The session that accepted each attempt this process handed over (`inject`), oldest first: a
+   *  `/clear` moves this session's id, and Dispatch takes an attempt's receipt only from the
+   *  session that accepted it, so the watch a `transcript_unread` line begins and a settled line
+   *  no watch names post as this one (`LateWatch.actor`, `settledHold`). An attempt an earlier
+   *  process accepted is in no such record, and posts as this session's id. */
+  const acceptedBy = new Map<string, string>()
   let recovering: Promise<void> | undefined
   let recoverAgain = false
   /** When, on the turn state's clock, Dispatch's router last answered a handoff record `404
@@ -1302,18 +1308,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     await receipts.rowUnsyncedAtBridge(key)
     rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
     if (lateWrite(hold) === undefined) {
+      const actor = acceptedBy.get(key) ?? options.sessionId()
       lateWrites.set(hold[1], {
         key,
         messageId: attempt.messageId,
-        confirm: () =>
-          confirmWrite(
-            () => options.dispatch(ACCEPT_TIMEOUT_MS),
-            options.sessionId(),
-            attempt.messageId,
-            attempt.attempt,
-          ),
+        confirm: () => confirmAs(actor, attempt.messageId, attempt.attempt),
         restored: false,
-        actor: options.sessionId(),
+        actor,
         row,
         take: false,
       })
@@ -1374,6 +1375,21 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
+  /** Posts the write receipt of attempt `attempt` of message `messageId` as the session `actor`
+   *  (`confirmWrite`). A refusal Dispatch gives every later post of it too
+   *  (`receiptRefusedForGood`) ends the post as done, which stderr says, so nothing saves it to be
+   *  posted again; any other failure rejects. */
+  const confirmAs = async (actor: string, messageId: string, attempt: number): Promise<void> => {
+    try {
+      await confirmWrite(() => options.dispatch(ACCEPT_TIMEOUT_MS), actor, messageId, attempt)
+    } catch (error) {
+      if (!receiptRefusedForGood(error)) throw error
+      warn(
+        `Dispatch refused the write receipt of attempt ${handledAttemptKey(messageId, attempt)} for good, so none is posted: ${messageFor(error)}`,
+      )
+    }
+  }
+
   /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
    *  message whose line the inbox writes under the hold's row id (`inboxLineUUID`). */
   const heldAttempt = ([id, uuid]: InboxHold): string | undefined => {
@@ -1400,7 +1416,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  so it also supersedes a cannot-tell reply posted while the bridge held the line
    *  (`ReceiptTurnState.confirmCannotTell`). `saveTake` saves its native-write retry before the
    *  inbox drops the hold, so a crash after the ack needs no second settled line. The post runs
-   *  apart from the ack, shared with any row event through `nativeWrite`. */
+   *  apart from the ack, shared with any row event through `nativeWrite`, as the session that
+   *  accepted the Send where this process accepted it (`acceptedBy`), since a `/clear` moves this
+   *  session's id. */
   const settledHold = (hold: InboxHold): void => {
     const key = settledAttempt(hold)
     const attempt = key === undefined ? undefined : parseAttemptKey(key)
@@ -1410,15 +1428,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
     }
     void syncedWrite({ taken: { sessionId: rowRecipient, messageId: attempt.messageId }, key })
-    void nativeWrite(key, () =>
-      confirmWrite(
-        () => options.dispatch(ACCEPT_TIMEOUT_MS),
-        options.sessionId(),
-        attempt.messageId,
-        attempt.attempt,
-      ),
-    ).catch((error: unknown) =>
-      warn(`could not confirm the native write of attempt ${key}: ${messageFor(error)}`),
+    const actor = acceptedBy.get(key) ?? options.sessionId()
+    void nativeWrite(key, () => confirmAs(actor, attempt.messageId, attempt.attempt)).catch(
+      (error: unknown) =>
+        warn(`could not confirm the native write of attempt ${key}: ${messageFor(error)}`),
     )
   }
 
@@ -1434,9 +1447,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  error reply (`lateRefusal`). The turn state of a session whose Legion bridge takes receipts
    *  saves each with what has come (`ReceiptTurnState.lateWrites`), so a restarted server keeps
    *  watching and posts once the settled line is in; `restored` marks one a restart read back.
-   *  `actor` is the session a taken receipt of it posts as (`answerTakenLine`): the one that
-   *  accepted the Send where its frame's answer began the watch, and otherwise the one this
-   *  process ran as when the bridge's line or the restart began it, before any later `/clear`.
+   *  `actor` is the session its receipts post as (`answerTakenLine`, `confirm`): the one that
+   *  accepted the Send where this process accepted it (`acceptedBy`), and otherwise the one this
+   *  process ran as when the bridge's line or the restart began the watch.
    *  None is dropped unanswered: the watches are as many as the Sends whose owed mark the bridge
    *  holds, each of which its settled or refused line ends. */
   interface LateWatch {
@@ -2475,6 +2488,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     confirm?: () => Promise<void>,
   ): Promise<PersonWriteOutcome> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
+    rememberBoundedEntry(acceptedBy, key, acceptingSessionId, HANDLED_ATTEMPTS_MAX)
     const waitSince = waitSinceOf(waitStart, state.now())
     const written = confirm === undefined ? undefined : () => nativeWrite(key, confirm)
     /** Takes the bridge's evidence of this write, its answer `taken`, the settled line of its hold
