@@ -97,4 +97,5 @@ go_test(
         "@com_github_wasilibs_go_pgquery//parser",
         "@org_golang_google_protobuf//reflect/protoreflect",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/pgmigrate_test.tsv",
 )

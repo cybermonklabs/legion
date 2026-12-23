@@ -1,0 +1,81 @@
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","carries a state directory holding a space and a single quote whole"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","escapes a repository path holding a double quote and a backslash"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","leaves the environment untouched and writes nothing for a session id holding a backslash"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","leaves the environment untouched and writes nothing for a session id holding a single quote"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","leaves the environment untouched and writes nothing for a session id holding a slash"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","leaves the environment untouched and writes nothing for a session id over 128 characters"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","leaves the environment untouched and writes nothing for an empty session id"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","leaves the environment untouched when jj is unavailable"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","publishes the clean base and exports nothing when the overlay cannot be written"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","re-resolves the base when the inherited chain was only stale overlays"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","returns the live chain and leaves the file alone when the overlay is already chained"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","scopes the Dispatch line to the pane's repository for a key of the accepted shape"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","scopes to the clone's real store when the workspace is reached through a symlink"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","strips stale attribution overlays from an inherited JJ_CONFIG, keeping user layers"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","the issue key is in a commit of each working copy of the issue's clone"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","the overlay's three templates give each jj command the running pair"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes Legion-Role: checker for a role of the deployment"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes Legion-Role: controller for the controller"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email absent"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email empty"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding a DEL"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding a backslash"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding a double quote"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding a newline"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding a single quote"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding a space"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no author clause into the duplicate template for an email holding no @"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no scope for a repository path holding a DEL"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no scope for a repository path holding a newline"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no scope for a repository path holding a tab"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no scope for a workspace path that does not exist"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes no scope for an accepted key with no workspace"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for LEGION_ROLE empty"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for LEGION_ROLE outside the role grammar"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for LEGION_ROLE unset"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for LEGION_ROLE x\"y"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a key with a prefix"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a key with a trailing space"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a lowercase key"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a project part over ten characters"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a role with a trailing newline passed as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a value holding a backslash"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a value holding a double quote passed as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a value holding a newline"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a value holding a single quote"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for a value outside the role grammar passed as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for an empty key"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the session line alone for no key"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","exportJjSessionAttribution","writes the trailer overlay and chains it after the resolved user config"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=architect on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=controller on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=implementer on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=merger on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=planner on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=reviewer on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes LEGION_ROLE=tester on as the role"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes a usable JJ_EMAIL on as the email"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes no email on for a JJ_EMAIL absent"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes no email on for a JJ_EMAIL empty"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","passes no email on for a JJ_EMAIL holding a double quote"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","paneAttributionOptions","refuses a JJ_EMAIL of 50,000 `!@` and a `\"` in under a second"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedRepository","is the clone's own store for the clone's workspace"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedRepository","is the clone's store for a workspace whose .jj/repo names it by a relative path"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedRepository","is the clone's store for a workspace whose .jj/repo names it by an absolute path"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedRepository","is undefined for a directory that is no jj workspace, and for none"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedRepository","is undefined for a workspace whose .jj/repo names a store that does not exist"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedRepository","is undefined for a workspace whose .jj/repo names an empty file"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedWorkspace","answers an absolute path for a relative one"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedWorkspace","answers the real path of an existing directory"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedWorkspace","answers undefined for a path that does not exist"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedWorkspace","answers undefined for an empty workspace"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedWorkspace","answers undefined for an unset workspace"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","resolvedWorkspace","follows a symlink to the path jj would resolve the workspace to"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","sessionIdFromTranscript","extracts the resumable id from a top-level transcript"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","sessionIdFromTranscript","rejects subagent transcripts named after their agent"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","sessionIdFromTranscript","rejects timestamped basenames whose id is not a UUID"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","userConfigChain","bounds jj at 10 s, inside the 30 s Oh My Pi gives the session_start handler"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","userConfigChain","chains the user config files jj prints, in order"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","userConfigChain","gives up on a jj that never answers, so attribution never holds bootstrap"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","userConfigChain","kills a wrapper's detached child after jj returns a config path"]	900
+["packages/pi-shared/src/jj-attribution.test.ts","userConfigChain","kills a wrapper's forked child when jj times out"]	900

@@ -1,0 +1,5 @@
+["TestASecondSignalEndsTheProcessAtOnce"]	300
+["TestParsePortRefusesOutsideOneTo65535"]	300
+["TestRunDrainsUnderAFreshContextWithinItsLimit"]	300
+["TestServiceBootSignalChild"]	300
+["TestSignalContextReleasesOnParentCancellationAndCleanup"]	300

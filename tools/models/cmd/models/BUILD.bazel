@@ -41,4 +41,5 @@ go_test(
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/cmd/models/models_test.tsv",
 )

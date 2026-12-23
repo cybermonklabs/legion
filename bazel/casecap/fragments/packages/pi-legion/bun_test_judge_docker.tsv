@@ -1,0 +1,7 @@
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call"]	1200
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names"]	1200
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","a judge sees only its own directory, read-only, with its answer file and sessions writable"]	1200
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","a run that does not end within the daemon's bound and omp's own ends the judge, naming both"]	1200
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","on the gateway route","a gateway judge starts in the container on a token the host minted once, and the token file is gone after"]	1200
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","on the gateway route","removes the token file when the judge fails, and starts no judge when the key command fails"]	1200
+["packages/pi-legion/scripts/skill-scenarios/rig-judge-omp.test.ts","judge-omp","on the gateway route","the token file is the owner's alone while the judge runs"]	1200

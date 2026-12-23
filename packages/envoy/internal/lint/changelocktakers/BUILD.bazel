@@ -21,4 +21,5 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/changelocktakers/changelocktakers_test.tsv",
 )

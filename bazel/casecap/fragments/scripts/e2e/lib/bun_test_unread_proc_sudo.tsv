@@ -1,0 +1,2 @@
+["scripts/e2e/lib/unread-proc-sudo.test.ts","in a pid namespace whose pids wrap, stop_pid of a daemon that ended leaves the stranger that took its pid running"]	900
+["scripts/e2e/lib/unread-proc-sudo.test.ts","under an empty /proc every walk and every read of a process's tree fails and says why"]	900

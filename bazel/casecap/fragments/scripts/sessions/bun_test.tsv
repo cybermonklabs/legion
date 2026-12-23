@@ -1,0 +1,7 @@
+["scripts/sessions/__tests__/message-wait-usage.test.ts","a run without --dsn-file is refused, and says what that file must hold"]	300
+["scripts/sessions/__tests__/message-wait.test.ts","a STORAGE_EMULATOR_HOST that is no loopback host is refused, and nothing is asked"]	300
+["scripts/sessions/__tests__/message-wait.test.ts","a view at a table's name fails the run, and its code never runs"]	300
+["scripts/sessions/__tests__/message-wait.test.ts","a window past 14 days reads the archive, and reads the same with those rows deleted"]	300
+["scripts/sessions/__tests__/message-wait.test.ts","no request goes through a proxy the environment names"]	300
+["scripts/sessions/__tests__/message-wait.test.ts","the run reports the fixture's waits, line by line"]	300
+["scripts/sessions/__tests__/message-wait.test.ts","with no archive named, the deleted sessions are in no line and in no count"]	300

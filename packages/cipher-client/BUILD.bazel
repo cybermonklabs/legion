@@ -25,6 +25,7 @@ bun_test(
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-go.json",
         "//packages/envoy/internal/ciphertoken:testdata/connection-proof-ts.json",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/cipher-client/bun_test.tsv",
 )
 
 # What the typecheck reads: every file of the package, and the contracts and test fixtures its

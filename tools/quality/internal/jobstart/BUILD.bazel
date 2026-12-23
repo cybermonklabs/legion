@@ -13,4 +13,5 @@ go_test(
     srcs = ["jobstart_test.go"],
     deadline = 900,  # keep
     embed = [":jobstart"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/jobstart/jobstart_test.tsv",
 )

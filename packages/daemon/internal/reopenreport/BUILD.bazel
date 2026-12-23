@@ -21,4 +21,5 @@ go_test(
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/record",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/reopenreport/reopenreport_test.tsv",
 )

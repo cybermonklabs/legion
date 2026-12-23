@@ -1,0 +1,12 @@
+["TestACutRunCountsAsAChange"]	900
+["TestASecondProcessRunningTheSameCommandIsAdmitted"]	900
+["TestDecideRefusesInItsDocumentedOrder"]	900
+["TestEveryCommandHasAWayOut"]	900
+["TestHubRestoreAbortFollowsAStopAfterAProve"]	900
+["TestHubRestoreAbortReturnsAfterItsOwnStop"]	900
+["TestNewPrintsNoSecretInARefusedBrokerURL"]	900
+["TestNewRefusesAnIncompleteConfiguration"]	900
+["TestNoCommandIsAdmittedAfterTheHoldEnded"]	900
+["TestTheBarrierIsAnAcknowledgedPut"]	900
+["TestTheHoldJournal"]	900
+["TestTheHoldJournalModel"]	900

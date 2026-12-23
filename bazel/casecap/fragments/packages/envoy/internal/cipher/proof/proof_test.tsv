@@ -1,0 +1,11 @@
+["TestAWrongKeyIsRefusedBeforeALookupsError"]	300
+["TestEidAndLidAreMutuallyExclusive"]	300
+["TestForgedSignatureFails"]	300
+["TestJtiRetainedForTheWholeAcceptanceWindow"]	300
+["TestLauncherProofResolvesThroughLookupLauncher"]	300
+["TestOtherKeyForSameEnrollmentFails"]	300
+["TestReplayedJtiFails"]	300
+["TestSkewedProofFails"]	300
+["TestUnsignedTypHeaderFails"]	300
+["TestValidProofPasses"]	300
+["TestWrongURLFails"]	300

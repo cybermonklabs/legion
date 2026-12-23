@@ -13,4 +13,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":termsafe"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/termsafe/termsafe_test.tsv",
 )

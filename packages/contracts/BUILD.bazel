@@ -45,6 +45,7 @@ bun_test(
         "//skills:tree",
     ],
     overlay = API_GENERATED,
+    case_caps = "//bazel/casecap/fragments:packages/contracts/bun_test.tsv",
 )
 
 # What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and

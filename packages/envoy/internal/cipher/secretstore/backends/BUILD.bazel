@@ -53,6 +53,7 @@ go_test(
         "@com_google_cloud_go_secretmanager//apiv1/secretmanagerpb",
         "@org_golang_google_grpc//codes",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/backends/backends_test.tsv",
 )
 
 # TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...`, the
@@ -80,4 +81,5 @@ go_test_part(
         "go",
         "source_tree",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/backends/backends_listing_test.tsv",
 )

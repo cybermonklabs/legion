@@ -262,4 +262,5 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_sync//errgroup",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/requests/requests_test.tsv",
 )

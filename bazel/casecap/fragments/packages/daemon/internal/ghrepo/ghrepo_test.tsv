@@ -1,0 +1,14 @@
+["TestConfiguredRenamesAreOneRepositoryBothWays"]	900
+["TestIsName"]	900
+["TestMovedToAnswersTheToOfTheFromAlone"]	900
+["TestNewRenamesHoldsSeveralPairsSharingAnOwner"]	900
+["TestNewRenamesOfNoneIsTheZeroValue"]	900
+["TestNewRenamesRefusals"]	900
+["TestOwnerAliasesAndServingOverAConfiguredRename"]	900
+["TestParse"]	900
+["TestParseRefusesNulAndInvalidUTF8"]	900
+["TestRepositoryExportsNoField"]	900
+["TestStringOrEmptyNamesNoRepositoryEmpty"]	900
+["TestUnderReadsTheNameThenItsPartner"]	900
+["TestZeroRenamesAliasNoOwnerAndServeTheRecordedRepository"]	900
+["TestZeroRenamesAnswerAsEqualFold"]	900

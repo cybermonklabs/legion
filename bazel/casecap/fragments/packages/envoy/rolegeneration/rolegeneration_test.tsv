@@ -1,0 +1,16 @@
+["TestAStaleUpdateMakesAdvanceReadAgain"]	300
+["TestAdvanceClearsFromAndStamp"]	300
+["TestAdvanceIsIdempotentOnItsRecoveryID"]	300
+["TestAdvanceRefusesAMissingObjectWithoutCreateAt"]	300
+["TestAnAdvanceWhoseIDLandedFirstMakesNoSecondStep"]	300
+["TestBodiesOverTheReadLimitAreNeverWritten"]	300
+["TestConcurrentAdvancesWithOneIDMakeOneStep"]	300
+["TestConcurrentAdvancesWithTwoIDsMakeTwoSteps"]	300
+["TestCreateAtOnlyCreates"]	300
+["TestCreateOfAnExistingObjectIsAPreconditionFailure"]	300
+["TestEncodeWritesWhatDecodeReads"]	300
+["TestGenerationBounds"]	300
+["TestGenerationObjectOnARealBucket"]	300
+["TestGenerationObjectRejectsUnreadableBody"]	300
+["TestParseURIReadsABucketAndAName"]	300
+["TestReplaceRefusesALowerGenerationBeforeAnyRequest"]	300

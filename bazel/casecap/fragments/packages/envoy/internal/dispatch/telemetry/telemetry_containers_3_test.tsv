@@ -1,0 +1,4 @@
+["TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed"]	300
+["TestGithubUseViewsGiveTheHandCount"]	300
+["TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject"]	300
+["TestTheViewsKeepAProjectOutUntilItsVisibilityIsKnown"]	300

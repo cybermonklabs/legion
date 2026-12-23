@@ -78,4 +78,5 @@ go_test(
         "//packages/daemon/internal/websearch",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answerloop/answerloop_test.tsv",
 )

@@ -31,4 +31,5 @@ go_test(
         "//packages/contracts:fixtures/rendered-answers.json",  # keep
     ],
     embed = [":chips"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/going/chips/chips_test.tsv",
 )

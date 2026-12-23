@@ -41,4 +41,5 @@ go_test(
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubtest/githubtest_test.tsv",
 )

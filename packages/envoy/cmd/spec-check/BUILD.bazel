@@ -182,6 +182,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_test.tsv",
 )
 
 # OTHER_GROUP, outside the sandbox: each test needs one of the process's groups other than its own,
@@ -203,6 +204,7 @@ go_test_part(
         "no-sandbox",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_groups_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -267,4 +269,5 @@ go_test(
     name = "spec-check_scanner_test",
     srcs = ["cifiles_test.go"],
     embed = [":spec-check_lib"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/spec-check/spec-check_scanner_test.tsv",
 )

@@ -11,4 +11,5 @@ go_test(
     name = "fold_test",
     srcs = ["fold_test.go"],
     embed = [":fold"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/fold/fold_test.tsv",
 )

@@ -1,0 +1,3 @@
+["TestDaemonPermissionsOnRealServers"]	900
+["TestEachFreshGenerationsConnectionIsWatchedForItsReconnect"]	900
+["TestEveryConnectionOfAFreshDaemonDialsAsItsOwn"]	900

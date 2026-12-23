@@ -31,4 +31,5 @@ go_test(
         "//tools/bazelci/execlog",
         "//tools/internal/testcheckout",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/results/results_test.tsv",
 )

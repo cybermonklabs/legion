@@ -14,8 +14,8 @@ EXCEPTIONS = Path("bazel/test-case-exceptions.tsv")
 HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
 CHECKER = "//bazel/casecap:check"
 GO_WRAPPER = "//bazel/go:wrapper.sh"
-SEED_COMMIT = ""
-SEED_BLOB = ""
+SEED_COMMIT = "7a2ab6a57357e8ab3cd229889a93718950ebc7fd"
+SEED_BLOB = "5a98648f676db8a316cc87a7f2b04afe399df8e9"
 DEFAULT = 60
 
 Key = tuple[str, str, str]

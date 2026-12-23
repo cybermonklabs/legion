@@ -58,4 +58,5 @@ go_test(
         "//tools/moves/internal/transform",
         "//tools/moves/internal/vcs",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/carry/carry_test.tsv",
 )

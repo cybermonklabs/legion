@@ -9,4 +9,5 @@ go_test(
     importpath = "github.com/sjawhar/legion/daemon/docker/kubectl",
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/docker/kubectl/kubectl_test.tsv",
 )

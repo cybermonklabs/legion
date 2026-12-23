@@ -1,0 +1,4 @@
+["packages/envoy-client/src/__tests__/result-role.live.test.ts","the role of a recorded result over the real CLI against a real Dispatch","--role is taken for one release: the command does not send it, and warns"]	900
+["packages/envoy-client/src/__tests__/result-role.live.test.ts","the role of a recorded result over the real CLI against a real Dispatch","a result that names no role, recorded by a session that holds none, reads as that session's"]	900
+["packages/envoy-client/src/__tests__/result-role.live.test.ts","the role of a recorded result over the real CLI against a real Dispatch","a session that holds no role records with no --role, and the command sends no role"]	900
+["packages/envoy-client/src/__tests__/result-role.live.test.ts","the role of a recorded result over the real CLI against a real Dispatch","the session the daemon published as tester records with no --role, and Dispatch records tester"]	900

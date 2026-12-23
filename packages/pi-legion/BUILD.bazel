@@ -364,6 +364,7 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
 )
 
 _GO_RIG_ADAPTER = "@rules_go//go/tools/bzltestutil/caprunner"
@@ -379,7 +380,7 @@ _GO_RIG_MAIN_CAP = go_case_cap(
     "bun_test",
     _GO_RIG_ENV,
     _GO_RIG_DATA,
-    None,
+    "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     mixed = True,
 )
 
@@ -387,7 +388,7 @@ _GO_RIG_P0_CAP = go_case_cap(
     "bun_test_controller_p0",
     _GO_RIG_ENV,
     _GO_RIG_DATA,
-    None,
+    "//bazel/casecap/fragments:packages/pi-legion/bun_test_controller_p0.tsv",
     mixed = True,
 )
 
@@ -433,6 +434,7 @@ bun_test(
         "x86_64",
     ],
     tools = _GO_TOOLS,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
 )
 
 # controller-p0-run.test.ts, in the sandbox on servers of its own: the rig's batches (rows T36 and
@@ -460,6 +462,7 @@ bun_test(
         "x86_64",
     ],
     tools = _GO_TOOLS,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_controller_p0.tsv",
 )
 
 # The replay tests run offline and read the built parsers and oracles from :served_parsers and
@@ -490,6 +493,7 @@ bun_test(
         "cpu:4",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_replay.tsv",
 )
 
 # The rest of `test:main`: _JUDGE_DOCKER_TESTS, whose judges run in containers of the judge image
@@ -515,6 +519,7 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_judge_docker.tsv",
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
@@ -534,6 +539,7 @@ bun_test(
         "block-network",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_score.tsv",
 )
 
 # Job test-arm64: the harness of bun_test's check (scripts/dispatch-stack-rows-check.py), over Bun
@@ -568,6 +574,7 @@ bun_test(
     bun_args = _GUARD_TESTS,
     data = _PACK_DATA + _GUARD_DATA,
     script = None,
+    case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_skills_guard.tsv",
 )
 
 # The test-arm64 leg retains //packages/pi-legion:pack's tarball in its undeclared outputs.

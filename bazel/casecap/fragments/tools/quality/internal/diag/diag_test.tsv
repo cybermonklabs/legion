@@ -1,0 +1,6 @@
+["TestAnchorInTrimsTheFlaggedLine"]	900
+["TestCompareCountsEqualFindingsAsAMultiset"]	900
+["TestCompareDeletedFileCountsItsFindingsFixedAndTagsThem"]	900
+["TestCompareLinesInsertedAboveKeepAFindingUnchanged"]	900
+["TestCompareRenamedFileKeepsItsFindingsUnchanged"]	900
+["TestKeyIgnoresLine"]	900

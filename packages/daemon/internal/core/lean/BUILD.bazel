@@ -60,6 +60,7 @@ lean_cores(
         "step-daemon": "medium",
         "step-workflow": "small",
     },
+    case_caps = {"close_wait_fixed_seed_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/close_wait_fixed_seed_test.tsv", "close_wait_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/close_wait_test.tsv", "harness_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/harness_test.tsv", "step_daemon_fixed_seed_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/step_daemon_fixed_seed_test.tsv", "step_daemon_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/step_daemon_test.tsv", "step_workflow_fixed_seed_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/step_workflow_fixed_seed_test.tsv", "step_workflow_test": "//bazel/casecap/fragments:packages/daemon/internal/core/lean/step_workflow_test.tsv"},
 )
 
 # Check replay verdicts, the comparison commands' summaries and the fuzzer's worker limit.

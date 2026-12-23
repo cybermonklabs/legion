@@ -18,4 +18,5 @@ go_test(
         ":quotametrics",
         "//packages/envoy/githubrate",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/githubrate/quotametrics/quotametrics_test.tsv",
 )

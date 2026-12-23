@@ -13,4 +13,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":redial"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/redial/redial_test.tsv",
 )

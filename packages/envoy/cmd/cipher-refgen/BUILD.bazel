@@ -42,6 +42,7 @@ go_test(
         "//packages/envoy:go_tree",  # keep
     ],
     embed = [":cipher-refgen_lib"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher-refgen/cipher-refgen_test.tsv",
 )
 
 # What --refusals prints from the broker's source, which cipher-refgen_test holds to that source:

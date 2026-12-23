@@ -188,6 +188,7 @@ bun_test(
         "requires-network",
     ],
     tmpdir_left_empty = True,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test.tsv",
 )
 
 # The real-host and open-asks files run in separate Bun workers under the same four-CPU
@@ -211,6 +212,7 @@ bun_test(
         "claude",
         "codex",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
 )
 
 # Job test-arm64: the check that the Claude Code plugin's build input list covers what the build
@@ -228,6 +230,7 @@ bun_test(
     script = None,
     store_in_copy = True,
     tmpdir_left_empty = True,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_build_inputs.tsv",
 )
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
@@ -278,6 +281,7 @@ bun_test(
         "requires-network",
     ],
     tmpdir_left_empty = True,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_stall.tsv",
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the

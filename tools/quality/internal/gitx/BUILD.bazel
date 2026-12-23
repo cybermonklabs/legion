@@ -30,4 +30,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/gitx/gitx_test.tsv",
 )

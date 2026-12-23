@@ -200,4 +200,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/stores/stores_test.tsv",
 )

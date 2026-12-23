@@ -1,0 +1,12 @@
+["TestChooseAnchorBranches"]	300
+["TestChooseRunFitsTheRestoreBody"]	300
+["TestJSONPrefix"]	300
+["TestNATSKey"]	300
+["TestPadEdits"]	300
+["TestPadText"]	300
+["TestPlainBytes"]	300
+["TestPlanEditDiffAndSubstitute"]	300
+["TestPlanHistorySizes"]	300
+["TestStripAnswers"]	300
+["TestSubstituteAnchorMatchesOnce"]	300
+["TestTheReplayReadsTheBlocksOfAnotherWaitingType"]	300

@@ -213,4 +213,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/envoybus/envoybus_test.tsv",
 )

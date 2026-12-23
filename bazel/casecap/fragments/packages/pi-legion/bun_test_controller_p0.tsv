@@ -1,0 +1,5 @@
+["TestRigLaunch"]	1200
+["TestRigPlanCheck"]	1200
+["TestRigWorld"]	1200
+["packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts","controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle"]	1200
+["packages/pi-legion/scripts/skill-scenarios/controller-p0-run.test.ts","controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends"]	1200

@@ -12,6 +12,7 @@ go_test(
     srcs = ["stockgit_test.go"],
     embed = [":stockgit"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/stockgit/stockgit_test.tsv",
 )
 
 # The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl). The module

@@ -1,0 +1,4 @@
+["TestADocumentReadWeighsAboutTheHeapItHolds"]	480
+["TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound"]	480
+["TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound"]	480
+["TestUploadsToARoomInUseKeepMemoryWithinTheBound"]	480

@@ -1,0 +1,2 @@
+["TestInChainFindsATimeoutAnywhereInTheChain"]	300
+["TestInChainReadsContextDeadlineExceededWhereverErrorsIsFindsIt"]	300

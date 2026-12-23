@@ -19,4 +19,5 @@ go_test(
         ":weborigin",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/weborigin/weborigin_test.tsv",
 )

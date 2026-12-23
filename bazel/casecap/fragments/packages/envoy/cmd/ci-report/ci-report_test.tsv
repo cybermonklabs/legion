@@ -1,0 +1,11 @@
+["TestACallThatDoesNotEndWithinItsBoundIsEnded"]	600
+["TestACheckoutOfASHA256RepositoryWritesItsResults"]	600
+["TestACommandWhoseChildHoldsItsOutputIsReadAfterTheWaitDelay"]	600
+["TestALineEscapesWhatALogReaderCannotSee"]	600
+["TestALineItCannotWriteExits1"]	600
+["TestAWhyHoldsNoResultsToken"]	600
+["TestAnInputItCannotReadWritesNoResult"]	600
+["TestEachAnswerOfTheDispatchCommand"]	600
+["TestEachTestThatRanWritesOneResult"]	600
+["TestTheArguments"]	600
+["TestTheCommandGetsNoOIDCRequest"]	600

@@ -1,0 +1,4 @@
+["TestAnEditPastTheDecodeCapRebuildsTheDocument"]	300
+["TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait"]	300
+["TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess"]	300
+["TestAnEditsRebuildRefusesWhereARoomMayBeOpen"]	300

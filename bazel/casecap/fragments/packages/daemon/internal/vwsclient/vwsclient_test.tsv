@@ -1,0 +1,7 @@
+["TestAMissingSocketFailsByItsPath"]	300
+["TestAnAnswerOfAnotherMemberIsRefused"]	300
+["TestAnErrorAnswerIsTheCallsError"]	300
+["TestAnOversizedFrameIsRefused"]	300
+["TestMountSendsItsRequestAndAnswersTheResult"]	300
+["TestRecordSocketIsInTheRunDirectory"]	300
+["TestStatusAnswersVwsdsState"]	300

@@ -1,0 +1,15 @@
+["TestChangesReportsWhetherTheRuleChangesAText"]	900
+["TestFarSideErrorBoundsTheCleanedTextKeepingItsStart"]	900
+["TestFarSideErrorEndsKeepsBothEnds"]	900
+["TestJSONMakesEveryStringOfAValueStorable"]	900
+["TestJSONMakesEveryStringStorableAtAnyDepth"]	900
+["TestJSONReturnsItsArgumentWhenNothingChanges"]	900
+["TestLogWholeLogsAMegabyteInPartsThatJoinToTheWholeCleanedText"]	900
+["TestLogWholeLogsNothingOfATextFarSideErrorKeepsWhole"]	900
+["TestStringsEndsAtItsDepthBoundOnACycleOfPointersHoldingNUL"]	900
+["TestStringsLeavesAnErrorValueAsItIs"]	900
+["TestStringsLeavesTheCallersValueHoldingItsNULs"]	900
+["TestStringsReplacesEachNULAndInvalidByteItReachesWithAReplacementCharacter"]	900
+["TestStringsReturnsAValueHoldingNoNULAsItIsWithItsOwnSlicesMapsAndPointers"]	900
+["TestTextBytesReturnsItsArgumentWhenNothingChangesAndNeverWritesIntoIt"]	900
+["TestTextMakesEveryTextStorableAndIsIdempotent"]	900

@@ -48,6 +48,7 @@ go_test(
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/textcheck/textcheck_test.tsv",
 )
 
 # The tests of this package that run go (`go list -deps ./cmd/legion`, and packages.Load of
@@ -75,6 +76,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/textcheck/textcheck_go_list_test.tsv",
 )
 
 # The credential check (credential_argument_test.go), which reads every text file of the
@@ -91,4 +93,5 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/textcheck/textcheck_repository_walk_test.tsv",
 )

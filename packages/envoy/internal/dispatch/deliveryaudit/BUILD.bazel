@@ -43,4 +43,5 @@ go_test(
         "//packages/envoy/internal/store",
         "@com_github_jackc_pgerrcode//:pgerrcode",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/deliveryaudit/deliveryaudit_test.tsv",
 )

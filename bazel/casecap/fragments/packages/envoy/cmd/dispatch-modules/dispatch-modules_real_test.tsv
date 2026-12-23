@@ -1,0 +1,6 @@
+["TestABaselineLineMatchesOnlyItsImport"]	300
+["TestNoRuleOfTheRealNotesIsWrittenWithoutAFile"]	300
+["TestPatternsPrintsTheCoveringPatternsOfTheRealCheckout"]	300
+["TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout"]	300
+["TestTheFillKeepsEveryLineOutsideTheMarkersOfTheRealLintFile"]	300
+["TestTheProofRowsCoverEveryPairAndEveryFixedRuleOfTheRealNotes"]	300

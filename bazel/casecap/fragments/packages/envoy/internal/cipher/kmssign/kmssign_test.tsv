@@ -1,0 +1,8 @@
+["TestAPublicKeyTheChecksRefuseIsNoFingerprint"]	300
+["TestARefusedOrLateSignatureNamesCloudKMSAndItsCode"]	300
+["TestASignatureIsTheKeyVersionsSignatureOfTheDigest"]	300
+["TestASignatureWaitingForItsClientEndsAtItsTimeout"]	300
+["TestAnAnswerTheIntegrityChecksRefuseIsNoSignature"]	300
+["TestCloseClosesTheClientAndOneAMakeFinishesAfterIt"]	300
+["TestSealerRoundTripsAndBindsItsAAD"]	300
+["TestTheFingerprintIsTheOneGitHubShowsForTheKey"]	300

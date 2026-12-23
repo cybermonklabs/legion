@@ -22,4 +22,5 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_aws_smithy_go//logging",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/awssdk/awssdk_test.tsv",
 )

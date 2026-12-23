@@ -21,4 +21,5 @@ go_test(
     name = "testwait_test",
     srcs = ["testwait_test.go"],
     embed = [":testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testwait/testwait_test.tsv",
 )

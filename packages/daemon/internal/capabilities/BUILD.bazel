@@ -54,4 +54,5 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/capabilities/capabilities_test.tsv",
 )

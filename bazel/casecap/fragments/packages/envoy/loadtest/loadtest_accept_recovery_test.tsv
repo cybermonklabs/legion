@@ -1,0 +1,8 @@
+["TestAcceptSamplerSaysWhyItReadNoBacklog"]	300
+["TestAcceptSamplerSummarizesTheWindow"]	300
+["TestComputeRecoveryFindsTheFirstWindowFromWhichEveryWindowRecovered"]	300
+["TestComputeRecoveryNeedsTwoSegments"]	300
+["TestComputeRecoveryReturnsNilWithoutADrop"]	300
+["TestComputeRecoveryStopsAtEndOfLastDropSegment"]	300
+["TestListenQueuesReadsTheListenLineOfThePort"]	300
+["TestSnmpOpensReadsTheTcpCounters"]	300

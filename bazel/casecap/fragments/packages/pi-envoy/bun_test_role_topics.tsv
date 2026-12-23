@@ -1,0 +1,4 @@
+["packages/pi-envoy/extensions/role-topics.test.ts","a role's topics across a relaunch","a claim on a new session after a relaunch follows the role's topic again"]	900
+["packages/pi-envoy/extensions/role-topics.test.ts","a role's topics across a relaunch","a post sent after the relaunch, while the killed process's claim still stands, reaches the session once its claim lands"]	900
+["packages/pi-envoy/extensions/role-topics.test.ts","a role's topics across a relaunch","a session pod's role keeps its topic when the pod is killed and its session relaunched"]	900
+["packages/pi-envoy/extensions/role-topics.test.ts","a role's topics across a relaunch","a session that resumes while another session holds its role is shown none of the role's backlog"]	900

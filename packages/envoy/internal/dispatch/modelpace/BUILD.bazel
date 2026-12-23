@@ -13,4 +13,5 @@ go_test(
     srcs = ["modelpace_test.go"],
     embed = [":modelpace"],
     deps = ["//packages/envoy/internal/dispatch/modeltest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/modelpace/modelpace_test.tsv",
 )

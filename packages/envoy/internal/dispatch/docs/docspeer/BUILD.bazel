@@ -25,4 +25,5 @@ go_test(
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docspeer/docspeer_test.tsv",
 )

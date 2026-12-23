@@ -17,6 +17,7 @@ go_test(
         "//packages/envoy/internal/dispatch/xidwindowtest:all_files",  # keep
     ],
     embed = [":testcleanup"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testcleanup/testcleanup_test.tsv",
 )
 
 # The Go files of the guarded directories below //packages/envoy/internal/dispatch (guard_test.go's

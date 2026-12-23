@@ -1,0 +1,7 @@
+["scripts/semantic-line-breaks.guides.test.ts","--write changes none of the repository guides, which the checker accepts"]	300
+["scripts/semantic-line-breaks.guides.test.ts","runbook links to Kubernetes and rollback procedures resolve"]	300
+["scripts/semantic-line-breaks.guides.test.ts","the Envoy guide and the Dispatch server README keep the layout"]	300
+["scripts/semantic-line-breaks.guides.test.ts","the architecture files keep the layout"]	300
+["scripts/semantic-line-breaks.guides.test.ts","the repository guides hold no raw HTML block, which the checker skips"]	300
+["scripts/semantic-line-breaks.guides.test.ts","the repository guides keep the layout"]	300
+["scripts/semantic-line-breaks.guides.test.ts","the rollback files keep the layout"]	300

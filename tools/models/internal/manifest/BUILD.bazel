@@ -49,4 +49,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":manifest"],
     deps = ["//tools/internal/testcheckout"],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/manifest/manifest_test.tsv",
 )

@@ -1,0 +1,7 @@
+["TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused"]	300
+["TestAStoreTheBaseLacksIsNewOnlyWhereMarked"]	300
+["TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad"]	300
+["TestTheBrokersStoreKeepsTheReplacesRule"]	300
+["TestTheCommandTakesABaseOrTheNoBaseFact"]	300
+["TestTheEventStoreRefusesAChangedLandedClickHouseMigration"]	300
+["TestTheNoBaseFactComparesNothingAndLoadsTheHead"]	300

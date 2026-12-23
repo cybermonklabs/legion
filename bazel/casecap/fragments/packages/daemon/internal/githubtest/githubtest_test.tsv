@@ -1,0 +1,14 @@
+["TestAChangedRouteFailsItsRow"]	900
+["TestATokenReachesTheRepositoriesItNamesAlone"]	900
+["TestATokenReachingEveryRepositoryFailsItsRows"]	900
+["TestAWriteGitHubRefusesFailsTheTest"]	900
+["TestEachAppAndOwnerHasAnInstallationOfItsOwn"]	900
+["TestTheFakeAnswersAConflictWith409"]	900
+["TestTheFakeAnswersEachShapeAsGitHubAnswered"]	900
+["TestTheFakeComparesTwoBranchesAsGitHubDoes"]	900
+["TestTheFakeMergesACommitIdAsGitHubDoes"]	900
+["TestTheFakeMergesTwoBranchesAsGitHubDoes"]	900
+["TestTheFakeReadsAndCreatesRefsAsGitHubDoes"]	900
+["TestTheFakeRefusesARefOrShaThatIsNoNameGitHubTakes"]	900
+["TestTheRealGhReachesTheWorldThroughTheShim"]	900
+["TestTookThenLostMakesTheWriteAndAnswers502"]	900

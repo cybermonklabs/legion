@@ -1,0 +1,4 @@
+["TestEachRegisteredStoreRunsTheContract"]	300
+["TestEachRegisteredStoreRunsTheWriterContract"]	300
+["TestEachStoreTakesAStandOnTheSecondPrefix"]	300
+["TestTheRegistryHoldsAStore"]	300

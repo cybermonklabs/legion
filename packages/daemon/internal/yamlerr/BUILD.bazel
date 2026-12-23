@@ -15,4 +15,5 @@ go_test(
     embed = [":yamlerr"],
     tags = ["x86_64"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/yamlerr/yamlerr_test.tsv",
 )

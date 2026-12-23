@@ -35,4 +35,5 @@ go_analysis_test(
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/internal/program/program_test.tsv",
 )

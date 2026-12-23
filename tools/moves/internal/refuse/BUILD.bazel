@@ -12,4 +12,5 @@ go_test(
     srcs = ["refuse_test.go"],
     deadline = 900,  # keep
     deps = [":refuse"],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/refuse/refuse_test.tsv",
 )

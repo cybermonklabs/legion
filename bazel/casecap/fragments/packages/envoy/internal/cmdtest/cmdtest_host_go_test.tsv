@@ -1,0 +1,2 @@
+["TestAFailedBuildFailsEveryTestThatAsksUnderMain"]	300
+["TestATestProcessUnderMainBuildsEachCommandOnce"]	300

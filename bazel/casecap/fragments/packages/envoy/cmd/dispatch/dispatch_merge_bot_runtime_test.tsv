@@ -1,0 +1,3 @@
+["TestMergeBotResultsReadsRuntime"]	600
+["TestMergeBotStagingRuntime"]	600
+["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"]	600

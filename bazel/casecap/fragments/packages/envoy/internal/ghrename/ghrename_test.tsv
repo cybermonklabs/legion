@@ -1,0 +1,14 @@
+["TestAFormerNameCopyInTheRelayBandIsRefusedAndItsOriginalStoredOnce"]	300
+["TestParse"]	300
+["TestParsePairsIsACopy"]	300
+["TestParseRefusals"]	300
+["TestPublisherCopyDiffersOnlyInTopic"]	300
+["TestPublisherDeclinedRewriteIsLoggedOnce"]	300
+["TestPublisherFailures"]	300
+["TestPublisherFansOutToTheFormerName"]	300
+["TestPublisherLogsNothingForAnUnnamedRepository"]	300
+["TestPublisherReportsEachTopicWithItsOwnAnswer"]	300
+["TestPublisherRewritesTheDefaultBranchWorkflowCopy"]	300
+["TestRenamesString"]	300
+["TestRewrite"]	300
+["TestZeroRenames"]	300

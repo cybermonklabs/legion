@@ -1,0 +1,5 @@
+["TestEveryProgramFileIsWrittenUnderTheForkLock"]	900
+["TestNoCodeOutsideTheOriginTablePicksByHost"]	900
+["TestNoReaderBypassesTheSettingsTable"]	900
+["TestOnlyOneConstructorBuildsTheServersOrigins"]	900
+["TestTheStepAndPlanRefusalCodesAreWrittenOnlyWhereContractsGeneratesThem"]	900

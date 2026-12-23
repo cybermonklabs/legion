@@ -294,6 +294,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv",
 )
 
 # keep
@@ -312,6 +313,7 @@ go_test_part(
         "postgres",
     ],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_operation_race_test.tsv",
 )
 
 # keep
@@ -335,6 +337,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_go_list_test.tsv",
 )
 
 # The sources of the record package and of every package of this repository it imports, which

@@ -1,0 +1,5 @@
+["TestForPutsEachDirectoryFirstAndOnceWhereverTheRcLeftIt"]	900
+["TestForResetsTheShellThenPutsTheDirectoriesFirst"]	900
+["TestThePrefixResolvesItsDirectoriesAheadOfAnRcsAndIsStable"]	900
+["TestThePrefixTurnsOffWhatAnEarlierCallSet"]	900
+["TestWord"]	900

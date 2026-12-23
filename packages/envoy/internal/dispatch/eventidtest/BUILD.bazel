@@ -19,4 +19,5 @@ go_test(
     name = "eventidtest_test",
     srcs = ["parse_test.go"],
     embed = [":eventidtest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/eventidtest/eventidtest_test.tsv",
 )

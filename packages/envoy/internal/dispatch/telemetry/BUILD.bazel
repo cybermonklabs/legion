@@ -247,6 +247,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_test.tsv",
 )
 
 # The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
@@ -309,6 +310,7 @@ filegroup(
             "requires-docker",
             "resources:memory:1500",
         ],
+        case_caps = {"telemetry_containers_acceptance_edges_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_acceptance_edges_test.tsv", "telemetry_containers_one_record_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_one_record_test.tsv", "telemetry_containers_prerequisite_edges_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_prerequisite_edges_test.tsv", "telemetry_containers_project_deploys_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_project_deploys_test.tsv", "telemetry_containers_timeline_refresh_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_timeline_refresh_test.tsv", "telemetry_containers_timeline_volume_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_timeline_volume_test.tsv", "telemetry_containers_dispatch_reads_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_dispatch_reads_test.tsv", "telemetry_containers_issue_prs_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_issue_prs_test.tsv", "telemetry_containers_1_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_1_test.tsv", "telemetry_containers_2_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_2_test.tsv", "telemetry_containers_3_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_3_test.tsv", "telemetry_containers_4_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_4_test.tsv", "telemetry_containers_5_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_5_test.tsv", "telemetry_containers_6_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_6_test.tsv", "telemetry_containers_7_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_7_test.tsv", "telemetry_containers_8_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_8_test.tsv", "telemetry_containers_9_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_9_test.tsv", "telemetry_containers_49_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_49_test.tsv", "telemetry_containers_50_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_50_test.tsv", "telemetry_containers_versions_blockers_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_versions_blockers_test.tsv"}.get(name),
     )
     for name, cases in CONTAINER_PARTS.items()
 ]
@@ -344,6 +346,7 @@ filegroup(
             "requires-docker",
             "resources:memory:3000",
         ],
+        case_caps = {"telemetry_containers_no_loss_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_no_loss_test.tsv", "telemetry_containers_no_loss_controls_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_no_loss_controls_test.tsv", "telemetry_containers_two_replicas_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_two_replicas_test.tsv"}.get(name),
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]

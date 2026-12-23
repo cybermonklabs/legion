@@ -21,4 +21,5 @@ go_analysis_test(
         ":changekindarms",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/changekindarms/changekindarms_test.tsv",
 )

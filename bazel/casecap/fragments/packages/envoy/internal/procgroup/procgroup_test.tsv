@@ -1,0 +1,9 @@
+["TestASupervisedChildKeepsItsArgumentsStreamsAndStatus"]	300
+["TestASupervisedChildKeepsItsEnvironment"]	300
+["TestASupervisedChildWithNoArgumentsUsesItsPath"]	300
+["TestCancelOfAGroupGoneAlreadyAnswersProcessDone"]	300
+["TestHoldExitLeavesTheExitedChildUnreaped"]	300
+["TestLeadsSaysWhetherTheChildLeadsAGroupOfItsOwn"]	300
+["TestPrepareKeepsMissingCommandErrors"]	300
+["TestPrepareStartsTheChildInAGroupOfItsOwn"]	300
+["TestTheSupervisorArgumentsActOnlyInAGroupLeader"]	300

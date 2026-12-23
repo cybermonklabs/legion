@@ -1,0 +1,3 @@
+["TestACallOfTheCheckThroughASelectorIsACall"]	300
+["TestAWriteOutsideTheJudgedWritersIsReported"]	300
+["TestAWriterThatWritesNothingOrSkipsTheCheckIsReported"]	300

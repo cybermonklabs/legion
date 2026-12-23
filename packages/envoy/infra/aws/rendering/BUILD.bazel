@@ -30,4 +30,5 @@ go_test(
         "//packages/envoy/infra/core",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/aws/rendering/rendering_test.tsv",
 )

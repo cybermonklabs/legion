@@ -32,4 +32,5 @@ go_test(
         ":secretstore",
         "//packages/envoy/cipheraddr",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/secretstore_test.tsv",
 )

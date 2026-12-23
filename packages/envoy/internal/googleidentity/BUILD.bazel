@@ -32,4 +32,5 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/googleidentity/googleidentity_test.tsv",
 )

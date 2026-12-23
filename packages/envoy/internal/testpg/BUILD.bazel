@@ -26,4 +26,5 @@ go_test(
     name = "testpg_test",
     srcs = ["image_test.go"],
     embed = [":testpg"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testpg/testpg_test.tsv",
 )

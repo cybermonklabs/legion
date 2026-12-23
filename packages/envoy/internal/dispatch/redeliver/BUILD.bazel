@@ -68,4 +68,5 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/redeliver/redeliver_test.tsv",
 )

@@ -23,6 +23,7 @@ go_test(
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/startgate/startgate_test.tsv",
 )
 
 # The tests of startgate_test's //go:build natslive file, in its build with that tag. They start
@@ -38,4 +39,5 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/startgate/startgate_natslive_test.tsv",
 )

@@ -1,0 +1,17 @@
+["TestABodyTooLongForItsMarkIsRefused"]	300
+["TestACallRunsWithTheEnvironmentTheDaemonBuildsAndNoOther"]	300
+["TestACommandOutsideTheTwentyIsRefusedBeforeItRuns"]	300
+["TestAFileOfTheHostIsRefusedAndStdinIsTheCallsInput"]	300
+["TestARefusalIsCutAtTheOutputBound"]	300
+["TestAWriteWhereTheLoopPostsTheAnswerIsRefused"]	300
+["TestCallWritesIsACallOfOneOfTheFourWrites"]	300
+["TestCloseRemovesTheAnswersDirectory"]	300
+["TestEachCallIsRecordedBeforeItRunsAndFinishedAfterAndLogged"]	300
+["TestEachCallsLineSaysWhetherItWrote"]	300
+["TestEachReadAndEachWriteRuns"]	300
+["TestEventBodyMaxIsDispatchsOwn"]	300
+["TestOutputIsCutAndASlowCallIsEnded"]	300
+["TestTheCallPastTheBoundIsRefused"]	300
+["TestTheLastToolToCloseRemovesTheQuestionsDirectory"]	300
+["TestWhatTheToolPostsCarriesTheLoopsMark"]	300
+["TestWritesAreTheDispatchCallsThatRanAWrite"]	300

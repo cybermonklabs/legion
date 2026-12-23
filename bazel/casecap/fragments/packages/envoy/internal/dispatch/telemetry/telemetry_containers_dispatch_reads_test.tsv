@@ -1,0 +1,6 @@
+["TestALimitedMembersBoardReadsNoNumberOfAHiddenProject"]	300
+["TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits"]	300
+["TestLegionReaderReadsNoDispatchNumberOfAPrivateProject"]	300
+["TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers"]	300
+["TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge"]	300
+["TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction"]	300

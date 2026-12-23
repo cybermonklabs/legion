@@ -44,4 +44,5 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/projectaccess/projectaccess_test.tsv",
 )

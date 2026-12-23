@@ -68,4 +68,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/reviewer/reviewer_test.tsv",
 )

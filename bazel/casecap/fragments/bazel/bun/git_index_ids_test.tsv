@@ -1,0 +1,3 @@
+["bazel/bun/git-index-ids.test.ts","Git searches the bytes of the declared data file"]	300
+["bazel/bun/git-index-ids.test.ts","the index records the declared data file with its object id"]	300
+["bazel/bun/git-index-ids.test.ts","the repository holds no object"]	300

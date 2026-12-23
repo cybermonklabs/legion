@@ -12,4 +12,5 @@ go_test(
     srcs = ["gitfs_test.go"],
     embed = [":gitfs"],
     deps = ["//packages/envoy/internal/fixtureenv"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/gitfs/gitfs_test.tsv",
 )

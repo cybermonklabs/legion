@@ -35,4 +35,5 @@ go_test(
     ],
     embed = [":mentions"],
     deps = ["//packages/envoy/internal/dispatch/text"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/mentions/mentions_test.tsv",
 )

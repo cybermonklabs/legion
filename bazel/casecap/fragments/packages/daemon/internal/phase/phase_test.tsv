@@ -1,0 +1,6 @@
+["TestBackwardPairsHoldsEveryMoveBack"]	900
+["TestMovePairsTakeTheStepPairs"]	900
+["TestMovesBackIgnoresPhasesOutsideOrder"]	900
+["TestParsePairReadsOnlyKnownMovesBack"]	900
+["TestPhaseValuesMatchWorkflowWireContract"]	900
+["TestTheStepPhaseEndsWithNoHandoffRecord"]	900

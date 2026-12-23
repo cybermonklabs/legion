@@ -1,0 +1,13 @@
+["TestABeginThatFindsNoTracerMemoryIsUnknown"]	1800
+["TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime"]	1800
+["TestAMeasureInAParallelTestStopsBeforeItMeasures"]	1800
+["TestAMeasureUnderGoTestTraceSaysSo"]	1800
+["TestARigProblemHidesNoViolation"]	1800
+["TestASleepAfterARuntimeHandoffIsNotErasedByIt"]	1800
+["TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade"]	1800
+["TestAStatementTheRigCouldNotReadIsUnknown"]	1800
+["TestAStoppedMeasureLeavesTheNextItsOwnTrace"]	1800
+["TestAWaitOnAPHandedToALockedThreadDecidesNothing"]	1800
+["TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown"]	1800
+["TestRuleTwoReadsTheStatementsTheCodeMade"]	1800
+["TestTheTracersEventsInAWindowTouchNoFreshPage"]	1800

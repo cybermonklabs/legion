@@ -1,0 +1,3 @@
+["TestReadFetchesFromARemoteWithOnlyAPartialCloneFilter"]	300
+["TestReadFetchesTheBlobsAPartialCloneLacksInOneFetch"]	300
+["TestReadRefusesADirectoryInsideDir"]	300

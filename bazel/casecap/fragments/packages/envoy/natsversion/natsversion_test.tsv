@@ -1,0 +1,6 @@
+["TestConnectedRefusalDecidesOnlyOnAVersionItRead"]	300
+["TestConnectedRefusalDoesNotReadADrainingConnectionAsAVersion"]	300
+["TestConnectedRefusalWaitsOutAReconnect"]	300
+["TestParseReadsCompleteServerVersions"]	300
+["TestRefusalNamesEveryServerThatCanSkipAFilter"]	300
+["TestRefusalRejectsMalformedServerVersions"]	300

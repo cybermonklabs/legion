@@ -42,4 +42,5 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodes_test.tsv",
 )

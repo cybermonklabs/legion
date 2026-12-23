@@ -618,6 +618,7 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
 )
 
 # keep
@@ -669,10 +670,10 @@ _ISSUE_CREATE_ENV = {
 }
 
 # keep
-_ISSUE_RECEIVER_CAP = go_case_cap("issue_create_receiver_test", _ISSUE_CREATE_ENV, _ISSUE_CREATE_DATA, None)
+_ISSUE_RECEIVER_CAP = go_case_cap("issue_create_receiver_test", _ISSUE_CREATE_ENV, _ISSUE_CREATE_DATA, "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_receiver_test.tsv")
 
 # keep
-_ISSUE_CLIENTS_CAP = go_case_cap("issue_create_clients_test", _ISSUE_CREATE_ENV, _ISSUE_CREATE_DATA, None)
+_ISSUE_CLIENTS_CAP = go_case_cap("issue_create_clients_test", _ISSUE_CREATE_ENV, _ISSUE_CREATE_DATA, "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_clients_test.tsv")
 
 # keep
 with_tools_test(
@@ -755,6 +756,7 @@ go_tagged_test(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
 )
 
 # keep
@@ -765,6 +767,7 @@ go_test_part(
         "-test.run",
         _FULL_MARGIN_MEMORY_TEST,
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv",
 )
 
 # The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
@@ -776,6 +779,7 @@ go_tagged_test(
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
 )
 
 # keep
@@ -793,6 +797,7 @@ go_test_part(
     ],
     deadline = 280,
     env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_openapi_document_test.tsv",
 )
 
 # ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
@@ -812,6 +817,7 @@ go_test_part(
         "exclusive-if-local",
     ],
     tools = ["source_tree_git"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
 )
 
 # TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
@@ -831,6 +837,7 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_textsearch_refusals_test.tsv",
 )
 
 # MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
@@ -850,6 +857,7 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_measurements_test.tsv",
 )
 
 # CHECKOUT_BUILDS: its tests take envoy-dispatch-newer, envoy-dispatch-observations and the COMMIT
@@ -883,6 +891,7 @@ go_test_part(
         "cpu:2",
         "resources:memory:4300",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_checkout_builds_test.tsv",
 )
 
 # MERGE_BOT_RUNTIME takes its servers, envoy-dispatch-observations and
@@ -934,6 +943,7 @@ go_test_part(
         "go",
         "source_tree_git",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
@@ -968,6 +978,7 @@ go_test_part(
     ],
     services = [],
     tags = ["requires-docker"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/event_store_containers_test.tsv",
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
@@ -1209,6 +1220,7 @@ dispatch_build_test(
     services = ["postgres"],
     tag = "twobuild",
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
 )
 
 # The newest release: every test the twobuild tag adds, this tree beside the newest
@@ -1246,6 +1258,7 @@ dispatch_build_test(
         "resources:memory:5600",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_newest_release_test.tsv",
 )
 
 # The stamp of this tree's server beside the base release: headBuildStamp of
@@ -1297,6 +1310,7 @@ dispatch_build_test(
         "x86_64",
     ],
     test = "TestNoReadReachesTheDecisionsDocument",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_basebuild_test.tsv",
 )
 
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
@@ -1325,6 +1339,7 @@ dispatch_build_test(
         "resources:memory:3700",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
 )
 
 # .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to

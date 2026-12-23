@@ -1,0 +1,7 @@
+["TestNoOutageRenewsLaterThanWorstForFound"]	300
+["TestScaleDoesNotOverflowAndPreservesUnit"]	300
+["TestShortestIsTheWorseOfTheTwoRenewers"]	300
+["TestShortestLeavesEveryDeploymentBooting"]	300
+["TestSurvivesAtAScaledUnitHoldsItsShape"]	300
+["TestSurvivesWalksEachRenewersOwnRetrySchedule"]	300
+["TestWalkTakesTheDelaysItIsGiven"]	300

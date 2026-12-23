@@ -1,0 +1,7 @@
+["TestCancellationStopsAReparentedMemberWhateverTheProcessCount"]	900
+["TestLiveSessionDoesNotTreatUnreadableMembershipAsEmpty"]	900
+["TestLiveSessionHonorsCleanupBound"]	900
+["TestLiveSessionNeverReapsTheLeader"]	900
+["TestLiveSessionWalksEveryThreadsDescendantsAndIgnoresExitedProcesses"]	900
+["TestReportKeepsCancellationCauseAndLogsIncompleteSessionCleanup"]	900
+["TestSessionHelper"]	900

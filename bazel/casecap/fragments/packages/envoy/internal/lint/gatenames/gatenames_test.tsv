@@ -1,0 +1,3 @@
+["TestACitationOfACheckDeclaredNowhereIsReported"]	300
+["TestANameATSFileDeclaresIsAdmitted"]	300
+["TestARuleThatReadsNothingIsReported"]	300

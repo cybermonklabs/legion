@@ -89,11 +89,12 @@ def wrapper_contract_tests():
         target_compatible_with = _LINUX,
         tools = ["go"],
         visibility = ["//visibility:public"],
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/pipeline_test.tsv",
     )
-    go_test_part(name = "part_test", of = "pipeline_test", args = _run("TestNoTools"))
-    go_test_part(name = "part_tools_test", of = "pipeline_test", args = _run("TestTools"), check = ":check", tools = ["go"])
-    go_test_part(name = "full_deadline_test", of = "pipeline_test", size = "large", args = _run("TestFullDeadline"), deadline = 480)
-    go_test_part(name = "no_deadline_part_test", of = "pipeline_test", args = _run("TestNoDeadline"), deadline = 0)
+    go_test_part(name = "part_test", of = "pipeline_test", args = _run("TestNoTools"), case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/part_test.tsv")
+    go_test_part(name = "part_tools_test", of = "pipeline_test", args = _run("TestTools"), check = ":check", tools = ["go"], case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/part_tools_test.tsv")
+    go_test_part(name = "full_deadline_test", of = "pipeline_test", size = "large", args = _run("TestFullDeadline"), deadline = 480, case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/full_deadline_test.tsv")
+    go_test_part(name = "no_deadline_part_test", of = "pipeline_test", args = _run("TestNoDeadline"), deadline = 0, case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/no_deadline_part_test.tsv")
     go_test(name = "plain_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestNoDeadline"), env = _USER_ENV)
     go_test(name = "no_deadline_test", size = "small", srcs = ["pipeline_test.go"], args = _run("TestTools"), check = ":check", env = _USER_ENV, target_compatible_with = _LINUX, tools = ["go"])
 
@@ -105,8 +106,9 @@ def wrapper_contract_tests():
             args = _run("TestFixedServiceVariables"),
             deadline = deadline,
             env = {"LEGION_TEST_NATS_URL": "private-fixture", "LEGION_TEST_NATS_MONITOR_URL": ""},
+            case_caps = {"fixed_wrapped_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/fixed_wrapped_test.tsv"}.get(name),
         )
-    go_test_part(name = "fixed_part_test", of = "fixed_wrapped_test", args = _run("TestFixedServiceVariables"))
+    go_test_part(name = "fixed_part_test", of = "fixed_wrapped_test", args = _run("TestFixedServiceVariables"), case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/fixed_part_test.tsv")
 
     go_test(
         name = "service_pipeline_test",
@@ -119,9 +121,10 @@ def wrapper_contract_tests():
         services = ["postgres"],
         target_compatible_with = _LINUX,
         tools = ["go"],
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/service_pipeline_test.tsv",
     )
-    go_test_part(name = "service_part_test", of = "service_pipeline_test", args = _run("TestServicesTools"), check = ":check", tools = ["go"])
-    go_test_part(name = "no_service_part_test", of = "service_pipeline_test", args = _run("TestNoServices"), tags = ["no-test-services"])
+    go_test_part(name = "service_part_test", of = "service_pipeline_test", args = _run("TestServicesTools"), check = ":check", tools = ["go"], case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/service_part_test.tsv")
+    go_test_part(name = "no_service_part_test", of = "service_pipeline_test", args = _run("TestNoServices"), tags = ["no-test-services"], case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/no_service_part_test.tsv")
     go_test(
         name = "tagged_service_test",
         size = "medium",
@@ -133,6 +136,7 @@ def wrapper_contract_tests():
         tagged = "service_fixture",
         target_compatible_with = _LINUX,
         tools = ["go"],
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/tagged_service_test.tsv",
     )
     _memory_cap_tests()
     _docker_tests()
@@ -150,9 +154,10 @@ def _memory_cap_tests():
             race_memory_limit_kb = 8388608,
             services = services,
             target_compatible_with = _LINUX,
+            case_caps = {"capped_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/capped_test.tsv", "capped_service_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/capped_service_test.tsv"}.get(name),
         )
-    go_test_part(name = "capped_part_test", of = "capped_service_test", args = _run("TestMemoryCap"), race_memory_limit_kb = 8388608)
-    go_test_part(name = "uncapped_part_test", of = "capped_service_test", args = _run("TestNoMemoryCap"))
+    go_test_part(name = "capped_part_test", of = "capped_service_test", args = _run("TestMemoryCap"), race_memory_limit_kb = 8388608, case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/capped_part_test.tsv")
+    go_test_part(name = "uncapped_part_test", of = "capped_service_test", args = _run("TestNoMemoryCap"), case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/uncapped_part_test.tsv")
 
 def _docker_tests():
     docker_env = dict(_USER_ENV, WRAPPER_DOCKER_IMAGE = IMAGE_TAGS[_DOCKER_IMAGE])
@@ -165,9 +170,10 @@ def _docker_tests():
         images = [_DOCKER_IMAGE],
         tags = ["requires-docker"],
         target_compatible_with = _LINUX,
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/docker_test.tsv",
     )
-    go_test_part(name = "docker_part_test", of = "docker_test", args = _run("TestDocker"))
-    go_test_part(name = "docker_no_images_part_test", of = "docker_test", args = _run("TestNoTools"), env = _USER_ENV, images = [])
+    go_test_part(name = "docker_part_test", of = "docker_test", args = _run("TestDocker"), case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/docker_part_test.tsv")
+    go_test_part(name = "docker_no_images_part_test", of = "docker_test", args = _run("TestNoTools"), env = _USER_ENV, images = [], case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/docker_no_images_part_test.tsv")
     go_test(
         name = "docker_service_test",
         size = "medium",
@@ -179,6 +185,7 @@ def _docker_tests():
         services = ["postgres"],
         tags = ["requires-docker"],
         target_compatible_with = _LINUX,
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/docker_service_test.tsv",
     )
     go_test(
         name = "docker_shared_service_base_test",
@@ -190,6 +197,7 @@ def _docker_tests():
         services = ["postgres"],
         shared_inner = True,
         target_compatible_with = _LINUX,
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/docker_shared_service_base_test.tsv",
     )
     go_test_part(
         name = "docker_shared_service_part_test",
@@ -199,6 +207,7 @@ def _docker_tests():
         images = [_DOCKER_IMAGE],
         shared = True,
         tags = ["requires-docker"],
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/docker_shared_service_part_test.tsv",
     )
 
 def _shared_tests():
@@ -216,9 +225,10 @@ def _shared_tests():
             services = services,
             shared_inner = True,
             target_compatible_with = _LINUX,
+            case_caps = {"shared_pipeline_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/shared_pipeline_test.tsv", "shared_service_pipeline_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/shared_service_pipeline_test.tsv"}.get(base),
         )
-        go_test_part(name = part, of = base, args = _run(test), shared = True, tools = ["go"])
-    go_test_part(name = "shared_part_check_test", of = "shared_pipeline_test", args = _run("TestTools"), check = ":check", shared = True, tools = ["go"])
+        go_test_part(name = part, of = base, args = _run(test), shared = True, tools = ["go"], case_caps = {"shared_part_tools_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/shared_part_tools_test.tsv", "shared_service_part_tools_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/shared_service_part_tools_test.tsv"}.get(part))
+    go_test_part(name = "shared_part_check_test", of = "shared_pipeline_test", args = _run("TestTools"), check = ":check", shared = True, tools = ["go"], case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/shared_part_check_test.tsv")
     go_test(
         name = "inherited_tool_base_test",
         size = "medium",
@@ -229,6 +239,7 @@ def _shared_tests():
         env_inherit = ["LEGION_GO_PROXY"],
         shared_inner = True,
         target_compatible_with = _LINUX,
+        case_caps = "//bazel/casecap/fragments:bazel/go/testdata/wrapped/inherited_tool_base_test.tsv",
     )
     for name, shared in [("inherited_tool_part_test", False), ("inherited_tool_shared_part_test", True)]:
-        go_test_part(name = name, of = "inherited_tool_base_test", args = _run("TestTools"), shared = shared, tools = ["go"])
+        go_test_part(name = name, of = "inherited_tool_base_test", args = _run("TestTools"), shared = shared, tools = ["go"], case_caps = {"inherited_tool_part_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/inherited_tool_part_test.tsv", "inherited_tool_shared_part_test": "//bazel/casecap/fragments:bazel/go/testdata/wrapped/inherited_tool_shared_part_test.tsv"}.get(name))

@@ -1,0 +1,5 @@
+["TestNodesNameTheirParentSubplanAndOutput"]	300
+["TestNodesReadTheRowsEachFilterRemoved"]	300
+["TestRequireControlFailsFailsACheckThatCannotFail"]	300
+["TestScanReadsReadABitmapIndexScanAsItsHeapScansRelation"]	300
+["TestScansWithoutIndexCondOfNameABitmapIndexScanByItsHeapScansRelation"]	300

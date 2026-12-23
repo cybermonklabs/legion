@@ -1,0 +1,9 @@
+["TestGcloudLoginListAtItsDeadlineKillsGcloudsChild"]	600
+["TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline"]	600
+["TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild"]	600
+["TestGcloudSettingsReadIsBestEffort"]	600
+["TestGcloudThatExitsLeavingAChildTakesTheChildWithIt"]	600
+["TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild"]	600
+["TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline"]	600
+["TestTheMetadataServerIsPresentWhenItYieldsAToken"]	600
+["TestWithNoSourceTheRefusalNamesEverySource"]	600

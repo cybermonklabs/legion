@@ -18,4 +18,5 @@ go_test(
     embed = [":alertline"],
     tags = ["x86_64"],
     deps = ["@org_golang_google_api//option"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/alertline/alertline_test.tsv",
 )

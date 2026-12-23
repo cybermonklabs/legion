@@ -18,4 +18,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":programbound"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/programbound/programbound_test.tsv",
 )

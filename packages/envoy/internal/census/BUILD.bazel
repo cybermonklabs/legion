@@ -51,6 +51,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/census/census_test.tsv",
 )
 
 # The tests of census_test's //go:build natslive files, in its build with that tag. They start
@@ -61,4 +62,5 @@ go_tagged_test(
     of = "census_test",
     deadline = 600,
     tag = "natslive",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/census/census_natslive_test.tsv",
 )

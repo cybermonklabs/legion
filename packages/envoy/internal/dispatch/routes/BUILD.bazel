@@ -119,4 +119,5 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/routes/routes_test.tsv",
 )

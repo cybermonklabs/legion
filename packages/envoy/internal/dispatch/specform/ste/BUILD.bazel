@@ -17,4 +17,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":ste"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/ste/ste_test.tsv",
 )

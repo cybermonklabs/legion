@@ -1,0 +1,6 @@
+["TestGitHubSessionDoesNotStartWithoutAnAirlockGrant"]	900
+["TestGitHubSessionFixtureRejectsUnsafeTempBase"]	900
+["TestGitHubSessionRenewsOrStopsAtExpiry"]	900
+["TestGitHubSessionReportsUnreleasedGrantDecisions"]	900
+["TestGitHubSessionRequiresAPrivateRuntimeDirectory"]	900
+["TestGitHubSessionStockCLI"]	900

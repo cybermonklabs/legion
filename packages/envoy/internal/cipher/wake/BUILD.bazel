@@ -22,4 +22,5 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/wake/wake_test.tsv",
 )

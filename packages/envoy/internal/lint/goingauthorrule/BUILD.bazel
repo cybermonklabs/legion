@@ -21,4 +21,5 @@ go_analysis_test(
         ":goingauthorrule",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/goingauthorrule/goingauthorrule_test.tsv",
 )

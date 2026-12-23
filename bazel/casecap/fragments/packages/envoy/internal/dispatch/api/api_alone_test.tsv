@@ -1,0 +1,17 @@
+["TestAPriorityListAnswersWhileAWriterHoldsItsTables"]	600
+["TestAPriorityListAnswersWithinItsBoundOnEveryPlan"]	600
+["TestTheListsBoundFailsAPlanThatScansEveryIssue"]	600
+["TestTheListsBufferBoundFailsEachPlantedRead"]	600
+["TestXidWindowApprovalAnswerOverTwoDocuments"]	600
+["TestXidWindowAskAnswerBlock"]	600
+["TestXidWindowAskBlockEditThenIssueClose"]	600
+["TestXidWindowAskResolveBlock"]	600
+["TestXidWindowControllerClosesALegionChild"]	600
+["TestXidWindowDeliveries"]	600
+["TestXidWindowDocumentRebuild"]	600
+["TestXidWindowIssueAskRepairRestoration"]	600
+["TestXidWindowIssueAskRepairWithdrawal"]	600
+["TestXidWindowRouteTable"]	600
+["TestXidWindowUploadRestoringTheApprovedText"]	600
+["TestXidWindowsOnTheLargeSpec"]	600
+["TestXidWindowsUnderTheParentStatusRule"]	600

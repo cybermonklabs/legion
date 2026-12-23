@@ -1,0 +1,10 @@
+["TestAnswersEqual"]	300
+["TestBoundMode"]	300
+["TestCLIErrors"]	300
+["TestCommitsErrors"]	300
+["TestCommitsHelp"]	300
+["TestCommitsModeGzipped"]	300
+["TestCommitsModePlain"]	300
+["TestReplayRefusesEmptyTarget"]	300
+["TestSampleModeGzipped"]	300
+["TestSampleModePlainJSONAndWorktree"]	300

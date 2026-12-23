@@ -25,4 +25,5 @@ go_test(
         "//tools/bazelci/inputidentity",
         "//tools/bazelci/runtimeinputs",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/runtime-inputs/runtime-inputs_test.tsv",
 )

@@ -11,4 +11,5 @@ go_test(
     name = "roleholder_test",
     srcs = ["roleholder_test.go"],
     embed = [":roleholder"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/roleholder/roleholder_test.tsv",
 )

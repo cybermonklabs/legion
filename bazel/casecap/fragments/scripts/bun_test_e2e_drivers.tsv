@@ -1,0 +1,84 @@
+["scripts/e2e/daemon-writes.test.ts","judge","a comment on a pull request a step names is not the step's: a pull request names a subject, not a writer"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a store with no row of the run's issues is UNKNOWN, not ZERO"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a task branch row counts its join branch, its branch and its pull request"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a task whose stored branch is empty acts on the issue's own branch, as the store reads ''"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a task_branch row of a task whose branch is named by a slug other than its id counts on that branch"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a write row dropped unrun counts nothing"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a write row queued before the window counts nothing, while the daemon seen in it reads ZERO"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","a write row that ran with no GitHub write seen stops a ZERO"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","an agent's push is the agent's by its step's commit, and an unmatched one is unattributed"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","an injected issue branch row that ran and made the branch is COUNT 1"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","an observed daemon that queued no write row is ZERO"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","an unfinished write row and a kind the counter does not know stop a ZERO"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","an unread GitHub is UNKNOWN"]	300
+["scripts/e2e/daemon-writes.test.ts","judge","the removal of the issue's execution worktree is listed, not counted"]	300
+["scripts/e2e/daemon-writes.test.ts","nextPage","the activity's cursor is kept, and the last page has no next"]	300
+["scripts/e2e/daemon-writes.test.ts","nextPage","the next page keeps the path asked for and takes the next link's query, though the link names the repository by id"]	300
+["scripts/e2e/daemon-writes.test.ts","readGitHub","a page that cannot be read stops the read, so the count is UNKNOWN, not ZERO"]	300
+["scripts/e2e/daemon-writes.test.ts","readGitHub","a write on the second page of a pull request's events is read"]	300
+["scripts/e2e/daemon-writes.test.ts","readGitHub","an owned pull request created before the window, on a page behind older pull requests, has its close read"]	300
+["scripts/e2e/daemon-writes.test.ts","the daemon's review route","a review the daemon posted is the daemon's write, even on a reviewer's pull request"]	300
+["scripts/e2e/prod-run-judge.test.ts","GitHub merge time cannot stand in for the daemon applying the early merge"]	300
+["scripts/e2e/prod-run-judge.test.ts","a step run again after a return is judged at its latest attempt"]	300
+["scripts/e2e/prod-run-judge.test.ts","an issue that closed before a planned step ended is refused, also within one millisecond"]	300
+["scripts/e2e/prod-run-judge.test.ts","empty evidence is unknown, not clean"]	300
+["scripts/e2e/prod-run-judge.test.ts","missing plan, inventory, copy, check or cross-issue evidence is UNKNOWN, not a verdict"]	300
+["scripts/e2e/prod-run-judge.test.ts","run 1 compares the registered task steps with real-shaped Dispatch step rows"]	300
+["scripts/e2e/prod-run-judge.test.ts","the finish merge holds exactly finish's and input's work"]	300
+["scripts/e2e/prod-run-judge.test.ts","the judge refuses a close before a retro or a merge step, a check out of order, and an early cross-issue need"]	300
+["scripts/e2e/prod-run-judge.test.ts","the judge refuses a duplicate or non-default merge, a merge of another task, and one its pull requests lack"]	300
+["scripts/e2e/prod-run-judge.test.ts","the judge refuses each kind of defective step record"]	300
+["scripts/e2e/prod-run-judge.test.ts","the overlap and working-copy checks reject a boundary touch and a shared copy"]	300
+["scripts/e2e/prod-run-judge.test.ts","two-merge judge binds patch, dependent start, and post-merge check to each merge"]	300
+["scripts/e2e/prod-run-judge.test.ts","two-merge judge refuses complete evidence of a one-merge issue"]	300
+["scripts/e2e/prod-run-launcher.test.ts","the launcher enters the repository's process subreaper before it starts a build check"]	300
+["scripts/e2e/several-merges-judge.test.ts","checksOf","a check's pass is timed by the result its standing pass names, not by its newest pass"]	300
+["scripts/e2e/several-merges-judge.test.ts","checksOf","a standing pass that names a result the record lacks gives no time, and one that does not stand gives none"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a close before the last merge, before a check passed, or under a check with no standing pass fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a retro Legion opened at the close may end after it, and another step may not"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a run missing a required task's steps fails, whatever the merges say"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a run whose default branch's merge record was not read is UNKNOWN"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a run whose issue holds no check, or whose standing pass names no result it holds, is UNKNOWN"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a run with no step records is UNKNOWN"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a run with one merge holding all the work fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","a third merge the record does not name and no counted merge's head holds is UNKNOWN, not carried"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","an issue that is not done fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","combine starting before left's merge was on main fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","combine's merge with a third file, or without right's work, fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","combine's merged head that does not hold left's merge fails, and an unread compare is UNKNOWN"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","left's merge carrying right's work fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","right landed before combine's merge by a queue or a push, unrecorded and held by combine's head, is a third merge"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","right merged on its own in the same second as combine, combine's head holding it, is a third merge"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","right's pull request merged on its own is a third merge"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","right's pull request that GitHub closed as merged when combine's merge carried its work is no third merge"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","the compare is of the two default-branch merges the judge counts, not of a combine merged into a task branch"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","the one-merge control: a run with left's merge alone removed fails"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","two merges that are not left's and combine's own fail"]	300
+["scripts/e2e/several-merges-judge.test.ts","judge","two merges, each its task's own, with combine after left's merge, pass"]	300
+["scripts/e2e/several-merges-judge.test.ts","order within one millisecond","a standing pass recorded later in the same millisecond as the close is refused"]	300
+["scripts/e2e/several-merges-judge.test.ts","order within one millisecond","a step that ended later in the same millisecond as the close is refused"]	300
+["scripts/e2e/several-merges-judge.test.ts","requireWholeCapture","a capture whose index names a failed inventory or a judged file is UNKNOWN"]	300
+["scripts/e2e/several-merges-judge.test.ts","requireWholeCapture","a capture whose index names only files the judge does not read is whole"]	300
+["scripts/e2e/several-merges-judge.test.ts","requireWholeCapture","a capture with no index is UNKNOWN"]	300
+["scripts/e2e/single-node-acceptance.test.ts","remove_envoy","a compose project whose up answered is gone, its built image too, once docker lists nothing of it"]	300
+["scripts/e2e/single-node-acceptance.test.ts","remove_envoy","a compose up that never answered fails the teardown, though docker lists nothing of it"]	300
+["scripts/e2e/single-node-acceptance.test.ts","remove_postgres","a container whose id docker answered is removed by that id and gone at docker's word"]	300
+["scripts/e2e/single-node-acceptance.test.ts","remove_postgres","a create docker never answered fails the teardown, though docker says no such container"]	300
+["scripts/e2e/single-node-acceptance.test.ts","remove_postgres","a run that started no create removes nothing"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","a branch a late writer makes after the first read-back fails the teardown, read back after the sweep"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","a cleanup that left no record still names the run's leftover branches, read from its manifest"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","a pane list that fails while the run's tmux server answers fails the stop"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","a run whose tmux server is gone has no pane to stop"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","a teardown whose read-backs both find nothing holds"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","the runner the driver waited on is ended and its lock taken, so the teardown's cleanup runs"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the agents' stop and the GitHub read-back","with no runner running the lock is left to its holder"]	300
+["scripts/e2e/single-node-acceptance.test.ts","the teardown from the exit trap of a failed run","a removed container still reads as removed, though the run's last command failed"]	300
+["scripts/e2e/staging-reader-bundle.test.ts","the protected checker accepts its exact bundle and refuses altered pins or sources"]	300
+["scripts/e2e/staging-run.test.ts","a discovery whose third pull request read fails records none of the reads, so no partial inventory stands"]	300
+["scripts/e2e/staging-run.test.ts","a run owns its issue's branch, each task's branch, a later give and each join branch, and no other"]	300
+["scripts/e2e/staging-run.test.ts","missing staging readers leave a diagnostic index but cannot authorize cleanup"]	300
+["scripts/e2e/staging-run.test.ts","native scratch Dispatch and a test GitHub lifecycle: create, capture, and cleanup"]	300
+["scripts/e2e/staging-run.test.ts","scratch selection refuses a non-loopback host before creating the run directory"]	300
+["scripts/e2e/staging-run.test.ts","single-node create refuses a project under which the repository holds a branch or a pull request"]	300
+["scripts/e2e/staging-run.test.ts","single-node takes the rig's loopback Dispatch with its token and any test repository"]	300
+["scripts/e2e/staging-run.test.ts","staging CLI keeps pod identity but does not inherit Dispatch credential files"]	300

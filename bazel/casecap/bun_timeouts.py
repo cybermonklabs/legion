@@ -249,9 +249,9 @@ def config_values(files):
 def read_caps(text):
     cases = defaultdict(list)
     if text:
-        for row in csv.DictReader(text.splitlines(), delimiter="\t"):
+        for row in csv.DictReader(text.split("\n"), delimiter="\t"):
             if row["runner"] == "bun":
-                cases[tuple(json.loads(row["case_id"]))].append(int(row["cap_seconds"]) * 1000)
+                cases[row["public_target"], *json.loads(row["case_id"])].append(int(row["cap_seconds"]) * 1000)
     return cases
 
 
@@ -312,7 +312,7 @@ def compare_sources(path, prior, current, commands, caps, problems):
         for target, before_map, after_map, after in comparisons:
             value = after_map[key]
             previous = before_map.get(key, after)
-            allowed = max(caps.get(tuple(call["id"]), [0])) if call["kind"] == "row" else 0
+            allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
             legacy = old and old.get("resolved", old["literal"]) == value
             unlisted = call["kind"] == "row" and value > allowed and not legacy
             if value > previous or (bound is not None and value > MAX_MS and (call["kind"] == "default" or unlisted)):
@@ -321,14 +321,6 @@ def compare_sources(path, prior, current, commands, caps, problems):
 
 def site(call):
     return call["kind"], call["key"]
-
-
-def trusted_base():
-    if base := os.environ.get("LEGION_BASE_SHA"):
-        return base
-    if (temp := os.environ.get("RUNNER_TEMP")) and (path := Path(temp) / "ci-targets/base.txt").is_file():
-        return path.read_text().strip()
-    return None
 
 
 

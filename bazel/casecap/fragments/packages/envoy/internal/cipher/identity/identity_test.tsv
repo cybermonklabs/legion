@@ -1,0 +1,8 @@
+["TestALauncherTypeNeedsAProviderThatWritesItsSubject"]	300
+["TestCallersKeepTheOrderGiven"]	300
+["TestNewRegistryRefusesAKindTwice"]	300
+["TestNewRegistryRefusesATokenTypeTwoProvidersRegister"]	300
+["TestNewRegistryRefusesTwoPodProviders"]	300
+["TestPolicyListsEveryProvidersListings"]	300
+["TestReadSubjectAsksEachProviderInTheOrderGivenAndAnswersOtherForNone"]	300
+["TestTokenTypesAreTheConfiguredOnes"]	300

@@ -39,4 +39,5 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//clientcredentials",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/e2e/e2e_test.tsv",
 )

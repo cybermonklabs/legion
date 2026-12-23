@@ -22,4 +22,5 @@ go_test(
         "//packages/envoy/natsgrant",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-grant/dispatch-grant_test.tsv",
 )

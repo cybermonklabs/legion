@@ -34,4 +34,5 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-migrate/dispatch-migrate_test.tsv",
 )

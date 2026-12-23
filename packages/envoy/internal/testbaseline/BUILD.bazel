@@ -11,4 +11,5 @@ go_test(
     name = "testbaseline_test",
     srcs = ["git_test.go"],
     embed = [":testbaseline"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testbaseline/testbaseline_test.tsv",
 )

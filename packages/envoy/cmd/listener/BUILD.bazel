@@ -955,6 +955,7 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
 )
 
 # The tests of listener_test's //go:build natslive files, in its build with that tag. They test
@@ -974,6 +975,7 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
 )
 
 # The tests of listener_test's //go:build serverchange files, in its build with that tag. They
@@ -988,6 +990,7 @@ go_tagged_test(
     services = [],
     tag = "serverchange",
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
 )
 
 # The first four race groups (test_groups.bzl), each running listener_test's race binary (shared).
@@ -1004,6 +1007,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
 )
 
 # keep
@@ -1016,6 +1020,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group2_test.tsv",
 )
 
 # keep
@@ -1028,6 +1033,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
 )
 
 # keep
@@ -1040,6 +1046,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
 )
 
 # WALK, on listener_test's race binary (shared), with every Go file of packages/envoy: its go_tree,
@@ -1063,6 +1070,7 @@ go_test_part(
     services = [],
     shared = True,
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_walk_test.tsv",
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
@@ -1094,6 +1102,7 @@ go_test_part(
     ],
     services = [],
     tags = ["requires-docker"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/event_store_containers_test.tsv",
 )
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the
@@ -1117,6 +1126,7 @@ go_test(
         "source_tree",
     ],
     deps = ["//packages/envoy/testcheckout"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_source_guards_test.tsv",
 )
 
 # WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy
@@ -1148,6 +1158,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_writer_inventory_test.tsv",
 )
 
 # The listener's sources and those of every package of this repository it imports, which

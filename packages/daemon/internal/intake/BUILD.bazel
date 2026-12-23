@@ -273,6 +273,7 @@ go_test(
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
 )
 
 # The decode test a check names, under one name at every head, under race as the check asks (a part
@@ -288,6 +289,7 @@ go_test_part(
     ],
     data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
     race = "on",
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_check_states_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

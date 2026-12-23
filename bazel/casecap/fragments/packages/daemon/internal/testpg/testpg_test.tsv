@@ -1,0 +1,3 @@
+["TestEveryCloneRunsGenericPlans"]	900
+["TestEveryDatabaseRunsWithoutJIT"]	900
+["TestTableRowsReadsEveryTableOfTheDatabase"]	900

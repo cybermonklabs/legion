@@ -1,0 +1,7 @@
+["TestADifferentStoreSettingIsLoggedAndCounted"]	300
+["TestAFullStoreRefusesWith503AndKeepsEveryStoredDelivery"]	300
+["TestEachProgramRefusesToStartWithoutItsStores"]	300
+["TestIntakeRowsAreTopologyRows"]	300
+["TestTheDeliveryStoreHasNoAgeLimit"]	300
+["TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain"]	300
+["TestTheReceiverRefusesToStartWithoutTheProcessorsDurables"]	300

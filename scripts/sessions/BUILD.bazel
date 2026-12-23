@@ -33,6 +33,7 @@ bun_test(
     install = False,
     script = None,
     services = ["postgres_bun"],
+    case_caps = "//bazel/casecap/fragments:scripts/sessions/bun_test.tsv",
 )
 
 # Job test-arm64: the session message-wait script's lint (`bunx biome check --error-on-warnings

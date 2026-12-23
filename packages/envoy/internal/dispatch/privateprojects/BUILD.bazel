@@ -169,4 +169,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/privateprojects/privateprojects_test.tsv",
 )

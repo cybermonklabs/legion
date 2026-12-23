@@ -1,0 +1,7 @@
+["TestADeliveryThatWouldNotReadBackWholeIsRefused"]	300
+["TestAMessageAboveTheLargestMessageIsRefused"]	300
+["TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt"]	300
+["TestDeliveryIdentityWriterAndReaderAgree"]	300
+["TestEachPartOfAStoredDeliveryOverItsCapIsRefused"]	300
+["TestJetStreamAndCodecEnforceReceiptByteLimits"]	300
+["TestStatusReceiptIdentityVariants"]	300

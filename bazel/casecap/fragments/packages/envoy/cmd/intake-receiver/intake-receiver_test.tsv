@@ -1,0 +1,16 @@
+["TestAnH2CRequestIsStoredAndAnswered"]	300
+["TestBuiltReceiverBoundsStoreChecksAfterConnecting"]	300
+["TestBuiltReceiverCancelsFirstNATSConnectionOnSignal"]	300
+["TestBuiltReceiverDrainsAnAcknowledgementInFlight"]	300
+["TestBuiltReceiverHelpNamesOnlyItsSettings"]	300
+["TestBuiltReceiverSecondSignalEndsDrain"]	300
+["TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent"]	300
+["TestBuiltReceiverWaitsPastTenSecondsForFirstNATSConnection"]	300
+["TestCloudRunPlatformVariablesAreNotSettings"]	300
+["TestStopDrainsWithinEightSecondsAndWaitsForNoReadiness"]	300
+["TestTheBuiltReceiverRefusesAbsentStoresAndDurables"]	300
+["TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure"]	300
+["TestThePublicPortAnswersReadyz"]	300
+["TestTheReceiverRefusesEverySettingOutsideItsList"]	300
+["TestTheRunningReceiverDialsWithEachCredentialRow"]	300
+["TestTwoH2CRequestsOnOneConnectionEachGetSevenSeconds"]	300

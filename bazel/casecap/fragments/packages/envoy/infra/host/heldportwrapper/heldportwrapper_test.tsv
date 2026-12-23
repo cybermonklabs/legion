@@ -1,0 +1,7 @@
+["TestAKernelThatKeepsNoThreadRecordIsNamed"]	1800
+["TestASignalDuringTheReceiveIsNoFailure"]	1800
+["TestASignalledReceiveEndsAtItsBound"]	1800
+["TestATargetThatCannotRunLeavesTheSocketTheTestsAlone"]	1800
+["TestAnOrphanThatHoldsTheSocketIsAHolder"]	1800
+["TestTheListenerServesTheHeldSocketInTheWrappersProcess"]	1800
+["TestWithNoSocketServedTheWrapperExitsNamingIt"]	1800

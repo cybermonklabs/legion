@@ -1,0 +1,5 @@
+["TestTheCIEventsLimitHoldsItsAgeOfEachKindAtTheBusiestHour"]	300
+["TestTheCIEventsRowNamesEachInputWithItsSource"]	300
+["TestTheRevisionsLimitHoldsTenTimesTheMeasuredRate"]	300
+["TestTheRevisionsRowNamesEachInputWithItsSource"]	300
+["TestTheTableDeclaresExactlyTheEightStoresAndFourDurables"]	300

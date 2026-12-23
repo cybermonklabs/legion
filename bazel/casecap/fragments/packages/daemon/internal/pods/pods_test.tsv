@@ -1,0 +1,3 @@
+["TestADeclineOfAPodNoPathCanReadEndsByNoTime"]	900
+["TestAPauseStopCoversThePodItNamesOrAnyPodWhileItNamesNone"]	900
+["TestPauseStopPodsAddsAndMergesEachPodOnceInOrderAndKeepsEitherUnbound"]	900

@@ -1,0 +1,4 @@
+["TestAGapIsTheCodesTimeLessTheMachinesWaits"]	600
+["TestARecordInAParallelTestHoldsTheMarkedTransactionsStatements"]	600
+["TestATracesStatesStopAtItsLastEvent"]	600
+["TestXidGapJudgmentNeedsReadableThreadClocks"]	600

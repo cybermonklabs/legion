@@ -1,0 +1,11 @@
+["TestAddWorktreeChecksOutTheRevisionAndRemoveWorktreeRemovesIt"]	900
+["TestBlobsReadsEachPathAndLeavesOutOneTheRevisionLacks"]	900
+["TestChangesOfAnUnknownRevisionIsAnError"]	900
+["TestChangesReportsARenameWithItsOldPath"]	900
+["TestChangesReportsAddsAndModificationsByTheirLiteralPaths"]	900
+["TestChangesReportsDeleteWithTheBasePath"]	900
+["TestCommitResolvesARevisionToItsSHA"]	900
+["TestRemoveWorktreeUsesItsContext"]	900
+["TestRunCancellationBoundsEscapedSessionOutput"]	900
+["TestRunPassesStdinAndNamesAFailure"]	900
+["TestRunSessionHelper"]	900

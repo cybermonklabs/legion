@@ -20,4 +20,5 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [":wirecheck"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/wirecheck/wirecheck_test.tsv",
 )

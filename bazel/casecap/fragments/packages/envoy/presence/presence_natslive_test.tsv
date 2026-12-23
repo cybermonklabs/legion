@@ -1,0 +1,6 @@
+["TestPresenceAgeIsTheEntryStoredTime"]	600
+["TestPresenceWriteCarriesNoPublicationID"]	600
+["TestPresenceWriteFromTheSessionAccount"]	600
+["TestPresenceWritesMatchTheSharedVectors"]	600
+["TestReadSessionUnderTheKVReadGrant"]	600
+["TestStopIfOutcomesUnderTheKVReadGrant"]	600

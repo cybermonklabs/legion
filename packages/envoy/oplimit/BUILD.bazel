@@ -11,4 +11,5 @@ go_test(
     name = "oplimit_test",
     srcs = ["oplimit_test.go"],
     embed = [":oplimit"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/oplimit/oplimit_test.tsv",
 )

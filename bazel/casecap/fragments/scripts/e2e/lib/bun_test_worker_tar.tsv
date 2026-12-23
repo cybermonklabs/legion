@@ -1,0 +1,16 @@
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh applies Ubuntu's series","applies the series whole and in its order with -p1, then the added patches in name order"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh applies Ubuntu's series","honours a line's -p0, and skips a blank line and a comment"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh applies Ubuntu's series","refuses a headerless added patch before applying it, naming the file and the rule"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh applies Ubuntu's series","refuses a series line with any option other than -pN, naming it"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh applies Ubuntu's series","stops at a series patch that does not apply, naming it"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","passes a header with a Bug-Ubuntu: https://… line"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","passes a header with a CVE- id"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","passes a header with an Origin: upstream, https://… line"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","passes every file under packages/daemon/docker/tar/patches/, each a .patch the build applies"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","refuses a header with a Description: and no source line above the diff"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","refuses a header with a source line and no Description: text"]	300
+["scripts/e2e/lib/worker-tar.test.ts","apply-patches.sh's header check","refuses a patch with no header, naming the file and the rule"]	300
+["scripts/e2e/lib/worker-tar.test.ts","tar-check.sh","--imports exits without a verdict when nm fails on a dynamic ELF"]	300
+["scripts/e2e/lib/worker-tar.test.ts","tar-check.sh","--imports exits without a verdict when readelf fails"]	300
+["scripts/e2e/lib/worker-tar.test.ts","tar-check.sh","jail cases","second extraction exit 1 makes both cases fail"]	300
+["scripts/e2e/lib/worker-tar.test.ts","tar-check.sh","jail cases","second extraction exit 2 makes both cases pass"]	300

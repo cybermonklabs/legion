@@ -21,4 +21,5 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/store",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/websearch/websearch_test.tsv",
 )

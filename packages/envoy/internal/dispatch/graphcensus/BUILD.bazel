@@ -173,4 +173,5 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_reearth_ygo//crdt",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphcensus/graphcensus_test.tsv",
 )

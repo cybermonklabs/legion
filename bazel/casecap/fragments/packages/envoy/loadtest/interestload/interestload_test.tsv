@@ -1,0 +1,3 @@
+["TestABuildWithoutAGitCommitSaysWhy"]	300
+["TestEveryServerThatHoldsTheStreamMustBeAmongTheMonitoredOnes"]	300
+["TestTheMeasuredServerMustBeAmongTheMonitoredOnes"]	300

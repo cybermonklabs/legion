@@ -29,4 +29,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":dispatch-route-adopt_lib"],
     deps = ["//packages/envoy/testexec"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-route-adopt/dispatch-route-adopt_test.tsv",
 )

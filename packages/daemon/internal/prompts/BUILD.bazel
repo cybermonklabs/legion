@@ -56,6 +56,7 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/promptrefs",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/prompts/prompts_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

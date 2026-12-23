@@ -13,4 +13,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":promptrefs"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/promptrefs/promptrefs_test.tsv",
 )

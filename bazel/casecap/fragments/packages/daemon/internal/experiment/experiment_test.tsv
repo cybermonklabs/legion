@@ -1,0 +1,15 @@
+["TestAKeyWithNoIssueRecordIsDrawnForNothing"]	900
+["TestARoleAnExperimentLeavesOutTakesNoArmOfThatExperimentAlone"]	900
+["TestAZeroTotalWeightAndAnOverflowingWeightSumAreRefused"]	900
+["TestAnUnrecordedUnitAndAnArmTheFileDroppedRunInNoArm"]	900
+["TestEachModeDrawsTheVariantItsWordNames"]	900
+["TestGroupOfIsTheRowThatSetsPlan"]	900
+["TestHashRecordsTheSameWeightedArmsAsOhMyPi"]	900
+["TestHashUsesTheUpperArmAtAnExactWeightBoundary"]	900
+["TestOnlyEnrolledLiveTrialLaunchesEmitArmText"]	900
+["TestTheArmsAreTheRecordedRowsInTheDeclaredOrder"]	900
+["TestTheCumulativeWalkNamesTheArmEachBoundaryValueFallsIn"]	900
+["TestTheDefaultSourceReadsCryptoRandAndNotMathRand"]	900
+["TestTheKeysReadAreTheUnitsTheDeclarationDrawsFor"]	900
+["TestTheMemoryBlocksArmReadsTheBlocksOwnInstructionsCopy"]	900
+["TestTheWeightsDecideTheSharesOfManyDraws"]	900

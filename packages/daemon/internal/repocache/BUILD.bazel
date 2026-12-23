@@ -61,4 +61,5 @@ go_test(
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/repocache_test.tsv",
 )

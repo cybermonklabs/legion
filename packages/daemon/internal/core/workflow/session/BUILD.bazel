@@ -11,4 +11,5 @@ go_test(
     name = "session_test",
     srcs = ["change_test.go"],
     embed = [":session"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/core/workflow/session/session_test.tsv",
 )

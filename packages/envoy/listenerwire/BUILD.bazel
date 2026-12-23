@@ -47,6 +47,7 @@ go_test(
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/listenerwire_test.tsv",
 )
 
 # The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts

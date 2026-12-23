@@ -1,0 +1,246 @@
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a close act whose evidence is not an object is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a link act with an empty URL is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a link act with no URL is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a marker line naming another record is dropped, so the ask names only its own record"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a reply with no JSON answer is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a retry for no act whose entry passes 16,384 bytes is refused, so text a cited source fed the judge cannot fill the day's record"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a reversal whose entry passes 16,384 bytes is refused, so text a cited source fed the judge cannot fill the day's record"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a valid act is read as the final entry takes it, an ask carrying the item's marker line"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","a verdict with no act is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an act of another type than the verdict is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an act whose entry is 16,384 bytes, mostly of 3-byte characters, is read; one byte more is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an act within the old character limits whose entry passes 16,384 bytes in 3-byte characters is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer that the owner reversed the last act is read as a reversal, with its reason"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with a search scoped to no project key is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with an empty search is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with issue keys that are not text is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with needs that are no object is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with no verdict chooses no act, with its reason"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with one issue past the limit is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with one search past the limit is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an answer with searches that are no list is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","an ask whose question is only the marker line is refused"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","needs beside a verdict are refused: the verdict was chosen without what they would read"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","needs with no verdict are read as each search, with its project or none, and the issue keys"]	300
+["scripts/owner-proxy/__tests__/graph-answer.test.ts","needs, which make no entry, are held to 16,384 bytes of answer"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","a command that is not installed is a failed read, never a crash"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","a failed gh command cannot turn its partial HTTP 200 output into a successful read"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","a gh api run that exited non-zero is never a 2xx answer, whatever status line it printed"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","a read times out while an acknowledged descendant still holds its output open"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","a refused doc-edit answers its stdout with its stderr, so a refusal behind a warning still reads"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","dispatch api answers 200 with its body, and its error code names the status"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","dispatch api output that is not JSON is a failure, never a crash"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","doc-edit sends the insert on stdin with the document token as its precondition"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","gh api --include gives its status and JSON body, after any line a wrapper printed first"]	300
+["scripts/owner-proxy/__tests__/graph-commands.test.ts","gh output with no status line is a failure, never an empty answer"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","an absent kinds.graph_items reads as off and says so"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","graph.metrics_project names the project the cost line reads, and absent reads as empty"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","parseDuration reads 24h"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","parseDuration reads 2d"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","parseDuration reads 30m"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","parseDuration reads 90s"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","parseDuration refuses a value with no unit"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"decide\"},\"due\":{\"graph_item\":\"24h\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"ctx.example\",\"repository\":\"acme/graph\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"on\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"shadow\"},\"due\":{\"graph_item\":\"24h\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\",\"metrics_project\":42}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"shadow\"},\"due\":{\"graph_item\":\"24h\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\",\"metrics_project\":\"Acme_Metrics\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"shadow\"},\"due\":{\"graph_item\":\"24h\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"graph\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"shadow\"},\"due\":{\"graph_item\":\"24h\"},\"graph\":{\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"shadow\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\"},\"due\":{\"graph_item\":\"24h\"},\"projects\":{\"ACME\":{\"kinds\":{\"graph_items\":\"decide\"}}}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"kinds\":{\"graph_items\":\"shadow\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"owner\":{\"email\":\"ada@example.org\"},\"kinds\":{\"graph_items\":\"decide\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\"},\"due\":{\"graph_item\":\"24h\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"owner\":{\"github\":\"ada\"},\"kinds\":{\"graph_items\":\"shadow\"},\"graph\":{\"person\":\"Ada Lovelace\",\"server\":\"http://ctx.example-tailnet.ts.net\",\"repository\":\"acme/graph\"},\"due\":{\"graph_item\":\"24h\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","refuses {\"records\":\"ACME\",\"kinds\":{\"graph_items\":\"off\"}}"]	300
+["scripts/owner-proxy/__tests__/graph-config.test.ts","shadow takes graph.person, graph.server, graph.repository and due.graph_item"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a day the metric has no series is a read with no point"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a day with no item acted on reads n/a"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a day with no metric point reads UNKNOWN, not $0"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a metric that does not exist yet is unreadable, with the answer's status and message"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a point that cost nothing is a point, so its day costs $0.00 and is not UNKNOWN"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a point that is not a distribution is unreadable, never read as $0"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","a reader with no token is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","actedOn counts distinct paths by the UTC day of each event"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","an outcome with no date on the day makes the count a floor and the figure a ceiling"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","an unreadable series reads UNKNOWN"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","graph.metrics_project absent reads off"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","items acted on that cannot be read make the line UNKNOWN, never n/a"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","no token from either source is unreadable and names both"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","the cost line divides the day's cost by the items acted on"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","the items acted on read the whole history only of a record changed since the day began"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","the reader asks the project the config names"]	300
+["scripts/owner-proxy/__tests__/graph-cost.test.ts","the token comes from the metadata server where it answers, else from gcloud"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","a failed read is unreadable, never not covered"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","a pull request or reviewers answer without its fields is unreadable, never not covered"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","an ask about the pull request that waits on another person does not cover it"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","an ask on a document that names it as owner/repo#n covers it, with the document's reference"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","an ask on another pull request does not cover it"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","an open ask to the owner that names the pull request by URL covers it"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","asks made at the same time are ordered by id, whatever order they come in"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","covered through a config team"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","covered when the owner is a requested reviewer"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","not covered for a merged pull request"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","not covered for an issue number"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","not covered outside the config's organizations"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","not covered when the kind is off for the repository's project"]	300
+["scripts/owner-proxy/__tests__/graph-coverage.test.ts","the same open ask is found again on the next judgement, so it is reused and never asked twice"]	300
+["scripts/owner-proxy/__tests__/graph-ctx.test.ts","spawnCtx classifies a blocked subprocess as timed out"]	300
+["scripts/owner-proxy/__tests__/graph-ctx.test.ts","spawnCtx leaves CTX_SESSION out when no session is given"]	300
+["scripts/owner-proxy/__tests__/graph-ctx.test.ts","spawnCtx passes CTX_SERVER and CTX_SESSION and its standard input"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","a final entry needs a verdict and an act"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","a link act needs at least one URL"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","a reason holding markdown blocks is folded onto the entry's one line, and the JSON keeps it whole"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an act of another type than the verdict is refused"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an ask entry round-trips with its question, options and drafts"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an at in another form than toISOString's is refused: the latest entry compares at as text"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an empty or blank reason is a closed span, so a later span on the line cannot be paired with it"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an entry round-trips through its rendered text"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an id and a session of 100 characters are taken, as omp's session ids are, and a named session such as the removed runner's, whose entries stay in the day documents"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","an unknown entry holds sha_expected and renders the hash the write should give"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses id = \"\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses id = \"iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses kind = \"approvals\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses mode = \"off\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses revision = \"abc\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses roles = []"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses session = \"\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses session = \"judge session\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses session = \"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","refuses state = \"done\""]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","the item, the reason and the reverse command are inert on the line: their markdown is only code"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","the marker line names one record path"]	300
+["scripts/owner-proxy/__tests__/graph-entry.test.ts","the rendered line names the item, the verdict and the mode"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","CRLF line ends are read"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","a GitHub URL source names its item"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","a GitHub item and a Dispatch ask named only in the record's text are read too"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","a record ending at its closing frontmatter delimiter can be read"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","a repository written in a code span before its number is a GitHub item, and a path with a number is not"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","a single source claim with no quotes is a pointer too"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","a text with no frontmatter is refused"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","malformed citation fields are not read as no citations: quotes: [null]"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","malformed citation fields are not read as no citations: quotes: [{source: 123}]"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","malformed citation fields are not read as no citations: quotes: {source: 'github:acme/app#4'}"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","malformed citation fields are not read as no citations: tracked_by: https://github.com/acme/app/pull/4"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","odd YAML is refused as a record error (vector 0)"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","odd YAML is refused as a record error (vector 1)"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","recordFacts reads the frontmatter, its pointers, its GitHub items and its Dispatch keys"]	300
+["scripts/owner-proxy/__tests__/graph-frontmatter.test.ts","sha256Hex is the hex SHA-256 of the UTF-8 text"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","a blocked judge reports its timeout rather than a verdict"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","a judge that asked to read a file is refused; the same answer with no call is the control"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","a killed judge is a failure even if it printed a verdict before its process died"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","a version manager's shim named omp, a link to the manager's own binary, is not the judge's omp"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","an offered tool, an unknown tool list, an advisor event and an unpriced call are each refused"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the answer is the last fenced JSON object of the final text"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the isolation probe reads the judge's effective settings and offered tools; a wrapped form with the advisor fails it"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the judge runs with no tools, in its own home, profile and settings, and no other service's credential"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the judge's home holds the models file, the no-shared-setup marker and settings with the advisor and memory off"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the judge's omp is the first omp on PATH that is not a launcher script, and a given script is refused"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the settings check runs in the directory it is given, where the judges run"]	300
+["scripts/owner-proxy/__tests__/graph-judge.test.ts","the stream of a judge with no tools gives its session, empty tool list, model, answer and cost"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","a final entry at the same hash lists nothing"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","a judgement that retried three times waits for its record to change or the back-off to pass"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","a new hash is a change"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","a stale in_progress entry resumes under its own id"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","a young in_progress entry is running and not listed"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","an answered ask of the kind is listed with its answer"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","an item with no entry is new"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","an unknown write is not listed until it is settled"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","an unknown write that a later retry entry requeued resumes"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","at most two run at once, oldest first"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","off lists nothing"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","resume comes before answered, changed and new; an undated item comes last"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","the proxy's own write is not a change"]	300
+["scripts/owner-proxy/__tests__/graph-listing.test.ts","two items that never settle are judged three times, then once a back-off, in a day of five-minute wakes"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","a pull request merged before another person's answer settles the record from its merge"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","a render header needs the thread suffix ctx always writes, so a quoted log line is no header"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","a tracked_by issue that was open at the cut gives link"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","a verdict whose record had an outcome with no date within 7 days counts as undated, never as no outcome"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","a version the proxy wrote is not an outcome"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","an ask or hand_on cut is never after the version that shows the outcome"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","an owner change gives hand_on"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","an undatable settling source gives no event and is counted with the version that shows it"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","another person's settling message gives hand_on before it and close after it"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","datedFacts dates a pointer by its first render header and reads an issue as of a time"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","datedFacts throws Unreadable for a read that fails, and answers null only for a source that answered with no date"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","gitHistory reads each version of a path, oldest first, with its time and Session line"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","githubHistory pages the commits of a window and reads each version at its commit"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","of two answers in one closing commit, a verdict is scored against the outcome in force at its time"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","the agreement counts a record whose events cannot be read as unreadable, never as no outcome"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","the agreement scores the event whose span holds the verdict, and counts none apart"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","the owner's own message gives ask before it and close after it"]	300
+["scripts/owner-proxy/__tests__/graph-outcome.test.ts","two identical quotes give the same events as one"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a GitHub answer that is not a JSON object is skipped, and a thread with no results says error"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a GitHub item and a Dispatch ask the record names only in its text are read, with the repository's ARCHITECTURE.md"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a cited ask whose answer carries another id is skipped and named, never written as that ask"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a cited pointer that starts with - never reaches ctx, and its thread read fails naming it"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a failed coverage read makes the packet unreadable, never not covered"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a malformed GitHub object is named unreadable instead of losing its review coverage"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a malformed open ask row makes the packet unreadable instead of disappearing"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a packet file's backtick runs cannot close its fence, so the next file's heading stays outside"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a packet holds the record, each thread, each named issue of a known project, each GitHub item and the owner's open asks"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a record ctx cannot show makes the packet unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a skipped read is visible in the packet, not just in the builder's return value"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a thread ctx could not resolve is named in skipped, not only in its file"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","a thread cut to its newest part is named in the packet's status, and the packet text holds every file"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","an ARCHITECTURE.md that answers 404 is absent when a read of its repository answered 200, and named unread when none did"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","an empty resolve result says unreadable rather than presenting a blank source"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","an issue that cannot be read is skipped and named, never fatal"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","an owner ask without a usable reference makes the packet unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","an unreadable record text is a packet error (vector 0)"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","an unreadable record text is a packet error (vector 1)"]	300
+["scripts/owner-proxy/__tests__/graph-packet.test.ts","the work item names the ask line, the records project and the hash read"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","Dispatch's refusal of a document too large to store ends the sends, named as full"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","a block after the kind's line that is not an entry is named, never read as no entry"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","a document with no section of the kind gets its heading with the first entry"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","a fence that is not json after the kind's line is no entry, whatever it holds"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","a kind line in another writer's section is not the kind's, and its block is no entry"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","a missing day document is created once, and a second writer's create is refused and reads it again"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","a read Dispatch answers with no route is unreadable, never a document to make"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","an accepted send whose entry does not read back is reported, never counted as written"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","an artifact under the day's slug whose kind is not doc is not read as the day's record"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","an entry already in the document after a lost answer is not sent again"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","an entry goes after the section's last top-level block, never inside a block quote"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","an entry goes after the section's last top-level block, never inside a list item holding two paragraphs"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","an entry is written as one line of JSON, and an indented entry reads as well"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","another writer's version in between reads again and appends once"]	300
+["scripts/owner-proxy/__tests__/graph-record-doc.test.ts","three refused sends leave the entry out and say why, never a fourth send"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a first name alone does not name the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link to a path ending in the name names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link to a path ending in the slug names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link to someone else does not name the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link to the name in another case names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link to the name names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link to the slug's file names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link whose path holds the name but ends elsewhere does not name the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link with a heading names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a link with an alias names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","a longer name does not name the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","rolesOf reads the owner and each waiting_on entry in those forms"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","the empty text does not name the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","the whole name in another case names the person"]	300
+["scripts/owner-proxy/__tests__/graph-roles.test.ts","the whole name names the person"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","a Dispatch transport failure is an unreadable source, not an unlogged exception"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","a ctx failure keeps ctx's own error message in the reason"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","a ctx process that cannot start is an unreadable source, not an unlogged exception"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","a malformed answered ask is unreadable instead of an answer with no selections"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","a non-zero exit is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","a timeout is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","an item whose sha256 is not 64 lowercase hex characters is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","an item without sha256 is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","another command's envelope is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","asks: a failed Dispatch read is unreadable, never no asks"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","asks: an answer without its list or its ask is unreadable, never no asks"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","asks: an ask off the open list that still reads open is not answered"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","asks: an ask the kind made that is still open reads as open"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","asks: an ask the kind made that left the open list is read once for its answer"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","asks: the records project's default assignee must be the owner"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","joins the two reads by path and keeps both roles"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","runs ctx --json open --owner and --waiting-on with the graph person"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","text that is not JSON is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","zero after nonzero is readable when each previous path is closed"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","zero after nonzero is unreadable when a previous record cannot be read"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","zero after nonzero is unreadable"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","zero after nonzero stays unreadable while an earlier record reads open, even one handed on"]	300
+["scripts/owner-proxy/__tests__/graph-source.test.ts","zero after nonzero stays unreadable while an earlier record shows no status"]	300
+["scripts/owner-proxy/__tests__/graph-state.test.ts","a state directory with no entries.jsonl holds no entry"]	300
+["scripts/owner-proxy/__tests__/graph-state.test.ts","an entries.jsonl that cannot be read for another reason than its absence throws"]	300
+["scripts/owner-proxy/__tests__/graph-state.test.ts","entries.jsonl is read one entry per line, blank lines left out"]	300

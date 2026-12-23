@@ -159,6 +159,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/tmux/tmux_test.tsv",
 )
 
 # The stand-in OMP of the real-tmux tests (standins), as `omp`.

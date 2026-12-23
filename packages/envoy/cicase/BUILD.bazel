@@ -21,4 +21,5 @@ go_test(
     # The check-state contract changes which inputs the classifier must accept.
     data = ["//packages/contracts:check_state_contract"],  # keep
     embed = [":cicase"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cicase/cicase_check_states_test.tsv",
 )

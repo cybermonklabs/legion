@@ -1,0 +1,6 @@
+["TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase"]	900
+["TestRegistryMoves"]	900
+["TestRegistryMovesWithNoBase"]	900
+["TestRegistryReportChecksAMergeGroupByEntryAndABranchByItsHead"]	900
+["TestRegistryReportPreservesRangeHistoryAndReadFailures"]	900
+["TestRegistryReportRefusesARangeItCannotHoldTheCheckoutTo"]	900

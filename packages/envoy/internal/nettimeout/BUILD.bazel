@@ -11,4 +11,5 @@ go_test(
     name = "nettimeout_test",
     srcs = ["nettimeout_test.go"],
     embed = [":nettimeout"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/nettimeout/nettimeout_test.tsv",
 )

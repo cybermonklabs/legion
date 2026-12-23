@@ -1,0 +1,6 @@
+["TestMigrationsDirAppliesTheDirectorysVersions"]	300
+["TestMigrationsDirRefusesInvalidSetBeforeApplying"]	300
+["TestRunRefusesDatabaseURLsWithoutPrintingTheirValues"]	300
+["TestVersionsAppliesExactlyTheListedVersions"]	300
+["TestVersionsRefusesAVersionNoMigrationCarries"]	300
+["TestVersionsRefusesMalformedLineWithoutPrintingIt"]	300

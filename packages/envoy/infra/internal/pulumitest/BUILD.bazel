@@ -38,4 +38,5 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//proto/go",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/internal/pulumitest/pulumitest_test.tsv",
 )

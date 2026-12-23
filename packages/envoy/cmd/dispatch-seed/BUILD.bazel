@@ -125,4 +125,5 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch-seed/dispatch-seed_test.tsv",
 )

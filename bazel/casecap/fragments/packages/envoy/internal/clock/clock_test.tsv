@@ -1,0 +1,8 @@
+["TestADeadlineReadsBackAsWritten"]	300
+["TestAShownContextEndsAtTheMoveOfTheFake"]	300
+["TestATickerArmsItsNextTickOnTheGridWhenTheClockMovesWhileNextArms"]	300
+["TestATickerHandsEachTickTheMomentItFired"]	300
+["TestATickerStartedAtStartHandsItsSecondTickItsGridMomentWhenItFiresAsNextMakesIt"]	300
+["TestTwoTickersOnOneGridBucketATickInThePeriodItFiredIn"]	300
+["TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone"]	300
+["TestWithShownTimeoutsCancelReleasesTheClocksDeadline"]	300

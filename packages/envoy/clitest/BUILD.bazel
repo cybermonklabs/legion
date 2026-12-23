@@ -64,4 +64,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/clitest/clitest_test.tsv",
 )

@@ -52,4 +52,5 @@ go_test(
         "//packages/envoy/listenerwire",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/agenthistory/agenthistory_test.tsv",
 )

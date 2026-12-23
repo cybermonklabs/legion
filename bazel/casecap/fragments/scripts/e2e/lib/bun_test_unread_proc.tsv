@@ -1,0 +1,13 @@
+["scripts/e2e/lib/unread-proc.test.ts","hostPidMaxMoved answers null while the host's pid_max holds, and once it moved names the restore's exit status, its stderr and the value read again"]	300
+["scripts/e2e/lib/unread-proc.test.ts","over a proc root that lists no process, every walk fails with 2 and says it read nothing"]	300
+["scripts/e2e/lib/unread-proc.test.ts","pidMaxPerNamespace takes a kernel from 6.14 on for one with a per-namespace pid_max, and any older or unreadable release for one without"]	300
+["scripts/e2e/lib/unread-proc.test.ts","procs_naming passes a zombie of the run, whose environment the kernel gives to root, and names its holder"]	300
+["scripts/e2e/lib/unread-proc.test.ts","start_process of a service that is gone when its start is read succeeds, stop_pid and signal_group of it say nothing, and await_start names the service's log"]	300
+["scripts/e2e/lib/unread-proc.test.ts","start_process starts a service that leads its own group, and signal_group then stop_pid end it with its child; with setsid in front they reach neither"]	300
+["scripts/e2e/lib/unread-proc.test.ts","stop_pid and signal_group leave alone a process whose start is not the one recorded for its pid"]	300
+["scripts/e2e/lib/unread-proc.test.ts","the Envoy session-states stop_agent ends an agent's member that outlives its TERM, so nothing of a stopped Claude Code runs beside its resume"]	300
+["scripts/e2e/lib/unread-proc.test.ts","the broker rig holds a helper pid it reads late to the start the helper wrote, so a stranger given that pid is left running"]	300
+["scripts/e2e/lib/unread-proc.test.ts","the broker walkthrough rig starts no service through setsid"]	300
+["scripts/e2e/lib/unread-proc.test.ts","the clean-session-stop stop_agent leaves an agent's member that outlives its TERM to the cleanup sweep, and both agents' cleanups run the sweep"]	300
+["scripts/e2e/lib/unread-proc.test.ts","the walk's judgments pass a process of the run that is exiting, whose memory is gone and whose environment the kernel gives to root"]	300
+["scripts/e2e/lib/unread-proc.test.ts","with setsid in front and the setsid gone when start_process reads its start, signal_group then stop_pid reach neither and say nothing"]	300

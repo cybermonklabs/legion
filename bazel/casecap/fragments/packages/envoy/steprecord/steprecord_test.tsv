@@ -1,0 +1,3 @@
+["TestAgentTextHoldsTakesAgentTextAndRefusesTextOutsideTheForm"]	300
+["TestPlaceHoldsTheStepFromOneAndTheRetroAndTheMergeAtZero"]	300
+["TestTaskIDHoldsTakesTheTaskIDsOfAStepRecord"]	300

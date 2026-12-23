@@ -1,0 +1,11 @@
+["TestAFailedSearchHoldsNoPartOfTheBaseURLsPassword"]	300
+["TestAFailedSearchIsCutAtTheOutputBound"]	300
+["TestARefusalIsCutAtTheOutputBound"]	300
+["TestAReplyYieldsItsTextAndEachSourceOnce"]	300
+["TestAResultIsCutAtTheOutputBound"]	300
+["TestASearchCallCarriesTheModelTheServerToolTheBoundAndTheLoopsHeaders"]	300
+["TestASearchThatRanIsKeptBesideTheLimitsErrorForASecond"]	300
+["TestEachFailedSearchIsAnErrorResultNamingItsCause"]	300
+["TestEachSearchIsRecordedAsAWebSearchBeforeItRuns"]	300
+["TestTheCostIsTheTokensAtThePricePlusEachSearchMade"]	300
+["TestTheFourthSearchIsRefusedWithNoRequestMade"]	300

@@ -1,0 +1,3 @@
+["packages/envoy-client/src/__tests__/nats-stall.test.ts","a NATS connection whose path freezes","A: with natsConnectionOptions it reconnects and receives again within 60 s of the freeze"]	900
+["packages/envoy-client/src/__tests__/nats-stall.test.ts","a NATS connection whose path freezes","B: with natsConnectionOptions it reconnects and receives again within 60 s of the freeze when its first redial also hangs, and closes the hung redial's socket once it gives up on it"]	900
+["packages/envoy-client/src/__tests__/nats-stall.test.ts","a NATS connection whose path freezes","C: with natsConnectionOptions it reconnects and receives again within 60 s of the freeze when it wrote data the frozen path never acknowledged"]	900

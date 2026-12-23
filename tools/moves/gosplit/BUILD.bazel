@@ -29,4 +29,5 @@ go_test(
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/transform",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/gosplit/gosplit_test.tsv",
 )

@@ -1,0 +1,5 @@
+["TestEmptyToolsDirUsesDefault"]	900
+["TestRelativeToolsDirStartsAtRepositoryRoot"]	900
+["TestToolsDirPreservesParentAfterSymlink"]	900
+["TestToolsDirWithTrailingSeparatorsCreatesPrivateLeaf"]	900
+["TestToolsPrintsInstallerLinesUnchanged"]	900

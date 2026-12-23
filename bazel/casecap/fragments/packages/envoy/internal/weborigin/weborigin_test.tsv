@@ -1,0 +1,6 @@
+["TestGoogleRedirectHostRefusesWhatGoogleRefuses"]	300
+["TestGoogleRedirectHostTakesAHostUnderAPublicSuffix"]	300
+["TestNumericLabelIsANumberTheWHATWGParserReads"]	300
+["TestParseRefusesWhatIsNoBrowsersOrigin"]	300
+["TestParseTakesAnOriginWrittenAsABrowserWritesIt"]	300
+["TestSameHostComparesNameAndPortAndSameHostNameTheNameAlone"]	300

@@ -1,0 +1,10 @@
+["TestConflictTreesEmptySide"]	900
+["TestConflictTreesOneStageEntry"]	900
+["TestConflictTreesSentinelBase"]	900
+["TestConflictTreesThreeStages"]	900
+["TestDetectTakesTheInnermostCheckout"]	900
+["TestGitAdapter"]	900
+["TestJJAdapter"]	900
+["TestJJMissingOriginTargetSaysToFetch"]	900
+["TestRunQuotesGitArgumentsAndStderr"]	900
+["TestWholeSplitRecoveryNext"]	900

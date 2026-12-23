@@ -13,4 +13,5 @@ go_test(
     srcs = ["listenerclient_test.go"],
     embed = [":listenerclient"],
     deps = ["//packages/envoy/listenerwire"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/listenerclient/listenerclient_test.tsv",
 )

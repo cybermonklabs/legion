@@ -56,4 +56,5 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghroute/ghroute_test.tsv",
 )

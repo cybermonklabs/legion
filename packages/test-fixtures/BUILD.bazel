@@ -10,6 +10,7 @@ bun_test(
         ["**"],
         exclude = ["src/**/*.test.ts"],
     ),
+    case_caps = "//bazel/casecap/fragments:packages/test-fixtures/bun_test.tsv",
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`), with the checks of the sleep rule,

@@ -23,6 +23,7 @@ go_test(
         "source_tree",
     ],
     deps = ["//packages/envoy/testcheckout"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/intake/importtest/importtest_test.tsv",
 )
 
 # The sources of the two commands imports_test.go lists the imports of, and of every package of

@@ -123,6 +123,7 @@ go_test(
         "@com_google_cloud_go_auth//credentials",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipherclient/cipherclient_test.tsv",
 )
 
 # The sources of the packages of Google's auth library whose types

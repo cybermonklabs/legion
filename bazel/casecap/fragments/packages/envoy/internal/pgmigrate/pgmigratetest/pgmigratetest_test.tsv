@@ -1,0 +1,6 @@
+["TestCheckEmbedsEveryFileNamesWhyAnEntryIsMissing"]	300
+["TestCheckNumberedOneToNRefusesAGap"]	300
+["TestCheckNumberedOneToNRefusesASetNotStartingAtOne"]	300
+["TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates"]	300
+["TestCheckTouchedTablesAreKnownReadsNoBaseline"]	300
+["TestCheckTouchedTablesAreKnownTakesTheOutsideTablesItIsGiven"]	300

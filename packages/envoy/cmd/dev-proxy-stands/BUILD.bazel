@@ -57,4 +57,5 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dev-proxy-stands/dev-proxy-stands_test.tsv",
 )

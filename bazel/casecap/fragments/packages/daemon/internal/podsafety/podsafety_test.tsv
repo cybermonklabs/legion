@@ -1,0 +1,10 @@
+["TestARepositorysSettingsReachTheAgentUnderTheOperators"]	900
+["TestApplyLeavesTheOverlaysThePodCarriesAlone"]	900
+["TestApplySetsEachBaselineVariableOnlyWhereThePodLeavesItUnset"]	900
+["TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt"]	900
+["TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit"]	900
+["TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder"]	900
+["TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome"]	900
+["TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeTheProfileDirectory"]	900
+["TestTheRealGhRunsALinkedExtension"]	900
+["TestTheWorkerImageShipsItsGhExtensionsWhereTheShimLinksFrom"]	900

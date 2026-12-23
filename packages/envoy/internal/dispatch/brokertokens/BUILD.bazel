@@ -31,4 +31,5 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/brokertokens/brokertokens_test.tsv",
 )

@@ -13,4 +13,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":backoff"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/backoff/backoff_test.tsv",
 )

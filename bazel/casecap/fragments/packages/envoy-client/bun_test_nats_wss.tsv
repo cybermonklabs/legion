@@ -1,0 +1,11 @@
+["packages/envoy-client/test/nats-wss.integration.ts","a timed-out WSS handshake closes its socket"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","WSS ignores an advertised address after backend loss, with a discovery-following control"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","WSS refuses a different NATS identity"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","WSS refuses an untrusted certificate even when the environment disables TLS checks"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","WSS refuses an untrusted server certificate"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","a Claude channel receives over WSS and TCP"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","a Pi session registers over WSS and TCP"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","a WSS session reconnects and receives on its existing subscription"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","a trusted WSS client authenticates and receives a message"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","concurrent TCP and WSS sessions both reconnect and receive"]	900
+["packages/envoy-client/test/nats-wss.integration.ts","session NATS transports against nats-server","the existing TCP client authenticates and receives a message"]	900

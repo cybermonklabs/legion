@@ -1,0 +1,15 @@
+["TestAFieldHoldingALineBreakIsRefused"]	300
+["TestAFutureSigningTimeIsJudgedByTheReadersClock"]	300
+["TestAKeyIDAndASignatureAreReadOnlyInSignsForm"]	300
+["TestARecordDeleteIsSignedOverTheGenItDeletes"]	300
+["TestARecordValueVerifiesAfterJSONBRewritesIt"]	300
+["TestARecordWhoseDigestIsNoSHA256IsRefused"]	300
+["TestARefusalJudgedByTheClockNamesTheClock"]	300
+["TestASignatureNamesItsKeyAndVerifyPicksTheListedKeyByIt"]	300
+["TestASignatureWithNoKeyIDVerifiesByTryingEachListedKey"]	300
+["TestASignedRecordRefusesForgeriesAndReplays"]	300
+["TestAValueThatIsNotJSONIsRefusedNamingNoPartOfIt"]	300
+["TestEachKindOpensWithItsTag"]	300
+["TestParsePublicKeysReadsTheSettingsList"]	300
+["TestParsePublicKeysRefusesAKeyListedTwice"]	300
+["TestTheFloorAdmitsWithoutMovingAndKeepsTheLatestSigningTime"]	300

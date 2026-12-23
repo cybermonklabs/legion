@@ -13,6 +13,7 @@ go_test(
         "@com_github_klauspost_compress//zstd",
         "@org_golang_google_protobuf//encoding/protowire",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/execlog/execlog_test.tsv",
 )
 
 go_library(

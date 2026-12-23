@@ -11,4 +11,5 @@ go_test(
     name = "goroutinetest_test",
     srcs = ["goroutinetest_test.go"],
     deps = [":goroutinetest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/goroutinetest/goroutinetest_test.tsv",
 )

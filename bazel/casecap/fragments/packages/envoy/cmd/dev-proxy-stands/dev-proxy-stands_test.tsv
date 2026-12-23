@@ -1,0 +1,12 @@
+["TestAStandBoundToAnAddressNamesItInItsCertificate"]	300
+["TestAStandTokenIsRefusedPastItsLifetime"]	300
+["TestStandTokenLifetimeIsTheFlag"]	300
+["TestTheAWSStandsRefusalsAreReadBack"]	300
+["TestTheBrokersAnthropicMinterMintsAtTheStands"]	300
+["TestTheGitHubStandCutsACommentsAnswerOnRequest"]	300
+["TestTheGitHubStandsServeOneStandInOverPlainAndTLS"]	300
+["TestTheLoadDriverNamesAnUnreadableProxyURLWithoutItsPassword"]	300
+["TestTheLoadDriverRefusesACredentialInItsArguments"]	300
+["TestThePersonalTokenFlagReadsItsRepositoryAlone"]	300
+["TestTheRepositoryAndPersonalTokenFlagsRefuseWhatTheyCannotRead"]	300
+["TestTheRepositoryFlagGivesARepositoryItsID"]	300

@@ -1,0 +1,16 @@
+["packages/dispatch/web/src/app-sign-out.test.tsx","a 401 that is not Dispatch's own is a sign-out that did not go through"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a composer's typed text is not shown to another person signed in from another tab"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a lapsed tab's sign-in page lists the writes it keeps, a refused one with Discard"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a session that ends under its sign-out discards, and keeps nothing for the next sign-in"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a sign-out answered 401 discards what it said it would, and nothing goes out at the next sign-in"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a sign-out answered 401 lands while the sign-in check cannot be read"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a sign-out discards only once Dispatch answers it, and one that fails keeps every write"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a sign-out refused for one person is gone, its Retry with it, once another signs in from another tab"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a sign-out the reader stopped does not say the person is still signed in"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","a sign-out's write says it goes under no key, since /auth/logout sends none"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","after another person's sign-in, a reload of the same tab brings back none of the drafts the person before kept"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","another person signed in from another tab finds none of the drafts the person before kept"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","the same person who signs back in after sign-out can keep a new live draft"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","the sign-in link of a lapsed tab raises no leave prompt"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","the sign-out question names a duplicated tab's copies once, and forgets a tab that missed it"]	900
+["packages/dispatch/web/src/app-sign-out.test.tsx","the sign-out question names every tab's unsent changes, and says when a tab did not answer"]	900

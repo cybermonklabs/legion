@@ -45,4 +45,5 @@ go_test(
         "//packages/envoy/internal/bus",
         "@com_github_google_uuid//:uuid",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/cmd/ci-webhook-replay/ci-webhook-replay_test.tsv",
 )

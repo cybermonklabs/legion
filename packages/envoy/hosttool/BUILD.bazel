@@ -14,4 +14,5 @@ go_test(
         ":hosttool",
         "//packages/envoy/testexec",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/hosttool/hosttool_test.tsv",
 )

@@ -1,0 +1,7 @@
+["TestAlarmSpanShortensTheTimeoutToWhatIsLeftOfTheOuterDeadline"]	300
+["TestByOuterDeadlineTakesTheSoonerOfTheTwo"]	300
+["TestEveryTestMainRunsItsTestsThroughRun"]	300
+["TestOuterDeadlineIsNoneWithoutTheVariable"]	300
+["TestOuterDeadlineIsTheEndOfTheBudget"]	300
+["TestOuterDeadlinePanicsOnAValueThatIsNotEpochSeconds"]	300
+["TestTheRunCheckSeesWhatItRefuses"]	300

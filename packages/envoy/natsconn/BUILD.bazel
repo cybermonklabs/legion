@@ -13,4 +13,5 @@ go_test(
     srcs = ["connection_test.go"],
     embed = [":natsconn"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natsconn/natsconn_test.tsv",
 )

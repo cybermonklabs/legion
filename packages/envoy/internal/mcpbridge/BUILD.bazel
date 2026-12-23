@@ -47,4 +47,5 @@ go_test(
         }],
     })},  # keep
     deps = ["//packages/envoy/internal/cmdtest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mcpbridge/mcpbridge_test.tsv",
 )

@@ -1,0 +1,108 @@
+["scripts/dispatch/__tests__/ask-census-json.test.ts","ask census output","prints the census as tables without --json"]	300
+["scripts/dispatch/__tests__/ask-census-json.test.ts","ask census output","refuses a value for --json, and keeps every other flag's refusal"]	300
+["scripts/dispatch/__tests__/ask-census-json.test.ts","ask census output","reports the asks in the requested window and excludes the named session"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","a hand-back after the human answers a decision block in the requested document is within budget"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","a reply its author deleted is still a turn, and no edit or delete is one"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","a reply on a decision block is a turn once the round begins, and only in the requested document"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","counts the opening request and each hand-back since #1671, but no rewording"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","flags two Inbox arrivals with no human turn, before and since #1671"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","keeps the half-open window and separates blocks, standalone questions, and approvals"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","reads every event page before counting approval rounds"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","reads every issue when the whole run outlasts one client's deadline"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","reproduces the live census's approval rounds from the recorded events"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask census","totals supplied judgment codes and excludes known old-plugin sessions"]	300
+["scripts/dispatch/__tests__/ask-census.test.ts","ask-census's own read hands its credential the request's deadline"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a duplicated comments.csv pair is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a duplicated listed row is refused, naming both lines, and writes nothing"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a duplicated unlisted row is refused: comment_id and target repeat"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a findings or trace file that cannot be read is refused, and writes nothing"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a header that is not the expected columns is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a listed row that comments.csv does not hold is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a pair with no listed row is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a row whose comment or event comments.csv does not hold is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a run with no --pairs is refused, and prints nothing"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a status, reason or evidence outside its values, or one that disagrees with another, is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","a time in receipts.tsv that is not YYYY-MM-DDTHH:MM:SS.mmmZ is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","an unlisted row whose target is not session:<id> is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","mention envelope ids that do not align with the modes are refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts-counts.txt whose empty_target_pairs is not comments.csv's is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts-counts.txt with a malformed value is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts-counts.txt with a number that is not what the report counts is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts-counts.txt with a sum that its own numbers do not make is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts-counts.txt with keys out of order, missing or extra is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts-counts.txt with rows_without_id not 0 is refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","receipts.tsv out of order is refused, naming the first row out of order"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","refusals","rows of one comment that disagree are refused"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the document","a value with a backtick or a pipe is still one code span, in its table cell"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the document","names a kept role mention's class among the classes and counts it under its own cause"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the document","opens with the identity and the window, includes each trace verbatim, and gives the same document and pairs file on a re-run"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the document","puts each findings file in verbatim, in the order given, after the causes table"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the document","the pairs file holds every pair, after a header, in the order of the comments"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the document","the pairs file writes a tab, a newline and a backslash in a value as \\t, \\n and \\\\"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a BTW reply is delivered evidence"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a comment takes the first cause of its pairs; a sent mention counts as addressed"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a mention's attempts keep their envelope ids and modes aligned, an empty id for none"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a mention's error names its class"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a pending mention not addressed is not-addressed; a pair owed twice names both reasons"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a person's reply in a thread they started, owed to the claimant, not addressed and not received, is not-addressed:claimant"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a queued mention is addressed, is not delivered yet, and is refused by nothing"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a queued mention of a role whose newest attempt names no session is kept for the role, not stored for a session"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a queued role mention that resolved to a session at creation and whose newest attempt names none is kept for the role"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a queued role mention that resolved to no session at creation and whose newest attempt names one is stored for that session"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a quoted field with a comma, a quote and a newline is one field"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","a role mention that resolved to a session, received there, is delivered"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","an unlisted receipt makes the comment delivered; its pair alone keeps its cause"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","an unlisted row with no checked_session is read as one with it"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","each pair cause, and each not-delivered comment class"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","each unknown reason stays unknown, never delivered, and the comment names the pair"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","not-running reads the checked session's start too, and an end left empty means still running"]	300
+["scripts/dispatch/__tests__/comment-delivery.test.ts","the pairs and the comments","the control comment, addressed and received, is delivered"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A1","an empty answer without degraded is unavailable"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A1","an empty degraded answer fails"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A1","degraded absent passes"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A1","degraded present fails"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","a failed issue read is unavailable with its category"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","a lexer that throws leaves the pair unchecked and unavailable"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","an issue row of another key at position 1 is not counted"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","competing results above the target push it out of the top five"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","fewer than five results with the target at position 2 passes"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","no lexer leaves the pair unchecked and unavailable"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","one passing pair of three passes A2 and every pair is printed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","one shared lexeme fails even with the issue row at position 1"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","the issue's own row at position 3 passes"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A2","the target's own document at position 1 with no issue row fails"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a 404 on the first read is unavailable"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a 404 on the second read is unavailable"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a 429 on the first read is transport"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a body that is not JSON is malformed on the real read"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a failed item fails on the first read without waiting"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a kind name outside the pattern is malformed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a kind whose counts do not add up is malformed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a missing field is malformed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a null identity fails"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a place outside the enum is malformed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a report listing other kinds passes when it otherwise holds"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","a wait of 0 reads once"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","an item lacking on every read fails once the wait runs out"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","another identity fails on one read and is never printed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","empty kinds is malformed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","everything current passes on one read and prints each kind"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","lacking on the first read and current on the second passes on two reads"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","the identity is never printed"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","A3","zero items fails"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","exit code","a failure without an unavailable check is 1"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","exit code","an unavailable check outranks a failure"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","output hygiene","a 401 gateway error prints only its category"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","output hygiene","a 408 gateway error prints only its category"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","output hygiene","a 429 gateway error prints only its category"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","output hygiene","a 502 gateway error prints only its category"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","output hygiene","the issue title and the queries never appear"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","parseArguments","a malformed pair key is refused without repeating it"]	300
+["scripts/dispatch/__tests__/meaning-search-check.test.ts","parseArguments","an unknown option is refused without repeating it"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","a write that landed with no answer to give","fails the status write when the read back finds the issue in another status"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","a write that landed with no answer to give","is read back, and the run goes on from what it made"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","a write that landed with no answer to give","is reported as landed, not as transport, when the read back finds nothing it made"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","parseArguments","a value that is not a project key is refused without repeating it"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","parseArguments","an unknown option is refused without repeating it"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","the report of a write that moved the request","a document the check did not upload is printed as other, never by name"]	300
+["scripts/dispatch/__tests__/moved-approval-production-check.test.ts","the report of a write that moved the request","another request's ask and another issue are printed as other"]	300

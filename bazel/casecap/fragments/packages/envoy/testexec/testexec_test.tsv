@@ -1,0 +1,6 @@
+["TestRequireGuardedFailsNamingEachWrite"]	300
+["TestRunsBesideCountsTheRunsRefusedAsBusy"]	300
+["TestRunsBesideRunsOnlyWhereABusyRunIsRefused"]	300
+["TestUnguardedNamesEveryExecutableWriteThatMayRunBesideAFork"]	300
+["TestUnguardedReadsTheModulePathAsGoDoes"]	300
+["TestUnguardedRefusesARootUnderWhichItReadsNoTestFile"]	300

@@ -19,4 +19,5 @@ go_analysis_test(
         ":expectsreply",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/expectsreply/expectsreply_test.tsv",
 )

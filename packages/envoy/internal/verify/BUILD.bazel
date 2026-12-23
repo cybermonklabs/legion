@@ -17,4 +17,5 @@ go_test(
         "slack_test.go",
     ],
     embed = [":verify"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/verify/verify_test.tsv",
 )

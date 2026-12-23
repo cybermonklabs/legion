@@ -35,4 +35,5 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/repocache/fakegcs/fakegcs_test.tsv",
 )

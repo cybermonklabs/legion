@@ -29,4 +29,5 @@ go_test(
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/verdict/verdict_test.tsv",
 )

@@ -1,0 +1,4 @@
+["TestACommitInAFileTheBuildLeavesOutIsReported"]	300
+["TestACommitNoRowHoldsIsReported"]	300
+["TestAFileTheRuleCannotParseIsReported"]	300
+["TestAGoneRowListOrCommitIsReported"]	300

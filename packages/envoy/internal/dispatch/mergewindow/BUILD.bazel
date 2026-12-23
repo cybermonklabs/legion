@@ -148,6 +148,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = {"mergewindow_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test.tsv", "mergewindow_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test_shard_2.tsv", "mergewindow_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test_shard_3.tsv", "mergewindow_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_test_shard_4.tsv"},
 )
 
 # The forward-merge test a check names, under one name at every head, and its one run in a CI run:
@@ -162,6 +163,7 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/mergewindow_check_states_test.tsv",
 )
 
 # The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for

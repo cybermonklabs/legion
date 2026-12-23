@@ -1,0 +1,15 @@
+["TestAHolderKilledWithSIGKILLFreesItsSlotToAWaiter"]	300
+["TestANeedAboveTheCountTakesEverySlotAndLowersTestsAndProcesses"]	300
+["TestASecondBinaryWaitsForTheSlotTheFirstHoldsAndTakesItOnceTheFirstEnds"]	300
+["TestAServerURLThatDoesNotParseIsNeverPrinted"]	300
+["TestASlotHolderVariableExemptsOnlyACopyOfALiveHolder"]	300
+["TestAWaitThatReachesItsBoundEndsWithAnErrorNamingTheHolders"]	300
+["TestOnlyARefusedOrUnroutedDialIsNothingListening"]	300
+["TestOnlyAServerNothingListensOnLetsABinaryRunWithNoSlot"]	300
+["TestOpenSharedAtOpensExistingFilesWithoutCreateAndRetriesRaces"]	300
+["TestShareSlotDirRefusesSymlinksAndAnchorsToTheOpenedDirectory"]	300
+["TestSlotsChild"]	300
+["TestTakeSlotsMakesTheSlotDirectoryAndFilesSharedByEveryAccount"]	300
+["TestTakeSlotsReadsTheSlotCountAndDirectoryFromTheServer"]	300
+["TestTheSlotCountLeavesTheReservesAndOtherClientsOut"]	300
+["TestTheSlotDirectoryIsNamedOnlyByASystemIdentifierThatIsANumber"]	300

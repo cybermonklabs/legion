@@ -1,0 +1,7 @@
+["TestManifestBazelFields"]	900
+["TestManifestEnumerationFromTargetHistory"]	900
+["TestManifestSchemaAndOperations"]	900
+["TestMatchPathspec"]	900
+["TestMatchRegistryUnchanged"]	900
+["TestReadMissingMapKeepsGitDiagnosticSafe"]	900
+["TestReadReturnsLoadedMapAndDirectory"]	900

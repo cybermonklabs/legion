@@ -1,0 +1,6 @@
+["TestNotifyLogsNoCredentialOfTheEnvoyURL"]	300
+["TestNotifyPresentsTheAccountToken"]	300
+["TestNotifySendsNothingWithoutTheAccountToken"]	300
+["TestNotifySwallowsNotFoundAndLogsIt"]	300
+["TestNotifySwallowsServerErrorAndLogsIt"]	300
+["TestNotifySwallowsUnreachableServerAndLogsIt"]	300

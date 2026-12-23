@@ -1,0 +1,9 @@
+["TestMiseWhereGetsNoNATSSeed"]	900
+["TestPrefixMaskedKeepsALineSharingTheProgramsDirectory"]	900
+["TestPrefixMaskedReadsOnlyAVariableAsANameValueWord"]	900
+["TestPrefixMaskedTakesOutEveryWordAndValue"]	900
+["TestPrefixShownNamesNoArgument"]	900
+["TestResolveInvocation"]	900
+["TestResolvedMiseInvocationKeepsTheLaunchsFirstPathEntryFirst"]	900
+["TestSystemPromptArgument"]	900
+["TestWithPrefix"]	900

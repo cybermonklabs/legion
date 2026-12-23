@@ -22,4 +22,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/readiness/readiness_test.tsv",
 )

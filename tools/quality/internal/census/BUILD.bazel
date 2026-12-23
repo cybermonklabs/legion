@@ -23,4 +23,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":census"],
     deps = ["//tools/quality/internal/testgit"],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/census/census_test.tsv",
 )

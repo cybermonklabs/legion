@@ -1,0 +1,12 @@
+["TestAListenersUserStoresAnExpiryNoticeDispatchReadsBack"]	600
+["TestAPullStatusAndAnAckAnswerAimedAtAStreamDelete"]	600
+["TestAPushConsumersHeartbeatAimedAtAStreamDeleteWhileAClientSubscribesIt"]	600
+["TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts"]	600
+["TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI"]	600
+["TestOnlyUsersOnTheListenersGrantWriteOrReadAnExpiryNotice"]	600
+["TestTheEdgeCannotPublishADispatchEvent"]	600
+["TestTheEdgeCannotSetABucketToRepublishIntoTheJetStreamAPI"]	600
+["TestTheEdgeGrantPublishesOnlyItsOwnLanes"]	600
+["TestTheEdgeGrantsConsumerCallsReachPastItsPublishList"]	600
+["TestTheEdgeHoldsNoDirectGetWhoseAnswerReachesTheJetStreamAPI"]	600
+["TestTheGrantRowsNameTheExpirySubjectBusWrites"]	600

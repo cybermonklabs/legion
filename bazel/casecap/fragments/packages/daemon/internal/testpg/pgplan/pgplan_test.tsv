@@ -1,0 +1,11 @@
+["TestALossyPlanFailsTheBoundAnEntryCountWouldPass"]	900
+["TestAProbeKeyedByTheProjectAloneFailsThoughTheTotalPasses"]	900
+["TestARunPlannedAgainFailsOnlyWhereItsPlanningReadClaims"]	900
+["TestAWriteThatIsNotHOTAllowsItsOldVersionAndNoMore"]	900
+["TestAnExtraRowInOneProbeFailsABoundThePlansAveragesPass"]	900
+["TestAnotherBackendCannotMoveAParallelMeasurement"]	900
+["TestEqualityOnReadsTheConditionsPostgreSQLWrites"]	900
+["TestOutboxBlockGrowthLimit"]	900
+["TestRangeOnReadsTheConditionsPostgreSQLWrites"]	900
+["TestRequireOutboxGrowth"]	900
+["TestTheBoundHoldsEachScanToItsKey"]	900

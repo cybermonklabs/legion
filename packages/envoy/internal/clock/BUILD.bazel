@@ -23,4 +23,5 @@ go_test(
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/clock/clock_test.tsv",
 )

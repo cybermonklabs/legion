@@ -1,0 +1,6 @@
+["TestMocksAnswerAProviderReferenceRead"]	1800
+["TestMocksRecordAProvidersVersion"]	1800
+["TestNewHomeRefusesATarballOfAnotherVersion"]	1800
+["TestPlain"]	1800
+["TestRunfilePluginRefusesAMissingOrUnrunnableBinary"]	1800
+["TestRunfilePluginReturnsTheTargetsBinary"]	1800

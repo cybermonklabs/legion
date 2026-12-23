@@ -42,4 +42,5 @@ go_test(
         "//packages/envoy/internal/webhook",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/ghrename/ghrename_test.tsv",
 )

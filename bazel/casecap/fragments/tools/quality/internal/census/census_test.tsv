@@ -1,0 +1,14 @@
+["TestCheckNamesAPathWithNoClass"]	900
+["TestCheckNamesASetOrUnsetClassAsUnknown"]	900
+["TestCheckNamesAnUnknownClassValue"]	900
+["TestCheckOnARepositoryWithNoFilesIsUnknown"]	900
+["TestClassTokenProblemsNamesEachTokenWithNoValue"]	900
+["TestClassesOfReadsTheTable"]	900
+["TestClassifyLastMatchingLineWins"]	900
+["TestClassifyOfNoPathIsEmpty"]	900
+["TestClassifyReadsAPathWithSpacesAndGlobCharacters"]	900
+["TestClassifyReadsGitAttributes"]	900
+["TestClassifyUnderReadsTheGivenFileAlone"]	900
+["TestRootGitattributesSetsEveryClassByValue"]	900
+["TestRootGitattributesUsesOnlyKnownClassesAndEveryClass"]	900
+["TestTableHasToolsOrAReasonNeverBoth"]	900

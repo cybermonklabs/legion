@@ -26,4 +26,5 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/supervise",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/pods/pods_test.tsv",
 )

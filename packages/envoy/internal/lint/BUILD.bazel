@@ -68,4 +68,5 @@ go_analysis_test(
     name = "lint_test",
     srcs = ["lint_test.go"],
     deps = [":lint"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/lint_test.tsv",
 )

@@ -32,4 +32,5 @@ go_test(
         "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/store",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/dispatchtool/dispatchtool_test.tsv",
 )

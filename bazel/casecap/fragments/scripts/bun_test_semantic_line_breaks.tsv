@@ -1,0 +1,120 @@
+["scripts/semantic-line-breaks.test.ts","--write adds no byte order mark to a file whose first character shares its first byte"]	300
+["scripts/semantic-line-breaks.test.ts","--write cuts before a second sentence that opens with a parenthesis"]	300
+["scripts/semantic-line-breaks.test.ts","--write does not cut inside an inline HTML attribute value that holds a >"]	300
+["scripts/semantic-line-breaks.test.ts","--write does not join a 01. item into the paragraph above it: 01. starts at 1, so it interrupts"]	300
+["scripts/semantic-line-breaks.test.ts","--write does not join a paragraph's last line into the header row of a table below it"]	300
+["scripts/semantic-line-breaks.test.ts","--write does not join a task marker with the text on the next line"]	300
+["scripts/semantic-line-breaks.test.ts","--write does not join the lines of an inline HTML attribute value that holds a >"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps a byte order mark"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps a footnote definition that interrupts a paragraph on its own line"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps a hard line break and the line after it apart"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps a link reference definition's title on its own line"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps the content of an empty list item's next line inside that item"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps the line break inside inline <code> HTML, which GitHub shows"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps the line break inside inline <pre> HTML"]	300
+["scripts/semantic-line-breaks.test.ts","--write keeps the spaces of a code span that a line break follows"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves YAML front matter as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a <code> element that runs past an escaped close tag as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a <pre> element in a footnote definition's text as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a <pre> element on a blockquote's lazy line as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a code block indented with a tab as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a fenced block as it is when a fence line inside it is indented four spaces"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a file the check accepts as it is: a list item whose sentence breaks after a comma"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a file the check accepts as it is: a sentence over 160 characters with a colon in it"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a file the check accepts as it is: a sentence that breaks after a clause, in a paragraph of two"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a line that starts with <source as it is: \"Intro words. More words\\n<source \\\"x\\\"> <code \\\"y\\\">alpha\\nbeta gamma</code> tail.\\n\""]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a line that starts with <source as it is: \"Some words here. More words\\n<source \\\"x\\\"> *a* more words.\\n\""]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a paragraph byte for byte when a nested <code> closes before the outer one"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves a paragraph byte for byte when a nested <pre> closes before the outer one"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves an HTML block opened by a custom element named script-something as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves every block after an unclosed <pre> byte for byte, to the end of the file"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the block after the one that closes a <pre> as it is: close tags are not read"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the inside of a <pre> block as it is, blank lines included"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the lines after a <pre> opened inside emphasis byte for byte"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> after a comment's --!>"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> before a malformed comment"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> before an unclosed processing instruction"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> before an unclosed tag"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> in a tag with a quote in an unquoted value"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> in a tag with no space between attributes"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> inside CDATA"]	300
+["scripts/semantic-line-breaks.test.ts","--write leaves the rest of the file as it is after a <pre> inside a processing instruction"]	300
+["scripts/semantic-line-breaks.test.ts","--write locates a remaining R1 on its source line after joining a list item"]	300
+["scripts/semantic-line-breaks.test.ts","--write locates a remaining R1 on its source line after joining a paragraph"]	300
+["scripts/semantic-line-breaks.test.ts","--write locates a remaining R1 on its source line after joining a wrapped clause"]	300
+["scripts/semantic-line-breaks.test.ts","--write locates a remaining R1 on its source line after joining one output line"]	300
+["scripts/semantic-line-breaks.test.ts","--write names every fault it cannot fix, each at its own line"]	300
+["scripts/semantic-line-breaks.test.ts","--write names the faults left in a file whose re-layout it refuses for its rendering"]	300
+["scripts/semantic-line-breaks.test.ts","--write re-lays out only the paragraph with a fault, in a file that also holds one the check accepts"]	300
+["scripts/semantic-line-breaks.test.ts","--write reads a < that opens no valid tag as text, so a <code> element after it stays masked"]	300
+["scripts/semantic-line-breaks.test.ts","--write reads a < that opens no valid tag as text, so a code span after it stays masked"]	300
+["scripts/semantic-line-breaks.test.ts","--write reads a table written without leading pipes as a table, which it does not re-lay out"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a file that holds CRLF line endings"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a file that holds a carriage return with no line feed"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a file that holds a form feed after <source"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a file that holds a vertical tab"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a file that is not valid UTF-8, leaving its bytes as they are"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a file that starts with two byte order marks, leaving it as it is"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses a join inside a code span that it misreads as a link destination"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses, naming the item, a re-layout that would take a list item past 50 screen rows"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses, naming the line, a finding it cannot fix: two sentences in a heading"]	300
+["scripts/semantic-line-breaks.test.ts","--write refuses, writing nothing, a re-layout that would change how the file renders"]	300
+["scripts/semantic-line-breaks.test.ts","--write warns on a file it changes and on a file it leaves unchanged"]	300
+["scripts/semantic-line-breaks.test.ts","--write writes the files it can after one it refuses, and exits 2"]	300
+["scripts/semantic-line-breaks.test.ts","<CODE> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Code> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<KBD> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Kbd> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<PRE> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Pre> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<SAMP> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<SCRIPT> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<STYLE> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Samp> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Script> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Style> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<TEXTAREA> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<TT> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Textarea> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<Tt> opens a verbatim element"]	300
+["scripts/semantic-line-breaks.test.ts","<codex> is no verbatim element, so --write re-lays out its paragraph"]	300
+["scripts/semantic-line-breaks.test.ts","<prefix> is no verbatim element, so --write re-lays out its paragraph"]	300
+["scripts/semantic-line-breaks.test.ts","R1 does not end a sentence at the abbreviation incl."]	300
+["scripts/semantic-line-breaks.test.ts","R1 finds a second sentence that opens with a parenthesis"]	300
+["scripts/semantic-line-breaks.test.ts","R1 finds a second sentence that starts with a lowercase identifier"]	300
+["scripts/semantic-line-breaks.test.ts","R1 reads a parenthesis that opens with a backtick after a sentence end as a sentence start"]	300
+["scripts/semantic-line-breaks.test.ts","R1 reads no sentence start at a parenthesis after an abbreviation"]	300
+["scripts/semantic-line-breaks.test.ts","R1 reads no sentence start at a parenthesis in the middle of a sentence"]	300
+["scripts/semantic-line-breaks.test.ts","R1 reads no sentence start at a parenthesis that opens with a lowercase word"]	300
+["scripts/semantic-line-breaks.test.ts","R2 finds a list item that opens with a fence and has no blank line before it"]	300
+["scripts/semantic-line-breaks.test.ts","R3 counts a parent's paragraph after its nested list toward the parent"]	300
+["scripts/semantic-line-breaks.test.ts","R3 does not count a nested list toward its parent: a short parent passes"]	300
+["scripts/semantic-line-breaks.test.ts","R3 does not count the blank lines R2 requires between nested items toward their parent"]	300
+["scripts/semantic-line-breaks.test.ts","R3 gives a nested item the same verdict whether a sibling follows it or nothing does"]	300
+["scripts/semantic-line-breaks.test.ts","R3 reports a nested item longer than one screen at the nested item, not its parent"]	300
+["scripts/semantic-line-breaks.test.ts","a </pre> inside an HTML comment closes no <pre>, so the next paragraph stays as it is"]	300
+["scripts/semantic-line-breaks.test.ts","a </pre> inside an attribute value closes no <pre>, so the next paragraph stays as it is"]	300
+["scripts/semantic-line-breaks.test.ts","a <code> in a code span or a fenced block warns nothing"]	300
+["scripts/semantic-line-breaks.test.ts","a <code> named inside a code span opens no element, so --write re-lays out later blocks"]	300
+["scripts/semantic-line-breaks.test.ts","a <code> named inside a code span opens no element, so later blocks are still checked"]	300
+["scripts/semantic-line-breaks.test.ts","a <pre> in backticks inside an HTML block counts, so --write leaves the next block as it is"]	300
+["scripts/semantic-line-breaks.test.ts","a multi-line setext heading underlined with = is not checked for R1 or re-laid out"]	300
+["scripts/semantic-line-breaks.test.ts","a paragraph that opens a <kbd> element is verbatim: check reports nothing and --write leaves it"]	300
+["scripts/semantic-line-breaks.test.ts","a paragraph that starts with inline HTML is checked for R2 like any other"]	300
+["scripts/semantic-line-breaks.test.ts","a path that cannot be read is named, and the files after it are still checked and written"]	300
+["scripts/semantic-line-breaks.test.ts","a second --write changes nothing when a paragraph holds a line of only -="]	300
+["scripts/semantic-line-breaks.test.ts","a second --write changes nothing when a paragraph holds a line of only :"]	300
+["scripts/semantic-line-breaks.test.ts","a second --write changes nothing when a paragraph holds a tag alone on its line"]	300
+["scripts/semantic-line-breaks.test.ts","a second --write leaves a re-layout the check accepts, though re-laying out its paragraph again would join a line"]	300
+["scripts/semantic-line-breaks.test.ts","a setext heading underlined with - is left as it is, while a rule after a blank line is not one"]	300
+["scripts/semantic-line-breaks.test.ts","an inner </pre> keeps the outer <pre> open into later paragraphs"]	300
+["scripts/semantic-line-breaks.test.ts","an ordered marker whose number is not 1 does not interrupt a paragraph, so R2 does not apply"]	300
+["scripts/semantic-line-breaks.test.ts","check mode reads <source followed by a form feed as an HTML block start"]	300
+["scripts/semantic-line-breaks.test.ts","check warns about a verbatim tag after a finding and keeps exit 1"]	300
+["scripts/semantic-line-breaks.test.ts","check warns at the verbatim tag's own line in a multi-line paragraph and keeps exit 0"]	300
+["scripts/semantic-line-breaks.test.ts","front matter closed by ... is front matter to check and --write"]	300
+["scripts/semantic-line-breaks.test.ts","front matter whose opener has trailing spaces is front matter to check and --write"]	300
+["scripts/semantic-line-breaks.test.ts","no rule reads a leading byte order mark as part of line 1"]	300
+["scripts/semantic-line-breaks.test.ts","the check accepts what --write writes, where it re-lays out a list item near 50 screen rows"]	300
+["scripts/semantic-line-breaks.test.ts","the end of a list item closes a fence the item left open, so later text is checked"]	300
+["scripts/semantic-line-breaks.test.ts","the guard refuses a re-layout after a <pre> only micromark reads, in a blockquote"]	300

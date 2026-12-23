@@ -1,0 +1,16 @@
+["TestConstructRefusesAFractionInEveryIntegerInput"]	1800
+["TestRefuseFractionalIntegersRefusesWithoutASchema"]	1800
+["TestRefuseFractionalIntegersSurvivesACancelledFirstRequest"]	1800
+["TestRefuseFractionalIntegersWalksTheSchema"]	1800
+["TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath"]	1800
+["TestSchemaServesTheAWSDispatchComponent"]	1800
+["TestSchemaServesTheAWSEventStoreComponent"]	1800
+["TestSchemaServesTheAWSSecretsBrokerComponent"]	1800
+["TestSchemaServesTheClusteredNatsHubComponent"]	1800
+["TestSchemaServesTheDispatchComponentWithItsSecrets"]	1800
+["TestSchemaServesTheEventStoreComponent"]	1800
+["TestSchemaServesTheListenerComponentWithASecretSeed"]	1800
+["TestSchemaServesTheNatsHubComponentWithASecretAuthKey"]	1800
+["TestSchemaServesTheNatsServiceComponentWithNoSecretInput"]	1800
+["TestSchemaServesTheWebhookListenerComponentWithNoSecretInput"]	1800
+["TestSchemaTypes"]	1800

@@ -1,0 +1,5 @@
+["TestAConnectionStartsTheCountAgain"]	900
+["TestAFailureOfAnotherTextIsLoggedAtOnceAndTheMinuteCountsFromIt"]	900
+["TestDNSTimeoutsIgnoreTheResolverSocketsLocalPort"]	900
+["TestTheFirstFailureIsLoggedThenTheSameOneOnceAMinute"]	900
+["TestTwoSocketsResetAlikeReadAsOneFailure"]	900

@@ -28,4 +28,5 @@ go_test(
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/pgmigrate",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/cmd/edited-migrations/edited-migrations_test.tsv",
 )

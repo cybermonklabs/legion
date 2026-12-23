@@ -30,6 +30,7 @@ go_test(
         "//tools:gofmt_files",  # keep
     ],
     embed = [":testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/testwait/testwait_test.tsv",
 )
 
 # The planted hang alarm.test.sh runs under bazel/sh/deadline.sh (testdata/hang/hang_test.go says

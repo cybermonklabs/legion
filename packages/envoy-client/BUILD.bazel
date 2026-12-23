@@ -70,6 +70,7 @@ bun_test(
     script = "test:main",
     tags = ["requires-docker"],
     tmpdir_left_empty = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test.tsv",
 )
 
 # Job test-arm64: the test script's second run (`bun run test:long`), with the API document
@@ -85,6 +86,7 @@ bun_test(
     overlay = API_GENERATED,
     script = "test:long",
     tmpdir_left_empty = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_long.tsv",
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -141,6 +143,7 @@ bun_test(
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:nats",
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_nats_stall.tsv",
 )
 
 # Job test-arm64: the session state rig of a stalled session, through the package's
@@ -155,6 +158,7 @@ bun_test(
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall:session",
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_session_stall.tsv",
 )
 
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
@@ -172,6 +176,7 @@ bun_test(
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_ci_results.tsv",
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
@@ -190,6 +195,7 @@ bun_test(
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_nats_credential.tsv",
 )
 
 bun_test(
@@ -205,6 +211,7 @@ bun_test(
     script = None,
     tmpdir_left_empty = True,
     tools = ["nats_servers"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_nats_wss.tsv",
 )
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
@@ -227,6 +234,7 @@ bun_test(
     overlay = API_GENERATED,
     script = None,
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_ci_report.tsv",
 )
 
 # Job test-arm64: the delivery of a topic only a newer build's stream subject captures, through the
@@ -241,6 +249,7 @@ bun_test(
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:newer-subject",
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_newer_subject_delivery.tsv",
 )
 
 # The standalone NKey stack links the same natsd and listener as the other live tests.
@@ -258,6 +267,7 @@ bun_test(
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
     tags = _STALL_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/bun_test_standalone_nkey.tsv",
 )
 
 # Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
@@ -273,6 +283,7 @@ bun_test(
         env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
         tags = _STALL_TAGS,
+        case_caps = {"bun_test_comment_mention": "//bazel/casecap/fragments:packages/envoy-client/bun_test_comment_mention.tsv", "bun_test_ci_result_refusal_log": "//bazel/casecap/fragments:packages/envoy-client/bun_test_ci_result_refusal_log.tsv", "bun_test_design_gate_advice": "//bazel/casecap/fragments:packages/envoy-client/bun_test_design_gate_advice.tsv", "bun_test_dispatch_keyed_resend": "//bazel/casecap/fragments:packages/envoy-client/bun_test_dispatch_keyed_resend.tsv", "bun_test_moved_approval_advice": "//bazel/casecap/fragments:packages/envoy-client/bun_test_moved_approval_advice.tsv", "bun_test_followers": "//bazel/casecap/fragments:packages/envoy-client/bun_test_followers.tsv", "bun_test_typed_block_insert": "//bazel/casecap/fragments:packages/envoy-client/bun_test_typed_block_insert.tsv", "bun_test_retired_document_read": "//bazel/casecap/fragments:packages/envoy-client/bun_test_retired_document_read.tsv", "bun_test_result_role": "//bazel/casecap/fragments:packages/envoy-client/bun_test_result_role.tsv", "bun_test_issue_blocker": "//bazel/casecap/fragments:packages/envoy-client/bun_test_issue_blocker.tsv"}.get('bun_test_' + lane),
     )
     for lane, test in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
@@ -323,6 +334,7 @@ bun_test(
         "STACK_COMMANDS_BUNDLE": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
     },
     script = None,
+    case_caps = "//bazel/casecap/fragments:packages/envoy-client/stack_commands_bundle.tsv",
 )
 
 # The sources a package that imports @legion/envoy-client reads: its modules, the manifest,

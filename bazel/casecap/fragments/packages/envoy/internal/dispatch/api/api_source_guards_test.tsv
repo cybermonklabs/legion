@@ -1,0 +1,3 @@
+["TestNoMigrationOrScriptMovesASearchItemToAnotherProject"]	900
+["TestNoMigrationOrScriptWritesTheCIRecord"]	900
+["TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList"]	900

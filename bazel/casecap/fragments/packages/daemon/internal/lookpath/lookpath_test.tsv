@@ -1,0 +1,6 @@
+["TestKindReadsTheFirstBytes"]	900
+["TestOnPrefersTheFirstMatchingElement"]	900
+["TestOnReadsThePATHItIsGiven"]	900
+["TestOthersListsEveryExecutableOutsideOneDirectory"]	900
+["TestResolveSessionAgentRejectsAnUnsafeOMPWrapperInstallation"]	900
+["TestResolveSessionAgentReportsAnUnreadableOMPEntry"]	900

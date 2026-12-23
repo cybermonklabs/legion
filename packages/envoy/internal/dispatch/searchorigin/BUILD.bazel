@@ -18,4 +18,5 @@ go_test(
         ":searchorigin",
         "//packages/envoy/internal/dispatch/accesslog",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/searchorigin/searchorigin_test.tsv",
 )

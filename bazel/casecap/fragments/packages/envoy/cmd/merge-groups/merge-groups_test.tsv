@@ -1,0 +1,8 @@
+["TestACandidateWithoutARankTakesItsPlaceInTheFile"]	300
+["TestTheCommandOrdersMigrationsInACustomDirectory"]	300
+["TestTheCommandPassesAnOpenAncestorsHeadToThePlanner"]	300
+["TestTheCommandPrintsAPlan"]	300
+["TestTheCommandRefusesWrongInput"]	300
+["TestTheCommandReportsGitFailureWithoutJSON"]	300
+["TestTheCommandRerunsWithLandedBranchesAndHeads"]	300
+["TestTheCommandReservesFirstCandidates"]	300

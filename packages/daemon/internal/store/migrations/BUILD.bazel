@@ -22,4 +22,5 @@ go_test(
     embed = [":migrations"],
     tags = ["x86_64"],
     deps = ["//packages/envoy/migrationid"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/store/migrations/migrations_test.tsv",
 )

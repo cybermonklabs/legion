@@ -1,0 +1,26 @@
+["packages/envoy/scripts/approve/scan-box.test.ts","a dangling symbolic link holds no data: it is named, not read, and leaves the scan clean"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","a file over 16 MiB is read whole: a token at its end and one across a chunk's boundary are found"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","a file the scan could not read makes it UNKNOWN, exit 3, naming the file, though other files were read"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","a private key kept as a JWK in JSONL whose 200 KiB line, the key in it, crosses the 8 MiB mark is found by its thumbprint"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","a private key kept as a JWK in a small JSON document is found by its thumbprint"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","a private key kept as a JWK in one compact JSON document of 9 MiB, the key near its end is found by its thumbprint"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","a run of 1 MiB of hex characters with no dot is scanned in seconds, not minutes"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","box: a broker log that names no key binding is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","box: a named path that does not exist reads nothing, so the scan is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","box: a scan that read no file at all is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","box: a well-formed scan that finds nothing is clean, exit 0"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","box: an empty broker log names no minted token's hash, so the scan is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","control: a token of the broker's shape after a / in a URL or a path, or percent-encoded after %20, is found"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","control: a token of the broker's shape in a file as NAME=value, export NAME=value and ?access_token=value is found"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","control: a token of the broker's shape joined to a run of base64url characters, a file name's or a cache key's, is found"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","control: on a box, a token of the broker's shape in a named process's environment, as NAME=value, is found"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","local: a broker log that names no key binding is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","local: a named path that does not exist reads nothing, so the scan is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","local: a scan that read no file at all is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","local: a well-formed scan that finds nothing is clean, exit 0"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","local: an empty broker log names no minted token's hash, so the scan is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","on a box, a scan naming no process of the session is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","on a box, a scan whose named processes it cannot read is UNKNOWN, exit 3"]	900
+["packages/envoy/scripts/approve/scan-box.test.ts","the diagnostic sends Dispatch no value the broker did not mint, and names the session's environment variables without their values"]	900
+["packages/envoy/scripts/approve/scan.test.ts","a logged binding's key as a PEM inside a JSON string, the form a sign-in record keeps its box key in, is found"]	900
+["packages/envoy/scripts/approve/scan.test.ts","control: a logged binding's key as a bare PEM file on the box is found"]	900

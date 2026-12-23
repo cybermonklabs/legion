@@ -1,0 +1,5 @@
+["TestAMalformedListLineIsRefused"]	300
+["TestAPackageHelperPackagesNamesIsReadAsAHelper"]	300
+["TestASleepInAFileTheBuildLeavesOutIsReported"]	300
+["TestEachSleepPastTheListIsReported"]	300
+["TestTheGeneratorAndTheAnalyzerCountTheSameSleeps"]	300

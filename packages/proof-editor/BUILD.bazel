@@ -49,6 +49,7 @@ bun_test(
     ),
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
+    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_main.tsv",
 )
 
 bun_test(
@@ -57,6 +58,7 @@ bun_test(
     srcs = _HARD_BREAK_TESTS,
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
+    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_hard_break_before_html.tsv",
 )
 
 bun_test(
@@ -65,6 +67,7 @@ bun_test(
     srcs = _MARKDOWN_TESTS,
     data = _TEST_DATA,
     tags = ["resources:memory:1200"],
+    case_caps = "//bazel/casecap/fragments:packages/proof-editor/bun_test_markdown.tsv",
 )
 
 test_suite(

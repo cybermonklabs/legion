@@ -316,9 +316,12 @@ def census(args):
         raise ValueError(f"pinned graph file does not exist: {args.graph}")
     graph = RuleGraph.load(args.graph)
     problems = []
+    requested = set(args.target)
     budgets = graph_budgets(graph, problems)
     if problems:
         raise ValueError("\n".join(problems))
+    if missing := requested - budgets.keys():
+        raise ValueError(f"targets not in pinned graph: {sorted(missing)}")
     caps = limits(args.root / ".bazelrc")
     rigs = json.loads(args.go_rigs.read_text()) if args.go_rigs else {}
     probe_env = json.loads(args.bun_env.read_text()) if args.bun_env else {}
@@ -327,6 +330,8 @@ def census(args):
     args.reports.mkdir(parents=True, exist_ok=True)
     with args.output.open("w") as out:
         for label, budget in budgets.items():
+            if requested and label not in requested:
+                continue
             ceiling = min(caps[budget.timeout], budget.deadline or caps[budget.timeout])
             if ceiling <= 60 or label in fixtures:
                 continue
@@ -393,7 +398,7 @@ def census(args):
             )
             if result.returncode:
                 raise ValueError(f"Go census failed: {result.stderr.strip()}")
-            results = iter(result.stdout.splitlines())
+            results = iter(result.stdout.rstrip("\n").split("\n") if result.stdout else ())
             for label, (cap, requests) in go.items():
                 cases = [[name] for _ in requests for name in json.loads(next(results))]
                 out.write(compact([label, "go", cap, cases]) + "\n")
@@ -433,6 +438,8 @@ def census(args):
                     ) as error:
                         errors.append(f"{label}: {error}")
     print(f"candidate labels: {len(go)} Go, {len(bun)} Bun")
+    if omitted := requested - (go.keys() | bun.keys()):
+        errors.append(f"no requested case route for {sorted(omitted)}")
     if errors:
         raise ValueError("census incomplete:\n" + "\n".join(errors))
 
@@ -441,7 +448,7 @@ def seed(args):
     # Inputs carry only admissible distinct observation IDs, not archived names or cached XML.
     evidence = collections.defaultdict(dict)
     for filename in args.observations:
-        for line in filename.read_text().splitlines():
+        for line in filename.read_text().rstrip("\n").split("\n") if filename.stat().st_size else ():
             target, runner, parts, repetition, seconds = json.loads(line)
             if (
                 type(seconds) not in (float, int)
@@ -458,7 +465,7 @@ def seed(args):
     rows, buckets, grouped = {}, collections.Counter(), collections.defaultdict(dict)
     actions = set()
     for filename in args.census:
-        for line in filename.read_text().splitlines():
+        for line in filename.read_text().rstrip("\n").split("\n") if filename.stat().st_size else ():
             label, runner, ceiling, cases = json.loads(line)
             if ceiling <= 60 or (label, runner) in actions:
                 raise ValueError(f"invalid or duplicate census target {label} {runner}")
@@ -539,6 +546,7 @@ def main():
         help="explicit environment for generated registration inputs",
     )
     discover.add_argument("--runner", choices=("go", "bun", "all"), default="all")
+    discover.add_argument("--target", action="append", default=[], help="probe only this public label; repeatable")
     discover.add_argument("--reports", type=lambda s: Path(s).resolve(), required=True)
     discover.add_argument("--output", type=Path, required=True)
     generate = sub.add_parser("seed")

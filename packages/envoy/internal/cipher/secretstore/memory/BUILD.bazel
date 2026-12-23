@@ -43,4 +43,5 @@ go_test(
         ":memory",
         "//packages/envoy/internal/cipher/secretstore",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/memory/memory_test.tsv",
 )

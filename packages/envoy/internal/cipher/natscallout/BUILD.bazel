@@ -598,6 +598,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/natscallout/natscallout_test.tsv",
 )
 
 # The tests of natscallout_test's //go:build natslive files, in its build with that tag. They start
@@ -614,6 +615,7 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/natscallout/natscallout_natslive_test.tsv",
 )
 
 # The storms that hold a hub to its real 2 s authorization timeout on the wall clock, in the race
@@ -637,6 +639,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/natscallout/natscallout_storm_race_test.tsv",
 )
 
 # The hub-timeout storms, the auth service's at its full 500 connections among them, alone
@@ -656,6 +659,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/natscallout/natscallout_alone_test.tsv",
 )
 
 # Every test of the package but the hub-timeout storms, which natscallout_alone_test runs alone in
@@ -672,6 +676,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",
     race = "off",
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/natscallout/natscallout_plain_test.tsv",
 )
 
 # The go list tests (GO_LIST), in a plain build: go list -deps -export compiles config's and
@@ -700,6 +705,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/natscallout/natscallout_go_list_test.tsv",
 )
 
 # The sources natscallout_go_list_test's go list reads: config's and natsgrant's, which

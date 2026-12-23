@@ -1,0 +1,15 @@
+["TestAnEdgeProjectsValueNamingNoProjectIsRefused"]	300
+["TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable"]	300
+["TestEdgeProjectsRefuseMoreKeysThanATokenCarries"]	300
+["TestHostName"]	300
+["TestLoadHoldsTheMachineIDToItsModesDurableName"]	300
+["TestLoadLeavesAllowedHostsEmptyWhenUnset"]	300
+["TestLoadNotificationRetention"]	300
+["TestLoadReadsAllowedHosts"]	300
+["TestLoadReadsTheConsumerNamingMode"]	300
+["TestLoadReadsTheListenerRole"]	300
+["TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge"]	300
+["TestLoadRefusesASettingItsParserRefuses"]	300
+["TestLoadRefusesASettingThatIsNotTheInheritedSocketsAddress"]	300
+["TestLoadRefusesAllowedHostsWithAPortSchemeOrPath"]	300
+["TestLoadTakesTheInheritedSocketsAddress"]	300

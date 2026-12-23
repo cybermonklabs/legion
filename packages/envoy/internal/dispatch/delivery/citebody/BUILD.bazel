@@ -13,4 +13,5 @@ go_test(
     deadline = 1800,  # keep
     embed = [":citebody"],
     race = "on",  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/citebody/citebody_test.tsv",
 )

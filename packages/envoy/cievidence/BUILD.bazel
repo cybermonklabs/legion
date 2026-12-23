@@ -42,6 +42,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api:go_files",  # keep
     ],
     embed = [":cievidence"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cievidence/cievidence_test.tsv",
 )
 
 # CONCLUSION_TABLE, with every Go file of the module (go_tree): the one cievidence target a change
@@ -55,4 +56,5 @@ go_test_part(
         anchored(CONCLUSION_TABLE),
     ],
     data = ["//packages/envoy:go_tree"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cievidence/cievidence_conclusion_table_test.tsv",
 )

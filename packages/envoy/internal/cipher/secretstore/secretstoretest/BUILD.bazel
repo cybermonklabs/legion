@@ -27,4 +27,5 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/clock/clocktest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/secretstoretest/secretstoretest_test.tsv",
 )

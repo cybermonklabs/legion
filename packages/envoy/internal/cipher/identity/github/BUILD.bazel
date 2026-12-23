@@ -38,4 +38,5 @@ go_test(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/oidc",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/github/github_test.tsv",
 )

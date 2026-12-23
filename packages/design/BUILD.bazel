@@ -20,6 +20,7 @@ bun_test(
             "**/*.test.tsx",
         ],
     ),
+    case_caps = "//bazel/casecap/fragments:packages/design/bun_test.tsv",
 )
 
 # Job test-arm64: the package's typecheck (`bun run typecheck`).

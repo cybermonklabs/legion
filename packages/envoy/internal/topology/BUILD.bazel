@@ -154,6 +154,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/topology_test.tsv",
 )
 
 # The service-kinds test (SERVICE_KINDS): go list -deps -export of cipher/config with the declared
@@ -176,6 +177,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/topology_service_kinds_test.tsv",
 )
 
 # The sources topology_service_kinds_test's go list reads.

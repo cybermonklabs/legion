@@ -94,6 +94,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_test.tsv",
 )
 
 # The host rows without the race detector, alone (exclusive-if-local), where their trace and gap
@@ -112,6 +113,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_host_test.tsv",
 )
 
 # The rest of the package without the race detector, alone (exclusive-if-local) in the plain
@@ -131,4 +133,5 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/xidwindowtest/xidwindowtest_alone_test.tsv",
 )

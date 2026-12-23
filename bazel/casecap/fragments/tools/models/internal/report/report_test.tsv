@@ -1,0 +1,13 @@
+["TestBuildFailureFailsTheoremWithoutAxioms"]	900
+["TestFaultEventsFollowPropertiesInManifestOrder"]	900
+["TestFaultStatusCountsTowardPropertyEnd"]	900
+["TestOnlyAdjacentRowsOfTheSameModelSharePrintedTraces"]	900
+["TestPassingGoLogStaysInReportNotConsole"]	900
+["TestPassingPackageOutputIsNotAFrame"]	900
+["TestPropertyEndCountsEachCheckerCallOnce"]	900
+["TestPropertyNeedsAllRowsToPass"]	900
+["TestQuietGoLogDoesNotHideFollowingFailureEvidence"]	900
+["TestReportFramesAndEnds"]	900
+["TestReportReaderFindsPropertyTimesOnTerminalEvents"]	900
+["TestSimulationPassNeedsItsScheduledTLCResult"]	900
+["TestTypecheckIsNotAPropertyPass"]	900

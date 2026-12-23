@@ -1,0 +1,2 @@
+["TestAClientWithNoRedirectURIIsRedirectedNowhere"]	300
+["TestALoopbackRedirectURIMatchesAtAnyPort"]	300

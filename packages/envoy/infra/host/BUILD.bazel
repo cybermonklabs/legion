@@ -55,6 +55,7 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_test.tsv",
 )
 
 # Every test of host_test in its build with the pulumilive tag, which adds live_test.go's tests
@@ -92,4 +93,5 @@ go_test_part(
         "resources:memory:3900",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/host_pulumilive_test.tsv",
 )

@@ -15,4 +15,5 @@ go_test(
     ],
     embed = [":tlsalert"],
     deps = ["//packages/envoy/tlsalert/tlsalerttest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/tlsalert/tlsalert_test.tsv",
 )

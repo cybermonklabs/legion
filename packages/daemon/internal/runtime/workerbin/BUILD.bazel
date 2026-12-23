@@ -30,4 +30,5 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testexec",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/workerbin/workerbin_test.tsv",
 )

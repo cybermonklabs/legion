@@ -418,6 +418,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_test.tsv",
 )
 
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag. They take
@@ -435,4 +436,5 @@ go_tagged_test(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     tag = "multiprocess",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipherd/cipherd_multiprocess_test.tsv",
 )

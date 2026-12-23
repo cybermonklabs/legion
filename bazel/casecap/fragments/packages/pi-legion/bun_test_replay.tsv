@@ -1,0 +1,19 @@
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","a captured answered ask survives edits with the served commit's own rendering"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","a captured blocks read restores answered and copied ask attributes before listing"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","a missing or differently typed listed block retains the sparse range fallback"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","a node-asks build's text read lists each ask block in document order, one the run added by its id alone"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","an answered ask whose block a write removes reads answered again once a later write brings the block back"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","ask-state glue follows the served docs declarations and rejects unknown writers"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","block references count captured anchored asks in every state and include table descendants"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","captured ask state is applied after the listing assigns the block ids"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","captured block metadata survives restored text and blocks reads without counting an ask twice"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","node-only served builds retain captured text asks through edits and uploads without writing answer attributes"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","the replay serves restored captured text before the first write"]	1800
+["packages/pi-legion/scripts/skill-scenarios/captured-asks.test.ts","uploads over a captured document retain the served ask answer through repeated replacements"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","a read of a captured document's blocks whose text the case's parser refuses is not answered"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","a read of what the run wrote answers each query as Dispatch's route reads it, or falls to not captured"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","a write on a document no captured read holds, or on its uncaptured text or token, is answered as not captured and stores nothing, and other unanswered writes stay 403"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","a write over a captured text the parser refuses counts each of its pointers introduced, and a pointer into such a text tells nothing"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","a write refused or answered as not captured leaves each later read as a stand-in that never got it answers it"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","an edit's body is refused before its precondition is checked, as Dispatch orders them"]	1800
+["packages/pi-legion/scripts/skill-scenarios/replay-writes.test.ts","stored upload lines keep each document's canonical plan tasks for scoring"]	1800

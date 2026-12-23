@@ -76,6 +76,7 @@ bun_test(
         "pyyaml",
         "shfmt",
     ],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test.tsv",
 )
 
 # The live exit-window row reads the executing kernel's /proc layout. Keep the suite in
@@ -104,6 +105,7 @@ bun_test(
     directory = "",
     script = None,
     tags = ["no-cache"],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_unread_proc.tsv",
 )
 
 # These rows need passwordless `sudo -n unshare` and `setpriv` on the runner. The first mounts
@@ -137,6 +139,7 @@ bun_test(
         "external",
         "no-sandbox",
     ],
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_unread_proc_sudo.tsv",
 )
 
 # Job test-arm64: the test of the worker image's tar patch applier and tar-check.sh (`bun test
@@ -156,6 +159,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    case_caps = "//bazel/casecap/fragments:scripts/e2e/lib/bun_test_worker_tar.tsv",
 )
 
 # Job test-arm64: the typecheck of the e2e scripts and their tests (`bunx tsc --noEmit -p

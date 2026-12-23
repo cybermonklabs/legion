@@ -1,0 +1,13 @@
+["TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection"]	300
+["TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock"]	300
+["TestAForwardTooOldToStartIsNotYetTooLateToStore"]	300
+["TestBucketsDecodeAClaimAsTheRegistryDoesWithinTheirContext"]	300
+["TestBucketsJudgeAHolderByItsRegistrationAndNotTheBucketsAge"]	300
+["TestBucketsReadAClaimAsTheRegistryWroteIt"]	300
+["TestBucketsReadACopyOfAnotherSessionsRecordAsNoHolder"]	300
+["TestBucketsReadAHolderFromTheSessionBucket"]	300
+["TestForwardStoredTooLate"]	300
+["TestResolveHolderJudgesTheHolderOnTheWindowsItIsGiven"]	300
+["TestResolveHolderNamesTheStepThatFailed"]	300
+["TestResolveHolderReadsEachStateAndTakesNothing"]	300
+["TestResolveHolderStartsNoReadOnceTheContextEnded"]	300

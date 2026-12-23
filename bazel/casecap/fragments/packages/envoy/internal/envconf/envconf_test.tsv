@@ -1,0 +1,3 @@
+["TestPositiveDurationRefusesADurationThatIsNotPositive"]	300
+["TestRenamedReadsTheFormerNameWhileTheCurrentOneIsBlank"]	300
+["TestSessionWindowsReadsTheTwoWindowsBothProgramsCarry"]	300

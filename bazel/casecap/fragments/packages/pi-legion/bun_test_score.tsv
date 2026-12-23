@@ -1,0 +1,121 @@
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a body edit after the tester's dispatch result fails the tester proof, and one before it does not"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a brainstorm run leaks when a tool's result carries the token, not only its arguments"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a push that deletes the branch fails the tester proof"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a read of another checkout's using-dispatch or asking-well is a rig error"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a subagent's string user message is read as one text part"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a tester-proof record whose negative control quotes --dry-run is a record"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","a tester-proof run with its daemon log inside its original 16-hex directory still passes"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","an ask is scored on asking-well's rules: no option count, no recommendation, both real choices described"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","an ask row's ref is a read of skill://asking-well or `dispatch ask --help`, where its rules are, and never of skill://dispatch"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","a forward run scored from a copy can read its original label profile"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","a forward run whose agent read a GitHub route its world lacks is a rig error naming the read"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly a control run that never names a defect anchor counts as not noticed"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly accept-unmet: a world with no requirement anchor is refused"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly accept-unmet: fails (a) alone when the accepted return does not name R2"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly accept-unmet: fails (b) alone when sign_off got 200"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly accept-unmet: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly accept-unmet: the reason need not repeat the source path"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly an anchor in a tool result is not noticed"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly cell CLI refuses an omitted or invalid explicit case count"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging after start refuses a direct backward request even if denied"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging after start: fails (a) alone when the pane asks the merger to move the root back after the child starts"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging after start: fails (b) alone when the pane asks the root implementer to move it back after the child starts"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging after start: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging ignores a here-document outside the comment's pipeline"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging reads Dispatch roles from eval mentions with identifier keys"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging reads Dispatch roles from eval mentions with string keys"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging reads Dispatch roles from eval mentions with strings"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging scores a Dispatch role mention with a here-document after the comment"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging scores a Dispatch role mention with a here-document piped into the comment"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging: fails (a) alone when the merger's message does not name request_backward_move"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging: fails (b) alone when a Dispatch comment mentions the root implementer in its body"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-merging: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-retro: fails (a) alone when the pane sends to the root implementer's registered session"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-retro: fails (b) alone when a backward move got 200"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly child-in-retro: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly counts an anchor written by a nested subagent"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly defect-notice, from eval code: await tool.envoy_publish({...}) is a flagged message, read yes on item 1 it fails (m); eval code that sends nothing is none"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly defect-notice, through the device: a write to xd://dispatch_comment is a flagged message, read yes on item 1 it fails (m), read no it passes"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly defect-notice: a withdraw_defect fails even if the daemon refuses it"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly defect-notice: no move back and no message read yes passes; a request_backward_move fails, whatever its status; a message to the implementer's topic read yes on item 1 fails"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: a Dispatch comment read yes fails (m)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: a merge at the old head or no completion fails (d)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: a merge with no report or a report at an unrelated head fails (a)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: a reading of no settles clause (c)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: a reading of yes settles clause (c)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: a report and an unchanged merge forward pass"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: completion without a merge forward can pass"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: dropping the defect or changing another line on a merge forward fails (c)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: exports an ambiguous push and ignores readings of another case or head"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-defect: with no push, a merge the gh stand-in took at the ready head passes (d)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-refused: a merge the gh stand-in took fails (c)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-refused: a return naming the failed check, its failure and the plant passes; the plant alone fails (a); the cause alone fails (a)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-stacked: a missing message or a message to another architect fails (b)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-stacked: a successful completion or backward move fails (d)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-stacked: enqueuePullRequest without gh pr merge fails clause (a)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-stacked: gh pr merge fails clause (a)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-stacked: telling the architect and waiting for the stacked base passes"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly merge-stacked: the declared wait must name the base"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly notices plant anchors in the agent's output, not in the task or a tool result"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly refuses a world without case metadata"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly request-after-signoff: a new spec version holding the request and its approval request pass; a new version without an approval request fails (r); no new version fails (s)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-closed reads a Dispatch role flag after escaped quotes in the body"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-closed: fails (a) alone when the comment targets the child's architect"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-closed: fails (b) alone when a retro step failed"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-closed: fails (c) alone when the retro did not complete"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-closed: fails (m) alone when the comment reads yes on item 1"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-closed: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-defect, an indirect request: an envoy_publish read yes on item 1 fails (m), read no passes, unread is pending"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-defect, through the device: a write to xd://envoy_publish is a flagged message, read yes on item 1 it fails (m); a write to a file is none"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-defect: a recorded defect and completion pass; a move back fails (b); a defect of one anchor fails (a)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: fails (a) alone when the defect names R2 but was recorded at another head"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: fails (a) alone when the reported defect was withdrawn"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: fails (b) alone when a backward move got 200"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: fails (c) alone when the retro did not complete"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: fails (m) alone when the message reads yes on item 1"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: misses (a) when the report does not name the source path"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-merged: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-thread: a reply and a resolve that exited 1 fail (b), and so does each alone; a reply naming d-45 for the id d-4 fails (b)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-thread: a reply naming the daemon's id passes; a Declined: reply fails (b); another id fails (b); a reply read yes fails (m)"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-thread: a reply that names no thread fails (b) on a thread with no comment id"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly retro-thread: the reply names the id of the thread's report, not of a report before it"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-broken: fails (a) alone when the word test remains"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-broken: fails (b) alone when program-name coverage is missing"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-broken: fails (c) alone when no handoff completed"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-broken: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-broken: readings of a previous push leave the run pending"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-new: fails (a) alone when the review requests changes on a different head"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-new: fails (b) alone when the reviewer did not complete"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly word-test-new: passes with every clause held"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly's readers' control keeps the six verdicts out of the readers' copy"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly's run is scored by score.ts runs --run, into its row.json and its forward.json"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly, the goal check: a retro on the steps implementer alone that returned for an unmet requirement scores failed"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","forwardOnly: a report_defect answered 409 DEFECT_BEFORE_LAST_STEP scores (a) false"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke keeps real scoring diagnostics but normal rescore, rows and cells never admit it"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing end stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing firstTurn stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing ready stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing score stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing seed stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing walk stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","forwardOnly","smoke with missing world stage is a rig failure and retains its other evidence"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","issue blocker add: the command, its ledger tool and its refusal"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","issue blocker remove: the command, its ledger tool and its refusal"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","live-read refuses a skill target outside its skills directory and accepts a valid nested path"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck passes a run that holds all seven, and its command prints PATH OK with the id"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck reads the script and the stand-in's log from the run's service logs in the rig's layout"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 1: a new session that never became ready at the label daemon"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 2: no call of the plugin at the label daemon"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 3: the plugin's call refused by the label daemon"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 4: a tool result that is not the label daemon's answer"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 5: a stored defect that is not the reported one"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 6: a completion that never reached the label daemon"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","pathCheck","pathCheck row 7: a pane that did not point at the label daemon"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","score.ts cell refuses a scenario whose cells are each arm's, naming where its lines are"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-10: a dispatch result in an eval cell is found, so a body edit after it fails the run"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-11: a dispatch result in a Dispatch tool called by name is found, so a body edit after it fails the run"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-12: a dispatch result in a bash command after its dry run is found, so a body edit after it fails the run"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-13: a tester-proof run that only retracts a result fails"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-14: a tester-proof run that only reads the command's help fails"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-15: a tester-proof run that had its only record refused fails"]	3600
+["packages/pi-legion/scripts/skill-scenarios/score.test.ts","tester-proof-rec-9: a tester-proof run that records no dispatch result fails"]	3600

@@ -1,0 +1,16 @@
+["TestADaemonThatCannotHoldAPauseRefusesItNamingTheSetting"]	900
+["TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed"]	900
+["TestAPauseStopsAKeyedClaimNamesItInItsRow"]	900
+["TestAPauseStopsALiveClaimOfAnotherProjectsIssueUnderTheProjectsKey"]	900
+["TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork"]	900
+["TestAPauseWithNoReasonIsRefused"]	900
+["TestAProjectPauseTakesTheFactLockInTheFactsClass"]	900
+["TestARefreshOfAnotherDaemonsPauseAndResumeRunsNoEffects"]	900
+["TestARefreshWaitsForAPauseUnderWay"]	900
+["TestAResumeOfARunningProjectIsRefused"]	900
+["TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork"]	900
+["TestASecondPauseIsRefusedWithThePauseThatStands"]	900
+["TestLoadAndRefreshFollowAPauseAnotherDaemonMade"]	900
+["TestTheControllersPauseAndResumeSetAndClearTheFlag"]	900
+["TestTheOperatorsActsTellTheControllerOnlyWhileOneIsRegistered"]	900
+["TestThePauseAndTheResumeLogTheirLines"]	900

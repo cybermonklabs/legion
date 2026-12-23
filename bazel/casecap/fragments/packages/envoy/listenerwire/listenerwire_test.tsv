@@ -1,0 +1,12 @@
+["TestAListenerOutageIsEveryOutageButFaultStatus"]	600
+["TestExpectsReplyMarshalsNoReplyAsTheLiteralFalse"]	600
+["TestExpectsReplyValidateRefusesAWordNoProducerMayWrite"]	600
+["TestLegionHandoffSubjectIsTheContractsSubject"]	600
+["TestListenerClientsUseListenerwire"]	600
+["TestListenerwireImportsOnlyTheStandardLibraryAndHttpoutage"]	600
+["TestParseExpectsReplyReadsEveryAcceptedWireValue"]	600
+["TestParseExpectsReplyRefusesAnythingElseByNamingTheVocabulary"]	600
+["TestTheHealthAnswerWritesItsKeysInTheOrderTheMapDid"]	600
+["TestTheListenerFixturesDecodeIntoTheWireTypes"]	600
+["TestTheLoadTestCallsTheListenerOnlyThroughItsClient"]	600
+["TestTheRouteGuardNamesEveryFormOfAListenerRoute"]	600

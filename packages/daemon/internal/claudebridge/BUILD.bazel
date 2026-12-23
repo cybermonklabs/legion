@@ -78,6 +78,7 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudebridge/claudebridge_test.tsv",
 )
 
 # The sources of this package and of every package of this repository it imports, which

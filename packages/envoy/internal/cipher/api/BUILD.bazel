@@ -260,6 +260,7 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
 )
 
 # After its tests pass, the store-form count over this run's log: the test must pass on every store
@@ -276,6 +277,7 @@ go_test_part(
     deadline = 900,
     # Its tests read no server, so it starts none of api_test's.
     services = [],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_backend_count_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

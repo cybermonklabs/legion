@@ -1,0 +1,7 @@
+["TestCanonicalDropsAZoneAndUnmaps"]	300
+["TestDestinationRefusalReadsTheIPv4AnAddressCarries"]	300
+["TestForwardedClientReadsTheEntryTheBalancerAppends"]	300
+["TestHostWritesAnAddressLiteralAsCanonicalDoes"]	300
+["TestNoClusterRangeTakesAnAddressTheDestinationIsNever"]	300
+["TestTheDestinationTakesTheRangesItNamesAlone"]	300
+["TestTheDestinationsExceptionReachesNoAddressTheProxyDials"]	300

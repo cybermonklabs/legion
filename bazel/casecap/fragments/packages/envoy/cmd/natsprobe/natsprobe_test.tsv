@@ -1,0 +1,7 @@
+["TestAnUnreachableHubIsNoRefusal"]	300
+["TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential"]	300
+["TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes"]	300
+["TestNatsprobeRefusesAnUnreadablePodRoleKeyBeforeTrade"]	300
+["TestNatsprobeSaysWhatTheHubAnswered"]	300
+["TestTheProbeRefusesAServerURLItCannotReadPrintingNoneOfIt"]	300
+["TestTheProbeRefusesAWebsocketListsLaterURLAfterAnEmptyEntry"]	300

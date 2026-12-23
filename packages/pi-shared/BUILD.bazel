@@ -42,6 +42,7 @@ bun_test(
     data = _LANE_DATA,
     git_index = "objects",
     script = "test:main",
+    case_caps = "//bazel/casecap/fragments:packages/pi-shared/bun_test.tsv",
 )
 
 # Job test-arm64: the test script's second command (`bun run test:jj`: src/jj-attribution.test.ts
@@ -55,6 +56,7 @@ bun_test(
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
     script = "test:jj",
+    case_caps = "//bazel/casecap/fragments:packages/pi-shared/bun_test_jj_attribution.tsv",
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).

@@ -1,0 +1,50 @@
+["scripts/same-code.test.ts","a # line of a YAML block scalar removed is a difference"]	300
+["scripts/same-code.test.ts","a # shellcheck directive removed is a difference"]	300
+["scripts/same-code.test.ts","a Bazel comment that says keep in its words is only a comment"]	300
+["scripts/same-code.test.ts","a Bazel comment that starts with keep is only a comment"]	300
+["scripts/same-code.test.ts","a Gazelle # gazelle: directive removed is a difference"]	300
+["scripts/same-code.test.ts","a Gazelle # keep removed is a difference"]	300
+["scripts/same-code.test.ts","a Gazelle # keep: with its reason removed is a difference"]	300
+["scripts/same-code.test.ts","a Go //nolint removed is a difference"]	300
+["scripts/same-code.test.ts","a Go build constraint removed is a difference"]	300
+["scripts/same-code.test.ts","a Go comment above an import of another package is only a comment"]	300
+["scripts/same-code.test.ts","a Go comment that a blank line parts from import \"C\" is only a comment"]	300
+["scripts/same-code.test.ts","a Go comment that ends a line still ends its statement"]	300
+["scripts/same-code.test.ts","a Go comment that names nolint in its words is only a comment"]	300
+["scripts/same-code.test.ts","a Go embed directive removed is a difference"]	300
+["scripts/same-code.test.ts","a Go pair that differs only in comments is the same code"]	300
+["scripts/same-code.test.ts","a Go pair with one statement changed names that statement's line on each side"]	300
+["scripts/same-code.test.ts","a Markdown hard break's trailing spaces removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # NOQA removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # flake8: noqa removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # noqa after another comment removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # noqa removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # pyright: ignore removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # pyright: strict removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # ruff: noqa removed is a difference"]	300
+["scripts/same-code.test.ts","a Python # type: ignore removed is a difference"]	300
+["scripts/same-code.test.ts","a Python coding declaration removed is a difference"]	300
+["scripts/same-code.test.ts","a Python comment naming coding past the second line is only a comment"]	300
+["scripts/same-code.test.ts","a Python comment that names flake8 and pyright in its words is only a comment"]	300
+["scripts/same-code.test.ts","a Python comment that names noqa in its words is only a comment"]	300
+["scripts/same-code.test.ts","a Starlark comment after a triple-quoted string closes is only a comment"]	300
+["scripts/same-code.test.ts","a TSX pair that differs only in comments, a JSX comment among them, is the same code"]	300
+["scripts/same-code.test.ts","a TSX pair with one statement changed names that statement's line on each side"]	300
+["scripts/same-code.test.ts","a TSX {/* @ts-expect-error */} removed is a difference"]	300
+["scripts/same-code.test.ts","a TypeScript @ts-expect-error removed is a difference"]	300
+["scripts/same-code.test.ts","a TypeScript comment that is no directive is only a comment"]	300
+["scripts/same-code.test.ts","a YAML comment after a block scalar ends is only a comment"]	300
+["scripts/same-code.test.ts","a YAML comment that says shellcheck is only a comment"]	300
+["scripts/same-code.test.ts","a YAML comment that starts with keep is only a comment"]	300
+["scripts/same-code.test.ts","a cgo preamble's C changed is a difference"]	300
+["scripts/same-code.test.ts","a comment marker inside a string or a regular expression is code"]	300
+["scripts/same-code.test.ts","a line of a Starlark triple-quoted string removed is a difference"]	300
+["scripts/same-code.test.ts","a shell comment after a heredoc ends is only a comment"]	300
+["scripts/same-code.test.ts","a shell heredoc's data line removed is a difference"]	300
+["scripts/same-code.test.ts","a shell or Starlark pair compares its lines without their # comments"]	300
+["scripts/same-code.test.ts","a shell script's interpreter line changed is a difference"]	300
+["scripts/same-code.test.ts","a stub's # type: ignore removed is a difference"]	300
+["scripts/same-code.test.ts","a stub's comment that no tool reads is only a comment"]	300
+["scripts/same-code.test.ts","the command compares a file that is not UTF-8 text byte for byte"]	300
+["scripts/same-code.test.ts","the command names a change of a file's mode alone as a difference"]	300
+["scripts/same-code.test.ts","the command prints same for two commits that differ only in comments, and the first difference otherwise"]	300

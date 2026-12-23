@@ -1,0 +1,8 @@
+["TestReplayCountsAnAddedPathWithNoClass"]	900
+["TestReplayDropsASinglePathLineAddedInTheWindow"]	900
+["TestReplayKeepsALiteralLineWithNoSlash"]	900
+["TestReplayRefusesAHistoryThatDoesNotReachTheStart"]	900
+["TestReplaySplitsNewAndPresentShellCheckErrors"]	900
+["TestReplayWithNoCommitIsUnknown"]	900
+["TestSmallFilesRunInBatchesAndALargeFileAlone"]	900
+["TestStartCensusKeepsGlobsAndLiteralsAndDropsAbsentPaths"]	900

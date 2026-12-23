@@ -1,0 +1,15 @@
+["TestAKeyRewrittenDuringTheWalkIsInTheCopy"]	300
+["TestAMessageStoredUnderAForeignSubjectIsListedNotCopied"]	300
+["TestARecordsCopyIsRefusedWhenItIsNotWhatWasWritten"]	300
+["TestARecordsCopyRoundTrips"]	300
+["TestARecordsCopyWhoseReplyTheDropLostEndsAtTheDrop"]	300
+["TestARecordsLineKeepsTheFormatsBytes"]	300
+["TestARestoreKeepsOnlyTheHeadersAFreshStreamTakes"]	300
+["TestARestoreTakesKeysWrittenWithARevision"]	300
+["TestAWalkAcrossAStreamMadeAgainFails"]	300
+["TestAWalkThatCannotCatchTheStreamFailsNamingItsBound"]	300
+["TestAWalkWhoseLastSeqFellFails"]	300
+["TestAnErrorNamesNoValue"]	300
+["TestAnOlderCopyInANewersPlaceIsRefused"]	300
+["TestLineFieldsAreTheWireStructsFields"]	300
+["TestTheRotationReadFindsTheCopiesTheOldKeySigned"]	300

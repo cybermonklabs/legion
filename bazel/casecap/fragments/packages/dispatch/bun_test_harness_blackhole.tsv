@@ -1,0 +1,3 @@
+["packages/dispatch/e2e/__tests__/outside-edge-refusals-blackhole.test.ts","outside-edge-refusals.sh (e) reads UNKNOWN at an edge address that answers nothing, under the script's own bounds"]	300
+["packages/dispatch/e2e/__tests__/outside-path-reach-blackhole.test.ts","outside-path-reach.sh","fails the blackholed run once the holding target is added beside it"]	300
+["packages/dispatch/e2e/__tests__/outside-path-reach-blackhole.test.ts","outside-path-reach.sh","reads a blackholed address as unreachable and passes, curl's own timeouts bounding each probe of it"]	300

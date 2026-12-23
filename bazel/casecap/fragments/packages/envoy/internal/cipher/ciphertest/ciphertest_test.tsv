@@ -1,0 +1,3 @@
+["TestAStoreCheckThatRefusesStopsTheRig"]	300
+["TestTheRigsIdentitiesStopReadingTheirIssuersWhenTheirTestEnds"]	300
+["TestTheStoreCheckRunsAfterTheStoreOpensAndBeforeItsFirstRead"]	300

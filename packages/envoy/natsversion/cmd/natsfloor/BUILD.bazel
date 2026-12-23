@@ -21,4 +21,5 @@ go_test(
     deps = [
         "//packages/envoy/natsversion",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natsversion/cmd/natsfloor/natsfloor_test.tsv",
 )

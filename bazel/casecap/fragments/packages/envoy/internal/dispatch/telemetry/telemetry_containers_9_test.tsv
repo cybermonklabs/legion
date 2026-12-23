@@ -1,0 +1,6 @@
+["TestEachVisitNamesItsWorkflowVersion"]	300
+["TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts"]	300
+["TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst"]	300
+["TestIssueFactsKeepARepairCommentWhole"]	300
+["TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot"]	300
+["TestTwoRepositoriesOfOneNameReadAsTwo"]	300

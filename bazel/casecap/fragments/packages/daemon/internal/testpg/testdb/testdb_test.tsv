@@ -1,0 +1,14 @@
+["TestADSNThatSetsAPoolSizeReachesEveryReader"]	900
+["TestAMissingServerFailsTheTestInCIAndSkipsItElsewhere"]	900
+["TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff"]	900
+["TestARewriteThatChangesAnyValuePgxReadsIsRefused"]	900
+["TestATemplateWaitsOnlyForItsOwnDropSlots"]	900
+["TestAnUnarmedProxyPassesACommit"]	900
+["TestChangedTablesNamesATableOnlyOneReadHolds"]	900
+["TestDatabaseURLCarriesNoPoolKey"]	900
+["TestDatabaseURLRefusesARewriteThatMovesTheConnection"]	900
+["TestPoolBoundedHoldsThePoolUnlessTheDSNSizesItItself"]	900
+["TestRequireUnderBazelFailsABazelTestWithNoServerAlone"]	900
+["TestTableRowsFailsOnASchemaWithNoTable"]	900
+["TestTableRowsSeesARowWrittenDeletedOrChangedInPlace"]	900
+["TestTemplateClonesOneInitialSchemaAndWaitsForCleanup"]	900

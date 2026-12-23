@@ -16,4 +16,5 @@ go_test(
     ],
     embed = [":metrics"],
     deps = ["//packages/envoy/internal/testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/metrics/metrics_test.tsv",
 )

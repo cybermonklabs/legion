@@ -138,6 +138,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/gcp/gcp_test.tsv",
 )
 
 # keep
@@ -155,4 +156,5 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/gcp/gcp_alone_test.tsv",
 )

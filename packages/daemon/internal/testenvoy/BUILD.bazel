@@ -43,4 +43,5 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/envoy/testexec",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testenvoy/testenvoy_test.tsv",
 )

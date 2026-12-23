@@ -80,4 +80,5 @@ go_test(
         "@org_golang_x_sys//unix",
         "@org_golang_x_tools//go/cfg",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fault/fault_test.tsv",
 )

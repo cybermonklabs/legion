@@ -1,0 +1,4 @@
+["TestEverySecretFormNamesTheSourceItUses"]	900
+["TestNoSecretFormAsksTheBrokerForACredential"]	900
+["TestTheChainSkipsAbsenceAndStopsOnABrokenSource"]	900
+["TestUseCommandOutsideASessionReachesTheMachineSource"]	900

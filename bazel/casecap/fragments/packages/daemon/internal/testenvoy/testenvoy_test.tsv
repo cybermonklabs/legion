@@ -1,0 +1,4 @@
+["TestAFileWithNoBuildInformationIsRefusedAsThePinnedListener"]	900
+["TestAListenerOfAnotherTreeIsRefusedAsThePinnedOne"]	900
+["TestAStartedListenerAnswersItsHealthAndItsSessionList"]	900
+["TestCheckPinnedBuildInfo"]	900

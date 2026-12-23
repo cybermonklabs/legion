@@ -1,0 +1,3 @@
+["TestACopyLockTheRuleCannotTellIsReported"]	300
+["TestAStaleEntryOfACensusIsReported"]	300
+["TestEachRootReportsTheCopyLockTakenAfterAPendingRowOrAnEvent"]	300

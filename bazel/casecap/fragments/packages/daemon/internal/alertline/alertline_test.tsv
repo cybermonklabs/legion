@@ -1,0 +1,5 @@
+["TestAPublishTheTopicRefusesIsTheRoutesError"]	900
+["TestARouteWithATopicPublishesTheAlertAsTheSinksProgramNotification"]	900
+["TestARouteWithNoTopicWritesTheAlertLineAndAnswersThatNoOneReceivedIt"]	900
+["TestATopicThatIsNoTopicsFullNameIsRefused"]	900
+["TestAnAlertIsOneWarnEntryWithItsFields"]	900

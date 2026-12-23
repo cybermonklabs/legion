@@ -1,0 +1,6 @@
+["packages/dispatch/e2e/population.test.ts","a spec the config runs only under an environment variable is in the index only under targets whose command sets it"]	300
+["packages/dispatch/e2e/population.test.ts","each target carries one identity, as the CI selection reads it"]	300
+["packages/dispatch/e2e/population.test.ts","each target's projects are the ones its runner selects"]	300
+["packages/dispatch/e2e/population.test.ts","every browser spec file of this package is in the index, with a target or a reason"]	300
+["packages/dispatch/e2e/population.test.ts","every target of the index runs a spec the index holds, both ways"]	300
+["packages/dispatch/e2e/population.test.ts","the index holds targets and specs, so a count over it counts something"]	300

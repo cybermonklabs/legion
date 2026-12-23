@@ -1,0 +1,8 @@
+["TestAModelThatNamesNothingElseReadsItsDirectory"]	900
+["TestFamilyAcceptsMissingShardAndOnlyChecksGeneratorProgram"]	900
+["TestMissingDirectoryNamesDir"]	900
+["TestRepositoryManifest"]	900
+["TestSimulateTimeoutMustBeAPositiveDuration"]	900
+["TestValidationInputsByModelGivesAGoComparisonsPathsTheirRoles"]	900
+["TestValidationInputsByModelGivesEachModelItsOwnInputs"]	900
+["TestValidationInputsCoverTheFaultModule"]	900

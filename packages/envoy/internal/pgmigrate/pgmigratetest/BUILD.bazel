@@ -21,4 +21,5 @@ go_test(
     srcs = ["pgmigratetest_test.go"],
     embed = [":pgmigratetest"],
     deps = ["//packages/envoy/internal/pgmigrate"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/pgmigrate/pgmigratetest/pgmigratetest_test.tsv",
 )

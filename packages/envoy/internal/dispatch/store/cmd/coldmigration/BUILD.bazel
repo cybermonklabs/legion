@@ -35,4 +35,5 @@ go_test(
     # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
     deps = ["//packages/envoy/internal/testpg/testdb"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/coldmigration/coldmigration_test.tsv",
 )

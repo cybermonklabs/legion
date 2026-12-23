@@ -1,0 +1,252 @@
+["packages/design/checks/design-rules.test.ts","a finding names the file, the line and the class or text that breaks the rule"]	300
+["packages/design/checks/design-rules.test.ts","a native control's finding names the package's control to use"]	300
+["packages/design/checks/design-rules.test.ts","a stylesheet that gives the classes no utility is UNKNOWN, not clean"]	300
+["packages/design/checks/design-rules.test.ts","allowed-no-reason.tsx: // design-allow spacing: -\n<div className=\"p-[13px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","allowed-other-rule.tsx: // design-allow type: words\n<div className=\"p-[13px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","allowed.tsx: // design-allow spacing: the Inbox list keeps its structural minimum\n<div className=\"p-[13px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","apply.css: .a { @apply p-4; }"]	300
+["packages/design/checks/design-rules.test.ts","arbitrary-padding.tsx: <div className=\"p-[13px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","arbitrary-property.tsx: <div className=\"[padding:13px] [gap:6px] [margin-top:5px] [padding:8px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","arithmetic.ts: el.style.padding = 13 + \"px\";\nconst GAP = 13;\nel.style.gap = GAP + GAP + \"px\";"]	300
+["packages/design/checks/design-rules.test.ts","built-class.tsx: export const Pad = ({ wide }: { wide: boolean }) => <div className={`p-${wide ? 5 : 7}`} />;"]	300
+["packages/design/checks/design-rules.test.ts","built-join.tsx: <div className={[\"gap\", \"1.5\"].join(\"-\")} />;"]	300
+["packages/design/checks/design-rules.test.ts","built-whole.tsx: <div className={`${base} p-4`} />;"]	300
+["packages/design/checks/design-rules.test.ts","canvas.ts: ctx.fillStyle = \"#123456\";\nctx.strokeStyle = colour;"]	300
+["packages/design/checks/design-rules.test.ts","check-size.tsx: <input type=\"checkbox\" className=\"size-5\" />;"]	300
+["packages/design/checks/design-rules.test.ts","check.tsx: <input type=\"checkbox\" className=\"size-4\" />;"]	300
+["packages/design/checks/design-rules.test.ts","cleared.ts: el.style.paddingBottom = \"\";\nel.style.padding = open ? 13 : \"\";\nel.style.margin = null;\nel.style.gap = undefined;"]	300
+["packages/design/checks/design-rules.test.ts","comment-class.tsx: // a w-80 column\n/* h-96 */\n<div className=\"p-4\">{/* min-w-64 */}</div>;"]	300
+["packages/design/checks/design-rules.test.ts","control-height.tsx: <button className=\"h-8\" />;"]	300
+["packages/design/checks/design-rules.test.ts","control.tsx: <button className=\"h-9 md:h-7 min-h-11\" />;"]	300
+["packages/design/checks/design-rules.test.ts","corner-bare.tsx: <div className=\"rounded\" />;"]	300
+["packages/design/checks/design-rules.test.ts","corner-xl.tsx: <div className=\"rounded-xl\" />;"]	300
+["packages/design/checks/design-rules.test.ts","corners.tsx: <div className=\"rounded-xs rounded-md rounded-lg rounded-none\" />;"]	300
+["packages/design/checks/design-rules.test.ts","definitions.css: @theme {\n  --color-paper: #fff;\n}\n:root {\n  --color-ink: #000;\n}\n.a { --edge: #ccc; }"]	300
+["packages/design/checks/design-rules.test.ts","dot-cn.ts: cn(\"size-2\", \"rounded-full\");"]	300
+["packages/design/checks/design-rules.test.ts","dot.tsx: <span className=\"size-2 rounded-full\" />;"]	300
+["packages/design/checks/design-rules.test.ts","drawn-menu.tsx: <div role=\"menu\" />;"]	300
+["packages/design/checks/design-rules.test.ts","env-fallback.tsx: <div className=\"p-[env(nothing,13px)]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","focus-outline.css: .a:focus-visible { outline: 2px solid var(--color-surface); }"]	300
+["packages/design/checks/design-rules.test.ts","focus-ring.tsx: <a className=\"focus-visible:ring-surface\" />;"]	300
+["packages/design/checks/design-rules.test.ts","focus.tsx: <a className=\"outline-focus focus-visible:ring-focus\" />;"]	300
+["packages/design/checks/design-rules.test.ts","font-face.css: @font-face { font-family: X; font-weight: 100 900; }"]	300
+["packages/design/checks/design-rules.test.ts","free-element.tsx: import type { ReactNode } from \"react\";\nexport const Card = ({ badge }: { badge: ReactNode }) => <div>{badge}</div>;"]	300
+["packages/design/checks/design-rules.test.ts","half-step.tsx: <div className=\"gap-1.5\" />;"]	300
+["packages/design/checks/design-rules.test.ts","imported-const.tsx: import { PAD, PADS as P } from \"./probe-consts\";\n<div style={{ padding: PAD, margin: P.l }} />;"]	300
+["packages/design/checks/design-rules.test.ts","inset-off-step.tsx: <div className=\"bottom-14\" />;"]	300
+["packages/design/checks/design-rules.test.ts","insets.tsx: <div className=\"top-full left-1/2 inset-0 -top-1\" />;"]	300
+["packages/design/checks/design-rules.test.ts","keyframes.css: @keyframes k {\n  to { background-color: #ff0000; z-index: 50; }\n}"]	300
+["packages/design/checks/design-rules.test.ts","label.tsx: <span className=\"rounded-full px-2 text-xs\" />;"]	300
+["packages/design/checks/design-rules.test.ts","layer-number.tsx: <div className=\"z-50\" />;"]	300
+["packages/design/checks/design-rules.test.ts","layer.css: .a { z-index: var(--layer-modal); }\n.b { z-index: 10; }"]	300
+["packages/design/checks/design-rules.test.ts","layer.tsx: <div className=\"z-(--layer-popup)\" />;"]	300
+["packages/design/checks/design-rules.test.ts","mark-in-string.tsx: const s = \"// design-allow spacing: a reason\";\n<div className=\"p-[13px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","measured-table.ts: const sizes = { a: el.offsetHeight };\nel.style.height = sizes.a + 'px';\nel.style.width = sizes[k];"]	300
+["packages/design/checks/design-rules.test.ts","measured.ts: el.style.height = `${viewport.height}px`;\nel.style.top = rect.top + 'px';"]	300
+["packages/design/checks/design-rules.test.ts","member-const.tsx: const BASE = 13;\nconst PADS = { s: BASE, l: BASE } as const;\n<div style={{ padding: PADS.s, margin: PADS[k] }} />;"]	300
+["packages/design/checks/design-rules.test.ts","native-input.tsx: <input type={kind} />;\n<input type={\"hidden\"} />;\n<input type=\"file\" />;"]	300
+["packages/design/checks/design-rules.test.ts","native-made-bare.ts: import { createElement } from \"react\";\ncreateElement(\"button\", null);"]	300
+["packages/design/checks/design-rules.test.ts","native-made.ts: document.createElement(\"button\");\ndocument.createElement(\"div\");"]	300
+["packages/design/checks/design-rules.test.ts","native-select.tsx: <select>{options}</select>;"]	300
+["packages/design/checks/design-rules.test.ts","off-step.tsx: <div className=\"p-5\" />;"]	300
+["packages/design/checks/design-rules.test.ts","palette.css: .a { color: var(--color-red-500); }"]	300
+["packages/design/checks/design-rules.test.ts","palette.tsx: <div className=\"bg-red-500\" />;"]	300
+["packages/design/checks/design-rules.test.ts","path-like-class.tsx: <div className=\"m-5 h-10 z-50\" />;\nconst classes = \"m-5 -mt-3\";"]	300
+["packages/design/checks/design-rules.test.ts","path-like-cn.ts: cn(\"m-2.5\", \"p-4\");"]	300
+["packages/design/checks/design-rules.test.ts","path-like-decimal.tsx: <div className=\"m-1.5\" />;\n<path d=\"M1.5.5 h2\" />;"]	300
+["packages/design/checks/design-rules.test.ts","path-like-hr.tsx: <hr className=\"m-5\" />;"]	300
+["packages/design/checks/design-rules.test.ts","path-like-size.tsx: <div className=\"m-5 h-12\" />;"]	300
+["packages/design/checks/design-rules.test.ts","probe-consts.ts: export const PAD = 13;\nexport const PADS = { s: 13, l: 15 } as const;"]	300
+["packages/design/checks/design-rules.test.ts","raw-class.tsx: <div className=\"bg-[#fff]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","raw-name.tsx: <div className=\"text-[red]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","raw.css: .a { color: #fff; }"]	300
+["packages/design/checks/design-rules.test.ts","render-element.tsx: <Trigger render={<button type=\"button\" />} />;"]	300
+["packages/design/checks/design-rules.test.ts","render-function.tsx: <Trigger render={(props) => <input {...props} />} />;"]	300
+["packages/design/checks/design-rules.test.ts","render-held.tsx: <Trigger render={(props) => {\n  const inner = <button />;\n  return <span {...props}>{inner}</span>;\n}} />;"]	300
+["packages/design/checks/design-rules.test.ts","render-inner.tsx: <Trigger render={<span><button /></span>} />;"]	300
+["packages/design/checks/design-rules.test.ts","render-mapped.tsx: <Trigger render={() => items.map((item) => <input key={item} />)} />;"]	300
+["packages/design/checks/design-rules.test.ts","render-returned.tsx: <Trigger render={(props) => {\n  if (wide) return <button {...props} />;\n  return open ? <input {...props} /> : (<textarea {...props} />);\n}} />;"]	300
+["packages/design/checks/design-rules.test.ts","round.tsx: <span className=\"rounded-full\" />;"]	300
+["packages/design/checks/design-rules.test.ts","runtime-choice.tsx: export const Pad = ({ wide }: { wide: boolean }) => <div className={wide ? \"p-[13px]\" : \"p-[15px]\"} />;"]	300
+["packages/design/checks/design-rules.test.ts","safe-area-var.css: .e { --sab: env(safe-area-inset-bottom, 0px); --far: env(safe-area-inset-top, 13px); }"]	300
+["packages/design/checks/design-rules.test.ts","safe-area.tsx: <div className=\"pb-[env(safe-area-inset-bottom)]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","scale.tsx: <div className=\"p-4 pl-indent gap-2 m-auto -mt-px space-x-reverse\" />;"]	300
+["packages/design/checks/design-rules.test.ts","size-fallback.css: .a { width: var(--nope, 320px); min-width: calc(var(--bar) + 2px); }"]	300
+["packages/design/checks/design-rules.test.ts","size-fallback.tsx: <div className=\"w-(--nope,320px) w-[calc(var(--x)+300px)] max-w-[max(var(--x),320px)]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","size-max.css: .a { max-width: 180px; min-width: 180px; }"]	300
+["packages/design/checks/design-rules.test.ts","size-room-var.tsx: <div className=\"w-(--container-md) min-h-(--copy-box) h-[calc(100dvh-var(--x,0px))] max-w-md\" />;"]	300
+["packages/design/checks/design-rules.test.ts","size-steps.tsx: <div className=\"w-80 h-96 min-w-64 w-[calc(var(--spacing)*80)] w-4 h-7 size-5 min-h-11 h-10 min-w-45\" />;"]	300
+["packages/design/checks/design-rules.test.ts","size-var.css: .x { --probe-w: 20rem; width: var(--probe-w); --gap-zero: 0; }"]	300
+["packages/design/checks/design-rules.test.ts","size-var.tsx: <div className=\"[--pw:320px] w-(--pw) [--edge:1px]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","size.css: .a { width: 16px; max-width: calc(100% - 24px); }\n.b { width: calc(var(--spacing) * 80); }"]	300
+["packages/design/checks/design-rules.test.ts","size.tsx: <div className=\"w-[137px] size-[18px] w-64 w-px max-w-md w-1/2 h-[calc(100vh-56px)]\" />;"]	300
+["packages/design/checks/design-rules.test.ts","spacing.css: .a { padding: 13px; margin: 0 auto; gap: 8px; }\n.b { padding: 6px 12px; top: 50%; }"]	300
+["packages/design/checks/design-rules.test.ts","star-consts.ts: export const STAR = 13;"]	300
+["packages/design/checks/design-rules.test.ts","star-index.ts: export * from \"./star-consts\";"]	300
+["packages/design/checks/design-rules.test.ts","star-use.tsx: import { STAR } from \"./star-index\";\n<div style={{ padding: STAR }} />;"]	300
+["packages/design/checks/design-rules.test.ts","style-alias.ts: const s = el.style;\ns.padding = \"13px\";\ns.zIndex = \"50\";"]	300
+["packages/design/checks/design-rules.test.ts","style-choice.tsx: <div style={{ padding: wide ? 13 : 15, zIndex: 5 }} />;"]	300
+["packages/design/checks/design-rules.test.ts","style-element.ts: const tag = document.createElement(\"style\");"]	300
+["packages/design/checks/design-rules.test.ts","style-key.tsx: <div style={{ color: \"red\" }} />;"]	300
+["packages/design/checks/design-rules.test.ts","style-name.ts: el.style[name] = \"red\";"]	300
+["packages/design/checks/design-rules.test.ts","style-place.tsx: <div style={{ transform: `translateY(${y}px)` }} />;"]	300
+["packages/design/checks/design-rules.test.ts","style-prop.tsx: <div style={look} />;"]	300
+["packages/design/checks/design-rules.test.ts","style-tag.tsx: <style>{css}</style>;"]	300
+["packages/design/checks/design-rules.test.ts","style-text.ts: el.setAttribute(\"style\", \"color: red\");"]	300
+["packages/design/checks/design-rules.test.ts","svg-fill.tsx: <svg><rect fill=\"#123456\" stroke=\"red\" /><path fill=\"currentColor\" stroke=\"none\" /></svg>;"]	300
+["packages/design/checks/design-rules.test.ts","svg-path.tsx: const P = { image: \"M2 3 h12 v10 h-12 Z\" };\n<path d=\"M1 1 h-14 v2\" />;"]	300
+["packages/design/checks/design-rules.test.ts","textarea.tsx: <textarea className=\"h-8\" />;"]	300
+["packages/design/checks/design-rules.test.ts","theme-source.css: :root {\n  --color-ink: #000;\n}\n.a { padding: 13px; }"]	300
+["packages/design/checks/design-rules.test.ts","token-class.tsx: <div className=\"[--spacing:3.25px] p-4 [--radius-md:13px] rounded-md\" />;"]	300
+["packages/design/checks/design-rules.test.ts","token-opacity.tsx: <div className=\"bg-surface/50\" />;"]	300
+["packages/design/checks/design-rules.test.ts","token.css: :root { --layer-popup: 50; }\n@theme { --radius-md: 13px; }\n.v { --spacing: 3.25px; }"]	300
+["packages/design/checks/design-rules.test.ts","tokens.tsx: <div className=\"bg-surface text-text\" />;"]	300
+["packages/design/checks/design-rules.test.ts","tw-fallback.tsx: <div className=\"bg-(--tw-x,#f00)\" />;"]	300
+["packages/design/checks/design-rules.test.ts","tw-var.css: .t { --tw-gap: 20rem; }"]	300
+["packages/design/checks/design-rules.test.ts","tw-var.tsx: <div className=\"[--tw-pw:320px] w-(--tw-pw) ring-offset-2\" />;"]	300
+["packages/design/checks/design-rules.test.ts","type-case.tsx: <p className=\"uppercase\" />;"]	300
+["packages/design/checks/design-rules.test.ts","type-leading.tsx: <p className=\"leading-6\" />;"]	300
+["packages/design/checks/design-rules.test.ts","type-scale.tsx: <p className=\"text-xs text-sm text-xl leading-prose font-normal font-medium font-semibold\" />;"]	300
+["packages/design/checks/design-rules.test.ts","type-size.tsx: <p className=\"text-lg\" />;"]	300
+["packages/design/checks/design-rules.test.ts","type-weight.tsx: <p className=\"font-bold\" />;"]	300
+["packages/design/checks/design-rules.test.ts","type.css: .a { font-size: 15px; line-height: 19px; text-transform: uppercase; font-weight: 600; }"]	300
+["packages/design/checks/dialog.test.ts","dialog findings name the replacement in a new feature file"]	300
+["packages/design/checks/dialog.test.ts","dialog ignores unrelated markup and text and honors a reasoned exception"]	300
+["packages/design/checks/free-element.test.ts","a mark for an unchanged header does not allow its free element prop"]	300
+["packages/design/checks/free-element.test.ts","allows children, data props, normal callbacks, and node types outside component props"]	300
+["packages/design/checks/free-element.test.ts","allows the same element props in the design package source"]	300
+["packages/design/checks/free-element.test.ts","finds both a separate card row and an inline React node"]	300
+["packages/design/checks/free-element.test.ts","reads an imported declaration in a scoped scan without reporting that file"]	300
+["packages/design/checks/free-element.test.ts","reports imported element props on the held component, not the pending type"]	300
+["packages/design/checks/free-element.test.ts","resolves React props through imported aliases, inheritance, callbacks and unions"]	300
+["packages/design/checks/imported-const-forms.test.ts","default import of a const design value is a finding"]	300
+["packages/design/checks/imported-const-forms.test.ts","namespace import of a const design value is a finding"]	300
+["packages/design/checks/mark-silences-one.test.ts","control: with no mark the line has three spacing findings"]	300
+["packages/design/checks/mark-silences-one.test.ts","one reasoned mark silences one finding of its rule, not every one on the line"]	300
+["packages/design/checks/runtime-measurement.test.ts","control: a runtime choice between two pixel values is counted"]	300
+["packages/design/checks/runtime-measurement.test.ts","rect.tsx: a height measured at runtime is not counted"]	300
+["packages/design/checks/runtime-measurement.test.ts","viewport.ts: a height measured at runtime is not counted"]	300
+["packages/design/checks/stylesheet-pixels.test.ts","control: the same values in a class are findings"]	300
+["packages/design/checks/stylesheet-pixels.test.ts","gap.css: .a { gap: 6px; } is a finding of spacing"]	300
+["packages/design/checks/stylesheet-pixels.test.ts","margin.css: .a { margin: 5px; } is a finding of spacing"]	300
+["packages/design/consumer/design.test.ts","control: a class on the page's body is a finding"]	300
+["packages/design/consumer/design.test.ts","control: a page's off-scale padding and the stylesheet's numeric layer are findings"]	300
+["packages/design/consumer/design.test.ts","the consumer page's sources have no finding of the design rules"]	300
+["packages/design/consumer/design.test.ts","the page's HTML holds no class or style attribute"]	300
+["packages/design/consumer/imports.test.ts","a path out of the package, a package the file's kind may not name, a computed name or inline code is refused"]	300
+["packages/design/consumer/imports.test.ts","no consumer file or package stylesheet names packages/dispatch, or anything but the package, React, its own files and its tools"]	300
+["packages/design/src/compositions/Row.test.tsx","compact Row puts typed facts in both lines and children in the fixed preview"]	300
+["packages/design/src/compositions/Row.test.tsx","general Row changes only the words in its reserved status place"]	300
+["packages/design/src/compositions/Row.test.tsx","general Row draws a bullet, a named check status, or a named kind mark"]	300
+["packages/design/src/compositions/Row.test.tsx","general Row exposes {\"domain\":\"issue\",\"state\":\"done\"} beside, not inside, its fold"]	300
+["packages/design/src/compositions/Row.test.tsx","general Row exposes {\"kind\":\"decision\",\"word\":\"Decision\"} beside, not inside, its fold"]	300
+["packages/design/src/compositions/Row.test.tsx","general Row keeps the 28 px indent and caps the depth at six"]	300
+["packages/design/src/compositions/Row.test.tsx","general Row keeps the host's tree attributes, ref, fold and linked words"]	300
+["packages/design/src/compositions/imports.test.ts","Row shares the places without importing CardHeader"]	300
+["packages/design/src/compositions/places.test.tsx","PlaceActions renders buttons and copy controls in the supplied order"]	300
+["packages/design/src/compositions/places.test.tsx","a disabled place action cannot press even without a refusal"]	300
+["packages/design/src/compositions/places.test.tsx","a notice can report failure and offer a working recovery action"]	300
+["packages/design/src/compositions/places.test.tsx","a pending place action stays busy and does not press again"]	300
+["packages/design/src/compositions/places.test.tsx","a refusal explains why a place action will not press without dropping its Tab stop"]	300
+["packages/design/src/compositions/places.test.tsx","a status message discloses detail only on request"]	300
+["packages/design/src/compositions/places.test.tsx","a status message uses the host's words and requested announcement role"]	300
+["packages/design/src/forms/Kind.test.tsx","a kind draws its own mark beside the host's word without reading the mark twice"]	300
+["packages/design/src/forms/Kind.test.tsx","markOnly drops the word, not the mark"]	300
+["packages/design/src/forms/Link.test.tsx","a link uses a native anchor, preserving its destination and rich children"]	300
+["packages/design/src/forms/Person.test.tsx","a person's full name is its profile link, not a panel button"]	300
+["packages/design/src/forms/Person.test.tsx","a text-only byline still links from the name and supplies its tooltip label"]	300
+["packages/design/src/forms/Person.test.tsx","an agent's named live mark precedes its byline and attribution"]	300
+["packages/design/src/forms/Person.test.tsx","an unrecorded author is explicit and never links to a stale profile"]	300
+["packages/design/src/forms/Priority.test.tsx","%s draws neutral priority words (No priority) without urgency"]	300
+["packages/design/src/forms/Priority.test.tsx","%s draws neutral priority words (P0) without urgency"]	300
+["packages/design/src/forms/Priority.test.tsx","%s draws neutral priority words (P1) without urgency"]	300
+["packages/design/src/forms/Priority.test.tsx","%s draws neutral priority words (P2) without urgency"]	300
+["packages/design/src/forms/Priority.test.tsx","%s draws neutral priority words (P3) without urgency"]	300
+["packages/design/src/forms/Priority.test.tsx","a fixed priority column keeps the level and accessible source, not another urgency word"]	300
+["packages/design/src/forms/Priority.test.tsx","an inherited priority names its source without replacing the level"]	300
+["packages/design/src/forms/Priority.test.tsx","blocking urgency follows the level and only Blocking is red"]	300
+["packages/design/src/forms/Priority.test.tsx","high urgency follows the level and only Blocking is red"]	300
+["packages/design/src/forms/Priority.test.tsx","low urgency follows the level and only Blocking is red"]	300
+["packages/design/src/forms/Priority.test.tsx","medium urgency follows the level and only Blocking is red"]	300
+["packages/design/src/forms/Status.test.tsx","agent names its own running mark"]	300
+["packages/design/src/forms/Status.test.tsx","an unknown issue state keeps its supplied name and draws the plain ring"]	300
+["packages/design/src/forms/Status.test.tsx","approval names its own changes_requested mark"]	300
+["packages/design/src/forms/Status.test.tsx","ask names its own answered mark"]	300
+["packages/design/src/forms/Status.test.tsx","backlog draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","check names its own failed mark"]	300
+["packages/design/src/forms/Status.test.tsx","done draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","icebox draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","in_progress draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","needs_review draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","pull-request names its own merged mark"]	300
+["packages/design/src/forms/Status.test.tsx","retro draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","testing draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","todo draws its named ring without visible words"]	300
+["packages/design/src/forms/Status.test.tsx","triage draws its named ring without visible words"]	300
+["packages/design/src/forms/Time.test.tsx","Time shows relative words in a keyboard-reachable time element with a machine date"]	300
+["packages/design/src/forms/Time.test.tsx","compact Time shortens the words without dropping the machine date"]	300
+["packages/design/src/forms/Time.test.tsx","without tooltips the exact time remains available with compact fallback wording"]	300
+["packages/design/src/ui/Badge.test.tsx","a badge draws its words in the label form: a full radius at the meta type"]	300
+["packages/design/src/ui/Button.test.tsx","a button draws its icon before its label, hidden from assistive technology"]	300
+["packages/design/src/ui/Button.test.tsx","a button is a native button of type button that runs its press"]	300
+["packages/design/src/ui/Button.test.tsx","a compact secondary button keeps the narrow-screen target and native focus outline"]	300
+["packages/design/src/ui/Button.test.tsx","a pending button keeps its label, is busy, and a press does nothing"]	300
+["packages/design/src/ui/Button.test.tsx","a refused button keeps its label and Tab stop, says why, and a press does nothing"]	300
+["packages/design/src/ui/Checkbox.test.tsx","Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alone does not"]	300
+["packages/design/src/ui/Checkbox.test.tsx","a checkbox is named by its label and draws the state it is given"]	300
+["packages/design/src/ui/Collapsible.test.tsx","a collapsible drawn open shows its panel"]	300
+["packages/design/src/ui/Collapsible.test.tsx","a collapsible's button opens and closes its panel"]	300
+["packages/design/src/ui/CopyButton.test.tsx","CopyButton writes the exact text before confirming without moving focus"]	300
+["packages/design/src/ui/CopyButton.test.tsx","a browser's legacy copy writes the same selected text and restores focus"]	300
+["packages/design/src/ui/CopyButton.test.tsx","a refused clipboard write does not announce success"]	300
+["packages/design/src/ui/Count.test.tsx","a normal count is muted and an attention count uses the attention text role"]	300
+["packages/design/src/ui/Field.test.tsx","a field with no error is valid and has no description"]	300
+["packages/design/src/ui/Field.test.tsx","a field's label names its input, and its description and error describe it"]	300
+["packages/design/src/ui/Field.test.tsx","a press on the input's frame puts the focus in the input, and the caller's ref reaches it"]	300
+["packages/design/src/ui/Field.test.tsx","a textarea takes its field's name and three lines"]	300
+["packages/design/src/ui/Field.test.tsx","an input outside a field is refused"]	300
+["packages/design/src/ui/Icon.test.tsx","assign draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","chevron-down draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","clock draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","close-issue draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","copy draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","decline draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","more draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","order draws at 16 px with the set's stroke"]	300
+["packages/design/src/ui/Icon.test.tsx","the set holds INFRA-6758's icons and the Row copy mark"]	300
+["packages/design/src/ui/IconButton.test.tsx","a refused icon button keeps its name and says why"]	300
+["packages/design/src/ui/IconButton.test.tsx","an icon button is named by its label and draws only its icon"]	300
+["packages/design/src/ui/IconButton.test.tsx","an icon button's type requires its label"]	300
+["packages/design/src/ui/Kbd.test.tsx","a key is a kbd element holding its key"]	300
+["packages/design/src/ui/Radio.test.tsx","Ctrl+Enter and Cmd+Enter on a radio reach the page around it; Enter alone does not"]	300
+["packages/design/src/ui/Radio.test.tsx","a radio group draws its label above its radios, and that label names it"]	300
+["packages/design/src/ui/Radio.test.tsx","a radio group is named by its label, and each radio by its own"]	300
+["packages/design/src/ui/Switch.test.tsx","Ctrl+Enter and Cmd+Enter on a switch reach the page around it, past Base UI's handling"]	300
+["packages/design/src/ui/Switch.test.tsx","a switch is named by its label and draws the state it is given"]	300
+["packages/design/src/ui/Tooltip.test.tsx","a closed tooltip draws its trigger with no popup and no description"]	300
+["packages/design/src/ui/Tooltip.test.tsx","inside TooltipsOff a trigger keeps the name it gives itself"]	300
+["packages/design/src/ui/Tooltip.test.tsx","inside TooltipsOff a trigger with no aria-label takes the label as its name"]	300
+["packages/design/src/ui/popups.test.tsx","a held menu keeps its trigger and refuses to open until released"]	300
+["packages/design/src/ui/popups.test.tsx","a tab controls the panel id its caller supplies"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","RTL left alignment keeps Base UI's negative target and horizontal orientation"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","RTL right alignment keeps Base UI's padding and margin arithmetic"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","an equal target on body keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","an equal target on html keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","an unequal horizontal target on a plain div keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","an unequal vertical target on a plain div keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","equal target on a plain div skips scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","equal target with inline longhand overflow-x auto keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","equal target with inline shorthand overflow auto keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","vertical bottom alignment keeps Base UI's target without moving horizontally"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (import)","vertical top alignment keeps Base UI's negative target"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","RTL left alignment keeps Base UI's negative target and horizontal orientation"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","RTL right alignment keeps Base UI's padding and margin arithmetic"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","an equal target on body keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","an equal target on html keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","an unequal horizontal target on a plain div keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","an unequal vertical target on a plain div keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","equal target on a plain div skips scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","equal target with inline longhand overflow-x auto keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","equal target with inline shorthand overflow auto keeps scrollTo"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","vertical bottom alignment keeps Base UI's target without moving horizontally"]	300
+["packages/design/test/composite-scroll.test.ts","composite scrollIntoViewIfNeeded (require)","vertical top alignment keeps Base UI's negative target"]	300

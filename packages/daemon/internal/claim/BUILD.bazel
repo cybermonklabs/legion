@@ -38,4 +38,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":claim"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claim/claim_test.tsv",
 )

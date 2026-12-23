@@ -1,0 +1,3 @@
+["TestCalloutKeysAreMadeOnceAndKeptAcrossRestarts"]	300
+["TestNatsdProvisionsTheEnvoyStream"]	300
+["TestNatsdProvisionsThePrivateProjectsBucket"]	300

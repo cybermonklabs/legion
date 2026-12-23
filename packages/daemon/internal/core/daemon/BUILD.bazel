@@ -37,4 +37,5 @@ go_test(
         "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/core/workflow",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/core/daemon/daemon_test.tsv",
 )

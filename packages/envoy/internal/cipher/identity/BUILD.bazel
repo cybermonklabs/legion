@@ -23,4 +23,5 @@ go_test(
         ":identity",
         "//packages/envoy/internal/cipher/exchange",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/identity_test.tsv",
 )

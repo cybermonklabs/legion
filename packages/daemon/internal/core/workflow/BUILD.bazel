@@ -99,4 +99,5 @@ go_test(
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/reviewround",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/core/workflow/workflow_test.tsv",
 )

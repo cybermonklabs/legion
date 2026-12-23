@@ -26,4 +26,5 @@ go_test(
     embed = [":routes"],
     race = "on",  # keep
     deps = ["@com_github_stretchr_testify//require"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/routes/routes_test.tsv",
 )

@@ -12,4 +12,5 @@ go_test(
     srcs = ["githubappjwt_test.go"],
     tags = ["native-envoy-go"],
     deps = [":githubappjwt"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/githubappjwt/githubappjwt_test.tsv",
 )

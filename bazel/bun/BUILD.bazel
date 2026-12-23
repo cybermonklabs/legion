@@ -46,6 +46,7 @@ bun_test(
     git_index = "objects",
     install = False,
     script = None,
+    case_caps = "//bazel/casecap/fragments:bazel/bun/git_index_commit_test.tsv",
 )
 
 # A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
@@ -57,6 +58,7 @@ bun_test(
     git_index = "ids",
     install = False,
     script = None,
+    case_caps = "//bazel/casecap/fragments:bazel/bun/git_index_ids_test.tsv",
 )
 
 # The case and hook clocks in this fixture use real Bun time, with under 2 s of deliberate work.

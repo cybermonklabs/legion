@@ -19,4 +19,5 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/issuelist/issuelist_test.tsv",
 )

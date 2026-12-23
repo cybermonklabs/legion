@@ -39,4 +39,5 @@ go_test(
         "gh",
     ],  # keep
     deps = ["//packages/envoy/testexec"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testbin/testbin_test.tsv",
 )

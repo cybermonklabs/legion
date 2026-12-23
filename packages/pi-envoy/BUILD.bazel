@@ -103,6 +103,7 @@ bun_test(
         "x86_64",
     ],
     tools = ["omp"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test.tsv",
 )
 
 # Job test-x86_64: `bun run test:answers-omp`, the real-binary rows of what a session reads before
@@ -118,6 +119,7 @@ bun_test(
     script = "test:answers-omp",
     tags = ["x86_64"],
     tools = ["omp"],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_answers_omp.tsv",
 )
 
 # Job test-x86_64: `bun run test:delivery-omp`, the real-binary rows that deliver through a NATS
@@ -141,6 +143,7 @@ bun_test(
         "omp",
         "tmux",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_delivery_omp.tsv",
 )
 
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -205,6 +208,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
 )
 
 # Job test-arm64: role topics across a relaunch (the test:main script on
@@ -222,6 +226,7 @@ bun_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_role_topics.tsv",
 )
 
 # Job test-arm64: the role takeover smoke (`bash packages/pi-envoy/scripts/smoke-role-takeover.sh`

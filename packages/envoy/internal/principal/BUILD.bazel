@@ -11,4 +11,5 @@ go_test(
     name = "principal_test",
     srcs = ["principal_test.go"],
     embed = [":principal"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/principal/principal_test.tsv",
 )

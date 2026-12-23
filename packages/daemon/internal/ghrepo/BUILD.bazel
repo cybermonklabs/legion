@@ -19,4 +19,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":ghrepo"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghrepo/ghrepo_test.tsv",
 )

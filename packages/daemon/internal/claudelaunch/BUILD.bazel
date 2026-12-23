@@ -21,4 +21,5 @@ go_test(
     embed = [":claudelaunch"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/claim"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/claudelaunch/claudelaunch_test.tsv",
 )

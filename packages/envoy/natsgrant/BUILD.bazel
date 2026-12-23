@@ -115,6 +115,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natsgrant/natsgrant_test.tsv",
 )
 
 # The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
@@ -129,4 +130,5 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natsgrant/natsgrant_natslive_test.tsv",
 )

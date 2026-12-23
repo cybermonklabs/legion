@@ -1,0 +1,4 @@
+["TestAWriteOutsideTheIntakeIsReported"]	300
+["TestAWriterOfOtherTablesIsReported"]	300
+["TestEveryEntryNamesAFileOfTheModule"]	300
+["TestWritesInReadsEachShapeOfAWrite"]	300

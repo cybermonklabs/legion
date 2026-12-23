@@ -23,4 +23,5 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fixtureenv",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/config/config_test.tsv",
 )

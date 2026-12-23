@@ -1,0 +1,6 @@
+["TestAFailedPassIsTriedAgainWithNoFurtherEvent"]	900
+["TestAGuardedChildAndAnOrphanEndingTogetherAreEachReapedOnce"]	900
+["TestAHelperErrorWithTheReaperParkedReachesTheTest"]	900
+["TestAnEarlierDoneLeavesALaterChildOfTheSamePidHeld"]	900
+["TestAnOrphanComesToTheGuardsProcessAndIsReapedThere"]	900
+["TestTheReaperDoesNotSpinOnAnExitedGuardedChild"]	900

@@ -48,4 +48,5 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/webhooksig",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/cmd/webhook-corpus/webhook-corpus_test.tsv",
 )

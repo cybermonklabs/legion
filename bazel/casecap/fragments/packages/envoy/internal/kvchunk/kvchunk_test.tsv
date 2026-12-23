@@ -1,0 +1,9 @@
+["TestAChunkCallGivenNoSeriesCountsOnTheHandlesOwn"]	300
+["TestAChunkMarkerAPutFollowsIsNotDueForItsPurge"]	300
+["TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing"]	300
+["TestAMalformedChunkKeyIsRefusedAndPurgesNothing"]	300
+["TestAMarkerOfAMalformedChunkKeyIsNeverDue"]	300
+["TestARecordThatFitsIsStoredWholeWhateverTheMaxPayload"]	300
+["TestEveryChunkCallLostWithItsConnectionAnswersTheLoss"]	300
+["TestReadAnswersADamagedRecordWithNoLayout"]	300
+["TestReadOfAManifestARewriteReplacedAnswersTheNewRecord"]	300

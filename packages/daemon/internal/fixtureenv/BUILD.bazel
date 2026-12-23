@@ -30,4 +30,5 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixtureenv/fixtureenv_test.tsv",
 )

@@ -1,0 +1,11 @@
+["TestCaptureCancellationStopsLiveProcessGroup"]	900
+["TestCaptureCountsTheCPUOfTheChildrenWaitedFor"]	900
+["TestCaptureDoesNotWaitOnOpenDescendantDescriptors"]	900
+["TestCaptureKeepsAFailedWaitAsTheProblem"]	900
+["TestCaptureMeasuresStartedProcesses"]	900
+["TestCaptureReportsADeadlineThatPassedBeforeTheStart"]	900
+["TestCaptureStderrAndUTF8"]	900
+["TestCaptureStopsACommandAtItsDeadline"]	900
+["TestCaptureTimeout"]	900
+["TestServerStopReadsNoCPUAfterAFailedWait"]	900
+["TestTimedOutReadsTheRecordedTimeout"]	900

@@ -26,4 +26,5 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/modelfake/modelfake_test.tsv",
 )

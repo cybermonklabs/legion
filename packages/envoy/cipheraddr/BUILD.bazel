@@ -22,4 +22,5 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/redact",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cipheraddr/cipheraddr_test.tsv",
 )

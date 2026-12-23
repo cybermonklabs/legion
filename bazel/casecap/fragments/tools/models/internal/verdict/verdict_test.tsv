@@ -1,0 +1,10 @@
+["TestAxiomsAreCheckedByTheorem"]	900
+["TestAxiomsScriptFailureWithoutNamedTheorem"]	900
+["TestFaultRequiresCounterexampleOfNamedProperty"]	900
+["TestGoRequiresEachSelectedTestToComplete"]	900
+["TestLeanAttributesOnlyProofFileErrors"]	900
+["TestOnlyASelectedFuzzTargetsPanicIsAFailure"]	900
+["TestQuintTestReadsATypeScriptFailureAtVerbosity2"]	900
+["TestQuintTestsRequireCompletionAndRefuseFetch"]	900
+["TestTheoremBuildKeepsMissingExecutableVerdict"]	900
+["TestTypecheckRequiresStructuredResult"]	900

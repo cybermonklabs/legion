@@ -56,4 +56,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":githubtest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/githubtest/githubtest_test.tsv",
 )

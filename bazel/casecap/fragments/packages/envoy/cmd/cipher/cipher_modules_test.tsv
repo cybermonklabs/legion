@@ -1,0 +1,6 @@
+["TestABuildWithoutAStoreLinksNoneOfItsSDK"]	900
+["TestTheAgentSecretsBinaryBuildsWithoutThePrompt"]	900
+["TestTheAgentSecretsBinaryLinksItsListedModules"]	900
+["TestTheAgentSecretsBinaryLinksNoDatabaseDriver"]	900
+["TestTheAgentSecretsBinaryWithoutAWSLinksItsListedModules"]	900
+["TestTheBrokerBinaryLinksItsListedModules"]	900

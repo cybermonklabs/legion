@@ -13,4 +13,5 @@ go_test(
     srcs = ["awsbody_test.go"],
     embed = [":awsbody"],
     deps = ["//packages/envoy/internal/testwait"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/awsbody/awsbody_test.tsv",
 )

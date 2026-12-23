@@ -24,4 +24,5 @@ go_test(
     ],
     embed = [":runtimeinputs"],
     deps = ["//tools/bazelci/inputidentity"],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/runtimeinputs/runtimeinputs_test.tsv",
 )

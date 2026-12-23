@@ -36,4 +36,5 @@ go_test(
         "x86_64",
     ],  # keep
     deps = ["//packages/envoy/testcheckout"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/codesurvival/codesurvival_test.tsv",
 )

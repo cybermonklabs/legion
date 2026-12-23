@@ -1,0 +1,9 @@
+["TestAdmittedIssueRunsNoPlanStep"]	900
+["TestClassifyImportsArePure"]	900
+["TestEveryProgramFileIsWrittenUnderTheForkLock"]	900
+["TestJoinedReviewOpenTracksTheReviewingStep"]	900
+["TestJoinedRunningRowsKeepEachWorkersRoleAndPlace"]	900
+["TestOnlyTheStoreLayerHoldsIntakeSQL"]	900
+["TestRunPhaseKeepsTheRoleOfEachJoinedStep"]	900
+["TestTheCredentialMatcherCatchesEachSpellingAndPassesAnInputCurlReads"]	900
+["TestTheCredentialMatcherReadsWhereTheScriptReadTheCredential"]	900

@@ -89,6 +89,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-bot-check/merge-bot-check_test.tsv",
 )
 
 # Shared by the whole-process staging proof.

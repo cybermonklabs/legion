@@ -12,4 +12,5 @@ go_test(
     name = "steprecord_test",
     srcs = ["steprecord_test.go"],
     embed = [":steprecord"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/steprecord/steprecord_test.tsv",
 )

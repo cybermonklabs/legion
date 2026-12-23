@@ -41,4 +41,5 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/redact",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/cipher-devrelay/cipher-devrelay_test.tsv",
 )

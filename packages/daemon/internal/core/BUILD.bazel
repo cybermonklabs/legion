@@ -11,4 +11,5 @@ go_test(
     name = "core_test",
     srcs = ["outcome_test.go"],
     embed = [":core"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/core/core_test.tsv",
 )

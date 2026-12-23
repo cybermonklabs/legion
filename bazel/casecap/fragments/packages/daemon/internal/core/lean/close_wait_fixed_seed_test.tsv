@@ -1,0 +1,10 @@
+["FuzzCloseWaitAgreesWithLean"]	300
+["TestCloseFactsFields"]	300
+["TestCloseWaitAgreesWithLean"]	300
+["TestCloseWaitAgreesWithLean_PlantedFault"]	300
+["TestCodecAgreesWithLean"]	300
+["TestCodecAgreesWithLean_PlantedFault"]	300
+["TestCodecReadsWhatItWrites"]	300
+["TestRunesAgreeWithLean"]	300
+["TestRunesAgreeWithLean_PlantedFault"]	300
+["TestUnicodeTablesCurrent"]	300

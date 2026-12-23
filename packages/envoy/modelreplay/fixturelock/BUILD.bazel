@@ -26,6 +26,7 @@ go_test(
         ":fixturelock",
         "//packages/envoy/modelreplay",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/fixturelock/fixturelock_test.tsv",
 )
 
 # The rows of .github/ci-tools.yaml that the two models targets below and stall-notice-envoy's two

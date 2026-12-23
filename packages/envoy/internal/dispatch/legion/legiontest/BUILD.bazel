@@ -32,4 +32,5 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legion/legiontest/legiontest_test.tsv",
 )

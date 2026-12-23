@@ -1,0 +1,5 @@
+["packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts","the design-gate clause the real CLI prints against a real Dispatch","a gate only a done issue records names none"]	900
+["packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts","the design-gate clause the real CLI prints against a real Dispatch","a live issue's gate names that issue and its step"]	900
+["packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts","the design-gate clause the real CLI prints against a real Dispatch","a plan a person approved names dispatch plan-approve, in the write and on its Approval line"]	900
+["packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts","the design-gate clause the real CLI prints against a real Dispatch","a plan a plan review approved names no gate"]	900
+["packages/envoy-client/src/__tests__/design-gate-advice.live.test.ts","the design-gate clause the real CLI prints against a real Dispatch","two live issues' gates name both, each with its step"]	900

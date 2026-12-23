@@ -1,0 +1,4 @@
+["packages/envoy-client/src/__tests__/retired-document-read.live.test.ts","a retired document the real CLI reads against a real Dispatch","a retired document read at a cut before its retirement reads as it stood then"]	900
+["packages/envoy-client/src/__tests__/retired-document-read.live.test.ts","a retired document the real CLI reads against a real Dispatch","a retired document reads by its slug, its whole id and a pinned version, and says it is retired"]	900
+["packages/envoy-client/src/__tests__/retired-document-read.live.test.ts","a retired document the real CLI reads against a real Dispatch","a retired document stays out of its issue's lists, and a write to it is still refused"]	900
+["packages/envoy-client/src/__tests__/retired-document-read.live.test.ts","a retired document the real CLI reads against a real Dispatch","a whole id names a retired document under its own issue alone"]	900

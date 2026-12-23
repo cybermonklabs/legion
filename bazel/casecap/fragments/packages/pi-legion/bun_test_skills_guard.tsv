@@ -1,0 +1,6 @@
+["packages/pi-legion/src/skills-guard.test.ts","every relative link resolves to a file inside the staged partition"]	300
+["packages/pi-legion/src/skills-guard.test.ts","every shipped Legion skill fits the skill budget"]	300
+["packages/pi-legion/src/skills-guard.test.ts","every skill body stays under 500 lines, its detail in references"]	300
+["packages/pi-legion/src/skills-guard.test.ts","every skill's frontmatter name is its directory's name"]	300
+["packages/pi-legion/src/skills-guard.test.ts","every skill://<name>/<path> link names a file that exists, and its #anchor a heading in it"]	300
+["packages/pi-legion/src/skills-guard.test.ts","every staged file is under Oh My Pi's spill threshold, so a skill:// read arrives whole"]	300

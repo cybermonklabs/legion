@@ -100,4 +100,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/tlstimeout/tlstimeout_test.tsv",
 )

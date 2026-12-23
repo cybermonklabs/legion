@@ -83,6 +83,7 @@ go_test(
         "@org_golang_google_protobuf//types/known/timestamppb",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/seed/seed_test.tsv",
 )
 
 # The tests of seed_test's //go:build natslive files, in its build with that tag.
@@ -97,4 +98,5 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/seed/seed_natslive_test.tsv",
 )

@@ -1,0 +1,14 @@
+["TestACleanAddressPrintsAsWritten"]	300
+["TestARequestsURLAndErrorPrintAsTheRedactorPrintsThem"]	300
+["TestASlogFieldPrintsTheAddressAsAMessageMay"]	300
+["TestAUserOfAMebibyteOfPlusSignsIsReadInFewBytes"]	300
+["TestAirlockProxyUserRoundTrips"]	300
+["TestAnAddressCarryingACredentialPrintsNoPartOfIt"]	300
+["TestAnAddressFmtReadsByReflectionPrintsNoCredential"]	300
+["TestAnAnswersWordsPrintOnOneLineBesideACleanAddress"]	300
+["TestAnAnswersWordsPrintOnlyBesideACleanAddress"]	300
+["TestFormatKeepsTheFlagsWidthAndPrecision"]	300
+["TestNamesAirlockProxyKnowsTheAirlocksUserAlone"]	300
+["TestRawEmptyAndClean"]	300
+["TestTheLeakCheckFindsAStringHolder"]	300
+["TestTheZeroAddressPrintsEmpty"]	300

@@ -1,0 +1,2 @@
+["packages/envoy-client/test/stack-commands-bundle.ts","control: a bundle without one listed command and with an entry the list lacks fails this check both ways, and checkoutBinaries refuses the missing command by name"]	300
+["packages/envoy-client/test/stack-commands-bundle.ts","the bundle holds each command STACK_COMMANDS names, as an executable file, and nothing else"]	300

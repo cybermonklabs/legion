@@ -25,4 +25,6 @@ go_analysis_test(
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/indexwriters/indexwriters_test.tsv",
+    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/indexwriters/indexwriters_census_test.tsv",
 )

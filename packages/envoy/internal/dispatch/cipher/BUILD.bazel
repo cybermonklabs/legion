@@ -23,4 +23,5 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/testport",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cipher/cipher_test.tsv",
 )

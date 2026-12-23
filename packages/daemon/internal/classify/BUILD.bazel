@@ -60,6 +60,7 @@ go_test(
         "//packages/daemon/internal/record",
         "//packages/envoy/testcheckout",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/classify/classify_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

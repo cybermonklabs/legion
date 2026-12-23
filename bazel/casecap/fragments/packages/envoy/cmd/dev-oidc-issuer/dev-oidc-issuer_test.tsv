@@ -1,0 +1,12 @@
+["TestOneIssuerServesTwoClients"]	300
+["TestRunRefusesACodeFlowItCannotServe"]	300
+["TestRunRefusesATokenItCannotMint"]	300
+["TestRunRefusesAnActionsTokenItCannotServe"]	300
+["TestTheActionsTokenRequestAnswersInGitHubsShapes"]	300
+["TestTheActionsTokenRequestRefusesACallerOffLoopback"]	300
+["TestTheCodeFlowRedirectsOnlyToTheRegisteredCallback"]	300
+["TestTheDeviceApprovalControlRefusesACallerOffLoopback"]	300
+["TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved"]	300
+["TestTheDeviceGrantIsAbsentWithoutTheFlag"]	300
+["TestTheSignInControlRefusesACallerOffLoopback"]	300
+["TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses"]	300

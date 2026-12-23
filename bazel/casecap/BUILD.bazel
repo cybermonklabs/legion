@@ -40,3 +40,20 @@ harness_test(
         "//bazel:size_ratchet.py",
     ],
 )
+
+# Millisecond graph controls using the pinned TypeScript syntax tree reader.
+harness_test(
+    name = "bun_timeouts_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = ["bazel/casecap", "bun_timeouts_test"],
+    data = [
+        "bun-timeout-ast.cjs",
+        "bun_timeouts.py",
+        "bun_timeouts_test.py",
+        "//bazel/bun:typescript",
+    ],
+    env = {
+        "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
+    },
+)

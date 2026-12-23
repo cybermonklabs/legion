@@ -37,4 +37,5 @@ go_test(
         "//packages/envoy/internal/cipher/identity/kubernetes",
         "//packages/envoy/internal/cipher/oauthwire",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/exchange/exchange_test.tsv",
 )

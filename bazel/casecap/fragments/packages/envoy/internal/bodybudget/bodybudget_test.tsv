@@ -1,0 +1,10 @@
+["TestABodyBudgetRefusalThatPanicsReturnsItsCharge"]	300
+["TestABodyReadWaitingForRoomAllocatesNothing"]	300
+["TestAFullStrictPartitionReadsNoBodyIntoAnUnchargedBuffer"]	300
+["TestAStrictReadReturnsItsChargeOnEveryEnd"]	300
+["TestATinyStrictPartitionGivesNoExtraRoom"]	300
+["TestAnUndeclaredBodyAtItsCapFitsAShareOfTwiceTheCap"]	300
+["TestEveryStrictBodyByteLandsInChargedRoom"]	300
+["TestReservedBodyRoomCannotBeTakenByTheOtherRoute"]	300
+["TestTheListenersFirstReadStillChargesNothingBeforeBytesArrive"]	300
+["TestUnsignedBodiesInMemoryStayWithinOneBound"]	300

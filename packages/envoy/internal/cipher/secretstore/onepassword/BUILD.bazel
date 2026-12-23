@@ -125,6 +125,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepassword_test.tsv",
 )
 
 # build_test.go builds the package with the declared go and module proxy for each client GOOS and
@@ -149,6 +150,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/secretstore/onepassword/onepassword_build_test.tsv",
 )
 
 # The package onepassword_build_test builds with the host go for each client target, as its sources

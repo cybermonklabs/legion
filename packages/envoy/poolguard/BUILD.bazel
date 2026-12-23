@@ -12,4 +12,5 @@ go_test(
     name = "poolguard_test",
     srcs = ["poolguard_test.go"],
     embed = [":poolguard"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/poolguard/poolguard_test.tsv",
 )

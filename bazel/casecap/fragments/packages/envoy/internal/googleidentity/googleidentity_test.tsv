@@ -1,0 +1,14 @@
+["TestAServerThatIsNotGooglesPrintsNoPartOfTheHost"]	300
+["TestAccessTokenSourceNamesAGoogleFaultAsAFault"]	300
+["TestAccessTokenSourceReadsTheMetadataToken"]	300
+["TestAccessTokenSourceRefusesAServerWithoutTheGoogleFlavor"]	300
+["TestAccessTokenSourceSaysNoMetadataServerWhenNoConnectionComesWithinTheProbeTimeout"]	300
+["TestNoCallPrintsAPartOfAHostThatCarriesACredential"]	300
+["TestProbeAnswersTheEmailOfAGoogleMetadataServer"]	300
+["TestProbeRefusesAServerWithoutTheGoogleFlavor"]	300
+["TestProbeSaysNoMetadataServerWithinItsTimeout"]	300
+["TestTheTestHooksAreOnlyInTheTaggedBuild"]	300
+["TestTokenAsksTheMetadataServerForAFullFormatIdentityToken"]	300
+["TestTokenIgnoresEveryProxyVariable"]	300
+["TestTokenNamesTheHostItCouldNotReach"]	300
+["TestTokenRefusesWhatItCannotRead"]	300

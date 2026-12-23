@@ -1,0 +1,5 @@
+["TestAFieldTheReaderCannotReadIsReported"]	300
+["TestAStaleEntryOfACensusIsReported"]	300
+["TestATableTheReaderCannotReadIsReported"]	300
+["TestAnIndexTheRuleDoesNotReachStopsIt"]	300
+["TestEachRawQueryReadAV2HandlerReachesIsReported"]	300

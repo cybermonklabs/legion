@@ -1,0 +1,5 @@
+["TestFixturebucketsNamesItsServerWithoutTheURLsUserInfo"]	300
+["TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked"]	300
+["TestFixturebucketsReadsItsServersURLFromTheEnvironment"]	300
+["TestFixturebucketsRefusesAListOfServers"]	300
+["TestFixturebucketsReportsOutputItCannotWrite"]	300

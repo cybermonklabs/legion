@@ -197,4 +197,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/topology/topology_test.tsv",
 )

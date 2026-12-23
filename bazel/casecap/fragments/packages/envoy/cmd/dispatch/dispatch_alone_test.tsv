@@ -1,0 +1,13 @@
+["TestAProcessReportsASilentNATSCutWithinSeconds"]	600
+["TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce"]	600
+["TestHNSWFreezeDiscoversATableCreatedAfterItsFirstPass"]	600
+["TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater"]	600
+["TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum"]	600
+["TestHNSWFreezeReportsTheOldSnapshotCutoffAndUnchangedXID"]	600
+["TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses"]	600
+["TestHNSWFreezeSkipsIndexesAndNonHNSWHeaps"]	600
+["TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering"]	600
+["TestHealthzAnswersWhilePostgresStopsAnswering"]	600
+["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	600
+["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	600
+["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	600

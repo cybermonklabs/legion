@@ -1,0 +1,1 @@
+["packages/envoy-client/src/__tests__/standalone-nkey.test.ts","Envoy on stock NATS with per-session keys","refuses unknown and missing credentials and delivers only to the intended session"]	900

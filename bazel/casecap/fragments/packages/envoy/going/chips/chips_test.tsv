@@ -1,0 +1,10 @@
+["TestABareKeyAReadReturnedIsLinked"]	300
+["TestAHeadlineShortensTheReferencesItHolds"]	300
+["TestALinkAfterABacktickInAnAddressIsOutsideCode"]	300
+["TestALinksWordsThatSayMoreThanItsChipStandBesideIt"]	300
+["TestAPostsTitleLeavesOutTheHTMLCommentItsPageDoesNotDraw"]	300
+["TestAResultHoldsAKeyAsAWholeToken"]	300
+["TestAnAnswerOfManyUnclosedBracketsIsReadFast"]	300
+["TestDropCodeBlocksTakesOutTheBlocksItIsToldTo"]	300
+["TestParseTargetReadsAnHrefAsTheBarDoes"]	300
+["TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt"]	300

@@ -38,4 +38,5 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-window-replay/merge-window-replay_test.tsv",
 )

@@ -1,0 +1,7 @@
+["TestAChildRunOfOneCase"]	300
+["TestASecondSpanOrOneNotLongerThanTheDefaultFailsAtOnce"]	300
+["TestASlowFactThatComesWithinTheSpanPasses"]	300
+["TestASpanACallGivesOutlastsTheDefaultSpan"]	300
+["TestAWaitWhoseFactNeverComesGivesUpAtTheEndOfItsSpan"]	300
+["TestTheTestBinarysDeadlineEndsAWaitWhereItComesFirst"]	300
+["TestUnderTimeoutZeroTheSpanAloneEndsAWait"]	300

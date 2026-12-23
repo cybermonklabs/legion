@@ -19,4 +19,5 @@ go_test(
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/githubtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubtest/worldauth/worldauth_test.tsv",
 )

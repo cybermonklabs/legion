@@ -1,0 +1,11 @@
+["TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch"]	900
+["TestHeadReadsTheCheckoutsHead"]	900
+["TestMapTestGitDiff"]	900
+["TestMergedMoveMapImmutability"]	900
+["TestMergedRangeChecksEachMoveAtItsOwnCommit"]	900
+["TestMergedRangeDistinguishesWrongFirstParentFromShallowBoundary"]	900
+["TestMergedRangeRefusesBaseOutsideFirstParentLine"]	900
+["TestMoveMapTestRefusesAJoinerThatDoesNotGiveTheBaseBack"]	900
+["TestMoveRegeneratesATypeScriptMove"]	900
+["TestMoveRegeneratesAfterForwardMerge"]	900
+["TestMoveRegeneratesItsWriteSet"]	900

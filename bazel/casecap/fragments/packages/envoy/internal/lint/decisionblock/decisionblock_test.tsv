@@ -1,0 +1,6 @@
+["TestAFieldTheReaderCannotReadIsReported"]	300
+["TestAGoneCheckIsReported"]	300
+["TestAGoneRefusalIsReported"]	300
+["TestASeenRouteTheRuleDoesNotSeeIsReported"]	300
+["TestATableWithNoKeyedRouteIsReported"]	300
+["TestEachKeyedRouteThatTakesABodyAndReachesNoCheckIsReported"]	300

@@ -13,4 +13,5 @@ go_test(
     srcs = ["prebuilt_test.go"],
     embed = [":testbuild"],
     tools = ["go"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testbuild/testbuild_test.tsv",
 )

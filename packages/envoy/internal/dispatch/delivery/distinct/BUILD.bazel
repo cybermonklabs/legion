@@ -23,6 +23,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = ["//packages/envoy/testcheckout"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/delivery/distinct/distinct_test.tsv",
 )
 
 # The sources the counting child's `go test` compiles: this package's and the test's import.

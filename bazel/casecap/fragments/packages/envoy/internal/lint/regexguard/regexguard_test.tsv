@@ -1,0 +1,2 @@
+["TestAGuardThatBuildsNoPatternIsReported"]	300
+["TestAPatternBuiltOutsideTheGuardIsReported"]	300

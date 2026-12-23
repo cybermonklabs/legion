@@ -33,4 +33,5 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/testport",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/controller/controller_test.tsv",
 )

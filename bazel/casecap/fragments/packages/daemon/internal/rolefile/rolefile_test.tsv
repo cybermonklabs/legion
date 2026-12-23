@@ -1,0 +1,13 @@
+["TestARenameTakesOnlyAFreeName"]	900
+["TestARenameWhoseFirstAttemptFailsOtherwiseIsNotTriedAgain"]	900
+["TestARenameWhoseFlagIsRefusedTakesOnlyAFreeName"]	900
+["TestOpenRegularRefusesAFifoItWouldWriteAsAFifo"]	900
+["TestReadRefusesAnythingButARegularFileWithinItsBound"]	900
+["TestRemoveTreeAnswersAParentThatIsAFifo"]	900
+["TestRemoveTreeAnswersTheUnlinkForAFileItCanNeitherUnlinkNorRead"]	900
+["TestRemoveTreeFollowsNoLink"]	900
+["TestRemoveTreeFollowsNoLinkOnAKernelThatWould"]	900
+["TestRemoveTreeOfADeepTreeHoldsItsMemoryBound"]	900
+["TestRemoveTreeReadsAWideDirectoryInBatches"]	900
+["TestRemoveTreeRemovesAnEmptyDirectoryItCannotOpen"]	900
+["TestRemoveTreeRemovesNothingAbovePath"]	900

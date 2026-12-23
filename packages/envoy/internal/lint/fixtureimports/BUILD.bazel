@@ -29,4 +29,6 @@ go_analysis_test(
         "//packages/envoy/internal/lint/issuecolumns",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/fixtureimports/fixtureimports_test.tsv",
+    census_case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/fixtureimports/fixtureimports_census_test.tsv",
 )

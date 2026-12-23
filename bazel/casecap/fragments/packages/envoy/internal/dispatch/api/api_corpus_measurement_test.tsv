@@ -1,0 +1,17 @@
+["TestAnIssuesLegionLiveViewOnTheClock"]	900
+["TestAsOfCostOnACorpusCopy"]	900
+["TestAsOfMeaningCostOnASyntheticCorpus"]	900
+["TestDismissedScaleHoldsTheInboxsReads"]	900
+["TestExpertPressRoutesOnSeededCorpus"]	900
+["TestMeInboxNoSlowerOnSeededCorpus"]	900
+["TestNearCopyRefusalReplay"]	900
+["TestRelatedCheckLatencyOnRecallCorpus"]	900
+["TestRelatedRecallOnDuplicates"]	900
+["TestRelatedTermsRefreshTiming"]	900
+["TestSearchLatencyOnCorpus"]	900
+["TestSearchReadSplitReport"]	900
+["TestSearchReadSplitScript"]	900
+["TestStatementTimings"]	900
+["TestTheLegionReadMatchesACapturedDaemonState"]	900
+["TestThreadPagesHoldTheirBoundOnTheLargestIssues"]	900
+["TestWriteTheListCorpusForABrowser"]	900

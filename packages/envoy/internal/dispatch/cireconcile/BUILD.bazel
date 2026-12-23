@@ -112,4 +112,5 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cireconcile/cireconcile_test.tsv",
 )

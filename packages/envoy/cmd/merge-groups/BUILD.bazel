@@ -22,4 +22,5 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":merge-groups_lib"],
     deps = ["//packages/envoy/internal/dispatch/mergebot/cleangroups"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/merge-groups/merge-groups_test.tsv",
 )

@@ -1,0 +1,15 @@
+["TestADeploymentRolesStepIsThePodPartItsPromptFileThenTheCommonPart"]	900
+["TestARepositoryRoleFilesFrontMatterSaysHowItApplies"]	900
+["TestAReviewKeepsOnlyTheLinesMarkedForIt"]	900
+["TestAReviewsMarkerEndsItsLineInAPartTheDaemonAloneComposes"]	900
+["TestASubOwnerOfAnotherRoleIsRefused"]	900
+["TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn"]	900
+["TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts"]	900
+["TestEveryPartStartsWithAHeadingAndEndsWithOneNewline"]	900
+["TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne"]	900
+["TestEveryTaskAgentARolePromptDispatchesIsShipped"]	900
+["TestNewRewritesAPartTheRunningDaemonDidNotWrite"]	900
+["TestRebuiltOnlyComposition"]	900
+["TestRolePromptFileCompositionKeepsEachStepsProtocol"]	900
+["TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart"]	900
+["TestWorkingWithLegionKeepsOnlyThatSectionOfEachComposition"]	900

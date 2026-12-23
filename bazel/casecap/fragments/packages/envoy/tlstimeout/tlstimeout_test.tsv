@@ -1,0 +1,17 @@
+["TestABurstOfTimeoutsWritesOneLine"]	300
+["TestARecordCarriesNothingOfTheCallButItsHost"]	300
+["TestARecordEndsWithItsContextAndStillWritesItsLine"]	300
+["TestARecordEndsWithinItsBoundAndWritesOnceInEvery"]	300
+["TestARecordIsOneLineOfEveryFieldInOrder"]	300
+["TestARecordKeepsItsStampPrivateAndRefusesALink"]	300
+["TestARecordLineIsAtMost2048Bytes"]	300
+["TestARecordNamesItsEvent"]	300
+["TestARecordStartsItsCurlThroughItsStart"]	300
+["TestARecordWhoseStampAnotherHolderLocksWaitsForNothingAndWritesNothing"]	300
+["TestARecordWritesADashForEachFigureItCouldNotRead"]	300
+["TestHostInLineReadsTheHostOfGhsLineAlone"]	300
+["TestIsTimeoutIsNetHTTPsOwnHandshakeTimeoutAlone"]	300
+["TestNoRecordButForAHandshakeTimeout"]	300
+["TestTheGoProbeKeepsTheHandshakeItSaw"]	300
+["TestTransportFailsAtTheClientsTimeoutAsItsBaseDoes"]	300
+["TestTransportReturnsTheBasesAnswerExceptAtTheClientsTimeout"]	300

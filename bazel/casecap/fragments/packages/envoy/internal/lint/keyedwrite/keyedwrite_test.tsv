@@ -1,0 +1,4 @@
+["TestASelectOfAWritingSQLFunctionIsAWrite"]	300
+["TestAStaleEntryOfACensusIsReported"]	300
+["TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath"]	300
+["TestEachBareWriteAKeyedHandlerReachesIsReported"]	300

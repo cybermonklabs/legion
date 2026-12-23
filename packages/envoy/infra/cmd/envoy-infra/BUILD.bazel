@@ -93,6 +93,7 @@ go_test(
         "//packages/envoy/rolegeneration/rolegenerationtest",
         "//packages/envoy/testcheckout",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/cmd/envoy-infra/envoy-infra_test.tsv",
 )
 
 # The sources of roles and of every package of this repository it imports, which

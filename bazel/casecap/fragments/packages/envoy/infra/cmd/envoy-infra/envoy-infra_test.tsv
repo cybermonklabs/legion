@@ -1,0 +1,14 @@
+["TestAnInterruptDuringTheWriteEndsAsAnErrorAfterWriting"]	1800
+["TestGenerateRefusesANullStdout"]	1800
+["TestHelpNamesVersion"]	1800
+["TestRenderNatsStartScriptWithACallout"]	1800
+["TestRenderPrintsToStdout"]	1800
+["TestRolesGenerationCommandNeedsNoNATS"]	1800
+["TestRolesGenerationCommandRequiresObject"]	1800
+["TestRolesGenerationCommandsTakeADCAndPrintNoCredential"]	1800
+["TestRolesGenerationShowPrintsBodyAndNumber"]	1800
+["TestRoutesOpensTheHubItIsGiven"]	1800
+["TestTheCommandKnowsBothStores"]	1800
+["TestVersionItCannotPrintExitsOne"]	1800
+["TestVersionPrintsTheStampedRelease"]	1800
+["TestVersionStandsAlone"]	1800

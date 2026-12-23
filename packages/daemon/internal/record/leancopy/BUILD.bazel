@@ -44,4 +44,5 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/record",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/leancopy/leancopy_test.tsv",
 )

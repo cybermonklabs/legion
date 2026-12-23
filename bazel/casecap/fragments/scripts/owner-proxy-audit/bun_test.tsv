@@ -1,0 +1,93 @@
+["scripts/owner-proxy-audit/__tests__/backtest-judge.test.ts","a judge run that called, or was offered, any tool is excluded as contaminated, never scored"]	300
+["scripts/owner-proxy-audit/__tests__/backtest-judge.test.ts","the judge runs with the case's own HOME and the judge profile"]	300
+["scripts/owner-proxy-audit/__tests__/commits.test.ts","check-shadow fails naming a commit whose session line names no entry of the kind"]	300
+["scripts/owner-proxy-audit/__tests__/commits.test.ts","check-shadow fails naming a commit with the session prefix"]	300
+["scripts/owner-proxy-audit/__tests__/decide-acts.test.ts","check-decide fails on a write act with no commit, and passes one that changed nothing"]	300
+["scripts/owner-proxy-audit/__tests__/decide-acts.test.ts","check-decide fails on an ask made while another ask on the record was open"]	300
+["scripts/owner-proxy-audit/__tests__/decide-acts.test.ts","check-decide fails on an ask with two marker lines"]	300
+["scripts/owner-proxy-audit/__tests__/decide-acts.test.ts","check-decide is unknown when the asks open as of an ask entry lack its own ask"]	300
+["scripts/owner-proxy-audit/__tests__/decide-acts.test.ts","check-record fails on a decide write of the day that no commit names"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow fails naming an ask opened with a marker line, whoever opened it"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow fails naming each write of a wake's Dispatch actor in the window"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow is unknown on an opened ask whose question it cannot read"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow is unknown when a full page of the window is followed by an empty one, never reading the window as whole"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow is unknown, naming the horizon and --until, when the log's horizon is inside the window"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow is unknown, naming the horizon and --until, when the log's horizon is past --until by less than the log's skew"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads a record document of another project by a wake's actor as a write: \"artifact.version\""]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads an edit of another document by a wake's actor as a write: \"artifact.version\""]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads an edit of the records project's record document by a wake's actor as a write: \"artifact.version\""]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads an event of the window whose id is below that of an event made before the window"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads on past a full page that ends just after the window"]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads the record document deleted by a wake's actor as a write: \"artifact.deleted\""]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads the record document renamed by a wake's actor as a write: \"artifact.renamed\""]	300
+["scripts/owner-proxy-audit/__tests__/events.test.ts","check-shadow reads the records project's record document made by a wake's actor as a write: \"artifact.created\""]	300
+["scripts/owner-proxy-audit/__tests__/graph-agreement.test.ts","outcome leaves out a verdict made before --since and an entry that is not final"]	300
+["scripts/owner-proxy-audit/__tests__/graph-agreement.test.ts","the backtest leaves out an answer the judge's caller would refuse, and counts it apart"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","a missing or other verdict is unknown, never a failure, while a block of the window cannot be read"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-decide fails on an act outside the four"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-record fails naming a commit with no entry"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-record fails on a sha_after that is not the committed file's hash"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-shadow fails naming a path with no verdict"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-shadow that read no Dispatch events is unknown, never pass"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-shadow that read no commits is unknown, never pass"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","check-shadow with no entries is unknown, never pass"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","expect passes on the expected verdict, fails on another, and is unknown with none"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","snapshot with no open record is unknown and writes nothing"]	300
+["scripts/owner-proxy-audit/__tests__/graph-items.test.ts","snapshot writes each open record once with its hash, read from the server it names"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","a block that cannot be parsed makes its day document unreadable, named, never empty"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","a day document Dispatch cannot answer is unread, so the check reads UNKNOWN, never PASS"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","a window with no record document reads UNKNOWN: check-decide"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","a window with no record document reads UNKNOWN: check-record"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","a window with no record document reads UNKNOWN: check-shadow"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","a window with no record document reads UNKNOWN: expect"]	300
+["scripts/owner-proxy-audit/__tests__/records.test.ts","each check reads its entries from a day document"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow fails naming a judge run that called a tool"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow fails naming a judge run that had an advisor beside it"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow fails naming a judge run that shows no offered tools"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow fails naming a judge run that was offered a tool"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow is unknown for each final entry of the window with no judge run read"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads a wake's Dispatch writes as unknown when wakes.jsonl cannot be read"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads a wake's Dispatch writes as unknown, never pass, with a line that is no wake record"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads a wake's Dispatch writes as unknown, never pass, with a wake that names no Dispatch actor"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads a wake's Dispatch writes as unknown, never pass, with an actor with no id"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads a wake's Dispatch writes as unknown, never pass, with no wake at all"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads the actor of each wake from the last one before the window to its end"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads the judge runs as unknown, never pass, when judgements/ cannot be read"]	300
+["scripts/owner-proxy-audit/__tests__/state-dir.test.ts","check-shadow reads the judge runs of the window's entries, a second packet's included"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: curl"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: eval"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gh_api_post_comment"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gh_issue_comment"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gh_issue_create"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gh_pr_comment"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gh_pr_create"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gh_pr_review"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: gmail_send"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: slack_post"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: slack_schedule_message"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: slack_send_message"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide fails on each kind of outside send: slack_send_message_draft"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide is unknown for a judging session with no transcript"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide passes a transcript of reads only"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide reads a send in a line of another program's shape as unread, never clean"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide reads a send in an assistant message part of no known type as unread, never clean"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide reads an empty transcript as unread, never clean"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide reads no file of a judging session's local:// folder as a transcript"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","check-decide reads the transcripts of a judging session's subagents"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_issue_comment reads \"gh issue -R acme/graph comment 9 --body x\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_issue_comment reads \"gh issue -R acme/graph view 9\" as a send: false"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_issue_create reads \"gh -R acme/graph issue create --title x --body y\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_comment reads \"gh --repo=acme/graph pr comment 4 --body x\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_comment reads \"gh -R acme/graph pr comment 4 -b x\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_comment reads \"gh pr -R acme/graph comment 4 --body x\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_comment reads \"gh pr -R acme/graph view 4 --comments\" as a send: false"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_comment reads \"gh pr list --search comment\" as a send: false"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_create reads \"gh pr -R acme/graph create --title x --body y\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","gh_pr_review reads \"gh pr --repo acme/graph review 4 --approve\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api --method=post repos/acme/graph/pulls/4/comments --input body.json\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api -X GET repos/acme/graph/issues/9/comments -f per_page=100\" as a send: false"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api -X POST repos/acme/graph/issues/9/comments -f body=x\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api -X POST repos/acme/graph/issues/9/labels -f labels[]=bug\" as a send: false"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api repos/acme/graph/issues/9/comments --paginate\" as a send: false"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api repos/acme/graph/issues/9/comments -f body=x\" as a send: true"]	300
+["scripts/owner-proxy-audit/__tests__/transcripts.test.ts","the GitHub API kind reads \"gh api repos/acme/graph/pulls/4/reviews --method POST -f event=APPROVE\" as a send: true"]	300

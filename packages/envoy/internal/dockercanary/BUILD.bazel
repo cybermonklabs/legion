@@ -34,4 +34,5 @@ go_test(
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//wait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dockercanary/dockercanary_test.tsv",
 )

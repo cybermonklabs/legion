@@ -28,4 +28,5 @@ go_test(
     ],
     embed = [":browsertype_lib"],
     deps = ["@com_github_reearth_ygo//crdt"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/loadtest/browsertype/browsertype_test.tsv",
 )

@@ -582,6 +582,7 @@ go_test(
         "@org_golang_x_tools//go/packages",
         "@org_golang_x_tools//go/types/typeutil",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
 )
 
 # The skill-scenario rig runs this executable with its own -test.run selection.
@@ -639,6 +640,7 @@ go_test_part(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_census_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

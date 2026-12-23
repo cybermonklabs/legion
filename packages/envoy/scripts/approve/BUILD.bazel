@@ -15,6 +15,7 @@ bun_test(
     directory = "packages/envoy",
     script = None,
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/scripts/approve/bun_test.tsv",
 )
 
 # Job test-arm64: the typecheck of approve-check's session (`bunx tsc --noEmit -p

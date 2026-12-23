@@ -1,0 +1,12 @@
+["TestCPUsPrintsTheRunnersCount"]	900
+["TestCancellationDuringManifestLoad"]	900
+["TestDeepFamilyNeedsRunNumberBeforeStartingTools"]	900
+["TestJobPrintsPackagesPlacementAndDeadline"]	900
+["TestJobRefusesDeepFamiliesWithOrWithoutAnExhaustiveProfile"]	900
+["TestListingAndToolsCommands"]	900
+["TestReadsPrintsEachModelsInputsAsJSON"]	900
+["TestRunEnforceLimit"]	900
+["TestRunExitBecomesProcessStatus"]	900
+["TestSelectAppliesRunChangeFilter"]	900
+["TestSelectEmitsMatrixInManifestOrder"]	900
+["TestValidateCommandStatus"]	900

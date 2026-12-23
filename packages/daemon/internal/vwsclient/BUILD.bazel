@@ -21,4 +21,5 @@ go_test(
         "//packages/daemon/internal/vwsclient/vwsv1",
         "@org_golang_google_protobuf//proto",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/vwsclient/vwsclient_test.tsv",
 )

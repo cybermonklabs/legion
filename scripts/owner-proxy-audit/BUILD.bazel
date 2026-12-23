@@ -21,6 +21,7 @@ bun_test(
     data = _DATA,
     directory = "",
     script = None,
+    case_caps = "//bazel/casecap/fragments:scripts/owner-proxy-audit/bun_test.tsv",
 )
 
 # Job test-arm64: the owner-proxy audit's lint (`bunx biome check --error-on-warnings

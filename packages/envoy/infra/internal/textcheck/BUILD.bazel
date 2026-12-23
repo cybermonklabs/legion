@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/internal/textcheck/textcheck_test.tsv",
 )
 
 # The sources of core and gcp and of every package of this repository they import, which

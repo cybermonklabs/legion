@@ -65,4 +65,5 @@ go_test(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/podsafety",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/runtime_test.tsv",
 )

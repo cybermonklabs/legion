@@ -71,4 +71,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:tools/quality/cmd/quality/quality_test.tsv",
 )

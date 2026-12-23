@@ -1,0 +1,4 @@
+["TestAStoredEntryTheListenerCannotDecodeIsRefusedLoggedOnceAndCounted"]	300
+["TestAWritesLoggedErrorHoldsNoPartOfThePassword"]	300
+["TestAWritesOutcomeIsItsAnswersStatus"]	300
+["TestEachWriteIsAPutOfItsBodyToItsRoute"]	300

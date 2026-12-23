@@ -25,4 +25,5 @@ go_test(
         "//tools/quality/internal/diag",
         "//tools/quality/internal/testgit",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/replay/replay_test.tsv",
 )

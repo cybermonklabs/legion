@@ -29,6 +29,7 @@ go_test(
     data = ["//:.github/workflows/ci.yaml"],
     embed = [":runner"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/checks_inventory_test.tsv",
 )
 
 # keep
@@ -37,6 +38,7 @@ go_test(
     srcs = ["compare_test.go"],
     data = glob(["testdata/**"]),
     embed = [":runner"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/compare_test.tsv",
 )
 
 go_test(
@@ -44,4 +46,5 @@ go_test(
     srcs = ["events_test.go"],
     data = glob(["testdata/**"]),
     embed = [":runner"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/runner_test.tsv",
 )

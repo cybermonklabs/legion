@@ -1,0 +1,4 @@
+["TestARawLiteralsWriteIsReportedAtItsHead"]	300
+["TestAStaleEntryOfCoveredAboveIsReportedWhereTheCallerIs"]	300
+["TestAWriterCoveredAboveWithNoEntryIsReportedBelow"]	300
+["TestEveryHeldWriteIsCoveredByAStoreWrite"]	300

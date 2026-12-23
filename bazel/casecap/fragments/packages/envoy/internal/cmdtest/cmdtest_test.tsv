@@ -1,0 +1,11 @@
+["TestBuildChild"]	300
+["TestPrebuiltCommandDoesNotLogEnvironmentValues"]	300
+["TestPrebuiltCommandKeepsFlagBoundaries"]	300
+["TestPrebuiltCommandManifestNamesTheCommand"]	300
+["TestPrebuiltCommandManifestOfSeveralCommands"]	300
+["TestPrebuiltCommandSelection"]	300
+["TestPrebuiltRefusalChild"]	300
+["TestPrebuiltRefusalsDoNotRunHostGo"]	300
+["TestWaitExitGivesUpAtTheSharedWaitNamingTheProcess"]	300
+["TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst"]	300
+["TestWaitForOutputGivesUpAtTheSharedWaitNamingTheLine"]	300

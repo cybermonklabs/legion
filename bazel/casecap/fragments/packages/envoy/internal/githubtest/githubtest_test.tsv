@@ -1,0 +1,6 @@
+["TestAFakeSeesEachPathWithoutItsOwnPart"]	300
+["TestAFakesOwnURLsLeadBackToIt"]	300
+["TestARequestOnTheFakesURLItDidNotPlanForFailsTheTest"]	300
+["TestAStrangersRequestFailsNoTest"]	300
+["TestDescribeAuthorizationKeepsTheCredentialOutOfTheText"]	300
+["TestPathIsWhatTheFakeSees"]	300

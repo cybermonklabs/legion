@@ -222,6 +222,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_reearth_ygo//crdt",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
 )
 
 # MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
@@ -241,6 +242,7 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_measurements_test.tsv",
 )
 
 # The file the Bun tests of //packages/contracts read by relative path

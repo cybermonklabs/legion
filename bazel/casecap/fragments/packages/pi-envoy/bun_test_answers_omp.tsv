@@ -1,0 +1,40 @@
+["packages/pi-envoy/extensions/ask-nudge-omp.test.ts","the real omp ask self-check with ENVOY_ASK_NUDGE=off"]	900
+["packages/pi-envoy/extensions/ask-nudge-omp.test.ts","the real omp ask self-check with askNudge.enabled false in the session file"]	900
+["packages/pi-envoy/extensions/ask-nudge-omp.test.ts","the real omp ask self-check with no switch"]	900
+["packages/pi-envoy/extensions/dispatch-first-omp.test.ts","a session with Dispatch carries the dispatch-first skill once in every turn, after a compaction too"]	900
+["packages/pi-envoy/extensions/dispatch-first-omp.test.ts","a session without Dispatch configured carries no dispatch-first skill"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(a) a person's answer that appears after turn 1 is in turn 2, word for word"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(b) an answer that appears after a manual compaction is in the next turn"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(c) a task subagent does not receive its parent's answers"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(d) an answer, a reply to its comment, a comment on its document and a message to it are each in the list word for word"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(e) twelve items past 8,000 characters: the newest prefix and the left-out line with its count"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(f) a stalled answers route holds no top-level request for a second and is not read by a subagent"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(g) a Dispatch with no answers route: no line on the request, and no answers request on the next turn"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(h) a change in the list leaves the cached prefix byte for byte, and the list carries no cache anchor"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(i) a /btw side turn keeps its prompt last, carries the list the turn before it sent where it went, and starts no read; the turns around it carry the list"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(j) the handoff prompt stays last and carries the list the turn before it sent where it went; the turn after the handoff carries it"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(k) a remote compaction's request ends at its cut with no list, and the turn after it carries the list"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(l) two copies and an empty list: one answers request, and the request waits on that read alone"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(m) a remote compaction cut right after a delivered message ends at it with no list, and keeps no message past it"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(n) a remote compaction that keeps no tail carries no list, and the turn after it carries the list"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(o) a list with nothing new stays where it first went: later requests end with their own message and cache through it"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(p) after a compaction, a new answer, an edit and two retractions each go after the last message, and every request begins with the one before it"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(q) after a compaction, a 503, a recovery to an empty window and a list: the failure line once, nothing for the recovery, the list after the last message"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(r) a list placed, then a restart: the resumed process's first request carries it at its old place with its bytes"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(s) an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept, on each request until the take"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(t2) two builds: main's list from a cache whose items carry no targeted field keeps main's bytes on every request"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(t3) two builds, the cache taken away by an injected fault: this build's own read answers, the Send left out and every other item kept, on each request until the take"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(t4) two builds, a stale cache put in place by an injected fault and this build's read failing: the rule acts on the stale cache's items by id, the Send left out, on each request until the take"]	900
+["packages/pi-envoy/extensions/session-answers-omp.test.ts","(t5) two builds, the cache taken away by an injected fault and this build's read failing: the request carries the failure line, not main's list, and the session is told once"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(a) a 25-hour ask continues the turn once with its age, stays quiet a span less a second, through a resume and a move along the tree, and is named again a full span later"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(b) the run-end self-check lists each open ask with its formatted age"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(c) a mandatory stop (successful yield), whose reply ends on a tool call, makes no stop read and does not stamp cooldown"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(d) /fork mints a new session id and inherits none of the parent's cooldown"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(e) two loaded copies make one stop read, one continuation and one stamp"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(f) a session that answered ready_for_update makes no stop read or continuation until its next run"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(g) a hanging or 503 Dispatch never blocks turn end and leaves the ledger intact"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(h) ENVOY_STALE_ASK_HOURS=0 makes no stop read and never continues"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(i) a run with no UI (`omp -p`) makes no open-asks read and never continues"]	900
+["packages/pi-envoy/extensions/stale-asks-omp.test.ts","(j) switching to a new session while A's stop read is held leaks neither prompt nor stamp into B"]	900
+["packages/pi-envoy/extensions/worker-thread-session-omp.test.ts","every subagent of a nine-wide task call sends as its top-level session, the one on a worker thread too"]	900

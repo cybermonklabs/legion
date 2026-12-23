@@ -1,0 +1,12 @@
+["TestAChildThatHandlesSIGTERMEndsTheGraceWhenItsHeldReapComes"]	900
+["TestAChildThatHandlesSIGTERMRemovesItsLockBeforeTheRunEnds"]	900
+["TestAChildThatIgnoresSIGTERMIsKilledAfterTheGrace"]	900
+["TestAForkedHelperOfAStoppedCommandIsStoppedToo"]	900
+["TestAStoppedCommandGetsSIGTERMThenSIGKILLOverItsGroup"]	900
+["TestConfigureCancelMapsESRCHToErrProcessDone"]	900
+["TestEndedTellsAnExitOfTheCommandsOwnFromASignalsDeath"]	900
+["TestErrRecognizesAnOrdinaryExitAndErrWaitDelayButNothingElse"]	900
+["TestKilledCountsACancelWhoseSignalFailed"]	900
+["TestKilledIsWhetherTheContextsEndSignaledTheGroup"]	900
+["TestRunStartsThroughTheStarterAndIsDoneOnceTheExitIsRead"]	900
+["TestSaidPutsWhatACommandASignalEndedPrintedBeneathTheSignal"]	900

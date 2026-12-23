@@ -1,0 +1,6 @@
+["TestFromEnvNeedsEveryValue"]	900
+["TestReadFindsThisRunnersJobStart"]	900
+["TestReadOfARefusedCallIsAnError"]	900
+["TestReadWithNoJobOfThisRunnerIsAnError"]	900
+["TestWorkerStartIsTheRunnerWorkersStartAmongTheParents"]	900
+["TestWorkerStartWithNoRunnerWorkerIsAnError"]	900

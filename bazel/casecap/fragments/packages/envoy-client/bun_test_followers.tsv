@@ -1,0 +1,2 @@
+["packages/envoy-client/src/__tests__/followers.live.test.ts","dispatch followers, run by the real CLI against a real Dispatch","--comment prints the thread's writer and explicit follower, and neither once each left"]	900
+["packages/envoy-client/src/__tests__/followers.live.test.ts","dispatch followers, run by the real CLI against a real Dispatch","--issue prints the session the Envoy listener names as subscribed"]	900

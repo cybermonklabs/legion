@@ -27,4 +27,5 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/store/storetest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/independent/cmd/cmd_test.tsv",
 )

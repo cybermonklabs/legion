@@ -130,6 +130,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_test.tsv",
 )
 
 # The tests of cistore_test's //go:build memory files, in its build with that tag.
@@ -139,6 +140,7 @@ go_tagged_test(
     of = "cistore_test",
     deadline = 2400,
     tag = "memory",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
 )
 
 # keep
@@ -155,4 +157,5 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_alone_test.tsv",
 )

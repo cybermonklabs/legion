@@ -1,0 +1,7 @@
+["TestDeliveryLogIncludesDeliveryFields"]	300
+["TestLoggerErrorLevel"]	300
+["TestLoggerOutputsValidJSON"]	300
+["TestLoggerWithInstanceStampsEveryLine"]	300
+["TestTheCloudHandlerIsAtInfo"]	300
+["TestTheCloudHandlerWritesEachLevelAsItsSeverity"]	300
+["TestTheCloudHandlerWritesMessageTimeAndDurationsAsCloudLoggingReadsThem"]	300

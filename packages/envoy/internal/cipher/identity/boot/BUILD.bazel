@@ -80,6 +80,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/boot/boot_test.tsv",
 )
 
 # BOUNDARY lists every package of the envoy module with go list ./..., the declared go and module
@@ -107,4 +108,5 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/identity/boot/boot_boundary_test.tsv",
 )

@@ -38,4 +38,5 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/logtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/auth/auth_test.tsv",
 )

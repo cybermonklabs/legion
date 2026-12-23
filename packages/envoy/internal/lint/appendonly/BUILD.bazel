@@ -21,4 +21,5 @@ go_analysis_test(
         ":appendonly",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/lint/appendonly/appendonly_test.tsv",
 )

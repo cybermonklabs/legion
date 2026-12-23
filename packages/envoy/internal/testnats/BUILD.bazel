@@ -288,6 +288,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/testnats_test.tsv",
 )
 
 # The tests of testnats_test's //go:build natslive files, in its build with that tag.
@@ -302,6 +303,7 @@ go_tagged_test(
         "no-sandbox",
         "requires-network",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/testnats_natslive_test.tsv",
 )
 
 # The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
@@ -323,4 +325,5 @@ go_test_part(
     args = [],
     race = "off",
     tags = [],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/testnats_plain_test.tsv",
 )

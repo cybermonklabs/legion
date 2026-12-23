@@ -709,6 +709,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workflow/workflow_test.tsv",
 )
 
 # The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close

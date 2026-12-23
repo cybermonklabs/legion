@@ -1,0 +1,3 @@
+["TestAPackageOnlyTheServersTestsImportIsNotJudged"]	300
+["TestARuleThatCannotJudgeIsReported"]	300
+["TestATypeTheListLacksIsReportedInEachShape"]	300

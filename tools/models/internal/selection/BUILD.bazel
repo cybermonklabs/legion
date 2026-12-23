@@ -31,4 +31,5 @@ go_test(
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/selection/selection_test.tsv",
 )

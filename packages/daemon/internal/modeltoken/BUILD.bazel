@@ -27,4 +27,5 @@ go_test(
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/modeltoken/modeltoken_test.tsv",
 )

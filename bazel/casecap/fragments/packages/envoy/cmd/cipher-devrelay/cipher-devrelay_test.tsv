@@ -1,0 +1,6 @@
+["TestABrokerItCannotReachNamesNoCredentialTheURLCarries"]	300
+["TestABrokerRefusalPrintsNoCredentialItsWordsRepeat"]	300
+["TestATokenFileItCannotUseSendsNothing"]	300
+["TestDevStackEnrollsRequestsApprovesAndReleases"]	300
+["TestMachineApproveIsTheOnlySubcommand"]	300
+["TestUsageNamesNoCredentialTheEnvironmentURLCarries"]	300

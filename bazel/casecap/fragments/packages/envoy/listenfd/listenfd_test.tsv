@@ -1,0 +1,6 @@
+["TestAdoptClosesTheDescriptorWhenItFails"]	300
+["TestAdoptLeavesOnlyItsCloseOnExecCopy"]	300
+["TestAdoptRefusesTheZeroSocket"]	300
+["TestCheckAgainst"]	300
+["TestInspectAcceptsAListeningTCPSocket"]	300
+["TestInspectRefuses"]	300

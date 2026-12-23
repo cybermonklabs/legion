@@ -42,4 +42,5 @@ go_test(
         "//tools/moves/internal/splittest",
         "//tools/moves/internal/testrepo",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/internal/check/check_test.tsv",
 )

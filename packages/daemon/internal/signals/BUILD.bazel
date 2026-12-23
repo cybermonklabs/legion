@@ -23,4 +23,5 @@ go_test(
     deadline = 900,  # keep
     embed = [":signals"],
     tags = ["x86_64"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/signals/signals_test.tsv",
 )

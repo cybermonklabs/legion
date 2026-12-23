@@ -18,4 +18,5 @@ go_test(
         ":dispatchread",
         "//packages/envoy/internal/ciphertoken",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/dispatchread/dispatchread_test.tsv",
 )

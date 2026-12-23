@@ -1,0 +1,5 @@
+["TestRequireFindsTheProviderAmongProvidersOfOtherPackages"]	1800
+["TestRequireFindsTheProviderForThePackage"]	1800
+["TestRequireFindsTheProviderPassedAsTheProviderOption"]	1800
+["TestRequireRefusesAMissingProviderNamingComponentAndPackage"]	1800
+["TestRequireRefusesAProviderOfAnotherPackage"]	1800

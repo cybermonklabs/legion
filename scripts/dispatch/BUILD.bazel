@@ -25,6 +25,7 @@ bun_test(
     directory = "",
     overlay = API_GENERATED,
     script = None,
+    case_caps = "//bazel/casecap/fragments:scripts/dispatch/bun_test.tsv",
 )
 
 # Job test-arm64: the Dispatch census script's lint (`bunx biome check --error-on-warnings

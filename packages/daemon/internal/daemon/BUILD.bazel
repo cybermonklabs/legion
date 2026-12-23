@@ -380,6 +380,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
 )
 
 # The skill-scenario rig runs this executable with its own -test.run selection.
@@ -413,6 +414,7 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tools = ["tmux"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_group1_test.tsv",
 )
 
 # keep
@@ -431,6 +433,7 @@ go_test_part(
         "x86_64",
     ],
     tools = ["tmux"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_group2_test.tsv",
 )
 
 # Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
@@ -452,6 +455,7 @@ go_test_part(
         "x86_64",
     ],
     tools = ["tmux"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_group3_test.tsv",
 )
 
 # keep
@@ -470,6 +474,7 @@ go_test_part(
         "x86_64",
     ],
     tools = ["tmux"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_group4_test.tsv",
 )
 
 # keep
@@ -488,6 +493,7 @@ go_test_part(
         "x86_64",
     ],
     tools = ["tmux"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_group5_test.tsv",
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
@@ -515,6 +521,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
 )
 
 # The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
@@ -552,6 +559,7 @@ go_test_part(
         "requires-docker",
         "x86_64",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_nats_grant_servers_test.tsv",
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -604,6 +612,7 @@ go_test_part(
         "omp",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_plugin_pack_test.tsv",
 )
 
 # The step-models chain's live tests, which only the e2e build tag compiles
@@ -632,7 +641,7 @@ _STEP_MODELS_CHAIN_CAP = go_case_cap(
         "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },
     ["//bazel/go:wrapper.sh"],
-    None,
+    "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_step_models_chain_test.tsv",
 )
 
 # The inner and the legion and Dispatch binaries are built by Bazel. The test packs pi-envoy and

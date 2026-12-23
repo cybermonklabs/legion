@@ -1,0 +1,7 @@
+["TestAReleaseGivenBeforeTheStartPassesAtOnceThePodsFirst"]	300
+["TestAReleaseIsReadWithoutItsLineEndsAndBlanks"]	300
+["TestAStoreThatHoldsDataPassesAtOnceAndIsLeftAsItWas"]	300
+["TestAnEmptyJetStreamDirectoryIsAnEmptyStore"]	300
+["TestAnEmptyStoreTakesTheHubsBootstrapRelease"]	300
+["TestAnEmptyStoreWaitsUntilThePodsRelease"]	300
+["TestTheGateRefusesAMissingOrExtraArgument"]	300

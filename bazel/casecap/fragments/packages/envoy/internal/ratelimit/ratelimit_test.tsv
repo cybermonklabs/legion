@@ -1,0 +1,9 @@
+["TestAGivenBackRequestComesBackAfterALaterTake"]	300
+["TestAKeyFloodingItsOwnLimitSpendsNothingShared"]	300
+["TestARefusedTakeSpendsNothing"]	300
+["TestASharedRefusalSpendsNothingOfTheKeys"]	300
+["TestKeyedAllowsABurstThenOnePerEveryForEachKey"]	300
+["TestKeyedDropsOnlyFullBucketsAtItsBound"]	300
+["TestKeyedWaitAt"]	300
+["TestSetRatesAtKeepsEachKeysTokensAndSlowsItsRefill"]	300
+["TestSetRatesAtMovesTheSharedBucketAndItsRefusal"]	300

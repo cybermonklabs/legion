@@ -1,0 +1,13 @@
+["TestACopyStartedAsTheChildRunsAsTheChild"]	900
+["TestAProcessStartedAsTheChildStartsNoCopy"]	900
+["TestTokenAnswersTheChallengeWithThePodsTokenAndReturnsOnlyTheAccessToken"]	900
+["TestTokenFollowsNoRedirect"]	900
+["TestTokenHidesEndpointControlledErrorCodeAndChallengeName"]	900
+["TestTokenNamesNoPartOfTheEndpointsPassword"]	900
+["TestTokenRefusesAFailedSignInWithoutAToken"]	900
+["TestTokenRefusesAResponseLongerThanTheCap"]	900
+["TestTokenRefusesAnAccessTokenThatIsNotOneLine"]	900
+["TestTokenRefusesAnEmptyServiceAccountTokenFile"]	900
+["TestTokenSignsInOnEveryRun"]	900
+["TestTokenTakesNoProxyFromTheEnvironment"]	900
+["TestTokenTrustsNoTLSRootFromTheEnvironment"]	900

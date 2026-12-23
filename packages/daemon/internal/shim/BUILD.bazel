@@ -99,6 +99,7 @@ go_test(
         "//packages/envoy/testexec",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shim/shim_test.tsv",
 )
 
 # The sources of this package and of every package of this repository it imports, the workspace's

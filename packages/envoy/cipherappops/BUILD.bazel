@@ -15,4 +15,5 @@ go_test(
         ":cipherappops",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cipherappops/cipherappops_test.tsv",
 )

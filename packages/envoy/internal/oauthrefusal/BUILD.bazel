@@ -24,4 +24,5 @@ go_test(
         ":oauthrefusal",
         "@org_golang_x_oauth2//:oauth2",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/oauthrefusal/oauthrefusal_test.tsv",
 )

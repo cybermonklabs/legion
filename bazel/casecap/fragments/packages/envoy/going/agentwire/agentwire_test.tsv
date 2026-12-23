@@ -1,0 +1,5 @@
+["TestAFramePastItsLimitIsRefusedAtItsHeader"]	300
+["TestAFramesCallIsBoundedAsAStepsFramesAre"]	300
+["TestEveryCallBoundsRequestAndAnswerFrames"]	300
+["TestTheClientSpeaksTheContract"]	300
+["TestWriteFrameDoesNotReportAShortWriteAsSuccess"]	300

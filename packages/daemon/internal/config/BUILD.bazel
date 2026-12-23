@@ -166,4 +166,5 @@ go_test(
         "//packages/envoy/testexec",
         "@io_k8s_api//core/v1:core",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/config/config_test.tsv",
 )

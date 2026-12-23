@@ -14,6 +14,7 @@ go_test(
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/modelreplay/deliverypromise/deliverypromise_test.tsv",
 )
 
 # Job test-arm64: the delivery-promise model's run as tests/models/matrix-leg.sh runs it: `models

@@ -15,4 +15,5 @@ go_test(
     ],
     embed = [":logging"],
     deps = ["//packages/envoy/internal/logtest"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/logging/logging_test.tsv",
 )

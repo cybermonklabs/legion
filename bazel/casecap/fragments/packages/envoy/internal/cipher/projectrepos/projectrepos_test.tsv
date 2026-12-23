@@ -1,0 +1,10 @@
+["TestARefusalsCodeIsQuotedAtMostSixtyFourBytes"]	300
+["TestARefusedAnswerIsQuotedAtMostSixtyFourBytes"]	300
+["TestProjectRepositoriesClientAsksDispatchEveryTime"]	300
+["TestProjectRepositoriesClientAsksNothingWithoutItsToken"]	300
+["TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn"]	300
+["TestProjectRepositoriesClientGivesUpAfterTwoSeconds"]	300
+["TestProjectRepositoriesClientReadsDispatchsList"]	300
+["TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer"]	300
+["TestTheReadNamesItself"]	300
+["TestTheRepositoryAnswerIsTheListTheIssuesResolveTo"]	300

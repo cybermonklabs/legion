@@ -131,4 +131,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/listenertest/listenertest_test.tsv",
 )

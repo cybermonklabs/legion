@@ -158,4 +158,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/helper/helper_test.tsv",
 )

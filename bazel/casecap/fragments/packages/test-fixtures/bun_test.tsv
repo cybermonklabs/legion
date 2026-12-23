@@ -1,0 +1,41 @@
+["packages/test-fixtures/src/deadline.test.ts","the declared guard wins over any command-line --timeout"]	300
+["packages/test-fixtures/src/deadline.test.ts","useRowGuard gives a row its own deadline; a row without it gets the command's guard"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","classifies a file by its path under the root, not by the root's own"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","does not read a committed vector, as its comment says"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","does not see a call whose literal is on a line of its own, as its comment says"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","does not see a header written whole, as its comment says"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","does not see a secret handed through a variable that names none, as its comment says"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","does not see a write whose path names no secret, as its comment says"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a camel-case secret key"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a camel-case token"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a capability key"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a password key"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a plain bearer"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a quoted token key"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a secret built around a name"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a stand-in broker's access token"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a stand-in's registration secret"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a token file Bun writes"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a token file whose path a call joins"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a token file written with no mode"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a word-built capability in a 0600 file"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds a word-built token in an environment variable"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","finds an API key"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a claim token in snake case"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a claim token, which names a role"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a list's cursor"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a random call"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a refused value, exempted"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a short value, never held"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a ternary's branch, which is no key"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves a value exempted on the line above"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves the helper"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","leaves the helper's value in a file"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","reads the helpers under e2e/rig.ts"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","reads the helpers under scripts/rig.mts"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","reads the helpers under test/stand-in.tsx"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","reads the helpers under tests/stand-in.js"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","reads the helpers under tests/stand-in.ts"]	300
+["packages/test-fixtures/src/fixture-secret.test.ts","wordBuiltFixtureSecrets","refuses a root that holds no test source"]	300
+["packages/test-fixtures/src/postgres.test.ts","a creation and a drop that both fail name the owned database where Bun prints the error, and no URL or password"]	300
+["packages/test-fixtures/src/postgres.test.ts","a server variable that holds no URL is refused without printing it"]	300

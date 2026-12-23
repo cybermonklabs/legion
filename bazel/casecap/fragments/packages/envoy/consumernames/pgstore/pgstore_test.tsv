@@ -1,0 +1,6 @@
+["TestASentinelsFamilyRoundTrips"]	300
+["TestAStoreIsMadeOnlyForAFamilyItCanKeep"]	300
+["TestEachStoreKeepsTheRecordContract"]	300
+["TestPGStoresOfSeveralFamiliesShareARealPostgresDatabase"]	300
+["TestStoresOfSeveralFamiliesShareOneDatabase"]	300
+["TestThePGStoreWritesAndReadsOnlySelfKeyedRecords"]	300

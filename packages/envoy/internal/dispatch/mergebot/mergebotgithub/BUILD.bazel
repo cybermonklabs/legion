@@ -72,4 +72,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/mergebotgithub/mergebotgithub_test.tsv",
 )

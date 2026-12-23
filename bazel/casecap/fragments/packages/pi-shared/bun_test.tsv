@@ -1,0 +1,685 @@
+["packages/pi-shared/src/accept-user-turn.test.ts","a frame no person's direct Send or Aside could be is never recorded or accepted"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","a person's message on an issue is never recorded or accepted, and keeps its card"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","a session with no Dispatch records the attempt and keeps the card without a word"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","an accept answering without the stored body keeps the card"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","an accept that landed with no answer keeps the card under its own reason"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","an attempt this session already handled is never accepted twice"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","does not ask Dispatch to accept when the recipient moves during configuration"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","keeps the record when the accept fails, and the frame keeps its card"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","measures receipt to accept after the handled write and Dispatch setup"]	300
+["packages/pi-shared/src/accept-user-turn.test.ts","records the attempt before it asks Dispatch, and injects the stored body"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a follow-up recorded after later turns takes the position after the newest turn, keeps its id, and replays after them"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a history page uses the replay's UTF-8 array budget and pages a byte cut without rereading the ring (record)"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a history page uses the replay's UTF-8 array budget and pages a byte cut without rereading the ring (restore)"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a page edge inside a run of rows its host placed itself brings each row once, at the place the host gave it"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a page edge inside a run of rows stamped in one millisecond brings each row once, a millisecond after the row before it (committed live)"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a page edge inside a run of rows stamped in one millisecond brings each row once, a millisecond after the row before it (restored from the journal)"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a page whose bodies are being read cannot reply after the conversation is replaced"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a report recorded after a partial restore's walk stands above the reports the walk placed, at an `at` no other row holds"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a restore after a compaction's cut shows every written turn once, in the order the session wrote it, as a restart does (a full ring)"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a restore after a compaction's cut shows every written turn once, in the order the session wrote it, as a restart does (a ring with room)"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a restore after a compaction's cut while a viewer watches places the turns before anything shows them"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a restore seeds the newest turn, which outlives the ring, and a page from the transcript gives a moved message the position live gave it"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a tool result behind the cut stays readable, where the transcript wrote it before the turn a restore moved"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","a viewer is armed only once the whole transcript can be read, and is never shown a place it would change"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","an empty replay tail can page a single over-budget frame without losing older turns"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","foreign, altered, missing-anchor, and reset cursors receive no answer"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","frame arrays accept exactly the byte cap, including brackets and any replay tail"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","history control accepts only a bounded, nonempty cursor with the history type and version"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","history prefers retained live content, fills from the transcript, and reaches the first frame"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","indexed history reads bodies only until the page reaches its byte budget"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","native stream IDs use a host's identity instead of its live or transcript clock"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","rows stamped in one millisecond cross the ring and page count cuts without missing or repeating an identity"]	300
+["packages/pi-shared/src/agent-stream-history.test.ts","the first watch of a replacement publisher can recover a turn it never recorded"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a changed command list is published at once, and an unchanged one is not"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a command list keeps each typable name once"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a command name holding a control character is not offered"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a huge tool output is cut to the cap before it leaves the session"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a message the host did not stamp stands a millisecond after the row before it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a picture a person's message carried is the shared placeholder, never its bytes"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a streamed assistant reply is one message the viewer can key by id"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","a tool call and its result travel as separate frames sharing a tool call id"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","an unwatched session neither publishes nor answers a replay, and answers once armed"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","caps the command count and description, and drops a name it would change"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","equal timestamps keep the first insertion order through delayed snapshots and backfill"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","replay keeps the newest frames inside its byte budget, oldest first"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","the journal commits a settled snapshot without republishing an unchanged position"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","the journal moves a settled snapshot at 40 written after a row at 50 to a millisecond after that row"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","the journal moves a settled snapshot at 50 written after a row at 50 to a millisecond after that row"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","the session's commands are the last frame of a replay inside its UTF-8 budget"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","the session's commands keep the replay inside its byte budget however their text escapes"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","the watch window expires, and a fresh viewer re-arms it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","AgentStreamPublisher","token deltas coalesce, and the settled message is always published"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","is tagged, its heading then its body, live, replayed and restored"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","names a person's message by who wrote it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","names an issue's message by who wrote it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","names an untitled session's message by who wrote it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","names another session's message by who wrote it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","of a million characters is published within a second"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","that holds no Dispatch message is the card it is, untagged"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","whose body Dispatch cut is tagged, the cut words its body and the note a part of its own"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a card that delivers a Dispatch message","whose picture comes before its text keeps the body the second part"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a full journal walk after compaction places a row cut off from the rows before it after them"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a large newest event stays in replay alongside the session header"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a message the host has settled","is not reopened by the updates that arrive after its end"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a message whose host stream id is empty","keeps two assistant messages of different times apart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a message whose host stream id is empty","keeps two user messages of different times apart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a correction made while nobody watches marks the replay stale through it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a draft a partial restore's walk places stands after a draft a viewer has read"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a draft its host places moves past a row the journal then places at its place (moved by its host)"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a draft its host places moves past a row the journal then places at its place (placed by its host)"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a message that supersedes a copy names it on its frames and the ring keeps it alone"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a partial restore while a viewer watches moves a draft the viewer has read past the transcript rows the walk places at its place"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a report the host never writes shares its place with no row, before the rows after it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a report with no time keeps its slot when it is recorded again"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a row a live frame carried gets no second frame when a catch-up reads it again"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a row a millisecond after a row of its own millisecond is published once when its commit leaves it there"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a row its host placed itself carries that place as `at`, a row it has not placed yet stands after it, and a correction moves that place"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a row the host hands over before its journal holds it moves to the place its commit gives it, as a restart places it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a row the journal holds with no time stands a millisecond after the row before it, live, in a replay and after a restart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a row with no time the journal does not hold yet keeps its slot when it is recorded again"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","a tool result the journal holds carries the place the conversation order gives it, not its stamp, live, in a replay and after a restart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","rows a host without a journal hands over in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","rows a journal holds in one millisecond each stand a millisecond after the row before, live, in a replay and after a restart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a row's place in the conversation","rows handed over before the journal holds them stand one after another, never at one place"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","is a plain user message where the delivered message has a body that is no text"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","is a plain user message where the delivered message has a note that is no text"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","is a plain user message where the delivered message has an empty sender"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","is a plain user message where the delivered message has no sender"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","is the card frame, its heading first, tagged as the caller says"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","keeps a body past a user part's cap whole, and a million characters within a second"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","keeps an empty body the second part, and reads none of the content"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a runtime's user message that carries a delivered message","names no sender on a user message that is no card"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","keeps the messages the ring itself would hold when one turn is recorded twice"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","keeps the newest messages within the ring's bound, and the replay within its bytes"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","keeps the turn this process recorded when a later turn takes the ring past its bound"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","keeps the turn this process recorded when the fill itself reaches the bound"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","keeps what a restored tool result said, though the host blanks its object later"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","leaves a ring that holds a twice-recorded turn where the running session's ring does"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","leaves a slot the ring holds behind the slots the fill brings back"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","of an empty transcript keeps nothing: the session replays as a fresh one does"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","publishes none of them, even while a viewer is attached"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","reads the body of no assistant message but those its bound kept, once each"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a session this process takes up with turns already in its transcript","replays them as the frames the process that ran them recorded"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a user turn a Dispatch message became","carries the id it was recorded with on every later frame of that message and in the replay"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a user turn a Dispatch message became","goes with the conversation when the session is replaced"]	300
+["packages/pi-shared/src/agent-stream.test.ts","a user turn a Dispatch message became","keeps two tagged user messages stamped in the same millisecond apart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","a runtime event is a single version-1 text message with a separate origin"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","an agent's copy of a shell report supplies no second Dispatch take"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","keeps a long Envoy card intact inside the replay byte budget"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","keeps one slot for a card that names no id, though the host hands its end as a copy"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","keeps two cards that name no id, stamped in one millisecond, apart"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","names a picture it carries, never its bytes"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","names the agent that sent it, and a short message's words from its summary"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","shows a Dispatch event's card, and any card with no words of a sender, whole and verbatim"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","shows a card whose message is empty whole and verbatim"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","streams in its place as a user message saying who sent it and the whole of what they wrote"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an Envoy card the session displays","writes the note a card adds under the words it brings"]	300
+["packages/pi-shared/src/agent-stream.test.ts","an unwatched session","does not read a streaming message's content until someone asks for it"]	300
+["packages/pi-shared/src/agent-stream.test.ts","caps native events only at the serialized replay byte limit"]	300
+["packages/pi-shared/src/agent-stream.test.ts","journal event positions and displayed times survive an earlier history page"]	300
+["packages/pi-shared/src/agent-stream.test.ts","keeps a 109,033-character native event body whole live and on restored replay"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the model that produced an assistant turn","caps an oversized combined model before it leaves the session"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the model that produced an assistant turn","carries none when the host names an empty provider or an empty model"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the model that produced an assistant turn","carries none when the host names only one of the pair"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the model that produced an assistant turn","combines provider and model from the host message onto the published frame"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the model that produced an assistant turn","never reaches a user message, even when its host object names one"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the model that produced an assistant turn","switches with the session's own model on the next turn"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the projection of an Envoy card","gives a Dispatch message's author and body, and no sender's words, for its card"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the projection of an Envoy card","gives the part a Dispatch message's card holds, with the note that says so"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the projection of an Envoy card","names an agent's message by its sender, with its words and its note under them"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the projection of an Envoy card","reads a card of a million characters within a second"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the projection of an Envoy card","reads no card in text that opens with no card"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the replay budget","is measured in the bytes NATS counts, not in characters"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session this publisher serves","numbers every frame of a later process above every frame of an earlier one, across resets"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session this publisher serves","takes none of the previous conversation into a new branch"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session this publisher serves","takes none of the previous conversation into a new session"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","a clear goes with the conversation when the session is replaced"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","as cleared unwatched, goes to a viewer once it is attached, in the reading's place"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","as kept unwatched, goes to a viewer once it is attached"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","carries no record of the reading when the caller gives none"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","goes with the conversation when the session is replaced"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is cleared before any reading, since a page may still draw an earlier process's ring"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is cleared once, however many answers of no window follow"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is cleared when the host answers a window of zero"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is cleared when the host answers no usage"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is not sent for a reading a viewer would draw a false ring from"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is sent again after a clear, even when it reads as the reading before the clear"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","is sent for tokens the host reports without a percentage"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","keeps the interval an unchanged reading went out in"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","reaches a viewer as the newest reading, and an unwatched session sends none"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","rides in every replay between the settings and the commands"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","takes its room from the command list, not from the replay's budget"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's context usage","takes the clearing frame's room from the command list too"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's settings","are published only when they change, and only while a viewer is attached"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's settings","as kept unwatched, go to a viewer once it is attached, with the command list after them"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's settings","go with the conversation when the session is replaced"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's settings","keep 5,000 models whole beside the longest escaped command list, inside the replay budget"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's settings","name a model exactly as the host does, however long its id"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's settings","ride in every replay after the history and before the commands, which stay last"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's turn state","a turn state equal to the slot publishes nothing"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's turn state","a turn state opens every replay's tail, before the settings, the context and the commands, which stay last"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's turn state","a turn state that differs is published at once to a watched session, kept unpublished otherwise, and sent to a viewer that arms the publisher"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's turn state","reset forgets the turn state, and the sequence keeps rising"]	300
+["packages/pi-shared/src/agent-stream.test.ts","the session's turn state","the commands keep the prefix that fits the budget after the turn frame"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a 409 refusal keeps its stable code through a key no schema names"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a 502 refusal keeps its stable code through a key no schema names, and is the daemon's own answer, which is handed back rather than retried for ten minutes"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a body that drops a field the plugin reads, or carries one of a type the contract does not describe, is refused by the path of the field that is wrong"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a coded refusal of an outage's status and a 4xx with no code are the daemon's answer, and a page whose status is no outage is not retried"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a completion naming returnTo without the verdict fail is refused before it goes"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a controller registers on the claim route with its capability and reads the controller's answer"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a fetch that got no answer from the daemon (Bun 1.3, a name that did not resolve) is read as unreachable and its ready asked again"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a fetch that got no answer from the daemon (Bun 1.3, refused) is read as unreachable and its ready asked again"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a fetch that got no answer from the daemon (Bun 1.3, reset) is read as unreachable and its ready asked again"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a fetch that got no answer from the daemon (Bun 1.4, a name that did not resolve) is read as unreachable and its ready asked again"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a fetch that got no answer from the daemon (Bun 1.4, refused) is read as unreachable and its ready asked again"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a fetch that got no answer from the daemon (Bun 1.4, reset) is read as unreachable and its ready asked again"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a field of an answer schema the declared read set does not name is optional"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a field the consumer sources read of its own parent is in the declared read set"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a give-up selection of both forms or neither, and a discard with no reason, are refused before any request"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a non-success answer that is not the daemon's refusal names both contracts and the body's length and quotes no part of it"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a proxy's page answering 408 is an outage the restart retry waits out, dropped"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a proxy's page answering 429 is an outage the restart retry waits out, refused"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a proxy's page answering 500 is an outage the restart retry waits out, dropped"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a proxy's page answering 502 is an outage the restart retry waits out, dropped"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a proxy's page answering 503 is an outage the restart retry waits out, dropped"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a proxy's page answering 504 is an outage the restart retry waits out, dropped"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a ready answered 429 with Retry-After \"0\" waits [ 1000, 1000 ] between its attempts"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a ready answered 429 with Retry-After \"120\" waits [ 30000, 30000 ] between its attempts"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a ready answered 429 with Retry-After \"5\" waits [ 5000, 5000 ] between its attempts"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a ready answered 429 with Retry-After undefined waits [ 1000, 1000 ] between its attempts"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a ready carrying the capability report is the daemon's golden ReadyRequest, field for field"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a ready retried on a 5xx says its failures on the host's writer, and once the host's signal aborts it says nothing and sends no retry"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a record read answers undefined for RECORD_NOT_FOUND and throws for every other refusal"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a record read encodes the claim query and omits it when no claim is given"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal carries its status and the daemon's sentence"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal from a build above the daemon says the daemon is older than this build"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal from a build below the daemon says the process waits for its replacement"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal of a stale request is shown with its code and sentence after one request, and is never retried"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal of an answer carrying no contract says the daemon stated none"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal raised on the retry of a dropped attempt says the earlier attempt may have been applied"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refusal whose body is not the daemon's refusal shape keeps its status and says so"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refused pause and a refused resume surface the daemon's code and sentence from its goldens"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a refused plan surfaces its code and every reason in its sentence"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a row and a settings key an entry fixture adds are in the daemon's table for both censuses"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a state from a daemon a release ahead parses without its unknown top-level and nested fields, and read_record reads the record out of it"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a status write with no expectedSequence, or one below 1, is refused before any request"]	300
+["packages/pi-shared/src/daemon-client.test.ts","a workflow refusal surfaces its stable code and message"]	300
+["packages/pi-shared/src/daemon-client.test.ts","activity accepts only the daemon's retired-claim refusal as an ended claim"]	300
+["packages/pi-shared/src/daemon-client.test.ts","activity posts the claim wire's report and accepts only the empty 204"]	300
+["packages/pi-shared/src/daemon-client.test.ts","an answer whose field carries a type the contract does not describe is refused"]	300
+["packages/pi-shared/src/daemon-client.test.ts","an answer with every field no plugin code reads left out is read whole"]	300
+["packages/pi-shared/src/daemon-client.test.ts","every answer the client parses is a row of the daemon's table, and every row is parsed"]	300
+["packages/pi-shared/src/daemon-client.test.ts","every key legionSettings types is a scalar, so no path below a typed key is typed"]	300
+["packages/pi-shared/src/daemon-client.test.ts","every name the declared read set holds is read by the consumer sources"]	300
+["packages/pi-shared/src/daemon-client.test.ts","every path of the declared read set names a field of its answer schema"]	300
+["packages/pi-shared/src/daemon-client.test.ts","every request states this build's contract, a GET included"]	300
+["packages/pi-shared/src/daemon-client.test.ts","legionSettings passes a key it does not name through, and keeps it whole"]	300
+["packages/pi-shared/src/daemon-client.test.ts","owed posts the claim's question and reads the daemon's answer through its contract"]	300
+["packages/pi-shared/src/daemon-client.test.ts","pod release confirmations keep validated records separate from the warning header without retry"]	300
+["packages/pi-shared/src/daemon-client.test.ts","posts every Stage 3 workflow request through its matching route"]	300
+["packages/pi-shared/src/daemon-client.test.ts","reads the daemon's state over a bodyless GET"]	300
+["packages/pi-shared/src/daemon-client.test.ts","ready and exit post the claim wire's requests and accept only the empty 204"]	300
+["packages/pi-shared/src/daemon-client.test.ts","refuses a registration answer that drops a field the daemon API contract requires, without quoting its secret"]	300
+["packages/pi-shared/src/daemon-client.test.ts","register_plan's answer keeps each task's needs and the tasks its version added"]	300
+["packages/pi-shared/src/daemon-client.test.ts","registers with the claim wire's request and returns the claim the daemon issued"]	300
+["packages/pi-shared/src/daemon-client.test.ts","reportDefect and withdrawDefect post the contract's requests to the defect routes and read the daemon's answers"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's contract is read from the header, and no body is parsed"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's own refusal answering 408 with no code is its answer, handed back at once"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's own refusal answering 429 with no code is its answer, handed back at once"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's own refusal answering 500 with no code is its answer, handed back at once"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's own refusal answering 502 with no code is its answer, handed back at once"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's own refusal answering 503 with no code is its answer, handed back at once"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the daemon's own refusal answering 504 with no code is its answer, handed back at once"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the registered controller mints its grant with the session form that names no tree"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the registration, the grant and the handoff completion are read whole when each carries a key no schema names, and the key is not in the value"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the release records are read by a POST carrying the claim's token and secret, and a list the daemon left out is refused"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the settings keys answers.json types at the daemon's own contract are the keys legionSettings types"]	300
+["packages/pi-shared/src/daemon-client.test.ts","the state and record reads present the reader's secret with its claim, and no other request does"]	300
+["packages/pi-shared/src/daemon-client.test.ts","turn outcome accepts only the retired-claim refusal without inventing an outcome"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a /clear after the latest compaction starts the live context after its boundary"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a /clear before the latest compaction leaves the live context to the compaction"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a /clear on a branch with no compaction starts the live context after its boundary"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a Dispatch configuration that cannot be read leaves the delivery its text"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a branch's live context starts at the latest compaction's first kept entry and reads nothing else of an entry before it"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a compaction whose first kept entry does not stand before it on the branch starts the live context at the compaction"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a delivered card carries its pictures as image blocks after the text that names them"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a delivery leaves the session's pictures as they were: the caller adds what it showed once the host took it"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a delivery with no pictures, or no Dispatch to read them from, stays text"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a person's own turn keeps their text exactly, with their pictures beside it"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a picture Dispatch cannot serve is named and costs the delivery neither its text nor its other pictures"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","a transcript's pictures are those its results and cards name as shown and a person's turn fully carries"]	300
+["packages/pi-shared/src/delivery-pictures.test.ts","with neither a compaction nor a /clear the live context is the whole branch"]	300
+["packages/pi-shared/src/dispatch-user-turn.test.ts","typedInputReply","a non-withdrawn prompt or command still returns its output"]	300
+["packages/pi-shared/src/dispatch-user-turn.test.ts","typedInputReply","a withdrawn input gets no reply, even when the host returns output"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C2"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C3"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C4"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C5"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C6"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C7"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C8"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockCandidates: C9"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P1"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P10"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P13"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P2"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P3"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P4"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P5"]	300
+["packages/pi-shared/src/git-lock-paths.test.ts","lockPaths: P8"]	300
+["packages/pi-shared/src/git-lock.test.ts","ends with telling the issue's architect"]	300
+["packages/pi-shared/src/git-lock.test.ts","is word for word the note the daemon renders for the same lock and age"]	300
+["packages/pi-shared/src/git-lock.test.ts","keeps its tmux sentence"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a line break: git's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a line break: jj's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: a cut-off git opening before git's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: a cut-off jj opening before jj's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: both reports of one lock, two lines"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: git's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: jj's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: two locks git names on one line"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds a single quote: two locks jj names on one line"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds the report's opening: git's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names a lock whose path holds the report's opening: jj's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names each git lock the output reports that is still there, with how long ago it was written"]	300
+["packages/pi-shared/src/git-lock.test.ts","names how long the launcher's sweep takes"]	300
+["packages/pi-shared/src/git-lock.test.ts","names the lock after a report of another errno"]	300
+["packages/pi-shared/src/git-lock.test.ts","names the lock and tells the role to run the command again"]	300
+["packages/pi-shared/src/git-lock.test.ts","names the longer lock when the suffix after its nested opening is a lock too: git's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","names the longer lock when the suffix after its nested opening is a lock too: jj's report"]	300
+["packages/pi-shared/src/git-lock.test.ts","offers no pod replacement and no advice to keep the lock"]	300
+["packages/pi-shared/src/git-lock.test.ts","says nothing of output that names no lock, or names one already gone"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a failing jj surfaces its command and stderr"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a jj that fails on a stale git lock names it, its age, and when it goes"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a phase the role left, completed with no report, sends @- alone for the daemon to answer"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a phase the role works with no report is refused naming the report"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a record that names no completion phase is refused before the workspace is read, wherever the issue stands"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a report naming no head, or one of another shape, leaves those three without a commit"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a resumed agent reads its delivered step and skips another task that waits for it"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a reviewer whose review moved its issue on sends its review report and the head it names"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a reviewer whose step runs beside the tester's, while its issue stands in testing, sends its review report and the head it names"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a role of the deployment sends the commit the workspace stands on"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a step run on another role's claim reads the working copy of the task that claim runs"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a task beyond its deleted branch's merged head is told to preserve and move its own working copy"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a task's deleted branch uses its own merged pull request, not the issue's or another task's"]	300
+["packages/pi-shared/src/handoff-record.test.ts","a tester whose issue moved on to reviewing sends its test report"]	300
+["packages/pi-shared/src/handoff-record.test.ts","against a real jj workspace that is a git worktree, the implementer's report answers a commit made with git commit and pushed with git push"]	300
+["packages/pi-shared/src/handoff-record.test.ts","against a real jj workspace whose branch was deleted at origin, the implementer's report names the merged head it stands on, refuses the push without a merge, and names the merged head from a later commit"]	300
+["packages/pi-shared/src/handoff-record.test.ts","against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a report naming another commit, and names @- once it is pushed and named"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer at the merged head of its deleted branch whose report names another head is refused naming the head to set, with no push"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer at the merged head whose branch is still on origin without @- is refused naming the push"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer standing on another commit than the merged head of its deleted branch is refused naming that head"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer standing on the merged head of the branch GitHub deleted sends it as its report names it"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer whose @- is not on its branch at origin is refused naming the push and the report"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer whose pull request merged and whose report names no readable head is refused naming what to write, before the workspace is read"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer whose pushed @- its report does not name is refused naming the head to set"]	300
+["packages/pi-shared/src/handoff-record.test.ts","an implementer whose report names no readable head is refused naming what to write, wherever its phase stands"]	300
+["packages/pi-shared/src/handoff-record.test.ts","every completion phase the daemon names, wherever the issue stands: a phase the issue has left runs no workspace check, and reads its head from its report"]	300
+["packages/pi-shared/src/handoff-record.test.ts","every file-backed role sends its report and the head it names"]	300
+["packages/pi-shared/src/handoff-record.test.ts","every other completion sends the commit the workspace stands on, and any report it is given for the daemon to judge"]	300
+["packages/pi-shared/src/handoff-record.test.ts","the branch head is the issue bookmark at origin, and empty when the remote has no such branch"]	300
+["packages/pi-shared/src/handoff-record.test.ts","the implementer of a second task completes on its own branch"]	300
+["packages/pi-shared/src/handoff-record.test.ts","the implementer's round sends its report and the pushed @- it names"]	300
+["packages/pi-shared/src/handoff-record.test.ts","the pane sends for the phase the daemon names for the claim, not one the role and the issue's phase give"]	300
+["packages/pi-shared/src/handoff-record.test.ts","the step's working copy agrees with the daemon fixture"]	300
+["packages/pi-shared/src/handoff-record.test.ts","the workspace and a well-formed issue key are required before jj is asked"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","answer a message by its timestamp and tag, never by an earlier message's tag alone"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","answer the same for one user message whichever extension asks first"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","are each the first user message with their text; other text and a later repeat are not"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","are found by the tag the host kept, whatever their text became"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","are never an assistant's message"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","are not looked for once the session's run ends"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","belong to the session they were sent into"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","include the skill prompt a typed /skill: became, found by its tag"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","of a session the process no longer serves are forgotten whole"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","sent as typed input are found by their tag alone, never by a message's text"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","sent as typed input are still found by their tag after the session's run ends"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","sent as typed input leave the record once the host answers that nothing was submitted"]	300
+["packages/pi-shared/src/injected-user-turns.test.ts","the user turns sent into a session","tell apart two tagged messages the host stamped in the same millisecond"]	300
+["packages/pi-shared/src/interface.test.ts","the Envoy plugin interface","a second publisher at another version warns once naming both versions and both entries, and does not join"]	300
+["packages/pi-shared/src/interface.test.ts","the Envoy plugin interface","a second publisher at the same version joins, and the instance it pushes is reachable through the first publisher's object"]	300
+["packages/pi-shared/src/interface.test.ts","the Envoy plugin interface","carries the startup-turn mark unsent, then sent, cleared only by the session it names and only at this build's version"]	300
+["packages/pi-shared/src/interface.test.ts","the Envoy plugin interface","is created by whoever touches it first, and a later publisher joins that same object with the consumer's state intact"]	300
+["packages/pi-shared/src/interface.test.ts","the Envoy plugin interface","names the symbols the daemon's probe reads from globalThis, the old package's marker among them"]	300
+["packages/pi-shared/src/interface.test.ts","the Envoy plugin interface","reads absent until an Envoy entry published, mismatch for another version with the first publisher, and present otherwise"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 400 at claims/register is logged and stops the agent, claiming nothing"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 403 at claims/register after the host's signal aborted writes nothing on the host's log"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 403 at claims/register is logged and stops the agent, claiming nothing"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 408 at claims/ready is sent again, and the boot goes on to the claim once ready answers"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 408 at claims/register is logged and rejects without stopping"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 409 at claims/register is logged and stops the agent, claiming nothing"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 429 at claims/ready is sent again, and the boot goes on to the claim once ready answers"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 429 at claims/register is logged and rejects without stopping"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 4xx at claims/ready is not retried: one ready, then the agent stops, with no regain listener and no claim, whatever turn the registered signal reports"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 500 at claims/ready is sent again, and the boot goes on to the claim once ready answers"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 500 at claims/register is logged and rejects without stopping"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 501 at claims/ready is sent again, and the boot goes on to the claim once ready answers"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 501 at claims/register is logged and rejects without stopping"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 503 at claims/ready is sent again, and the boot goes on to the claim once ready answers"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 503 at claims/register after the host's signal aborted writes nothing on the host's log"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 503 at claims/register is logged and rejects without stopping"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 5xx at claims/ready after the host's signal aborted is not retried, says nothing and stops nothing"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a 5xx at claims/register is logged and rejects without stopping; a request that never reached the daemon rejects unlogged"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a boot that gets no first turn claims at the bound"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a claim 503 whose claim stands is told from one that wrote nothing, and each wait hands its 503 to the log"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a claim a person waits on gives up after its counted attempts, throwing the listener's 503; the control, with no bound, lands"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a claim the listener answers 503 is claimed again after a growing wait, and the session is not stopped; the claim lands on the try after the 503s end"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a claim the listener refuses is logged naming the claim token and what stop does, then stops the agent — after the daemon has been told ready"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a first turn that started before the boot registered its signal is not lost, and the name is taken once ready has answered"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a first turn that starts while claims/ready is still being retried is not lost, and the name is taken as soon as ready answers"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a host that stops while a 503 claim waits to be made again claims no more and stops nothing"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a regain whose claims/ready answers after the host's signal aborted writes nothing, and a regain after the abort sends no ready; the control with no abort writes both lines"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a regain whose claims/ready fails after the host's signal aborted writes nothing on the host's log; the control with no abort writes each failure"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a subscription made again on a 503 logs its own words and doubles its wait"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","a worker stops when a conditional claim answers 500 for an unreadable role"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","control: a claim the listener refuses with any other status still stops the session at once, with no retry"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","control: a registration that replaces no session claims naming none"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","registers, runs afterRegister, records the capability, then readies without a capability report, registers the regain listener and readies again on a regain of its role, and claims the role last, at the session's first turn"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","the bound is 30 seconds, moved by one variable, which honours 0 and warns once on anything else"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","the daemon's fixture carries the same bound"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","the daemon-launched controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","the name is taken at the host's first-turn callback and not before it"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","the role claim names the session the registration says this one replaces, on every try"]	300
+["packages/pi-shared/src/legion-claim-core.test.ts","two first-turn signals claim once"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a check report's state-independent wrong shapes are refused before any call"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a completion with neither a verdict nor a rating on a done issue follows the step completion path"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a deployment role's completion sends its verdict and the commit it stands on, and no report"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a failed claim carries its cause"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a field an op does not take is refused naming the fields the op takes"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a look's report names its check and its look and is posted as it is, with no record read"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a look's report refuses here only what no state decides"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a merger reports 40-character GitHub commits"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a merger reports 64-character GitHub commits"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a named check absent from the record is still posted for the daemon's CHECK_NOT_OPEN"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a named report reaches the daemon for its role refusal, without a record read"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a rated completion whose record does not say its claim serves a retro takes the step path, whatever the issue's phase and the role"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing, which the daemon takes"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a rating on a production check's report is sent as given"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a record carrying keys no schema names at three depths is read, and read_record and handoff_complete hand none of them on"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a release that suspended no role is counted as a release and measured in nothing else"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a report on the production check the claim's own role works carries a verdict and no commit, and a pending its next look"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a retro report on a done issue with an open check posts the rating and no verdict"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a root architect's completion whose record says its claim serves no retro is refused, rated or not, with nothing minted"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a root architect's handoff_complete with a field problem is refused for that field before any request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a root architect's rated completion of the phase retro, whose record names that phase and no retro it serves, takes the step path"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a root architect's rated retro report, whose record says its claim serves that retro, is posted with its rating and no commit"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a root architect's retro report with no plan rating, whose record says its claim serves that retro, is posted with no commit"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a root architect's unrated completion of the phase retro, whose record names that phase and no retro it serves, takes the step path"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a tester's fail sends return_to as returnTo"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a tester's pending report on its closed issue's check reaches the daemon, carrying the wake it named"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a tester's step completion beside an open check of its role sends its report and return_to"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a wake a project pause held ends the releases of its issue that came before it"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a wake a project pause held is counted apart and left out of the wake-to-first-turn seconds"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","a window with nothing in it counts as nothing, and measures no wake"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","an unrated retro report on a done issue, whose record names no completionPhase, is posted with no verdict and no commit"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","declare_wait posts its own claim and session, then tells the host the returned wait id"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","declare_wait rejects missing fields before a request or a host declaration"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","each op refuses its arguments whole before any daemon request, naming every problem"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","handoff_complete posts the report it is given, with the head it names as the commit, and reaches nothing but the daemon"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","handoff_complete reads the issue's phase, works out the commit for it, the claim's role and the report it gives, then mints its grant and posts them"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","handoff_complete refuses a report that is not one JSON object, or is longer than a record holds, before any request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","look_id is a check report's: a completion giving one without check_opened_at is refused before any request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","pending without check_opened_at is refused before a record is read"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_build answers the build this process loaded and the contract the daemon states, and reads no project state"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_build shows both numbers where the two builds disagree, and says so where the daemon states none"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_build still answers this build where the daemon refuses the health route or is down"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_build takes no field, and refuses one it is given before any request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_record and handoff_complete ask for their own issue's record and never for the project"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_record answers the record of any issue the caller names, or the claim's own when it names none, and names an issue the daemon has none for; request_backward_move posts with a fresh grant"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_record hands on the place of an issue standing in the admission line"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_record hands on what a reviewing issue's round waits on from GitHub"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_record with no issue answers the claim's own record; handoff_complete takes its own issue and refuses another"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","read_release_records posts the claim's own token and secret, and counts the window for a report"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","ready_for_update answers for the round its task named, with the branch head, and leaves the head out when the branch is not on the remote"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","ready_for_update signals without a head when the branch-head lookup fails, and says so"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","ready_for_update with no round is refused before any daemon request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","report_defect mints a grant, posts the defect, its head and its check, and answers the daemon's answer"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","report_defect refuses each field it requires by name, and a head that is no full lower-case commit, before any daemon request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","request_backward_move names the issue an architect returns from accepting, and only a phase worker's own issue"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","request_backward_move reports an older daemon's refusal of step and return_to"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","request_backward_move sends return_to as returnTo"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","request_backward_move sends the task it names as task"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","request_backward_move's sentence names its fields and the phase an architect moves from, and read_build's names null"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","submit_review mints a grant and posts the review, its inline comments and the pull request it names, and answers the review's id and head"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","submit_review never substitutes the pane head for a named pull request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","submit_review refuses a missing or malformed launch head before minting a grant"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","submit_review refuses each argument the route would refuse, by its name, before any request"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the check's last look asks for no wake: a pending there is posted without one"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the daemon, not the record's last-look flag, decides whether a pending needs a wake"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instruction the daemon's refusal ends with"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction the daemon's refusal ends with"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description ends HANDOFF_STALE_ENTRY's clause with the instruction the daemon's refusal ends with"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description names `done` and `verifying` in the unnamed-look refusals"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description names return_to and the daemon's three refusals of it"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description sets the host's texts before and after handoff_complete's contract, and ends on the host's Envoy publish tool"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the description's HANDOFF_NO_PULL_REQUEST remedy runs jj in the task's working copy on the task's branch"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the phase ops' fields, as a host declares them, are every field of every op, each optional, from the host's Zod"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the pod hours of a release that suspended no role do not grow with the clock"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the report of a retro beside the merge is no route for a parent held for its children, which takes a step's path from either hold"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the report of a retro beside the merge posts no handoff and no commit while its issue is held from merging"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the report of a retro beside the merge posts no handoff and no commit while its issue stands in verifying, and the merger's rated completion there takes a step's path"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the retro's completion sends plan_rating and plan_reason as planRating and planReason"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the tool prepares a phase completion without check_opened_at in done"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the tool prepares a phase completion without check_opened_at in verifying"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","the tool takes exactly the ratings the daemon takes, and sends a refused one nowhere"]	300
+["packages/pi-shared/src/legion-phase-ops.test.ts","wake_at is a check report's: a phase completion carrying one is refused, since the daemon reads none there"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","Oh My Pi's sender returns nothing, so the notice at the threshold does not wait for the turn its reminder starts"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a check answered after a newer timer was armed leaves that timer's wake live"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a check that decides not to remind clears the wake and asks for a report"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a child whose own architect claim is live has its worker's notice go to that architect"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a child whose own architect is not live has its worker's notice go to the architect the daemon names, else the tree's"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a claim the daemon says owes nothing is reminded of nothing, at the continuation or a timer"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a claim the daemon says owes work is reminded of the work the daemon named"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a continuation is not dropped once its turn starts"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a daemon that answers 200 that the claim owes nothing is reminded of nothing"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a daemon that does not answer sends no reminder, and the log names each cause"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a dropped continuation is uncounted and delivered once by the next reminder timer"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a failed delivery arms nothing once a turn has started meanwhile"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a failed read logs its cause once per claim per hour"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a failed wait news report activates reminders and survives a plugin relaunch"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a notice accepted after its run ended acknowledges nothing of the next run"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a notice no session held the architect role for is published again by the run's next reminder, under the same key"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a notice the listener failed is published again by the run's next reminder, under the same key"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a notice whose key another sender's message holds is sent again under a new key"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a notice whose publisher was still being built when the run ended tells nothing, and the next run is told"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a read past its bound sends no reminder"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a read that times out sends no reminder and no notice"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a record of another role phase sends no reminder"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a refused turn arms its timer once the daemon has ended the wait the process knows, and none while it stands"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a refused turn reminds once, after the delay and not before"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a refused turn whose claim the daemon failed reminds nothing"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a reminder machine made afresh reports nothing while the daemon answers that the claim owes nothing"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a reminder the host failed to deliver is not counted, and the next is armed"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a reminder timer armed before the daemon moved the issue out of its phase fires after the move, sends no reminder and clears its wake"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a reply with a WAITING line is reminded as any reply is, and arms no quiet wait"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a restored wait the daemon has ended arms the resume reminder, and one it still holds arms none"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a resumed worker whose standing wait only the daemon names gets nothing from its resume timer, and one with none is reminded"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a retired claim's empty owed answer causes no warning, unlike a live claim's 403"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a reviewer moved out of its phase by its own request_backward_move is reminded of nothing"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a role woken by a role-topic message after its accepted completion is reminded of nothing"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a run of refused turns that can clear keeps arming its reminder"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a run whose claim has ended builds no publisher for its notice"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a tester not moved out of its phase is still reminded when its turn ends with no completion"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a tester the daemon moved out of its phase while in a turn ends that turn with no reminder, having made no handoff_complete call"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","a turn that ends with background work running waits the reminder's own interval"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","an architect's claim is reminded of nothing, and the daemon is never asked what it owes"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","an authoritative declared wait has no ordinary reminder, timer, or architect notice"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","an old news response cannot cancel a replacement declaration"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","an update message sent to a role whose phase is closed produces no reminder"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","still tells the architect for a role that works the current phase"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","tells the architect nothing for a role whose claim does not work the current phase"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","text-shaped calls during a declared wait receive only the correction and its architect cause"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","the architect notice names the work the daemon gave"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","the owed check aborts a daemon request that outlives its bound, and reminds no one"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","the owed check asks one route: the answer names the work, a transport failure is the read that failed"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","the owner notice is kept"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","the role own open phase is reminded"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","the wait an update answer creates arms no reminder, where background work still arms one"]	300
+["packages/pi-shared/src/phase-reminder.test.ts","three failed reads send no report to the architect"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a message with no tool-call block, or one that is not the assistant's, ran no tool"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a record an earlier build wrote, with no last message, still reads"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a record's last message reads back no longer than the notice quotes"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a refused turn earns no reminder and moves nothing"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a reply the provider refused classifies as the refusal, not as what the worker said"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a reply with a WAITING line earns the reminder any settle earns"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a settle in a quiet wait earns none, and the wait ends on a reminder"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a settle with no background work left running earns a reminder, as it always did"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a settle with the worker's own background work running earns no reminder"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a tool call under either host's block name is a tool call the turn ran"]	300
+["packages/pi-shared/src/phase-stall.test.ts","a worker that answered the update message stands in awaiting-update, where a settle earns no reminder"]	300
+["packages/pi-shared/src/phase-stall.test.ts","an assistant message's text is its text blocks joined, and nothing of its tool calls"]	300
+["packages/pi-shared/src/phase-stall.test.ts","every message from outside the session is one inbound input, and the reminder's own is none"]	300
+["packages/pi-shared/src/phase-stall.test.ts","every state an earlier release recorded reads as the rhythm it now is"]	300
+["packages/pi-shared/src/phase-stall.test.ts","the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","OpenAI's cyber_policy texts","OpenAI's cyber_policy refusal is a content filter"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","OpenAI's cyber_policy texts","an older build's refusal guard text is a content filter, wrapped or not"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","OpenAI's cyber_policy texts","the hold's own text is a content filter"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","OpenAI's cyber_policy texts","the host's cyber_policy reasons are a content filter, wrapped or not"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","OpenAI's cyber_policy texts","the host's other words for the same refusal are a content filter, in any case"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider failure that is no refusal","a rate limit, an overload and every other failure are a provider error"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","Amazon Bedrock's filters and guardrails are a content filter"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","Anthropic names the category in parentheses and the explanation after the colon"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","Anthropic's bare refusal is a content filter with no category"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","Google's blocked text keeps Google's reason even when its detail names cyber_policy"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","Google's two blocked texts carry their reason as the category"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","OpenAI's two filter texts are a content filter"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","a Gemini finish reason inside the filter set carries that reason as the category"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a provider's own refusal text","a Gemini finish reason outside the filter set is a provider error"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a reply a model-call guard of the host held","is a provider error whatever filter its reason names"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a reply a model-call guard of the host held","the same reply with no mark of the guard is the filter its text names"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a structured stop the provider sent","a content_filter stop is a content filter with no text to read"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a structured stop the provider sent","a refusal or sensitive stop carries its category"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a turn no provider ended badly","a message that is not a readable object is clean"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","a turn no provider ended badly","a stop reason that is not an error is clean, whatever text rides along"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","an error text a provider chose the length of","classifies a long text that almost matches a Google filter in linear time"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","an error text on its own","reads a filter text the host wrapped as the reason it walked its chain for"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","an error text on its own","reads a rate limit and an overload as a provider error, wrapped or not"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","an error text on its own","reads anything else as a provider error, an empty text included"]	300
+["packages/pi-shared/src/provider-refusal.test.ts","an error text on its own","reads every provider's filter text as the turn's own message reads it"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \" \" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"+5\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"-1\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"0\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"0x10\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"1.5\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"1001\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"1e3\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"60000\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","invalid retry setting \"soon\" keeps the default delay and warns"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","retry setting  gives a delay of 1000 ms without warning"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","retry setting \"1000\" gives a delay of 1000 ms without warning"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","retry setting \"100\" gives a delay of 100 ms without warning"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","retry setting \"1\" gives a delay of 1 ms without warning"]	300
+["packages/pi-shared/src/role-claim-retry-delay.test.ts","retry setting \"\" gives a delay of 1000 ms without warning"]	300
+["packages/pi-shared/src/role-skills.test.ts","a skill the model may invoke loses the one disable-model-invocation line of its frontmatter and keeps every other byte, and a file whose frontmatter holds no such line is refused"]	300
+["packages/pi-shared/src/role-skills.test.ts","a table the module cannot read is refused, naming what is wrong"]	300
+["packages/pi-shared/src/role-skills.test.ts","only the architect's row holds brainstorming"]	300
+["packages/pi-shared/src/session-activity.test.ts","a job that has ended reports its kind until its result has reached the conversation"]	300
+["packages/pi-shared/src/session-activity.test.ts","an agent-named worker's activity request uses its registered claim token"]	300
+["packages/pi-shared/src/session-activity.test.ts","the report names the background work running, and none once it has ended"]	300
+["packages/pi-shared/src/session-activity.test.ts","the reported wake is the armed reminder's"]	300
+["packages/pi-shared/src/session-activity.test.ts","the request carries the registered claim's identity and activity"]	300
+["packages/pi-shared/src/session-activity.test.ts","two readings of the same work are the same report, whenever they were read"]	300
+["packages/pi-shared/src/shell-command.test.ts","a dispatch command's head","drops the comment that ends the head line, as bash does"]	300
+["packages/pi-shared/src/shell-command.test.ts","a dispatch command's head","ends a here-document where bash does: a tab before the delimiter counts only under <<-"]	300
+["packages/pi-shared/src/shell-command.test.ts","a dispatch command's head","is no dispatch command when the shell would run a second command or expand something"]	300
+["packages/pi-shared/src/shell-command.test.ts","a dispatch command's head","matches a real bash on every here-document and comment it accepts"]	300
+["packages/pi-shared/src/shell-command.test.ts","a dispatch command's head","names one dispatch command, and one quoted here-document feeding it"]	300
+["packages/pi-shared/src/shell-command.test.ts","a dispatch command's head","names the head line of a dispatch command and nothing else"]	300
+["packages/pi-shared/src/stall-limits.test.ts","a bound of 0 switches the watch off for that worker"]	300
+["packages/pi-shared/src/stall-limits.test.ts","a value that is not a whole number of zero or more leaves one warning and the default"]	300
+["packages/pi-shared/src/stall-limits.test.ts","an unset environment leaves every number at its default, none of them zero"]	300
+["packages/pi-shared/src/stall-limits.test.ts","the bound's default is four hours for an implementer and a reviewer and an hour for every other role"]	300
+["packages/pi-shared/src/stall-limits.test.ts","the call watch sweeps every 5 s on production's step gap, and a quarter of a shorter gap"]	300
+["packages/pi-shared/src/stall-limits.test.ts","the daemon's fixture carries the hour the host clamps a declared deadline to"]	300
+["packages/pi-shared/src/stall-limits.test.ts","the daemon's fixture carries the same defaults and the same per-role bounds"]	300
+["packages/pi-shared/src/stall-limits.test.ts","the environment's value overrides every number, and the bound for every role alike"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a bash start whose tool_call the watch never saw opens a watched call from its args, with its deadline"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a bound of 0 records no call and ends nothing, deadline-judged calls included"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a call closing clears no turn's abort: a later call of the same turn takes none"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a call that ends after step one never reaches the abort"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a counter file that cannot be read or written ends no process and tells the owner"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a process tree that cannot be read is told as unread, and the ladder goes on"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a run whose evidence was not written does not reach the exit"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a shell call is overdue past 300 seconds and the grace when it declares none"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a shell call that declares 0 is judged by the role's bound"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a shell call that declares its own number is judged by that number"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a step that fails is recorded and the ladder goes on"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a turn ended inside the abort clears it, so the next turn's stuck call aborts for itself"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a turn the abort ended never reaches the exit"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","a worker at its exit cap ends nothing further and tells its owner"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","an abort whose Promise never settles hands back at the step gap, and the ladder goes on"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","an assistant message that did not end aborted closes nothing"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","an eval call is judged by the role's bound alone, never by a deadline"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","an implementer's subagent call open three hours is inside that role's bound"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","an owner the publish never reached does not stop the ladder"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","each of the six paths closes the record, and a closed call is never overdue"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","no step runs while the host reports the session idle, or for a turn that is over"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","the arguments are taken at tool_call and the clock starts at tool_execution_start"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","the evidence is written and the owner told once, before any step"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","the ladder runs its three steps, each one step gap after the last"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","the ladder's record is cleared when the call closes, so a later call starts at step one"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","the next turn aborts for itself, whichever path ended the turn that was aborted"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","the shell tool's deadline is its own number, and 300 seconds where it declares none"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","two calls of one turn overdue together take one abort, one message and one step gap"]	300
+["packages/pi-shared/src/stall-watchdog.test.ts","two calls of one turn that reach the abort in sweeps of their own take one abort between them"]	300
+["packages/pi-shared/src/tool-result.test.ts","toolSuccess puts each picture after the text as the host's image block"]	300
+["packages/pi-shared/src/update-answered.test.ts","a mark answers for its own session alone, and a clear drops that session's mark alone"]	300
+["packages/pi-shared/src/update-answered.test.ts","two copies of the module share one record: a mark through one is seen and cleared through the other"]	300
+["packages/pi-shared/src/workspace-recreated.test.ts","a launcher that recreated nothing says nothing, and only `true` is recreated"]	300
+["packages/pi-shared/src/workspace-recreated.test.ts","a launcher that recreated the workspace earns a notice naming the issue's branch"]	300
+["packages/pi-shared/src/workspace-recreated.test.ts","each notice carries an id of its own"]	300
+["packages/pi-shared/src/workspace-recreated.test.ts","the legacy restored variable does not change the notice"]	300
+["packages/pi-shared/src/workspace-recreated.test.ts","the notice says of the workspace what the daemon's wake task says, in the same words"]	300
+["packages/pi-shared/test/community-packages.test.ts","bun.lock resolves each pin to one commit"]	300
+["packages/pi-shared/test/community-packages.test.ts","claude-envoy pins each community package at pi-legion's release"]	300
+["packages/pi-shared/test/community-packages.test.ts","every skill a row names is in the package each plugin installs"]	300
+["packages/pi-shared/test/community-packages.test.ts","no SKILL.md or agent definition of a community package is a file Legion packages"]	300
+["packages/pi-shared/test/community-packages.test.ts","pi-legion pins each community package at a release and bundles it, and depends on nothing else"]	300
+["packages/pi-shared/test/community-packages.test.ts","the pin check refuses a range, a branch and a repository with no ref"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a frame goes again, as the one frame it is, until the session has subscribed, and the send answers its take"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a message that only begins like people's answers is the newest message"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a message that only quotes a reminder, or carries none, is left as it is"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a request that ended at its own timeout is not sent again"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a run that ended fails the send at once, while its request still waits"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a side question is a side question when the host sends its reminder after it"]	300
+["packages/pi-shared/test/omp-harness.test.ts","a transcript's entries of one custom type carry the moment the host wrote each"]	300
+["packages/pi-shared/test/omp-harness.test.ts","people's answers after the newest message are not the newest message, in each form pi-envoy appends them"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a body of only blank lines is refused"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a body of only unique headings is refused"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a directory named *.md is no prompt, and a file inside it is one"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a line held by a role prompt is skipped for the next unique line"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a line held by another agent is skipped for the next unique line"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a line held only by a role prompt in a subdirectory is skipped"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a missing agent file preserves the read's ENOENT error"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","a symlink to a *.md file is a prompt"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","an agent file whose every line is a heading or a line another prompt holds is refused"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","an agent file without frontmatter is refused"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","an agent's matcher takes its own subagent's request and no other agent's or role's"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","an empty body below the frontmatter is refused"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","an unreadable agent file preserves the read's error"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the agents directory holding only a non-Markdown file is refused by name"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the agents directory whose only *.md entry is a directory is refused by name"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the first unique non-heading line wins over every later body line"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the last body line is the mark when all earlier lines are shared or headings"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the missing agents directory is refused by name"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the missing roles directory is refused by name"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the roles directory holding only a non-Markdown file is refused by name"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the mark of an agent's requests","the roles directory whose only *.md entry is a directory is refused by name"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the reminder ahead of a user turn is taken off, in each form the host sends it"]	300
+["packages/pi-shared/test/omp-harness.test.ts","the reminder sent as a message of its own after the newest message is not the newest message"]	300
+["packages/pi-shared/test/omp-parse-cache.test.ts","a HOME keeps its loader's answers for the next only where they outnumber the kept ones, and the next HOME starts with a copy"]	300
+["packages/pi-shared/test/omp-parse-cache.test.ts","a killed writer's committed WAL is recovered before its cache is kept"]	300
+["packages/pi-shared/test/omp-parse-cache.test.ts","an interrupted snapshot leaves no staging file and preserves its source"]	300
+["packages/pi-shared/test/omp-parse-cache.test.ts","concurrent keepers cannot replace a fuller snapshot with a shorter one"]	300
+["packages/pi-shared/test/omp-parse-cache.test.ts","the answers in a writer's log are kept, and a HOME with no answers keeps nothing and seeds nothing"]	300
+["packages/pi-shared/test/skills-partition.test.ts","a package this repository does not ship has no partition"]	300
+["packages/pi-shared/test/skills-partition.test.ts","a staged skill is a copy of the repository's"]	300
+["packages/pi-shared/test/skills-partition.test.ts","every skill:// name a shipped skill or a daemon prompt uses is a skill some role can load"]	300
+["packages/pi-shared/test/skills-partition.test.ts","no skill is in both partitions"]	300
+["packages/pi-shared/test/skills-partition.test.ts","the two partitions together are every skill directory"]	300

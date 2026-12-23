@@ -1,0 +1,9 @@
+["TestCheckFindsTheSeriesByItsClosingFile"]	300
+["TestCheckNamesEveryNumberAboveTheClosingOne"]	300
+["TestCheckRefusesAClosingNumberBelowOne"]	300
+["TestCheckRefusesANumberAboveTheOneTheSeriesClosedAt"]	300
+["TestCheckRefusesAnIdentifierThatBreaksTheRule"]	300
+["TestCheckReportsEveryProblem"]	300
+["TestCheckTakesNumbersThenTimestamps"]	300
+["TestClosedAtIsTheClosingNumberOfTheSeriesTheSetHolds"]	300
+["TestEachSeriesClosesOnce"]	300

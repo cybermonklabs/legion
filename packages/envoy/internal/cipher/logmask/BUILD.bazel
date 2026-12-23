@@ -26,4 +26,5 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/logmask/logmask_test.tsv",
 )

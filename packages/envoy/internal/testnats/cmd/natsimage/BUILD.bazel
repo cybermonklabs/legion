@@ -41,4 +41,5 @@ go_test(
     embed = [":natsimage_lib"],
     tools = ["nats_servers"],
     deps = ["//packages/envoy/internal/testnats/cmd/natsimage/helper"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/testnats/cmd/natsimage/natsimage_test.tsv",
 )

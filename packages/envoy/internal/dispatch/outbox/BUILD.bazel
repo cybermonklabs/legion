@@ -220,6 +220,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
 )
 
 # keep
@@ -237,6 +238,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_alone_test.tsv",
 )
 
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
@@ -254,4 +256,5 @@ go_test_part(
     data = ["//packages/contracts:files_src_dispatch_apiany_ts"],
     services = [],
     shared = True,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_expects_reply_test.tsv",
 )

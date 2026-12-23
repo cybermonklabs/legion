@@ -1,0 +1,13 @@
+["TestADeclaredCounterReadsZeroBeforeItsFirstIncrement"]	300
+["TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise"]	300
+["TestAFloatGaugeWritesNaNAsNaN"]	300
+["TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape"]	300
+["TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape"]	300
+["TestALabelValueIsEscapedAsTheTextFormatRequires"]	300
+["TestANilGaugeTakesASetAndStoresNothing"]	300
+["TestAPlainLabelValueIsWrittenAsItIs"]	300
+["TestASeriesAppearsAtItsFirstObservationAndAddsToItsLabelSet"]	300
+["TestASeriesObservationAllocatesNothing"]	300
+["TestAStalledScrapeBlocksNoRecording"]	300
+["TestAWarmSeriesDoesNotWaitOnItsHistogramsLock"]	300
+["TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone"]	300

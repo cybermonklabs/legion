@@ -1,0 +1,8 @@
+["TestAJobWorkflowPathEndsAtTheLastBranchMark"]	300
+["TestARunCarriesTheJobsWorkflowAtTheCommitThatRan"]	300
+["TestARunOfASHA256RepositoryCarriesItsCommits"]	300
+["TestAWorkflowPathIsWhatTheRunsRepositoryAndRefLeave"]	300
+["TestJoinProjectsRoundTrips"]	300
+["TestParseProjectsRefusesWhatIsNoList"]	300
+["TestValidForTellsItsAbsenceFromZero"]	300
+["TestValidProjectsHoldsAListToItsOwnSpelling"]	300

@@ -96,4 +96,5 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv",
 )

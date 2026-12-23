@@ -115,6 +115,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cmdtest/cmdtest_test.tsv",
 )
 
 # The host-build tests (HOST_GO): the declared go and module proxy build testdata/hello in the tree
@@ -133,6 +134,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cmdtest/cmdtest_host_go_test.tsv",
 )
 
 # keep

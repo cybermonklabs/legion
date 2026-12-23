@@ -16,4 +16,5 @@ go_test(
         "//tools/quality/internal/report",
         "//tools/quality/internal/run",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/quality/internal/diag/diag_test.tsv",
 )

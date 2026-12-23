@@ -13,4 +13,5 @@ go_test(
     srcs = ["placeholder_test.go"],
     check = "//packages/envoy/scripts:database_skips_check",
     deps = [":placeholder"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/placeholder/placeholder_test.tsv",
 )

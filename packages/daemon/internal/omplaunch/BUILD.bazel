@@ -25,4 +25,5 @@ go_test(
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/runtime/shellprefix",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/omplaunch/omplaunch_test.tsv",
 )

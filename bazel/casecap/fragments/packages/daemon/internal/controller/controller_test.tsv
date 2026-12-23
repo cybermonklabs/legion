@@ -1,0 +1,10 @@
+["TestA404IsGoneOnlyWhenItsBodyIsTheListenersRoleRefusal"]	900
+["TestProbeFollowsNoRedirect"]	900
+["TestProbeIsGone"]	900
+["TestProbeIsLiveWhileTheSessionHoldsTheRole"]	900
+["TestProbeIsUnknown"]	900
+["TestProbeIsUnknownForA404ItCouldNotRead"]	900
+["TestProbeLogsNoCredentialOfTheEnvoyURL"]	900
+["TestProbeLogsNoPortOfAnEnvoyURLWithUserinfo"]	900
+["TestProbePresentsWhatItsTransportSets"]	900
+["TestProbeSendsNoBearerWithoutAToken"]	900

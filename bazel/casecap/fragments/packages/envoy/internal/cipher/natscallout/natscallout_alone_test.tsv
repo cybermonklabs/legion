@@ -1,0 +1,3 @@
+["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]	600
+["TestAFloodOfConnectionsHoldingNoCredentialIsAnsweredInsideTheHubsTimeout"]	600
+["TestAStormPastTheWaitingBoundIsAnsweredInsideTheHubsTimeout"]	600

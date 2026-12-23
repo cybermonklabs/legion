@@ -47,4 +47,5 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/testpg/pgplan/pgplan_test.tsv",
 )

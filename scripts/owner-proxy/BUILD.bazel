@@ -22,6 +22,7 @@ bun_test(
     data = _DATA,
     directory = "",
     script = None,
+    case_caps = "//bazel/casecap/fragments:scripts/owner-proxy/bun_test.tsv",
 )
 
 # Job test-arm64: the graph_items scripts' lint (`bunx biome check --error-on-warnings

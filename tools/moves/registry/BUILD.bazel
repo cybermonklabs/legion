@@ -45,4 +45,5 @@ go_test(
         "//tools/moves/internal/testrepo",
         "//tools/moves/internal/tsbridge",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/moves/registry/registry_test.tsv",
 )

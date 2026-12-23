@@ -71,6 +71,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/host/heldportwrapper/heldportwrapper_test.tsv",
 )
 
 # The held-port listener image the envoy-infra live tests run: its image target builds the root

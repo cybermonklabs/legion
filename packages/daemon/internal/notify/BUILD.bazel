@@ -43,4 +43,5 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/notify/notify_test.tsv",
 )

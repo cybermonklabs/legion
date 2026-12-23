@@ -1,0 +1,13 @@
+["TestDiffNamesExitCodes"]	900
+["TestEditTreeInABareStore"]	900
+["TestEditTreeMovesAndDeletes"]	900
+["TestHistoryRecoveryInNonColocatedJJ"]	900
+["TestLsTreeEscapesMalformedOutput"]	900
+["TestMergeTreeReportsConflicts"]	900
+["TestOpenNonColocatedJJ"]	900
+["TestOpenQuotesUnicodeDiagnostics"]	900
+["TestPatchProbeKeepsCleanHunks"]	900
+["TestPatchRenamesReadsGitHeaders"]	900
+["TestRunReportsTerminatingSignal"]	900
+["TestSelectPathsLayers"]	900
+["TestSingleMergeBaseClassifiesHistory"]	900

@@ -1,0 +1,60 @@
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a BTW is in no list while its side turn runs, and in the lists after its answer is posted"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a Send a host without typed input takes as plain text is in no list until its turn, and in the lists after it"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a Send and a message on an issue whose frames have not reached the session when it resumes are in no list until it takes each"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a `/` command that prints nothing posts no reply, and is in the lists after the host ran it, by its take record"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a `/` command the host runs during a running turn is in no request of that turn while it runs, and in the lists after it ends"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a card sent while a prompt is set up gets the host's own turn when an interrupt follows, and the plugin adds no wake"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a card that arrives while the session starts holds no RPC input"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a card that lands during a run's automatic compaction, in a session interrupted earlier, gets a turn"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a card that reaches an idle session starts a turn, and its hand-over state reaches the file"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a command Send is in no list while it runs, and in the lists after its final reply: `!` and `/` by the outcome Dispatch stored, and one that ended with no outcome by its take record"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a late BTW is written as an inert card, and its hand-over state reaches the file"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a list served without the targeted field reaches the model as main carries it, an untaken Send in it"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a person's Send sent after five cards reaches the model at the next step, ahead of all five"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a person's Send that waits in the steering queue, and an Aside sent beside it, are in no list before the session takes each, and in every list after"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a person's Send to a role the session holds is in no list before the session takes its card, and in the lists after it"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a plugin carries a response with the targeted field as main does but for the messages the field gates, and the same rows without it as main does"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a session the release before left keeps a handled-but-untaken Send and a command with no known outcome out of its first list, and its taken messages and ended commands in it"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","a task subagent reads a GitHub check from the parent's relay, not the parent"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","an RPC abort during a held model request leaves the three queued cards a turn of their own at once"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","an RPC abort during a held tool call leaves the three queued cards a turn of their own at once"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","an RPC abort_and_restore_queue during a held model request leaves the three queued cards a turn of their own at once"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","an RPC abort_and_restore_queue during a held tool call leaves the three queued cards a turn of their own at once"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","cards that reach an idle session together are all read by the second step, each once, in order"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","task subagent direct reply: [worker-thread] parked"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","task subagent direct reply: [worker-thread]"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","task subagent direct reply: active"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","task subagent direct reply: legacy listener"]	900
+["packages/pi-envoy/extensions/card-delivery-omp.test.ts","task subagent direct reply: parked"]	900
+["packages/pi-envoy/extensions/live-stop-omp.test.ts","a real host Stop withdraws a queued tagged Dispatch Send, records it privately and delivers a new resend once"]	900
+["packages/pi-envoy/extensions/live-stop-omp.test.ts","an interrupt during a sleeping bash tool ends the turn within 2 s and the same session takes the next Dispatch message"]	900
+["packages/pi-envoy/extensions/live-stop-omp.test.ts","an interrupt during a streaming model reply ends the turn within 2 s"]	900
+["packages/pi-envoy/extensions/live-stop-omp.test.ts","an interrupt naming the previous turn leaves the running turn to its end"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a BTW runs no command"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `! printf hi` keeps the space after the mark in the reply and in the frame"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!!printf hi` runs `!printf hi` and answers with that shell's failure"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!exit 3` names the status in the frame and in the reply"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!printf hi` is run by the session, and all three answers carry it"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!pwd -P` answers the session's directory, though its HOME holds a profile"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!pwd` answers the session's own directory"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!sleep 600` is stopped at the limit and says when"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `!true` is answered, saying there was no output"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of `printf hi` with no mark runs no command and reaches the model as a prompt"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of a command printing a NUL is answered with the NUL dropped"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send of a command reading the host's own variables answers with them set"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send reading `GIT_DIR` and a launch `.env` value answers with neither set"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a Send whose command prints 20000 characters is cut at 8000 in the frame and the model's copy"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a `!sleep` holds none of the session's other Dispatch messages"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a broadcast runs no command"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a compaction publishes a frame of its own, with no further message"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a message after the interval publishes its frame at once, before its turn settles, the next the session numbers after that message's"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a replay after the turn carries the context frame in its tail, beside the settings and the commands"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a second `!` sent while one runs is answered naming the command still running"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a switch to a model with no context window publishes the clearing frame, and the replay keeps no reading"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","a turn publishes its frame as it starts, its figures go out once an interval at most, each held no longer than the interval it was read in, and the figure after the reply follows it"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","after omp moves off the session and back onto it, the replay holds each turn once, the newest last"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","after omp restarts on the session it resumes, the live view's replay holds the turns it held before"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","an Aside of `!printf hi` behaves as the Send does"]	900
+["packages/pi-envoy/extensions/session-surface-omp.test.ts","the brief a role message brings is in the live view's replay, saying who sent it, before the reply it started"]	900
+["packages/pi-envoy/extensions/tmux-place-omp.test.ts","a session in a tmux pane registers the pane it sits in, and the split that follows it"]	900
+["packages/pi-envoy/extensions/tmux-place-omp.test.ts","a session outside tmux registers no place at all"]	900

@@ -74,6 +74,7 @@ go_test(
         "//packages/envoy/modelreplay",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/mergestate/mergestate_test.tsv",
 )
 
 # Job test-arm64: the stall-notice-envoy model's quint leg as tests/models/matrix-leg.sh runs it:
@@ -135,7 +136,7 @@ _MODEL_GO_CAP = go_case_cap(
         "//bazel/go:wrapper.sh",
         "@rules_go//go/tools/bzltestutil/caprunner",
     ],
-    None,
+    "//bazel/casecap/fragments:packages/envoy/internal/mergestate/formal_model_stall_notice_envoy_go_tests.tsv",
 )
 
 # Job test-arm64: the stall-notice-envoy model's go-tests leg as tests/models/matrix-leg.sh runs

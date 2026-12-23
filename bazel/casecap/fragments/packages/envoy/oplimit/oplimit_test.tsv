@@ -1,0 +1,5 @@
+["TestADeclarationAfterTheFirstReadPanicsNamingTheRow"]	300
+["TestADeclarationRecordsItsCallersPackage"]	300
+["TestANameDeclaredTwiceByOnePackagePanics"]	300
+["TestCallerPackageUsesTheFunctionNameAndFile"]	300
+["TestCountAndDurationWriteTheConstantsValue"]	300

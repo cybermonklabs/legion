@@ -18,4 +18,5 @@ go_test(
     name = "workflow-limits_test",
     srcs = ["main_test.go"],
     embed = [":workflow-limits_lib"],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/cmd/workflow-limits/workflow-limits_test.tsv",
 )

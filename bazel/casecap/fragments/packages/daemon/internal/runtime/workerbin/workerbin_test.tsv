@@ -1,0 +1,10 @@
+["TestInstallGitWrapperSkipsItsOwnDirectory"]	900
+["TestInstallInstallsThePrivateLauncherAndTheGhWrapper"]	900
+["TestInstallScriptRenamesANewFileOverTheOldOne"]	900
+["TestInstallWritesAJJUnlessTheImagesWrapperIsNext"]	900
+["TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath"]	900
+["TestInstallWritesTheGitWrapperWhereTheImagesGitDoesNotLeadPath"]	900
+["TestPathLeadsWithTheLauncherDirectoryExactlyOnce"]	900
+["TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories"]	900
+["TestTheImagesGhIsTheWrapperInstallWrites"]	900
+["TestTheScriptsInstallWritesRunWhileTheProcessForks"]	900

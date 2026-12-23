@@ -27,6 +27,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/dpopreplay/dpopreplay_test.tsv",
 )
 
 # envoy-client's dispatch-job-result.test.ts holds its copy of Dispatch's proof-spend wait to

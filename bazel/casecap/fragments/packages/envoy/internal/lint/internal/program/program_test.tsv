@@ -1,0 +1,8 @@
+["TestAPackageOfAnotherModuleHasNoSummary"]	300
+["TestARootIsAMainPackageOrATestPass"]	300
+["TestAStoredFunctionIsReached"]	300
+["TestATestFileAddsNothingToASummary"]	300
+["TestAnInterfaceCallReachesAnImplementationDownstream"]	300
+["TestEachEffectIsReadAtItsPlace"]	300
+["TestThePathOrderMergesBranchesAndEndsAtReturn"]	300
+["TestWhatAPathToAnInterfaceStatementReads"]	300

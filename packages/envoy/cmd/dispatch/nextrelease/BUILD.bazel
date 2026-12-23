@@ -19,4 +19,5 @@ go_test(
     srcs = ["main_test.go"],
     embed = [":nextrelease_lib"],
     deps = ["//packages/envoy/internal/pgmigrate"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/nextrelease/nextrelease_test.tsv",
 )

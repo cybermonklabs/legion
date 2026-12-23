@@ -1,0 +1,16 @@
+["TestAHubRefusesRegistrationAfterRun"]	300
+["TestAHubSignalsEveryWakeAgainAfterAReconnect"]	300
+["TestAHubThatNeverListenedReportsNoDisconnection"]	300
+["TestAListenerOnOneChannelWithoutAnOnConnectedHearsThatChannelAlone"]	300
+["TestAListenerWithNoOnNotifyDropsItsNotificationsAndDoesNotPanic"]	300
+["TestARegistrationAfterRunStartsPanics"]	300
+["TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing"]	300
+["TestTheHubDeliversEachChannelToEveryHandlerAndWakeRegisteredOnIt"]	300
+["TestTheHubReportsALostConnectionAndItsReturn"]	300
+["TestTheListenerBacksOffFromOneSecondToThirtyWithJitter"]	300
+["TestTheListenerGivesUpADialThatOutlastsItsBound"]	300
+["TestTheListenerHearsTheTriggersItListensFor"]	300
+["TestTheListenerKeepsAHealthyIdleConnection"]	300
+["TestTheListenerPassesEachPayloadUnchanged"]	300
+["TestTheListenerReturnsWhileBackingOffWhenItsContextEnds"]	300
+["TestTheListenerReturnsWithItsConnectionClosedWhenItsContextEnds"]	300

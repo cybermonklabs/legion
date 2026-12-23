@@ -1,0 +1,15 @@
+["scripts/bundled-dependencies.test.ts","a bundled package that is not installed is refused, naming it"]	300
+["scripts/bundled-dependencies.test.ts","a package that bundles nothing ships no dependency"]	300
+["scripts/bundled-dependencies.test.ts","an isolated install's links are followed to each package's own directory"]	300
+["scripts/bundled-dependencies.test.ts","each bundled package and every package it depends on, in a flat install"]	300
+["scripts/third-party-notices.test.ts","--input lists each named package beside what a bundle inlines, and nothing else installed"]	300
+["scripts/third-party-notices.test.ts","carries the declared license's text for a package that ships no license file"]	300
+["scripts/third-party-notices.test.ts","includes the license shipped beside a workspace asset"]	300
+["scripts/third-party-notices.test.ts","reads the deprecated `{ type }` license object as a declared license"]	300
+["scripts/third-party-notices.test.ts","reads the legacy `licenses` array as a declared license"]	300
+["scripts/third-party-notices.test.ts","rejects a LicenseRef license whose terms the package does not ship"]	300
+["scripts/third-party-notices.test.ts","rejects a bundled package whose declared license is not an SPDX expression"]	300
+["scripts/third-party-notices.test.ts","rejects a license field in a shape npm does not define"]	300
+["scripts/third-party-notices.test.ts","rejects a package that declares no license and ships only a NOTICE file"]	300
+["scripts/third-party-notices.test.ts","the command lists every package any of its metafiles names, one bundle's alone included"]	300
+["scripts/third-party-notices.test.ts","treats a null license the same as nothing declared, when a license file ships"]	300

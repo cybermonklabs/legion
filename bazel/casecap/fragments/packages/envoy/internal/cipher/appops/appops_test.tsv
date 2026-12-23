@@ -1,0 +1,3 @@
+["TestAppOperationsMarkEveryOperationThatNamesARepository"]	300
+["TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot"]	300
+["TestAppOperationsRefuseACallThatLosesItsRepository"]	300

@@ -53,6 +53,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapi/githubapi_test.tsv",
 )
 
 # The GitHub proxy's contract e2e/__tests__/stub-recordings.test.ts of //packages/dispatch holds

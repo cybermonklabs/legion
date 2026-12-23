@@ -37,6 +37,7 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/positions/positions_test.tsv",
 )
 
 # The tests of positions_test's //go:build natslive files, in its build with that tag. Each
@@ -47,4 +48,5 @@ go_tagged_test(
     of = "positions_test",
     deadline = 600,
     tag = "natslive",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/positions/positions_natslive_test.tsv",
 )

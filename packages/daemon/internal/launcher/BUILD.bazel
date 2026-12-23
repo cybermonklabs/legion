@@ -218,6 +218,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
 )
 
 # The one test the race build cannot run (//go:build !race), in a build without the race detector:
@@ -250,6 +251,7 @@ go_test_part(
         "go",
         "source_tree",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_norace_test.tsv",
 )
 
 # The sources of this package and of every package of this repository it imports, which

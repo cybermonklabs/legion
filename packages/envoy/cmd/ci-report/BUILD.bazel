@@ -63,4 +63,5 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/ci-report/ci-report_test.tsv",
 )
