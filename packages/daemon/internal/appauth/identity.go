@@ -58,6 +58,9 @@ var ErrUnknownRoleType = errors.New("the role's type is none of Legion's five")
 // exhaustive over plan.LegionNames but the names an issue pod uses for itself (claim.PodNames),
 // which no claim is on: a name of Legion's it lacks is an error naming it, and acts as no App.
 func AppRoleFor(role claim.Role, deployed DeploymentApps, planned Planned) (AppRole, error) {
+	if role == claim.RoleRetro {
+		return Review, nil
+	}
 	app, inDeployment := deployed[role]
 	switch plan.SourceOf(string(role), planned.Defines, inDeployment) {
 	case plan.SourceLegion:
@@ -94,6 +97,9 @@ var legionTypes = plan.BuiltinTypes()
 // as is still its github_app's (AppRoleFor), so one whose github_app disagrees with its type is
 // told the role its type gives.
 func LeaseRoleFor(role claim.Role, deployed DeploymentApps, types DeploymentTypes, planned Planned) (string, error) {
+	if role == claim.RoleRetro {
+		return "", nil
+	}
 	_, inDeployment := deployed[role]
 	var roleType plan.Type
 	switch plan.SourceOf(string(role), planned.Defines, inDeployment) {
@@ -165,7 +171,7 @@ func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, name
 // planned is what the plan in force of issue says of role, read for a role that is none of
 // Legion's on a claim of an issue (Of), and nothing otherwise.
 func (a RoleApps) planned(ctx context.Context, issue string, role claim.Role) (Planned, error) {
-	if a.Plan == nil || issue == "" || plan.IsLegionName(string(role)) {
+	if a.Plan == nil || issue == "" || role == claim.RoleRetro || plan.IsLegionName(string(role)) {
 		return Planned{}, nil
 	}
 	return a.Plan(ctx, issue, role)

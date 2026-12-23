@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:resolve go github.com/sjawhar/legion/daemon/internal/runtime/handle/credential //packages/daemon/internal/runtime/handle:credential
+
+alias(
+    name = "credential",
+    actual = "//packages/daemon/internal/runtime/handle/credential",
+    visibility = ["//packages/daemon/internal/runtime:__subpackages__"],
+)
+
+go_library(
+    name = "handle",
+    srcs = ["resolve.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/handle",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        ":credential",
+        "//packages/envoy/engineevent",
+    ],
+)
+
+go_test(
+    name = "handle_test",
+    srcs = ["resolve_test.go"],
+    embed = [":handle"],
+)

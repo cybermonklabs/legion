@@ -12,6 +12,9 @@ interface Node {
   readonly enum?: readonly (string | number | boolean | null)[];
   readonly anyOf?: readonly Node[];
   readonly oneOf?: readonly Node[];
+  readonly not?: Node;
+  readonly if?: Node;
+  readonly then?: Node;
 }
 
 type Definitions = Record<string, Node>;
@@ -153,6 +156,161 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
   }
 }
 
+// The TypeScript projection owns field presence, literal values and discriminated object shapes.
+const renderedPayloadKeywords = [
+  "$ref",
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  "items",
+  "const",
+  "enum",
+  "anyOf",
+  "oneOf",
+  "not",
+  "if",
+  "then",
+] as const;
+
+// The validator owns UUID patterns, lengths and numeric bounds. TypeScript marks all projected
+// fields readonly, regardless of the schema's readOnly annotation.
+const validatorPayloadKeywords = [
+  "format",
+  "readOnly",
+  "pattern",
+  "minimum",
+  "maximum",
+  "exclusiveMinimum",
+  "minLength",
+  "minItems",
+] as const;
+
+const architectDefinitionKeywords = [
+  "type",
+  "properties",
+  "required",
+  "additionalProperties",
+  // These rules can correlate payload fields with envelope fields like mode. The validator
+  // enforces them; ArchitectEngineEvent projects only the type and payload.
+  "allOf",
+  "if",
+  "then",
+  "else",
+  "oneOf",
+] as const;
+
+function checkKeywords(node: Node, path: string, allowed: readonly string[]): void {
+  for (const key of Object.keys(node)) {
+    if (!allowed.includes(key)) throw new Error(`${path}: unsupported keyword ${key}`);
+  }
+}
+
+const payloadKeywords = [...renderedPayloadKeywords, ...validatorPayloadKeywords];
+
+export function renderArchitectEvents(defs: Definitions): string {
+  const aliases = new Map<string, string>();
+
+  function typeOf(node: Node, path: string): string {
+    checkKeywords(node, path, payloadKeywords);
+    const parts: string[] = [];
+    if (node.$ref) {
+      const target = defs[node.$ref.slice("#/$defs/".length)];
+      if (!node.$ref.startsWith("#/$defs/") || !target) {
+        throw new Error(`${path}: architect payload reference must be local`);
+      }
+      const name = goName(node.$ref.slice("#/$defs/".length));
+      if (!aliases.has(name)) {
+        aliases.set(name, "");
+        aliases.set(name, typeOf(target, name));
+      }
+      parts.push(name);
+    }
+    if (node.const !== undefined) parts.push(JSON.stringify(node.const));
+    if (node.enum) parts.push(`(${node.enum.map((value) => JSON.stringify(value)).join(" | ")})`);
+    for (const variants of [node.oneOf, node.anyOf]) {
+      if (variants) parts.push(`(${variants.map((variant) => typeOf(variant, path)).join(" | ")})`);
+    }
+    if (node.properties) {
+      const required = new Set(node.required);
+      const fields = Object.entries(node.properties).map(([key, prop]) => {
+        const field = `readonly ${JSON.stringify(key)}${required.has(key) ? "" : "?"}`;
+        return `${field}: ${typeOf(prop, `${path}.${key}`)};`;
+      });
+      if (fields.length) {
+        parts.push(
+          `{\n${fields.map((field) => `  ${field.replaceAll("\n", "\n  ")}`).join("\n")}\n}`
+        );
+      }
+    } else if (node.items) {
+      parts.push(`ReadonlyArray<${typeOf(node.items, `${path}[]`)}>`);
+    } else if (node.type === "object" && node.additionalProperties === false) {
+      parts.push("Readonly<Record<string, never>>");
+    } else if (node.type === "integer" || node.type === "number") {
+      parts.push("number");
+    } else if (node.type === "string" || node.type === "boolean" || node.type === "null") {
+      parts.push(node.type);
+    } else if (node.type !== undefined) {
+      throw new Error(`${path}: unsupported JSON Schema type ${node.type}`);
+    }
+    if (typeof node.additionalProperties === "object" || node.additionalProperties === true) {
+      throw new Error(`${path}: unsupported additionalProperties`);
+    }
+
+    function excludingObject(condition: Node): string {
+      const fields = Object.entries(condition.properties ?? {});
+      if (
+        !fields.length ||
+        Object.keys(condition).some((key) => key !== "properties" && key !== "required")
+      ) {
+        throw new Error(`${path}: expected a condition on required literal fields`);
+      }
+      return fields
+        .map(([key, constraint]) => {
+          const field = node.properties?.[key];
+          if (
+            !field ||
+            !node.required?.includes(key) ||
+            constraint.const === undefined ||
+            Object.keys(constraint).length !== 1
+          ) {
+            throw new Error(`${path}.${key}: expected a required field with a literal condition`);
+          }
+          return `{ readonly ${JSON.stringify(key)}: Exclude<${typeOf(field, `${path}.${key}`)}, ${JSON.stringify(constraint.const)}> }`;
+        })
+        .join(" | ");
+    }
+
+    if (node.if && node.then) {
+      parts.push(
+        `((${typeOf(node.if, path)} & ${typeOf(node.then, path)}) | ${excludingObject(node.if)})`
+      );
+    } else if (node.if || node.then) {
+      throw new Error(`${path}: if and then must appear together`);
+    }
+    if (node.not?.const !== undefined && Object.keys(node.not).length === 1) {
+      if (!parts.length) throw new Error(`${path}: a negated literal needs a base type`);
+      return `Exclude<${parts.join(" & ")}, ${JSON.stringify(node.not.const)}>`;
+    }
+    if (node.not) parts.push(`(${excludingObject(node.not)})`);
+    if (!parts.length && Object.keys(node).length) throw new Error(`${path}: no TypeScript shape`);
+    return parts.join(" & ") || "unknown";
+  }
+
+  const members = Object.entries(defs).flatMap(([key, shape]) => {
+    if (!key.endsWith(".architect")) return [];
+    checkKeywords(shape, key, architectDefinitionKeywords);
+    const type = shape.properties?.type?.const;
+    const payload = shape.properties?.payload;
+    if (typeof type !== "string" || !payload)
+      throw new Error(`invalid architect definition ${key}`);
+    return [
+      `  | { readonly type: ${JSON.stringify(type)}; readonly payload: ${typeOf(payload, key)} }`,
+    ];
+  });
+  const helpers = [...aliases].map(([name, shape]) => `type ${name} = ${shape};`).join("\n\n");
+  return `// Code generated by scripts/gen-go.ts from schemas/engine-events.schema.json. DO NOT EDIT.\n\n${helpers}\n\nexport type ArchitectEngineEvent =\n${members.join("\n")};\n`;
+}
 export async function engineGoOutputs() {
   const files = [...new Bun.Glob("engine-*.schema.json").scanSync(schemaDir)].sort();
   const schemas = new Map(
@@ -165,7 +323,7 @@ export async function engineGoOutputs() {
       })
     )
   );
-  return [...schemas].map(([file, defs]) => ({
+  const outputs = [...schemas].map(([file, defs]) => ({
     path: resolve(
       outputDir,
       `${file.replace(/\.schema\.json$/, "").replaceAll("-", "_")}_generated.go`
@@ -173,4 +331,15 @@ export async function engineGoOutputs() {
     rendered: render(file, defs, schemaRefResolver(file, schemas)),
     language: "go" as const,
   }));
+  const file = "engine-events.schema.json";
+  const events = schemas.get(file);
+  if (!events) throw new Error(`missing ${file}`);
+  return [
+    ...outputs,
+    {
+      path: resolve(import.meta.dir, "../src/dispatch-engine-events.generated.ts"),
+      rendered: renderArchitectEvents(events),
+      language: "ts" as const,
+    },
+  ];
 }

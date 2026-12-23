@@ -4,6 +4,7 @@ import addFormats from "ajv-formats";
 import { z } from "zod";
 import fixtures from "../fixtures/engine-events/events.json";
 import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
+import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
 
 const source = "engine-events.schema.json";
@@ -43,6 +44,9 @@ test("architect ask and check payloads match their Dispatch schemas", () => {
   const { properties, required } = askEngine;
   const withEngineFields = (askSchema: z.ZodType) => {
     const ask = legacyPayload(askSchema);
+    expect(
+      Object.keys(properties).filter((key) => Object.hasOwn(ask.properties ?? {}, key))
+    ).toEqual([]);
     return {
       ...ask,
       properties: { ...properties, ...ask.properties },
@@ -57,6 +61,8 @@ test("architect ask and check payloads match their Dispatch schemas", () => {
   const changedPayload = withEngineFields(changed);
   expect(changedPayload.properties).toHaveProperty("probe", { type: "boolean" });
   expect(askArchitect).not.toEqual(changedPayload);
+  const { probe: _, ...unchanged } = changedPayload.properties;
+  expect({ ...changedPayload, properties: unchanged }).toEqual(askArchitect);
 });
 
 test("every schema form has a fixture", () => {
@@ -64,6 +70,36 @@ test("every schema form has a fixture", () => {
   expect(forms.length).toBeGreaterThan(0);
   expect(forms.sort()).toEqual(Object.keys(fixtures).sort());
 });
+
+test("Dispatch registers every architect event defined by the engine contract", () => {
+  const suffix = ".architect";
+  const architectTypes = Object.keys(schema.$defs)
+    .filter((key) => key.endsWith(suffix))
+    .map((key) => key.slice(0, -suffix.length));
+  expect(architectTypes.length).toBeGreaterThan(0);
+  const missingFrom = (members: object) =>
+    architectTypes.filter((type) => !Object.hasOwn(members, type));
+  expect(missingFrom(EVENT_TYPE_MEMBERS)).toEqual([]);
+
+  const { "ask.answered": _, ...withoutAsk } = EVENT_TYPE_MEMBERS;
+  expect(missingFrom(withoutAsk)).toEqual(["ask.answered"]);
+});
+
+test.each(["defect.recorded.architect", "defect.withdrawn.architect"] as const)(
+  "%s requires either a session and agent key or neither",
+  (definition) => {
+    const [person, session] = fixtures[definition];
+    const validate = validatorFor(definition);
+    expect(validate(person)).toBe(true);
+    expect(validate(session)).toBe(true);
+    for (const reporter of [
+      { session: session.payload.reporter.session, agent_key: null },
+      { session: null, agent_key: session.payload.reporter.agent_key },
+    ]) {
+      expect(validate({ ...session, payload: { ...session.payload, reporter } })).toBe(false);
+    }
+  }
+);
 
 for (const [definition, events] of Object.entries(fixtures)) {
   test(`${definition} validates every fixture`, () => {

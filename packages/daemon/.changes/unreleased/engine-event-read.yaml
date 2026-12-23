@@ -1,0 +1,5 @@
+kind: Added
+body: Use `legion engine events` to read Dispatch's typed engine events from a project sequence.
+time: 2026-12-23T07:04:16Z
+custom:
+    Issue: INFRA-3570

@@ -1355,8 +1355,9 @@ What each part is for:
 - **`runtime.tmux.pane_user`** (optional, tmux only) names the Unix user every pane runs as,
   instead of the daemon's own.
   Without it a pane can read every key the daemon reads — the database URL, the database
-  password file, the daemon's NATS credential and the operator token — and the daemon logs one
-  warning at every boot saying so.
+  password file, the daemon's NATS credential, the operator token and, under
+  `dispatch_token_broker`, the machine identity's token file, which trades for the daemon's own
+  Dispatch session — and the daemon logs one warning at every boot saying so.
   With it, the daemon runs each pane, and each act on a pane's own state, through a sudo rule you
   write for the daemon's user; the daemon must be a member of the pane user's own group, the
   state a pane reads is given that group, and boot refuses to start while that user can read one
@@ -1841,15 +1842,18 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   `legion config check` and `legion probe-image` refuse the file, with:
 
   ```text
-  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
+  dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes
   ```
 
   Under `runtime: kubernetes` the setting replaces `dispatch_token_file`: the daemon trades its own
   pod identity at the secrets broker for a Dispatch token of its own, each role trades its pod's
   identity for one of its own session, and a launch into a pod that carries that identity carries
   no Dispatch token. A tmux daemon needs the setting beside `dispatch_token_file`, never
-  `dispatch_token_file` alone: the file stays the bearer every pane presents, while the daemon's
-  own calls present its traded token
+  `dispatch_token_file` alone. The daemon's own calls present its traded token. Each Oh My Pi
+  pane trades for a token of its own session, with a key the daemon makes for it and registers at
+  the secrets broker before the pane opens, so list the box's machine identity in the broker's
+  `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
+  Claude Code pane presents the file's bearer
   ([The daemon's own Dispatch credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of

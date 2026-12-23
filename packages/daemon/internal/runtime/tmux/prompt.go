@@ -11,19 +11,25 @@ import (
 // for a resume by the file and by the id alike, and `--resume-in-cwd`, so the session runs in the
 // directory the pane starts it in (Runtime.workspaceDir) and not in the directory it was saved in
 // while that directory still exists. The daemon's boot gate refuses a configured Oh My Pi that does
-// not take the flag (internal/daemon's checkPaneResumeInCWD), so no pane is handed a flag its Oh My
-// Pi does not know. The flag picks the directory alone. The model is quoted when necessary, and
-// @default is bare.
-func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
+// not take the flag (internal/daemon's checkPaneSessionFlags), so no pane is handed a flag its Oh My
+// Pi does not know. The flag picks the directory alone. A fresh launch under a session the runtime
+// chose (session, non-empty only under dispatch_token_broker: newPaneIdentity) names it as
+// `--session-id <session>`, a new id that resumes nothing, so the pane runs the session the launch
+// registered at the secrets broker; the boot gate holds a broker deployment's Oh My Pi to that
+// flag too. The model is quoted when necessary, and @default is bare.
+func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, session, promptFile string) string {
 	model := spec.OhMyPiModel()
 	if model != runtime.OhMyPiDefaultModel {
 		model = shellprefix.Word(model)
 	}
-	resume := ""
-	if spec.ResumeSessionFile != "" {
-		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
+	named := ""
+	switch {
+	case spec.ResumeSessionFile != "":
+		named = " --resume=" + shellprefix.Word(spec.ResumeSessionFile) + " --resume-in-cwd"
+	case session != "":
+		named = " --session-id " + shellprefix.Word(session)
 	}
-	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
+	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + named + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }
 
 // shimCommand is what one pane's shell command is made of, filled in at the launch (spawn.go's

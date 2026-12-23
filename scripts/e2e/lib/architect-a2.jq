@@ -1,0 +1,77 @@
+def require($condition; $message): if $condition then . else error($message) end;
+def events($type): [$events[0][] | select(.type == $type)];
+def for_request($events; $request): [$events[] | select(.payload.request_id == $request.request_id)];
+
+$record[0] as $work
+| (events("work.session_requested")) as $starts
+| (events("work.report_recorded")) as $reports
+| (events("pull_request.finalized")) as $finalized
+| (events("request.answered") | map(select(.payload.reason == "close_basis_unmet"))) as $refusals
+| (events("issue.close_basis") | map(select(.payload.holds))) as $passing_basis
+| (events("issue.status_changed") | map(select(.payload.new_status == "done"))) as $closed
+| (events("work.obligation_decided") | map(.payload.obligation_id)) as $decided
+| (events("work.obligation_opened") | map(.payload.obligation_id) | unique) as $opened
+| ([$work.decisions[].actions[].action_id]) as $actions
+| ([$work.session_requests[] | select(.role == "implementer")]) as $implementer
+| ([$work.session_requests[] | select(.role == "merger")]) as $merger
+| ([$work.session_requests[] | select(.role == "retro")]) as $retro
+| (for_request($reports; $implementer[0])) as $implementation
+| (for_request($reports; $merger[0])) as $merge_report
+| ($work.finalized | map(select(.repo == $repo and .base_ref == "main" and .outcome == "merged" and .protected_base and .in_delivery_set))) as $delivery
+| ($architect_events[0] | map(select(.type == "work.task_terminal"))) as $terminal
+| require($work.mode == "a2" and ($implementer | length) == 1 and ($merger | length) == 1 and ($retro | length) == 1;
+    "expected one A2 implementer, retro and merger")
+| $before[0].custodian as $custodian
+| require($custodian != null and
+    any($before[0].session_facts[]; .role == "architect" and .state == "running" and .session_id == $custodian) and
+    ([$architect_events[0][] | select(.type == "issue.claimed")] | length) == 1 and
+    any($architect_events[0][]; .type == "issue.claimed" and .actor.kind == "session" and .actor.id == $custodian and
+      .payload.claim.actor.id == $custodian and .payload.reason == "claimed");
+    "the running architect did not acquire custody under its own session")
+| require(($actions | length) > 0 and all($actions[]; type == "string" and length > 0) and ($actions | length) == ($actions | unique | length);
+    "missing or repeated action IDs")
+| require(($opened | length) > 0 and ($decided | sort) == $opened;
+    "the opened obligations were not each decided once")
+| require(($implementation | length) == 1 and $implementation[0].payload.late == false and
+    ($implementation[0].payload.outcome == "pass" or $implementation[0].payload.outcome == "done") and
+    (for_request($starts; $merger[0]) | length) == 1 and (for_request($starts; $retro[0]) | length) == 1 and
+    $implementation[0].event_seq < for_request($starts; $merger[0])[0].event_seq and
+    $implementation[0].event_seq < for_request($starts; $retro[0])[0].event_seq;
+    "retro or merger was requested before the last planned step passed")
+| require(all(($implementer + $merger + $retro)[]; . as $request |
+    (for_request($reports; $request)) as $credited |
+    ($credited | length) == 1 and $credited[0].payload.late == false and
+    $request.current_attempt != null and $credited[0].payload.session_attempt == $request.current_attempt and
+    any($work.session_facts[]; .request_id == $request.request_id and .session_attempt == $request.current_attempt and .state == "running"));
+    "report identity or running handshake does not match the request")
+| require(any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains("e1-implementer-base-overlay")));
+    "the implementer did not receive the checkout base's role overlay")
+| require(any($waits[0][]; . as $w | .declared_event_seq < $implementation[0].event_seq and
+    .state == "woken" and .delivered_at != null and .delivered_at < .deadline and
+    any(.ends_on[]; .type == "work.obligation_opened") and
+    any($waits_before[0][]; .attempt_id == $w.attempt_id and .wait_id == $w.wait_id and .state == "open"));
+    "the worker report did not wake a declared architect wait before its deadline")
+| require(($delivery | length) == 1 and ($finalized | length) == 1 and
+    any($work.delivery_set.pull_requests[]; .repo == $repo and .number == $delivery[0].number and .task_id == "build") and
+    ($delivery[0].merged_commit | type == "string" and length == 40) and
+    any($work.reports[]; .request_id == $merger[0].request_id and .evidence.end_commit == $delivery[0].merged_commit) and
+    $finalized[0].event_seq < $merge_report[0].event_seq;
+    "the bound pull request did not finalize as a protected merge followed by the merger report")
+| require(any($refusals[]; .event_seq < $finalized[0].event_seq and
+    any(.payload.result.unmet[]; .condition == "after_merge") and
+    any(.payload.result.unmet[]; .condition == "delivery")) and
+    any($refusals[]; .event_seq > $finalized[0].event_seq and .event_seq < $merge_report[0].event_seq and
+      any(.payload.result.unmet[]; .condition == "after_merge") and
+      all(.payload.result.unmet[]; .condition != "delivery"));
+    "verified close was not refused before and after merge while its check was pending")
+| require(($terminal | length) == 1 and $terminal[0].payload.task_id == "build" and $terminal[0].payload.outcome == "done" and
+    ($work.tasks | length) == 1 and $work.tasks[0].task_id == "build" and $work.tasks[0].state == "done";
+    "build did not record exactly one done transition")
+| require(($closed | length) == 1 and any($passing_basis[]; .event_seq < $closed[0].event_seq) and
+    $merge_report[0].event_seq < $closed[0].event_seq;
+    "issue closed before the basis held or before the merger reported")
+| require($closed[0].payload.reason == "close" and $closed[0].payload.writer_kind == "architect";
+    "the issue did not close through the A2 architect's verified close")
+| require(all(events("issue.status_changed")[]; .event_seq <= $closed[0].event_seq);
+    "the issue changed status after its verified close")
+| "PASS architect-a2: one bound protected merge, one report per attempt, and a verified close"

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/../../../.." && pwd)
+runner=$root/scripts/e2e/engine-cases.sh
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+cat >"$work/old-legion" <<'EOF'
+#!/usr/bin/env bash
+printf 'legion: unknown command "engine" for "legion"\n' >&2
+exit 2
+EOF
+cat >"$work/new-legion" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == 'engine view --issue RIG-1' ]] || exit 2
+printf 'warning: fixture diagnostic on stderr\n' >&2
+printf '{"issue_key":"RIG-1","mode":"%s"}\n' "$ENGINE_FIXTURE_MODE"
+EOF
+chmod 700 "$work/old-legion" "$work/new-legion"
+check() {
+  local want_code=$1 want_word=$2 status=0 output
+  shift 2
+  output=$(bash "$runner" "$@" 2>"$work/stderr") || status=$?
+  if [[ $status != "$want_code" || $output != "$want_word"* ]]; then
+    printf 'wanted %s (exit %s); got exit %s and output:\n%s\n' "$want_word" "$want_code" "$status" "$output" >&2
+    return 1
+  fi
+  printf '%s\n' "$output"
+}
+
+check 3 'UNKNOWN: legion engine view' a2-mode-probe --source "$work/old-legion" --issue RIG-1
+ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
+ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
+bash "$runner" --list | grep -qxF a2-mode-probe

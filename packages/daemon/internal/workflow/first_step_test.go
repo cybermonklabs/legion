@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -293,4 +295,23 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 			applyFacts(t, pool, engine)(id, ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))),
 			intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(root.Key)}), before)
 	})
+}
+
+func TestAnA2IssueWithNoPlanDoesNotCreateDefaultSteps(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{
+			IssueKey: root.Key, Project: "LEGION", Status: "in_progress", Mode: "a2",
+			ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	})
+	firstStep(t, pool, engine, root.Key)
+	standing := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	if standing.plan != nil || len(roleStartsOf(t, pool, root.Key, claim.RolePlanner)) != 0 {
+		t.Fatalf("the default path stored a plan or started a planner for %s: %+v", root.Key, standing.plan)
+	}
 }

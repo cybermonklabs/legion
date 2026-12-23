@@ -6,7 +6,7 @@ body: |-
     from the issue project's own daemon, proven by the token it trades at the secrets broker, so a
     daemon on the shared bearer could finish no step. Under `runtime: kubernetes` the setting needs
     `runtime.kubernetes.agent_secrets.exchange_audience` and replaces `dispatch_token_file`; under
-    `runtime: tmux` it sits beside `dispatch_token_file`, the panes' bearer. The shipped
+    `runtime: tmux` it sits beside `dispatch_token_file`, the bearer of each Claude Code pane. The
     `deploy/kubernetes/daemon/legion.yaml.example` configures the broker. Rollback: a release
     before this one boots on the shared bearer again; keep the broker setting, which it takes
     under kubernetes, or put `dispatch_token_file` back.

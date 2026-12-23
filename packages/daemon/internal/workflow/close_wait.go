@@ -681,6 +681,9 @@ func bulleted(items []string) string {
 // before the put, since the store holds it no more once the failed read replaces it; a failed read
 // the store refuses keeps nothing.
 func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.CloseChecksRead) (intake.Result, error) {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, fact.Issue); err != nil || owns {
+		return intake.Result{}, err
+	}
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
@@ -1545,6 +1548,9 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // place: at its merge, or where the end of a next change with no pull request left it (endChange).
 // In the lingering close, the other tasks end where they stand too (closeLingeringMember).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
+	if owns, err := record.EngineOwnsIssue(ctx, tx, issue.Key); err != nil || owns {
+		return err
+	}
 	now := e.now()
 	s, err := e.mergingScope(ctx, tx, issue)
 	if err != nil {

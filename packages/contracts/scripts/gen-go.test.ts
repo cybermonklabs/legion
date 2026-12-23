@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { renderArchitectEvents } from "./gen-go-engine";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
@@ -40,6 +41,7 @@ const generated = [
   output,
   envelopeOutput,
   resolve(import.meta.dir, "../src/envelope.generated.ts"),
+  resolve(import.meta.dir, "../src/dispatch-engine-events.generated.ts"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
   ...dispatchToolsOutput,
   blockSchemaOutput,
@@ -148,6 +150,24 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
+
+test.each(["definition", "payload"] as const)(
+  "architect rendering rejects unsupported %s keywords",
+  (location) => {
+    const unsupported = { contains: { type: "string" } };
+    const shape = {
+      type: "object",
+      properties: {
+        type: { const: "work.report_recorded" },
+        payload: { type: "string", ...(location === "payload" ? unsupported : {}) },
+      },
+      ...(location === "definition" ? unsupported : {}),
+    };
+    expect(() => renderArchitectEvents({ "work.report_recorded.architect": shape })).toThrow(
+      "work.report_recorded.architect: unsupported keyword contains"
+    );
+  }
+);
 
 test.skipIf(skip)(
   "--check names every stale output and accepts the restored copies",

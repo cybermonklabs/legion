@@ -170,9 +170,9 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // release is the build the whoami's client names itself by (dispatch.Release), as openWorkflow's
 // client does; empty names none.
 //
-// Neither dispatch_token_file, the panes' bearer under tmux, nor the transition token
-// dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition) is ever this
-// credential.
+// Neither dispatch_token_file, the bearer each Claude Code pane presents under tmux, nor an Oh My
+// Pi pane's own traded session, nor the transition token dispatch_token_transition_file holds
+// (sandbox.DispatchCredential.Transition) is ever this credential.
 func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, *dispatch.HTTPClient, error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil, nil
@@ -216,6 +216,15 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
 	return dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport, options...)
+}
+
+// EngineReadClient uses the daemon's machine identity without running its boot readiness loop.
+func EngineReadClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*dispatch.HTTPClient, error) {
+	client, _, err := daemonBrokerClient(cfg, "reading Dispatch engine facts", getenv, log)
+	if err != nil {
+		return nil, err
+	}
+	return daemonDispatchClient(cfg, cipherclient.NewTokenTransport(client, http.DefaultTransport), "", log), nil
 }
 
 // listenerCredentialLine is the boot's one line naming the daemon's broker token as the credential
@@ -390,12 +399,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
-// so a caller calls it before it reads its identity. Two of the three processes of legion that
-// trade at the broker call it: the daemon, for its broker credential (daemonBrokerClient, with
-// tlsTimeouts), and `legion controller start`, for its check of the controller's (cmd/legion's
-// controllerDispatchBroker). The third, `legion reopened-report` on its `dispatch_token_broker`
-// route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
-// report writes nothing anywhere. Every other process of legion keeps that default too.
+// so callers install the recorder before reading their identity.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 	cipherclient.SetTransport(tlstimeout.Transport(clientBase, r))
 }

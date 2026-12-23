@@ -406,6 +406,26 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	}
 }
 
+func TestA2PassingLegacyCloseReadDoesNotCloseTheIssue(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{
+			IssueKey: waitRoot, Project: "LEGION", Status: "testing", Mode: "a2",
+			Revision: 12, RunEpoch: 1, ModeEpoch: 1, AppliedEventSeq: 9,
+		})
+		return err
+	})
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	if got := rig.statusWrites(waitRoot, "done"); got != 0 {
+		t.Fatalf("legacy close writes for an engine-owned issue: got %d, want none", got)
+	}
+}
+
 // closedOnChecks fails the test unless issue closed on its checks: done on the record and in one
 // status write, closed_on_checks_at set, and close-wait.md's last version saying it closed, queued
 // before the status write of done.

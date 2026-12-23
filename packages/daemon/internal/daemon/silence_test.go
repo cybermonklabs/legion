@@ -524,6 +524,25 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 	})
 }
 
+func TestSilentA2WorkerGetsNoLegacyNudgeOrStart(t *testing.T) {
+	t.Parallel()
+	rig := aSilentPhaseWorker(t)
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{
+			IssueKey: podUpdateIssue, Project: "LEGION", Status: "in_progress",
+			Mode: "a2", ModeEpoch: 1, RunEpoch: 1, Revision: 4, AppliedEventSeq: 4,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.goesQuiet(claim.RoleImplementer)
+	rig.sweepForSilence()
+	if notices, starts := rig.silenceNotices(), rig.starts(); len(notices) != 0 || len(starts) != 0 {
+		t.Fatalf("legacy silence pass on A2 issue recorded notices %+v and starts %+v", notices, starts)
+	}
+}
+
 // One silence tells the architect one time, however many of the minute's sweeps read it: the
 // fact's identity is the claim token, its launch and the moment of the last step
 // (workerSilentEventID), and a duplicate applies nothing. A worker that steps and then goes

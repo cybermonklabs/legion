@@ -144,7 +144,7 @@ func TestTheExchangeClientPermitsEveryRegisteredType(t *testing.T) {
 	want := slices.Sorted(slices.Values([]string{
 		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
 		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
-		oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession,
+		oauthwire.SubjectTokenTypeAccessToken, oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
 	}))
 	if !slices.Equal(subject, want) {
 		t.Errorf("subject token types = %v, want %v", subject, want)

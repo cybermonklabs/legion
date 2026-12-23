@@ -33,6 +33,35 @@ exit 0
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+test("the A2 GitHub reader's reported port reaches Dispatch", () => {
+  const evidence = mkdtempSync(join(dir, "a2-github-"));
+  mkdirSync(join(evidence, "logs"));
+  const startDispatch = scriptFunctions(join(import.meta.dir, "lib/architect-a2.sh"))(
+    "architect_a2_start_dispatch"
+  );
+  const reportPort = scriptFunctions(join(import.meta.dir, "lib/report-port.sh"))("report_port");
+  const script = `set -euo pipefail
+${startDispatch}
+${reportPort}
+root=. kit=/candidate-kit repo=scratch/widgets
+start_process() {
+  dispatch_github_pid=77
+  printf '%s\\n' 'GitHub read stand-in on 127.0.0.1:45678' >"$evidence/logs/$1.log"
+}
+await_start() { shift 4; "$@"; }
+openssl() { printf '%s\\n' scratch-key; }
+start_scratch_dispatch() {
+  test "$DISPATCH_APP_PEM_B64" = scratch-key
+  test "$DISPATCH_APP_CLIENT_ID" = Iv1.scratch
+  test "$1" = /candidate-kit/envoy-dispatch
+  printf '%s\\n' "$DISPATCH_GITHUB_API_BASE"
+}
+architect_a2_start_dispatch`;
+  const result = Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, evidence } });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toBe("45678\nhttp://127.0.0.1:45678\n");
+});
+
 function teardownPart(call: string, settings: Record<string, string>) {
   const records = mkdtempSync(join(dir, "records-"));
   const assigned = Object.entries(settings)

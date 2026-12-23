@@ -273,6 +273,36 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	return spec, nil
 }
 
+// EngineSpawnSpec leaves work, checkout selection and repository role text to the runtime.
+func (s specs) EngineSpawnSpec(ctx context.Context, c supervise.Claim, start runtime.SessionStart) (runtime.SpawnSpec, error) {
+	s.copies.refresh(ctx)
+	spec := runtime.SpawnSpec{
+		Session: start, Env: map[string]string{runtime.RoleProfileVariable: runtime.RebuiltRoleProfile},
+		Secrets: maps.Clone(s.secrets), PhaseCommits: runtime.PhaseCommits{Known: true, Commits: c.Role == claim.RoleImplementer},
+		Prompt: runtime.PromptParts{DeploymentInstructionsPath: s.instructions},
+	}
+	if s.backendFor != nil {
+		spec.Backend = s.backendFor(c.Role)
+	}
+	if start.Architect && s.repository != nil {
+		repository, err := s.repository(ctx, c.Issue)
+		if err != nil {
+			return runtime.SpawnSpec{}, err
+		}
+		spec.Repository, spec.DefaultBranch = repository.Repo, repository.DefaultBranch
+		if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {
+			if err := s.ensureWorkspace(ctx, c.Issue, spec.Repository, spec.DefaultBranch); err != nil {
+				return runtime.SpawnSpec{}, err
+			}
+		}
+	}
+	if s.gitBase != "" {
+		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
+	}
+	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
+	return spec, nil
+}
+
 // repositoryRole is the role file of c's repository as c's launch composes it, with no text for
 // none: read for Legion's six roles (claim.IsBuiltin; an architect's file is
 // `architect.md` for a tree's root and a child alike) and the controller. A role the deployment
