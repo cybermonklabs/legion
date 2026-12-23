@@ -45,6 +45,8 @@ func WithKeepClock(c clock.Clock) ConnectOption {
 // ErrSessionPullStalled, so a test of a program that connects through this package hands it a
 // clocktest.Fake that nothing moves where the server stays live: no pull then calls itself stalled
 // because a loaded machine delayed the server's heartbeats past the stall on the machine's clock.
+// FetchCI waits out its margin past a CI pull's expiry (ciPullMargin) on c too, so on such a fake
+// a CI pull returns only once the server ended it, its batch came, or its caller's context ended.
 // It is exported for those tests, as WithKeepClock is: no deployment sets it, and no caller
 // outside a test may.
 func WithPullClock(c clock.Clock) ConnectOption {
