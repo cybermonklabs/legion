@@ -9,6 +9,7 @@ import (
 // A fetch can leave a commit visible after origin deletes its branch. Each row starts with such
 // a head and a newer main on origin, so the read must distinguish them from local work.
 func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		add     func(f *workFixture) string // Returns the expected commit ID if known before the read.
@@ -39,6 +40,7 @@ func TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newWorkFixture(t)
 			deleted := f.mergedBranchTheRemoteDeleted()
 			f.mainMovedOnTheRemote()

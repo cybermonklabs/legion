@@ -137,6 +137,7 @@ func writeStdout(t *testing.T, stdout *os.File, lines ...[]byte) {
 // leaves the whole sequence, from its chunk 0, for the next connection, in order with the lines
 // around it.
 func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *testing.T) {
+	t.Parallel()
 	s := outboxShim()
 	frame, sequence := ompSequence(t, "omp-agent-end")
 
@@ -176,6 +177,7 @@ func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *tes
 
 // A chunk 0 ends an unfinished sequence without joining the new chunk to the abandoned lines.
 func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T) {
+	t.Parallel()
 	s := outboxShim()
 	_, abandoned := ompSequence(t, "omp-abandoned")
 	frame, sequence := ompSequence(t, "omp-agent-end")

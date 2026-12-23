@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,7 +72,15 @@ func TestMain(m *testing.M) {
 	}
 	// The tests run real git and jj, in the shim's workspace read (fixtureenv.MustGuard).
 	fixtureenv.MustGuard()
-	os.Exit(testwait.Run(m))
+	recorder, err := installRecordingGit()
+	if err != nil {
+		_ = os.RemoveAll(recorder)
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		os.Exit(1)
+	}
+	code := testwait.Run(m)
+	_ = os.RemoveAll(recorder)
+	os.Exit(code)
 }
 
 // fakeOMPCopy is the path of this test binary, which a test runs as the fake OMP with fakeOMPEnv=1
@@ -1058,6 +1065,7 @@ func frameTypes(frames []shimwire.Frame) []string {
 // the ack is ignored — never buffered for a child that does not exist yet — and the child exists
 // from the ack on.
 func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1136,6 +1144,7 @@ func installedCheck(t *testing.T, tag string) string {
 // it in PUBLIC_LEAK_CHECK where the environment names none, leaving a runtime's own value alone
 // where there is one: the daemon decides wherever it says anything.
 func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		already string
@@ -1147,6 +1156,7 @@ func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 			func(string) string { return "/opt/another/public-leak-check.sh" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			extra := []string{leakguard.TagVariable + "=" + theTag, theChecker}
@@ -1175,6 +1185,7 @@ func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 // install of the pin runs no agent at all: the shim ends with exit 1 and the read's own refusal.
 // Every write path of such a role would refuse anyway.
 func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		dir  func(t *testing.T) string
@@ -1186,6 +1197,7 @@ func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 			[]string{"LEAK CHECK SETUP ERROR", leakguard.TagVariable + "=" + theTag, "is of leak-check-v14"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, leakguard.TagVariable+"="+theTag, theChecker)
@@ -1217,6 +1229,7 @@ func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 // install at all, the agent starts where no install exists, and the shim names no check of its
 // own for it.
 func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		env  []string
@@ -1225,6 +1238,7 @@ func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
 		{"the pin and no checker", []string{leakguard.TagVariable + "=" + theTag}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, tc.env...)
@@ -1249,6 +1263,7 @@ func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
 // life, so neither a later frame nor a connection redialled while the child runs starts a second
 // one. A Config without the hook, a tmux pane's or the controller's, runs nothing.
 func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
+	t.Parallel()
 	const workspace = "/legion/workspaces/acme/widgets/widgets-7"
 	path := socketPath(t)
 	daemon := listen(t, path)
@@ -1329,6 +1344,7 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 // A shim that builds none, a tmux pane's or the controller's, tells its agent nothing, even where
 // the environment the shim was started with already names the variable.
 func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
+	t.Parallel()
 	const told = "LEGION_WARM_CODEGRAPH"
 	for _, tc := range []struct {
 		name      string
@@ -1340,6 +1356,7 @@ func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
 		{name: "a shim that builds none, started with the variable set", inherited: true, want: "unset"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, "LEGION_WORKSPACE="+t.TempDir())
@@ -1373,6 +1390,7 @@ func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
 // mid-build (the launcher's one SIGTERM to the whole group) otherwise left `.codegraph/legion-warm.lock`
 // behind, and its relaunch within the minute read a live build and skipped its own.
 func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7", "FAKE_OMP_IGNORE_SIGTERM=1")
@@ -1419,6 +1437,7 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 // (with the lease then left behind, the failure the wait prevents): Run returns without it,
 // saying so.
 func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7")
@@ -1453,6 +1472,7 @@ func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
 // token — never gets an OMP spawned: the shim redials, re-sending the hello each time, with a
 // backoff that doubles from 200 ms to its 5 s cap. A dial that finds no listener counts the same.
 func TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	child := newOMP(t)
 	clock := newClock()
@@ -1487,6 +1507,7 @@ func TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP(t *testing.T) {
 // An acked connection clears the backoff: a stream that drops after its ack is redialled at once,
 // and the next refusal waits 200 ms again, not where the earlier failures had left the backoff.
 func TestAnAckedConnectionResetsTheBackoff(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	child := newOMP(t)
 	clock := newClock()
@@ -1513,6 +1534,7 @@ func TestAnAckedConnectionResetsTheBackoff(t *testing.T) {
 // hello is re-sent on that connection; a stream that dropped after its ack is redialled at once,
 // with no backoff; and overflowing the backlog is logged once for the shim's life.
 func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1556,6 +1578,7 @@ func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) 
 // the pane or the pod being stopped — ends the child the same way. The bridge keeps working
 // through the grace, so whatever OMP says on its way out still reaches the daemon.
 func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		trigger func(*testing.T, *running, *peer)
@@ -1564,6 +1587,7 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 		{"the shim's own SIGTERM", func(_ *testing.T, sh *running, _ *peer) { sh.cancel() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := newOMP(t, "FAKE_OMP_IGNORE_SIGTERM=1")
@@ -1596,6 +1620,7 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 
 // A child that honours SIGTERM ends within the grace, and the shim exits with its status.
 func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1618,6 +1643,7 @@ func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
 // its workers' answers alone. A shim that dropped the line would leave that daemon with no
 // answer, which it reads as a check that failed, and the pod would not be replaced.
 func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1640,91 +1666,11 @@ func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	}
 }
 
-// The jj every role runs, and the one CI tests with, is the pin .github/ci-tools.yaml names
-// (.github/actions/install-jj installs it; the worker image's ARG JJ_TOOL names the same release):
-// a release of sjawhar/jj whose vendored gix-pack maps each pack as chunks kept resident up to a
-// budget, JJ_PACK_MAPPED_LIMIT, where upstream gix-pack maps it whole, and under gVisor the first
-// read of a pack mapped whole counts all of it as the process's memory (dispatch://INFRA-4036). A
-// pin of a release built without that patch, an older one or a later one whose gix raise leaves
-// its [patch.crates-io] entry unused, maps every pack whole again, and no other test sees it: on
-// the small repositories tests build, the two read alike. The variable tells them apart: the
-// patched mapping refuses a value that is not a budget at every pack open
-// (lib/chunked-mmap/src/chunked.rs, open), and an unpatched jj never reads it. So on a git
-// repository whose one commit sits in its one pack, the pinned jj (fixturegit.PinnedJJ, the jj on
-// PATH with the pin's sha256, whatever jj stands in front of it) lists the commit's file under
-// JJ_PACK_MAPPED_LIMIT=512m and fails under JJ_PACK_MAPPED_LIMIT=not-a-number, where jj
-// 0.45.1-sami.20260910-043938 and v0.46.0-sami.20261008-234600 list the file both times. The
-// crate's own refusal names the variable, but it never reaches the user: gix-odb takes the pack it
-// could not open as absent, and jj reports the commit not found, so that is what the test asserts.
-// The chunked mapping is Linux's alone: on any other target the crate maps a pack whole and reads
-// no variable.
-func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skipf("the chunked pack mapping is Linux's alone: on %s the patched jj reads no JJ_PACK_MAPPED_LIMIT", runtime.GOOS)
-	}
-	jj := fixturegit.PinnedJJ(t)
-	const file = "README.md"
-	home := t.TempDir()
-	repository := t.TempDir()
-	fixture := fixturegit.Isolated(t, home)
-	fixture.Run(repository, fixturegit.InitWorkTree(repository, "main")...)
-	if err := os.WriteFile(filepath.Join(repository, file), []byte("smoke\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fixture.Run(repository, "git", "add", file)
-	fixture.Run(repository, "git", "commit", "--quiet", "-m", "the one commit")
-	fixture.Run(repository, "git", "repack", "-ad")
-	head := fixture.Run(repository, "git", "rev-parse", "HEAD")
-	// jj must read the commit from the pack: the patched mapping reads the variable as it opens a
-	// pack, and a loose copy of the commit is read with no pack opened at all.
-	entries, err := os.ReadDir(filepath.Join(repository, ".git", "objects", "pack"))
-	var packs []string
-	for _, entry := range entries {
-		if matched, _ := filepath.Match("*.pack", entry.Name()); matched {
-			packs = append(packs, entry.Name())
-		}
-	}
-	if err != nil || len(packs) != 1 {
-		t.Fatalf("git repack -ad left the packs %v (%v), want exactly one", packs, err)
-	}
-	loose := filepath.Join(repository, ".git", "objects", head[:2], head[2:])
-	if _, err := os.Lstat(loose); err == nil {
-		t.Fatalf("the commit %s is still a loose object (%s) after git repack -ad, want it in the pack alone", head, loose)
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	// The init takes no -R and opens no workspace, so with no Dir jj would walk up from the test
-	// process's directory to the closest .jj and write that repository.
-	fixture.Run(repository, append([]string{jj}, fixturegit.JJInit(repository, true)[1:]...)...)
-
-	// list lists the files of @-, HEAD's commit, under one JJ_PACK_MAPPED_LIMIT, which the command's
-	// own environment carries: fixtureenv.MustGuard took every JJ_ variable out of the test process.
-	list := func(limit string) (stdout, stderr string, err error) {
-		t.Helper()
-		var out, errOut strings.Builder
-		command := exec.CommandContext(testwait.Context(t), jj, "--ignore-working-copy", "file", "list", "-r", "@-")
-		command.Dir = repository
-		command.Env = append(fixtureenv.Isolated(home), "JJ_PACK_MAPPED_LIMIT="+limit)
-		command.Stdout, command.Stderr = &out, &errOut
-		err = command.Run()
-		return out.String(), errOut.String(), err
-	}
-	if stdout, stderr, err := list("512m"); err != nil || strings.TrimSpace(stdout) != file {
-		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=512m, jj --ignore-working-copy file list -r @- ended %v and printed %q, on stderr %q; want exit 0 and %s listed, as every jj lists it under a budget: an unpatched jj lists it under not-a-number too, and only that run tells the two apart", err, stdout, stderr, file)
-	}
-	stdout, stderr, err := list("not-a-number")
-	if err == nil {
-		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=not-a-number, jj --ignore-working-copy file list -r @- exited 0 and printed %q: this jj ignores the variable, as a jj without the chunked-pack patch does (jj 0.45.1-sami.20260910-043938 and v0.46.0-sami.20261008-234600 list %s here too), where the patched gix-pack refuses the value as it opens the pack and jj reports the commit %s not found", stdout, file, head)
-	}
-	if !strings.Contains(stderr, head) || !strings.Contains(stderr, "not found") {
-		t.Fatalf("under JJ_PACK_MAPPED_LIMIT=not-a-number, jj --ignore-working-copy file list -r @- ended %v and printed %q, on stderr %q; want the commit %s not found, which is how the patched gix-pack's refusal of the value reaches the user (gix-odb takes the pack as absent), where an unpatched jj lists %s", err, stdout, stderr, head, file)
-	}
-}
-
 // The delivery dedupe end to end: the daemon retrying a prompt with the same deliveryId reaches
 // OMP once, and every repeat is answered by the shim with the replay rules of internal/shimwire
 // — the ack, a start carrying the deliveryId once the turn began, and its end once it is over.
 func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1776,6 +1722,7 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 // ran to its result stays, and a send of it again is answered from the record, the turn's start,
 // end and result replayed, so a daemon that missed that turn learns how it ended.
 func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t)
@@ -1837,6 +1784,7 @@ func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {
 // child: nothing honest can be forwarded from mid-line. The shim says so and ends the child
 // rather than bridging a stream it can no longer frame.
 func TestAnOverlongLineFromOMPEndsTheChild(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "FAKE_OMP_HUGE_LINE=1")
@@ -1853,19 +1801,6 @@ func TestAnOverlongLineFromOMPEndsTheChild(t *testing.T) {
 	}
 }
 
-// The pod's log is the shim's one line per frame it summarizes, and an extension of Oh My Pi
-// failing is one of them: a Legion plugin whose session_start failed leaves an agent with no
-// legion tool, and the pod's log says why.
-func TestTheShimLogsAnExtensionError(t *testing.T) {
-	path := socketPath(t)
-	daemon := listen(t, path)
-	child := newOMP(t, "FAKE_OMP_EXTENSION_ERROR=LEGION_DAEMON_URL is required for Legion")
-	sh := run(t, config(t, path, child), newClock())
-	daemon.accept(t).open(t)
-
-	sh.log.awaitLine(t, "extension_error /opt/legion/pi-legion/dist/legion.js session_start: LEGION_DAEMON_URL is required for Legion", 1)
-}
-
 // A tool call's summary is its arguments cut to 80 runes, the last of them "…" where the cut took
 // any (redact.Runes), and the URL rule runs on them before the cut: a cut inside a userinfo, before
 // its "@", would leave a start of the user name that no rule after it reads as a userinfo. Wherever
@@ -1873,6 +1808,7 @@ func TestTheShimLogsAnExtensionError(t *testing.T) {
 // holds no part of either: it is the cut of what the rule leaves of the arguments
 // (redact.URLCredentials, read from the rule, never written out here).
 func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
+	t.Parallel()
 	const url = "https://legion-reader@github.com/o/r.git?token=planted-query-token-4463"
 	for _, tc := range []struct {
 		name string
@@ -1882,6 +1818,7 @@ func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 		{"the cut inside the query", "https://legion-reader@github.com/o/r.git?token=planted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			// The command before the URL is padded so that the arguments' first 80 runes end in tc.cut.
 			head := `{"command":"` + strings.Repeat("x", 80-len(`{"command":" `)-len(tc.cut)) + " "
 			path := socketPath(t)

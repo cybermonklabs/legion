@@ -25,6 +25,7 @@ func noListener(t *testing.T, path string) string {
 // are followed by the first pause, 200 ms, not the next one the count before the acknowledgement
 // had reached. The shim keeps serving each acknowledged connection after it.
 func TestAStreamAckedAfterFailuresStartsThePausesAgain(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	clock := newClock()
 	run(t, config(t, path, newOMP(t)), clock)

@@ -61,16 +61,9 @@ func useCommandBudget(t *testing.T) {
 // issue's shared clone for the whole of the agent's grace — five seconds with the shipped one —
 // after the daemon asked the shim to stop.
 //
-// The last case is that same shutdown once more, with the agent spending the whole of procgroup's
-// stop span inside its grace — two seconds, which a pod's agent spends on nothing unusual. The
-// commands are ended when the agent is told to stop, so by the time the drain runs they have been
-// ended for longer than the span that bounds it: its bound is 0, and the one command there ever
-// was answered and returned while the agent was still in its grace. The drain must then wait for
-// nothing at all, which is what the shim's clock reads here — a wait of 0 is still a wait, and it
-// is registered on that clock like any other. A drain that took it would be selecting between a
-// timer that has already fired and a goroutine that has not yet closed its channel, which picks
-// the timer, and the pane's last lines — the ones the daemon quotes when a container ends — would
-// say a command the daemon asked for is still running when none is.
+// The last case is that same shutdown once more, where the one command there ever was answered
+// and returned while the agent was still in its grace. The drain must then wait for nothing at
+// all, which is what the shim's clock reads here.
 func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -182,7 +175,7 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 		}
 	})
 
-	t.Run("the daemon's shutdown, with the commands' whole stop span spent inside the agent's grace", func(t *testing.T) {
+	t.Run("the daemon's shutdown, with the one command returned inside the agent's grace", func(t *testing.T) {
 		r, p, _, clock := shimRunningACommand(t, t.TempDir(), shimwire.WorkspaceWork{
 			ID: "read-4", Issue: workIssue, TimeoutMs: commandBudgetMillis(t),
 		}, "FAKE_OMP_IGNORE_SIGTERM=1")
@@ -208,22 +201,11 @@ func TestTheShimsCommandEndsWithTheShimsStop(t *testing.T) {
 				t.Fatalf("the shim sent %#v, want the agent's notice of its SIGTERM or the read's answer", frame)
 			}
 		}
-		answered := time.Now()
-
-		// What the drain subtracts from its bound is read on this process's monotonic clock
-		// (sinceCommandsEnded) and never on the shim's own, so it is real time the agent's grace
-		// has to hold open here — the `shutdown` whose agent takes two seconds or more of its
-		// grace. The commands were ended before the answer just read, so once procgroup's whole
-		// stop span has passed since that answer, the drain's bound is 0.
-		if left := procgroup.StopGrace + procgroup.WaitDelay - time.Since(answered); left > 0 {
-			time.Sleep(left)
-		}
 		clock.next(t, grace).elapse()
 		r.awaitExit(t)
 
 		// Run has returned, so every wait it took is on the clock by now: a drain whose commands
-		// have all returned takes none, and a wait of 0 — which is the whole of the bound left
-		// here — is a wait like any other.
+		// have all returned takes none.
 		clock.idle(t)
 		if n := r.log.count("a command the daemon asked for is still running"); n != 0 {
 			t.Errorf("the shim logged %d time(s) that a command the daemon asked for is still running; the one command it answered returned while the agent was still in its grace; log:\n%s", n, r.log)

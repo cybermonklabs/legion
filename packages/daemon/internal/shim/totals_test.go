@@ -118,6 +118,7 @@ func messageModel(t *testing.T, frame shimwire.Frame) (string, int) {
 // lands inside an rpc_chunk sequence makes the daemon's reader drop the sequence
 // (internal/stream's read). The stub reads as that reader does (peer.nextWhole).
 func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
+	t.Parallel()
 	const twoMiB = "2097152"
 	for _, row := range []struct {
 		name   string
@@ -299,6 +300,7 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			path := socketPath(t)
 			daemon := listen(t, path)
 			child := scripted(t, modelA, row.script...)
@@ -314,6 +316,7 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 // The get_state the shim sends the harness itself is the shim's: the harness's answer to it
 // reaches neither the daemon nor the dedupe. Each read of the totals and the ready frame send one.
 func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, slices.Concat(setModelA, []string{"end acme model-a"})...)
@@ -354,6 +357,7 @@ func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
 // A shim that counts its launch's calls says so in its hello. So the daemon reads its totals, and
 // does not wait for an answer from a shim that gives none.
 func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	run(t, config(t, path, newOMP(t)), newClock())
@@ -369,6 +373,7 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 // ended the turn for the dedupe as if it were an agent_end. A repeated delivery of a turn still
 // running then got its start and an end that never happened.
 func TestAChunkedAnswerDoesNotEndTheTurnForTheDedupe(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "FAKE_OMP_STATE_BYTES=2097152")
@@ -405,6 +410,7 @@ func isAnswerTo(frame shimwire.Frame, id string) bool {
 // sequence and shows the dedupe the whole agent_end. So a repeated delivery after it gets its end
 // replayed, and the daemon does not wait for an end that already came.
 func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	run(t, config(t, path, newOMP(t)), newClock())
@@ -433,6 +439,7 @@ func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
 // The pump writes the sequence only once it is whole, so the daemon reads both before the agent_end.
 // It reads the start of its delivery, and then the end of that turn.
 func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, "await-go", "agent-end-chunked-half", "await-go", "end-chunked-rest")
@@ -473,6 +480,7 @@ func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testi
 // the data of its chunks, and the backlog counts the lines the pump sends. A harness that left a
 // sequence open and printed such lines grew the shim without end.
 func TestALineThatIsNotAFrameGoesOnWhileASequenceIsHeld(t *testing.T) {
+	t.Parallel()
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := scripted(t, modelA, slices.Concat(setModelA, []string{
