@@ -15,9 +15,10 @@ private theorem liftDrain (merge : OpaqueMerge.State) (choice : NativeChoice.Sta
     Step {} (drainRunner merge s f choice) p (.drain event)
       (drainRunner merge next t (match event with
         | .transfer .. => choice.capture f t
-        | _ => choice)) :=
-  .drain (drainRunner merge s f choice) scope move (by simp [drainRunner, State.keepsMode])
-    (Or.inr (Or.inr (by intro impossible; cases impossible)))
+        | _ => choice)) := by
+  cases event <;>
+    exact .drain (drainRunner merge s f choice) scope move (by simp [drainRunner, State.keepsMode])
+      (Or.inr (Or.inr (by intro impossible; cases impossible)))
 
 /-- The first issue is still draining after the second switches. Both use the
 same numeric wait address. The second issue's new obligation keeps deadline 42. -/
