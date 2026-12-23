@@ -426,7 +426,7 @@ private theorem idleFields (n : Nat) :
     obtain ⟨a, b, c, finalization, workers, failures⟩ := ih
     refine ⟨a, b, c, ?_, ?workerFrame, ?_⟩
     case workerFrame =>
-      change ((trainIdle n).native.captureWorkerEnd _ _ .tick) = _
+      change (trainIdle n).native.captureWorkerEnd (trainIdle n).fleet (trainIdle (n+1)).fleet .tick = {}
       rw [RuleRunner.NativeState.captureWorkerEndTick]
       exact workers
     all_goals
