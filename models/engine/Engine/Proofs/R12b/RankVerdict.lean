@@ -287,7 +287,7 @@ private theorem takeReservation (faulty : Bool) :
 theorem reservesAfterProtectedVerdict (faulty : Bool) :
     ∃ t, RuleRunner.Step (selectedRules faulty) (selectedCut faulty) .daemon (.fleet reserveLabel) t ∧
       (fleet t).occupied = [reservation faulty] ∧ (fleet t).grants 3 = some (reservation faulty) :=
-  ⟨reserved faulty, takeReservation faulty, rfl, by cases faulty <;> rfl⟩
+  ⟨reserved faulty, takeReservation faulty, (by cases faulty <;> rfl), by cases faulty <;> rfl⟩
 
 private def sample (faulty : Bool) : Nat → RuleRunner.State
   | 5 => lowerPublished
@@ -343,7 +343,9 @@ private theorem actual (faulty : Bool) (n : Nat) (within : n < 11) :
 protected landing. The first difference is the resulting eligibility cache. -/
 def reservationPrefix (faulty : Bool) : FairContinuation.Prefix (selectedRules faulty) 11 :=
   ⟨sample faulty, fun _ => {}, owner, event, fun _ => none,
-    fun n within => ⟨actual faulty n within, rfl, Or.inr (Or.inl trivial)⟩⟩
+    fun n within => ⟨actual faulty n within, rfl, by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+        first | (cases faulty <;> exact Or.inr (Or.inl trivial)) | omega⟩⟩
 
 #print axioms reservationPrefix
 
