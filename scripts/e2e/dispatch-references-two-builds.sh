@@ -61,11 +61,10 @@
 # as a deployment's upgrade does. The fixture is written through the base build's API before this
 # build starts: two projects, PUB (public) and PRIV (private, with its owner, access list and
 # limited members written by SQL where no route writes them), issues with documents (multiple
-# blocks, mentions of other
-# issues' documents and blocks, a typed pointer whose target is listed and one whose target is
-# retyped so it is not, and blocks removed by a later version), comments, messages and asks that
-# link in both directions, and a comment and a document block reserved for their author
-# (`graph_nodes.visibility = 'author'` by SQL). The forms compared:
+# blocks, mentions of other issues' documents and blocks, a typed pointer whose target is listed
+# and one whose target is retyped so it is not, and blocks removed by a later version), comments,
+# messages and asks that link in both directions, and a comment and a document block reserved for
+# their author (`graph_nodes.visibility = 'author'` by SQL). The forms compared:
 #   - GET /api/v1/issues/{key}/references (versions absent, and versions=latest)
 #   - GET /api/v2/issues/{key}/references (relation=links, linked_from, members)
 #   - GET /api/v1/references and GET /api/v2/references with to= and from= for every node kind of
@@ -123,15 +122,13 @@
 #                        assert every reader's answers for every sampled issue equal its answers
 #                        without the links on both builds and both builds agree.
 #
-# Negative control: the fixture mode's, which this mode reads through the same comparison. It
-# fails the run at planted-reserved at the latest, whose four links come from reserved nodes, naming
-# the reader, the route, the form and the issue, and at initial-comparison where a sampled issue's
-# own links already hold a node reserved for another author. Replacing only `edgeRowsStatement`'s
-# predicate over an inbound edge's citer (its `gatedEnd` call, `refs/graph.go`) with
-# `(true or ` + param + `::jsonb is null)` leaves the run passing, since each node loader holds a
-# reserved node back itself; and replacing it with a bare `true` leaves the read's credential
-# argument unused, which pgx refuses ("expected 1 arguments, got 2"), so every inbound read of an
-# issue answers 500 and the run fails at initial-comparison.
+# Negative control: the fixture mode's, which fails the run at initial-comparison where a sampled
+# issue's own links already hold a node reserved for another author, else at planted-reserved,
+# whose four links come from reserved nodes. In `edgeRowsStatement` (`refs/graph.go`), replacing
+# only the `gatedEnd` call on an inbound edge's citer with `(true or ` + param + `::jsonb is null)`
+# leaves the run passing, since each node loader holds a reserved node back itself; a bare `true`
+# there leaves the read's credential argument unused, which pgx refuses ("expected 1 arguments,
+# got 2"), so every inbound read of an issue answers 500 and the run fails at initial-comparison.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
