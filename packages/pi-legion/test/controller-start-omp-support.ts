@@ -276,11 +276,7 @@ interface StandinHooks {
    * nothing at all until a later registration is accepted (`sendRegistration` in
    * packages/pi-envoy/extensions/envoy.ts).
    */
-  readonly onRegistration?: (
-    sid: string,
-    topics: readonly string[],
-    roleTopics: readonly string[]
-  ) => Response | undefined;
+  readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
   /**
    * Called with the topics of each removal from the registry (`/v1/interests/unsubscribe`): what
    * a role's end takes out of the session's registration, and so out of its consumer's filter.
@@ -466,10 +462,7 @@ async function serveController(
       : [];
     if (url.pathname === "/v1/interests/unsubscribe") hooks.onUnsubscribe?.(topics);
     if (url.pathname === "/v1/interests/subscribe") {
-      const roleTopics = Array.isArray(body.role_topics)
-        ? body.role_topics.filter((topic): topic is string => typeof topic === "string")
-        : [];
-      const answer = hooks.onRegistration?.(sid, topics, roleTopics);
+      const answer = hooks.onRegistration?.(sid, topics);
       if (answer !== undefined) return answer;
     }
     if (url.pathname === `/v1/roles/${registered.claimToken}`) {

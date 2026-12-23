@@ -7941,10 +7941,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       expect(slackAmong(registeredTopics(controller.requests, "ses_controller_slack"))).toEqual(
         channelMentions
       );
-      const latestRegistration = controller.requests
-        .filter(({ path }) => path === "/v1/interests/subscribe")
-        .at(-1);
-      expect(latestRegistration?.body).toMatchObject({ role_topics: channelMentions });
       expect(slackAmong(await followedTopics(controller, context))).toEqual(channelMentions);
 
       expect(envoyPluginInterface().controllerSession).toBe("ses_controller_slack");

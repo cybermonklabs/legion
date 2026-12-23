@@ -356,7 +356,7 @@ test.skipIf(skip)(
     const mentions = slackMentionTopic(SLACK_CHANNEL);
     const inbound = await controllerInbound(setup().nats);
     const ready = newHold();
-    const registered: { topics: readonly string[]; roleTopics: readonly string[] }[] = [];
+    const registered: (readonly string[])[] = [];
     /** Every topic a removal from the registry named (`/v1/interests/unsubscribe`). */
     const unregistered: string[] = [];
     /** How many registrations the listener refused while the session had no consumer. */
@@ -370,9 +370,9 @@ test.skipIf(skip)(
         onRoleClaim: (claimed) => {
           sid = claimed;
         },
-        onRegistration: (_claimed, topics, roleTopics) => {
+        onRegistration: (_claimed, topics) => {
           if (!lapsed) {
-            registered.push({ topics, roleTopics });
+            registered.push(topics);
             return undefined;
           }
           refusals += 1;
@@ -388,14 +388,12 @@ test.skipIf(skip)(
     );
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const subscribed = await session.until("the role-owned mention registration", () =>
-      registered.find(
-        ({ topics, roleTopics }) => topics.includes(mentions) && roleTopics.includes(mentions)
-      )
+    const subscribed = await session.until("the exact mention topic registered", () =>
+      registered.find((topics) => topics.includes(mentions))
     );
-    expect(
-      subscribed.topics.some((topic) => /^notifications\.legion\..*\.controller$/.test(topic))
-    ).toBe(false);
+    expect(subscribed.some((topic) => /^notifications\.legion\..*\.controller$/.test(topic))).toBe(
+      false
+    );
     ready.release();
 
     let answered = 0;
@@ -428,7 +426,7 @@ test.skipIf(skip)(
     lapsed = false;
     const lapsedUntil = registered.length;
     await session.until("the registration the listener accepts again", () =>
-      registered.slice(lapsedUntil).find(({ topics }) => topics.includes(mentions))
+      registered.slice(lapsedUntil).find((topics) => topics.includes(mentions))
     );
 
     // The relay restarts at its ack floor: the frame the stream held goes out, and the same
@@ -452,10 +450,11 @@ test.skipIf(skip)(
     );
     const ended = registered.length;
     const after = await session.until("a registration without the mention topic", () =>
-      registered.slice(ended).find(({ topics }) => !topics.includes(mentions))
+      registered.slice(ended).find((topics) => !topics.includes(mentions))
     );
-    expect(after.topics).toContain(`notifications.agent.${claimed}`);
-    expect(after.roleTopics).not.toContain(mentions);
+    const direct = `notifications.agent.${claimed}`;
+    expect(after).toContain(direct);
+    expect(unregistered).not.toContain(direct);
 
     // A deliberately misrouted frame must not enter the old holder's transcript or model.
     const afterMention = inbound.storeMention(SLACK_CHANNEL);
