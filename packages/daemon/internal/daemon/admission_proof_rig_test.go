@@ -382,7 +382,7 @@ func (r *admissionProject) passesSettled() api.State {
 	var owed, paid uint64
 	unread := "not read"
 	for {
-		release, err := facts.FactTurn(settling)
+		release, err := facts.FactGate(settling, true)
 		if err != nil {
 			r.t.Fatalf("within %s the daemon did not settle the admission passes before the check: its fact turn: %v; %d owed, %d paid, rank unread: %s",
 				bound, err, owed, paid, unread)

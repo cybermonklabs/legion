@@ -79,10 +79,10 @@ func admissionLevelPods(t *testing.T, board *scratchDispatch, broker string, tra
 		if !filed || !architect {
 			return
 		}
-		pods.pods.podReady(pod, uid, map[string]string{string(claim.RoleArchitect): token},
+		pods.pods.podReady(kube.prefix, pod, uid, map[string]string{string(claim.RoleArchitect): token}, nil,
 			func(role, dir string, _ *idleRigPodProcesses) { pods.agents.setPrivate(key, role, dir) })
 	}
-	kube.onPodGone = pods.pods.podGone
+	kube.onPodGone = func(pod string) { pods.pods.podGone(kube.prefix, pod) }
 	kube.onSecret = pods.pods.project
 	kube.run(t)
 	baseTune := r.tune

@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *testing.T) {
@@ -23,7 +25,7 @@ func TestForceStartScopeDiscardsTentativeFactMemoryBeforeOuterSettlement(t *test
 	before := issueOf(t, pool, engine, root.Key)
 	refused := errors.New("the initial role is missing")
 	hook := false
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "apply and refuse a tentative Force start", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		outer := engine.OpenFact(ctx)
 		err := pg.Savepoint(outer, tx, func(ctx context.Context, tx pgx.Tx) error {
 			return engine.StartTargetFact(ctx, tx, root.Key, func(ctx context.Context, tx pgx.Tx) error {

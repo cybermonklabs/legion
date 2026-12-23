@@ -24,13 +24,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // mergedOpening is how the sentence that names the children of parent that merged during a wait
@@ -231,10 +231,8 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	// The actual project boot already took its cutover. Create genuinely unpermitted owed
 	// work after it, using the same first-phase writer inside the same fact/settle boundary
 	// a carried first admission uses.
-	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	r.st.Pool().UseProject(r.cfg.Project)
+	if err := store.TransactScoped(t.Context(), r.st.Pool(), "seed work awaiting first admission", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var cutOver bool
 		if err := tx.QueryRow(ctx, `select exists(select 1 from run_permit_cutovers where project = $1)`, r.cfg.Project).Scan(&cutOver); err != nil {
 			return err
