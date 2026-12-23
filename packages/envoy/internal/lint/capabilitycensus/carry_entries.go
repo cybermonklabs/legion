@@ -28,9 +28,11 @@ import (
 // what the later call reads; what the write runs between its own two calls is what the entry's
 // reason reads, and Translation.Holds pins it, with the code of each function that makes both
 // calls (holdFaults). Where a write sends between its two calls a statement that writes what the
-// later call reads, or one the census cannot read (laterAtCall), the judge's answer is not the
-// write's, and the next call is instead a call that answers the later call at call time
-// (answersAtCall), each of whose operands the first call passes too.
+// later call reads, or makes a call or sends a statement the census cannot read (laterAtCall), the
+// judge's answer is not the write's, and the next call is instead a call that answers the later
+// call at call time (answersAtCall), each of whose operands the first call passes too; Holds pins
+// the code of each function that answers it so, which must answer it wherever the write makes the
+// later call.
 
 // laterFaults keeps, for each call that carries of a function walked reaches, and that runs the
 // function of a translation naming a later call, the fault of a caller that does not make the later
@@ -61,12 +63,15 @@ func (r *run) laterFaults(walked spread) {
 				r.carry.promised[key] = true
 				later := r.carry.translations[key].Later
 				atCall := r.laterAtCall(key)
-				why := r.laterAnswers(n, c, later, atCall != "")
+				answering, why := r.laterAnswers(n, c, later, atCall != "")
 				if why == "" {
 					if r.carry.judged[key] == nil {
 						r.carry.judged[key] = map[*node]bool{}
 					}
 					r.carry.judged[key][n] = true
+					for _, each := range answering {
+						r.carry.judged[key][each] = true
+					}
 					continue
 				}
 				answer := fmt.Sprintf("make the next call after that call a call of %s, in the block that holds it or one that holds that block and outside "+
@@ -85,67 +90,60 @@ func (r *run) laterFaults(walked spread) {
 	}
 }
 
-// laterAnswers is "" where n, which makes c on a judge's walk, makes as its next call a call of
-// later, or with atCall one that answers later at call time (answersAtCall), that answers for the
-// error c's callee drops (laterMeets); otherwise it says why it does not. The next call is the
-// first call of n's own body, a conversion apart, after c (nextCall); a call that takes c's result
-// runs after c too, and so comes first.
-func (r *run) laterAnswers(n *node, c *call, later string, atCall bool) string {
+// laterAnswers is "" where n, which makes c on a judge's walk, makes as its next call one that
+// answers for the error c's callee drops, with answering, where atCall, the functions that call
+// runs that answer later at call time (answersAtCall); otherwise it says why it does not. The next
+// call is the first call of n's own body, a conversion apart, after c (nextCall); a call that
+// takes c's result runs after c too, and so comes first. It answers where it is a call of later,
+// or with atCall a call of a function that answers later at call time; it is in a later statement
+// of a statement list that holds c (first, the nodes from n's body down to c), outside any branch
+// of that statement (laterBlock); it passes the same receiver and arguments as c, naming the same
+// variables, or with atCall only operands c passes too; none of them makes a call or is written
+// between the statement that holds c and the one that holds it (varWrites); no return of no error
+// and no jump past it lies between them (laterSkip); and n carries its result.
+func (r *run) laterAnswers(n *node, c *call, later string, atCall bool) (answering []*node, why string) {
 	if !n.api || c.expr == nil {
-		return "it is of another package than api, in whose syntax alone the census reads a later call"
+		return nil, "it is of another package than api, in whose syntax alone the census reads a later call"
 	}
 	first := pathTo(n.body, c.expr)
 	if outer := enclosingCall(first); outer != nil {
-		return fmt.Sprintf("its call of %s at %s, which takes that call's result, runs next", types.ExprString(outer.Fun), r.c.place(outer.Pos()))
+		return nil, fmt.Sprintf("its call of %s at %s, which takes that call's result, runs next", types.ExprString(outer.Fun), r.c.place(outer.Pos()))
 	}
 	next := r.nextCall(n, c.expr.End())
 	if next == nil {
-		return "it makes no call after that call"
+		return nil, "it makes no call after that call"
 	}
 	each := n.callAt(next)
 	answers := r.c.calledName(next) == later
-	want := "a call of " + later
+	want, place := "a call of "+later, later
 	if atCall {
-		answers = each != nil && slices.ContainsFunc(each.callees, func(callee *node) bool { return r.answersAtCall(callee, later) })
-		want = "a call that answers " + later + " at call time"
+		if each != nil {
+			answering = slices.DeleteFunc(slices.Clone(each.callees), func(callee *node) bool { return !r.answersAtCall(callee, later) })
+		}
+		answers, want, place = len(answering) > 0, "a call that answers "+later+" at call time", r.c.calledName(next)
 	}
 	if each == nil || !answers {
-		return fmt.Sprintf("the next call it makes after that call is %s at %s, not %s", types.ExprString(next.Fun), r.c.place(next.Pos()), want)
+		return nil, fmt.Sprintf("the next call it makes after that call is %s at %s, not %s", types.ExprString(next.Fun), r.c.place(next.Pos()), want)
 	}
-	return r.laterMeets(n, c, each, later, first, atCall)
-}
-
-// laterMeets is "" where each, a call of later that n makes next after c, answers for the error c's
-// callee drops: it is in a later statement of a statement list that holds c (first, the nodes from
-// n's body down to c), outside any branch of that statement (laterBlock); it passes the same
-// receiver and arguments, naming the same variables, or with atCall, a call that answers later at
-// call time, only operands c passes too; none of them makes a call or is written between the
-// statement that holds c and the one that holds each (varWrites); no return of no error and no
-// jump past it lies between them (laterSkip); and n carries its result. Otherwise it says why it
-// does not.
-func (r *run) laterMeets(n *node, c, each *call, later string, first []ast.Node, atCall bool) string {
 	info := r.c.pass.TypesInfo
-	place := later + " at " + r.callPlace(n, each)
-	if atCall {
-		place = r.c.calledName(each.expr) + " at " + r.callPlace(n, each)
-	}
+	place += " at " + r.callPlace(n, each)
 	second := pathTo(n.body, each.expr)
 	list, ok := laterBlock(second)
 	if !ok || list+1 >= len(first) || first[list] != second[list] || second[list+1].Pos() < first[list+1].End() {
-		return "its call of " + place + " is not in a later statement of a block that holds that call, outside any branch of that statement"
+		return nil, "its call of " + place + " is not in a later statement of a block that holds that call, outside any branch of that statement"
 	}
 	was, now := operands(info, c.expr), operands(info, each.expr)
 	switch {
 	case atCall && slices.ContainsFunc(now, func(operand ast.Expr) bool {
 		return !slices.ContainsFunc(was, func(passed ast.Expr) bool { return sameOperands(info, []ast.Expr{passed}, []ast.Expr{operand}) })
 	}):
-		return fmt.Sprintf("its call of %s passes (%s), which that call's (%s) do not all hold", place, exprsText(now), exprsText(was))
+		return nil, fmt.Sprintf("its call of %s passes (%s), which that call's (%s) do not all hold", place, exprsText(now), exprsText(was))
 	case !atCall && (!sameOperands(info, was, now) || c.expr.Ellipsis.IsValid() != each.expr.Ellipsis.IsValid()):
-		return fmt.Sprintf("its call of %s passes (%s), not (%s) as that call does", place, exprsText(now), exprsText(was))
+		return nil, fmt.Sprintf("its call of %s passes (%s), not (%s) as that call does", place, exprsText(now), exprsText(was))
 	}
 	for _, operand := range now {
 		if made := r.firstCall(operand); made != nil {
-			return fmt.Sprintf("its call of %s passes %s, whose call of %s at %s runs between the two calls", place, types.ExprString(operand), types.ExprString(made.Fun), r.c.place(made.Pos()))
+			return nil, fmt.Sprintf("its call of %s passes %s, whose call of %s at %s runs between the two calls", place, types.ExprString(operand), types.ExprString(made.Fun), r.c.place(made.Pos()))
 		}
 	}
 	from, to := innermostStmt(first).Pos(), innermostStmt(second).Pos()
@@ -153,18 +151,18 @@ func (r *run) laterMeets(n *node, c, each *call, later string, first []ast.Node,
 		for _, variable := range operandVars(info, operand) {
 			for _, write := range r.c.varWrites(n, variable) {
 				if from <= write.at && write.at < to {
-					return fmt.Sprintf("it writes %s at %s, between that call and its call of %s", variable.Name(), r.c.place(write.at), place)
+					return nil, fmt.Sprintf("it writes %s at %s, between that call and its call of %s", variable.Name(), r.c.place(write.at), place)
 				}
 			}
 		}
 	}
 	if skip := laterSkip(info, n.body, c.expr.End(), each.expr); skip != nil {
-		return fmt.Sprintf("at %s, between that call and its call of %s, it can return no error or jump past that call", r.c.place(skip.Pos()), place)
+		return nil, fmt.Sprintf("at %s, between that call and its call of %s, it can return no error or jump past that call", r.c.place(skip.Pos()), place)
 	}
 	if carries, why := r.carries(n, each); !carries {
-		return "it does not carry the result of its call of " + place + ": " + why
+		return nil, "it does not carry the result of its call of " + place + ": " + why
 	}
-	return ""
+	return answering, ""
 }
 
 // nextCall is the first call of n's own body, outside its function literals and a conversion
@@ -453,14 +451,13 @@ func (r *run) laterEntryFaults() []finding {
 
 // holdFaults is, for each translation that names a later call the program holds, the fault of
 // each function whose code its reason reads that Translation.Holds does not pin as that code
-// hashes now (entryCode), and of each pin of Holds that names none of them, each at the entry's
-// function. Its reason reads each function of a judge's walk whose call of the entry's function
-// the later call answers (carrying.judged), and, on the routes' write walks, each function that
-// makes a call of the entry's function and then one of the later function, with each function the
-// write hands, between the two, a value that can share memory with the later call's operands
-// (writeHolds).
-func (r *run) holdFaults() []finding {
-	code := newBuiltCode(r.c.prog)
+// hashes now in code (entryCode), and of each pin of Holds that names none of them, each at the
+// entry's function. Its reason reads each function of a judge's walk whose call of the entry's
+// function the later call answers, and each function that answers the later call there at call
+// time (carrying.judged), and, on the routes' write walks, each function that makes a call of the
+// entry's function and then one of the later function, with each function the write hands, between
+// the two, a value that can share memory with the later call's operands (writeHolds).
+func (r *run) holdFaults(code *builtCode) []finding {
 	var faults []finding
 	for _, key := range slices.SortedFunc(maps.Keys(r.carry.translations), compareSites) {
 		entry := r.carry.translations[key]
@@ -487,14 +484,15 @@ func (r *run) holdFaults() []finding {
 				was = "pins the code of " + name + " as " + pin
 			}
 			faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("%s %s in Holds, whose code its reason reads, as a function that makes "+
-				"both its call and its later call or one a write hands, between them, a value that can share memory with the later call's operands "+
-				"(Translation.Holds), and that code now hashes to %s: read the entry's reason again against that code, and pin its hash in Holds "+
-				"(capabilitycensus.Stops) where the reason holds for it, or take the entry out", site, was, strings.Join(now[name], " or "))))
+				"both its call and its later call, one that answers the later call at call time, or one a write hands, between them, a value that can share "+
+				"memory with the later call's operands (Translation.Holds), and that code now hashes to %s: read the entry's reason again against that code, "+
+				"and pin its hash in Holds (capabilitycensus.Stops) where the reason holds for it, or take the entry out", site, was, strings.Join(now[name], " or "))))
 		}
 		for _, name := range slices.Sorted(maps.Keys(entry.Holds)) {
 			if _, read := now[name]; !read {
 				faults = append(faults, r.c.findingAt(named[0], checkCarry, fmt.Sprintf("%s pins the code of %s in Holds, which neither makes both its call and "+
-					"its later call nor is handed, between them on a write, a value that can share memory with the later call's operands: take the pin out", site, name)))
+					"its later call, nor answers the later call at call time, nor is handed, between them on a write, a value that can share memory with the "+
+					"later call's operands: take the pin out", site, name)))
 			}
 		}
 	}
@@ -502,11 +500,10 @@ func (r *run) holdFaults() []finding {
 }
 
 // pinFaults is the fault of each entry of Translations, Results, Joins, Contexts, Rewrites and
-// CarryHelpers whose code pin is not the hash of its function's code now (entryCode), at the
-// function; an entry whose function the program does not hold is its other fault alone
+// CarryHelpers whose code pin is not the hash of its function's code now in code (entryCode), at
+// the function; an entry whose function the program does not hold is its other fault alone
 // (carryFaults).
-func (r *run) pinFaults() []finding {
-	code := newBuiltCode(r.c.prog)
+func (r *run) pinFaults(code *builtCode) []finding {
 	var faults []finding
 	fault := func(table, entry, function string, named []*node, pin string) {
 		if len(named) == 0 {

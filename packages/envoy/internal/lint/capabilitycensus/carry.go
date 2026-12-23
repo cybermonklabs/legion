@@ -38,7 +38,7 @@ import (
 // function is stored, returned or captured through, and each call a Drops stop's function drops
 // other than unbound, as _ or logged; each return of a carry helper that answers neither its error
 // nor a verdict; each call that carries of the function of a translation that leaves its error to
-// a later call (Translation.Later) whose caller does not make that call next, as laterMeets says;
+// a later call (Translation.Later) whose caller does not make that call next, as laterAnswers says;
 // each entry of Translations, Results, Joins, Contexts, Rewrites and CarryHelpers whose function's
 // code no longer hashes to its pin (Translation.Code), and each translation with a later call one
 // of whose Holds no longer pins the code it reads (holdFaults); and each entry of the table that
@@ -64,14 +64,16 @@ type carrying struct {
 	// rewritten is each entry of rewrites a judge's walk met, promised each entry of
 	// translations with a later call whose function a call that carries on a judge's walk runs,
 	// and judged, for each such entry, each function of a judge's walk whose call of it the later
-	// call answers (Translation.Holds); atCall is, for each such entry, why its judges answer the
-	// later call at call time, read once (laterAtCall), and tables what a walk of the tables
-	// reads the functions and views of the statements it reads by.
+	// call answers, and each function that answers the later call there at call time
+	// (Translation.Holds); atCall is, for each such entry, why its judges answer the later call at
+	// call time, read once (laterAtCall). table is the census table a walk of the tables reads by,
+	// and scanned what Postgres's scanner reads of each text such a walk reads, kept across them.
 	rewritten map[SiteKey]bool
 	promised  map[SiteKey]bool
 	judged    map[SiteKey]map[*node]bool
 	atCall    map[SiteKey]string
-	tables    Census
+	table     Census
+	scanned   map[string]sqlRead
 	keepings  map[*node]*keeping
 	runs      map[*call]*callRuns
 	faults    []finding
@@ -82,7 +84,7 @@ func newCarrying(table Census) *carrying {
 	return &carrying{
 		helpers: table.CarryHelpers, translations: table.Translations, joins: table.Joins, results: table.Results, contexts: table.Contexts,
 		rewrites: table.Rewrites, rewritten: map[SiteKey]bool{}, promised: map[SiteKey]bool{}, judged: map[SiteKey]map[*node]bool{},
-		atCall: map[SiteKey]string{}, tables: Census{ReadFunctions: table.ReadFunctions, Views: table.Views},
+		atCall: map[SiteKey]string{}, table: table, scanned: map[string]sqlRead{},
 		keepings: map[*node]*keeping{}, runs: map[*call]*callRuns{}, record: map[string]bool{},
 	}
 }
@@ -750,8 +752,9 @@ func (r *run) carryFaults() []finding {
 		faults = append(faults, r.c.staleAt(key.Function, checkCarry, message))
 	}
 	faults = append(faults, r.laterEntryFaults()...)
-	faults = append(faults, r.pinFaults()...)
-	faults = append(faults, r.holdFaults()...)
+	code := newBuiltCode(r.c.prog)
+	faults = append(faults, r.pinFaults(code)...)
+	faults = append(faults, r.holdFaults(code)...)
 	if path := os.Getenv(carryOutVar); path != "" {
 		lines := slices.Sorted(maps.Keys(r.carry.record))
 		text := fmt.Sprintf("%d calls the judges reach do not carry\n%s", len(lines), strings.Join(lines, "\n"))

@@ -1,7 +1,6 @@
 package capabilitycensus
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -11,11 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	pgquery "github.com/wasilibs/go-pgquery"
-
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
-	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
 // What a write runs between its call of a translation's function and the later call it leaves
@@ -314,134 +310,95 @@ func (reach *holdTypes) captures(info *types.Info, literal *node) bool {
 	return captured
 }
 
-// statementTables is what a walk of the tables (tablesWalk) reads of one statement: where it is
-// sent, the tables it writes and each writing SQL function it calls (writtenTables), the relations
-// it reads, and why the census cannot read what it writes (unwritten) or what it reads (unreadable),
-// "" where it can.
+// statementTables is what a walk of the tables (tablesOf) reads of one statement, or of one place
+// the walk of the capability route's writes would report: the function that sends it and where,
+// the relations it writes and each writing SQL function it calls, the relations it reads
+// (sqlRelations), and, said after where it is, why the census cannot read what it writes
+// (unwritten) or what it reads (unreadable), "" where it can.
 type statementTables struct {
-	fn                    *node
+	name                  string
 	at                    place
 	writes, reads         []string
 	unwritten, unreadable string
 }
 
-// statementTables reads at, one reading of statement, into the walk's tables. A begin, a commit,
-// a rollback and a batch's send read and write no table: a batch's statements are read at each of
-// its Queues.
-func (w *writesWalk) statementTables(statement writeStatement, at reading) {
-	const unreadSQL = "whose SQL the census cannot read"
+// statementTables is what a walk of the tables reads of at, one reading of statement. A begin, a
+// commit, a rollback and a batch's send read and write no table: a batch's statements are read
+// at each of its Queues. A statement whose text Postgres's parser does not read, and in which the
+// scanner reads a write's keyword (scannedWrite), writes what the census cannot read.
+func (w *writesWalk) statementTables(statement writeStatement, at reading) []statementTables {
+	const unreadSQL = "sends a statement whose SQL the census cannot read"
 	switch statement.kind {
 	case begins, commits, rollsBack, sendsBatch:
-		return
+		return nil
 	case copies:
-		w.tables = append(w.tables, statementTables{fn: at.fn, at: at.at, unwritten: "that copies rows into a table the census does not read"})
-		return
+		return []statementTables{{name: at.fn.name, at: at.at, unwritten: "sends a statement that copies rows into a table the census does not read"}}
 	}
 	texts := at.texts
 	if at.known {
 		texts = []string{at.text}
 	}
 	if len(texts) == 0 {
-		w.tables = append(w.tables, statementTables{fn: at.fn, at: at.at, unwritten: unreadSQL, unreadable: unreadSQL})
-		return
+		return []statementTables{{name: at.fn.name, at: at.at, unwritten: unreadSQL, unreadable: unreadSQL}}
 	}
+	var tables []statementTables
 	for _, text := range texts {
 		text = uncommented(text)
-		each := statementTables{fn: at.fn, at: at.at}
-		read := w.readSQL(text)
+		each := statementTables{name: at.fn.name, at: at.at}
+		read, relations := w.readSQL(text), w.relations(text)
 		switch {
 		case read.unread != "":
-			each.unwritten, each.unreadable = read.unread, read.unread
+			each.unwritten = "sends a statement " + read.unread
+			each.unreadable = each.unwritten
 		case len(read.unproven) > 0:
-			each.unwritten = "that calls " + strings.Join(read.unproven, ", ") + ", which the census cannot show writes nothing"
-		case keyedwrite.Writes(text) && runtimeTable(at.fn, text):
-			each.unwritten = "that writes a table its code names at run time"
-		case keyedwrite.Writes(text):
-			each.writes = writtenTables(text)
+			each.unwritten = "sends a statement that calls " + strings.Join(read.unproven, ", ") + ", which the census cannot show writes nothing"
+		case runtimeTable(at.fn, text):
+			each.unwritten = "sends a statement that writes a table its code names at run time"
+		case !relations.parsed && scannedWrite(text):
+			each.unwritten = "sends a statement whose text Postgres's parser does not read"
+		case relations.unnamed:
+			each.unwritten = "sends a statement that writes a relation Postgres's parser names none of"
+		default:
+			each.writes = relations.writes
 		}
 		if each.unreadable == "" {
-			each.reads, each.unreadable = w.readTables(text, read)
+			each.reads, each.unreadable = w.readTables(read, relations)
 		}
-		w.tables = append(w.tables, each)
+		tables = append(tables, each)
 	}
+	return tables
 }
 
-// readTables is each relation text, a statement's SQL that the scanner read as read, reads, as
-// Postgres's parser names it (a RangeVar), less the common tables it defines; unreadable says why
-// the census cannot read them all: the parser does not read the text, it reads a view, which reads
+// readTables is each relation a statement's SQL, which the scanner read as read and the parser as
+// relations, reads; unreadable says why the census cannot read them all: the parser does not read
+// the text, it reads a view (Census.Views names each view the migrations leave), which reads
 // tables its text does not name, or it calls a function other than a built-in readOnlyBuiltins
 // names, which can read any table.
-func (w *writesWalk) readTables(text string, read sqlRead) (relations []string, unreadable string) {
+func (w *writesWalk) readTables(read sqlRead, relations sqlRelations) (reads []string, unreadable string) {
 	for _, name := range read.calls {
 		if _, builtin := readOnlyBuiltins[name]; !builtin {
-			return nil, "that calls " + name + ", which can read tables its text does not name"
+			return nil, "sends a statement that calls " + name + ", which can read tables its text does not name"
 		}
 	}
-	tree, err := parsedJSON(text)
-	if err != nil {
-		return nil, "whose text Postgres's parser does not read"
+	if !relations.parsed {
+		return nil, "sends a statement whose text Postgres's parser does not read"
 	}
-	var ctes []string
-	var walk func(value any)
-	walk = func(value any) {
-		switch x := value.(type) {
-		case map[string]any:
-			if relation, ok := x["RangeVar"].(map[string]any); ok {
-				name, _ := relation["relname"].(string)
-				if schema, _ := relation["schemaname"].(string); schema != "" && schema != "public" {
-					name = schema + "." + name
-				}
-				if !slices.Contains(relations, name) {
-					relations = append(relations, name)
-				}
-			}
-			if cte, ok := x["CommonTableExpr"].(map[string]any); ok {
-				if name, _ := cte["ctename"].(string); name != "" {
-					ctes = append(ctes, name)
-				}
-			}
-			for _, key := range slices.Sorted(maps.Keys(x)) {
-				walk(x[key])
-			}
-		case []any:
-			for _, each := range x {
-				walk(each)
-			}
-		}
-	}
-	walk(tree)
-	relations = slices.DeleteFunc(relations, func(name string) bool { return slices.Contains(ctes, name) })
-	for _, name := range relations {
+	for _, name := range relations.reads {
 		if _, view := w.table.Views[name]; view {
-			return nil, "that reads the view " + name + ", whose tables its text does not name"
+			return nil, "sends a statement that reads the view " + name + ", whose tables its text does not name"
 		}
 	}
-	return relations, ""
-}
-
-// parsedJSON is Postgres's parse tree of text, as JSON decodes it; an error where the parser does
-// not read it, or panics.
-func parsedJSON(text string) (tree any, err error) {
-	defer func() {
-		if recover() != nil {
-			tree, err = nil, fmt.Errorf("the parser panicked")
-		}
-	}()
-	parsed, err := pgquery.ParseToJSON(text)
-	if err != nil {
-		return nil, err
-	}
-	return tree, json.Unmarshal([]byte(parsed), &tree)
+	return relations.reads, ""
 }
 
 // laterAtCall is why the judges must answer the later call of the translation at key at call time
 // rather than hold its answer: a write that makes a call of the entry's function and then one of
 // its later function (laterPairs) sends between the two, on any walk of its body and its callees
-// (tablesWalk, which passes every stop), a statement that writes a relation a statement the later
-// function sends reads, or one whose writes the census cannot read while the later function sends
-// a statement, or any write while the census cannot read the relations a statement of the later
-// function reads. It names each such statement, sorted and joined by "; ", so a judge's at-call
-// can name every one; "" where no write sends one. It is read once for each entry.
+// (tablesOf, which enters every stop), a statement that writes a relation a statement the later
+// function sends reads, or makes a call or sends a statement whose writes the census cannot read
+// while the later function sends a statement or makes such a call, or any write while the census
+// cannot read the relations the later function reads. It names each such statement or call, sorted
+// and joined by "; "; "" where no write sends one. It is read once for each entry.
 func (r *run) laterAtCall(key SiteKey) string {
 	if why, read := r.carry.atCall[key]; read {
 		return why
@@ -458,7 +415,7 @@ func (r *run) laterAtCall(key SiteKey) string {
 				continue
 			}
 			for _, between := range pairs[writer] {
-				found = append(found, r.tablesMeet(r.tablesOf(writer, between.first.expr.End(), between.second.expr.Pos(), writer), reads, later)...)
+				found = append(found, r.tablesMeet(r.tablesOf(writer, between.first.expr.End(), between.second.expr.Pos(), writer), reads)...)
 			}
 		}
 		slices.Sort(found)
@@ -468,28 +425,41 @@ func (r *run) laterAtCall(key SiteKey) string {
 	return why
 }
 
-// tablesOf is what a walk of the tables from nodes reads of each statement it reaches; it walks
-// only the calls and literals of windowed's own body that lie between from and to.
+// tablesOf is what a walk of the tables from nodes reads of each statement it reaches, and of each
+// place it reaches that the walk of the capability route's writes would report, which the census
+// reads as a statement whose writes and reads it cannot read; it walks only the calls and literals
+// of windowed's own body that lie between from and to.
 func (r *run) tablesOf(windowed *node, from, to token.Pos, nodes ...*node) []statementTables {
-	w := r.c.newWritesWalk(r, r.carry.tables, tablesWalk)
-	w.windowed, w.from, w.to = windowed, from, to
+	w := r.c.newWritesWalk(r, r.carry.table, tablesWalk)
+	w.windowed, w.from, w.to, w.scanned = windowed, from, to, r.carry.scanned
 	for _, n := range nodes {
 		w.visit(n)
 	}
 	w.settleRowReads()
-	w.judgeStatements()
-	return w.tables
+	var tables []statementTables
+	for _, statement := range w.statements {
+		for _, at := range w.readings(statement) {
+			tables = append(tables, w.statementTables(statement, at)...)
+		}
+	}
+	for _, found := range w.findings {
+		what, _, _ := strings.Cut(found.message, ": ")
+		what = "is where the walk of the writes reports that " + what
+		tables = append(tables, statementTables{name: found.subject, at: place{at: found.at, site: found.site}, unwritten: what, unreadable: what})
+	}
+	return tables
 }
 
 // tablesMeet is, for each statement of between that writes what a statement of reads, the later
-// function's, reads, why the judges answer later at call time; between's statements are those a
-// write sends between its two calls.
-func (r *run) tablesMeet(between, reads []statementTables, later string) []string {
+// function's, reads, or that the census cannot read, why the judges answer the later call at call
+// time; between's statements are those a write sends between its two calls, and reads is never
+// empty.
+func (r *run) tablesMeet(between, reads []statementTables) []string {
 	where := func(statement statementTables) string {
 		if statement.at.at.IsValid() {
-			return statement.fn.name + " at " + r.c.place(statement.at.at)
+			return statement.name + " at " + r.c.place(statement.at.at)
 		}
-		return statement.fn.name + " at " + statement.at.site.Path + ":" + strconv.Itoa(statement.at.site.Line)
+		return statement.name + " at " + statement.at.site.Path + ":" + strconv.Itoa(statement.at.site.Line)
 	}
 	var unreadable *statementTables
 	readers := map[string]statementTables{}
@@ -504,16 +474,20 @@ func (r *run) tablesMeet(between, reads []statementTables, later string) []strin
 		}
 	}
 	var found []string
+	reading := where(reads[0]) + " reads " + strings.Join(reads[0].reads, ", ")
+	if unreadable != nil {
+		reading = where(*unreadable) + " " + unreadable.unreadable
+	}
 	for _, each := range between {
 		if each.unwritten != "" {
-			found = append(found, fmt.Sprintf("%s sends a statement %s, and %s reads the database", where(each), each.unwritten, later))
+			found = append(found, fmt.Sprintf("%s %s, and %s", where(each), each.unwritten, reading))
 			continue
 		}
 		for _, table := range each.writes {
 			if reader, met := readers[table]; met {
 				found = append(found, fmt.Sprintf("%s writes %s, which %s reads", where(each), table, where(reader)))
 			} else if unreadable != nil {
-				found = append(found, fmt.Sprintf("%s writes %s, and %s sends a statement %s", where(each), table, where(*unreadable), unreadable.unreadable))
+				found = append(found, fmt.Sprintf("%s writes %s, and %s %s", where(each), table, where(*unreadable), unreadable.unreadable))
 			}
 		}
 	}

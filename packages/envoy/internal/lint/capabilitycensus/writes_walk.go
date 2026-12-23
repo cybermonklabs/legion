@@ -48,7 +48,8 @@ func (w *writesWalk) release(held heldCall) {
 // only on the walk from the handler, however the call reaches it, and a method Census.ValueMethods
 // names, which it passes where it reaches it through a value (writeSite.byValue), and beneath
 // another entry (valueWalk) wherever it is called, with an item of the call, since the entry's own
-// pins hold what lies beneath it.
+// pins hold what lies beneath it. Each call outside the module callee hands a parameter of its own
+// runs what site passes there (forward).
 func (w *writesWalk) edge(callee *node, site writeSite) {
 	if callee == nil {
 		return
@@ -75,6 +76,9 @@ func (w *writesWalk) edge(callee *node, site writeSite) {
 		return
 	}
 	w.sites[callee] = append(w.sites[callee], site)
+	for _, use := range slices.Clone(w.forwards[callee]) {
+		w.runForward(use, site)
+	}
 	if !site.passed {
 		w.arrive(callee, site)
 	}
@@ -102,10 +106,10 @@ func (w *writesWalk) arrive(callee *node, site writeSite) {
 	}
 }
 
-// report is a finding of the walk at where in n, or, for the walk beneath a Drops stop or an entry
-// of Census.ValueMethods, nothing.
+// report is a finding of the walk at where in n; the walk beneath a Drops stop or an entry of
+// Census.ValueMethods makes none.
 func (w *writesWalk) report(n *node, where place, message string) {
-	if w.mode != routeWalk {
+	if w.mode == dropsWalk || w.mode == valueWalk {
 		return
 	}
 	w.findings = append(w.findings, finding{at: where.at, site: where.site, check: checkWrites, subject: n.function(), message: message})
@@ -218,7 +222,7 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 	call := writeSite{caller: n, at: at, expr: x, site: site}
 	switch {
 	case !report.InModule(fn.Pkg().Path()):
-		outside := w.handing(outsideOf(fn), x, fn.Origin().Signature())
+		outside := w.handing(n, outsideOf(fn), x, fn.Origin().Signature())
 		if len(x.Args) > 0 {
 			if value := info.Types[x.Args[0]].Value; value != nil {
 				outside.arg = value.ExactString()
@@ -291,17 +295,12 @@ func (w *writesWalk) arg(site writeSite, index int) (writeArg, bool) {
 // argOf is what argument, an argument of a call n makes, hands its parameter.
 func (w *writesWalk) argOf(n *node, argument ast.Expr) writeArg {
 	arg := writeArg{param: -1}
-	if ident, ok := ast.Unparen(argument).(*ast.Ident); ok {
-		if variable, ok := w.c.pass.TypesInfo.Uses[ident].(*types.Var); ok {
-			if w.tx != nil && variable == w.tx {
-				arg.tx = true
-				return arg
-			}
-			if index := slices.Index(n.params, variable); index >= 0 && !assigned(w.c.pass.TypesInfo, n.body, variable) {
-				arg.param = index
-				return arg
-			}
-		}
+	if ident, ok := ast.Unparen(argument).(*ast.Ident); ok && w.tx != nil && w.c.pass.TypesInfo.Uses[ident] == w.tx {
+		arg.tx = true
+		return arg
+	}
+	if arg.param = w.paramOf(n, argument); arg.param >= 0 {
+		return arg
 	}
 	text, known := w.sql.Text(argument)
 	arg.text, arg.known = sqltext.Collapse(text), known
@@ -314,6 +313,21 @@ func (w *writesWalk) argOf(n *node, argument ast.Expr) writeArg {
 		}
 	}
 	return arg
+}
+
+// paramOf is the index of the parameter of n that argument names, where n's body never assigns
+// it, -1 for any other argument.
+func (w *writesWalk) paramOf(n *node, argument ast.Expr) int {
+	ident, ok := ast.Unparen(argument).(*ast.Ident)
+	if !ok {
+		return -1
+	}
+	if variable, ok := w.c.pass.TypesInfo.Uses[ident].(*types.Var); ok {
+		if index := slices.Index(n.params, variable); index >= 0 && !assigned(w.c.pass.TypesInfo, n.body, variable) {
+			return index
+		}
+	}
+	return -1
 }
 
 // constants is texts, each constant a statement's SQL may hold (program.SQL.Texts), where each
@@ -562,7 +576,7 @@ func (w *writesWalk) valueCall(n *node, x *ast.CallExpr, site *program.CallSite,
 	if named, ok := types.Unalias(value).(*types.Named); ok && named.Obj().Pkg() != nil && !report.InModule(named.Obj().Pkg().Path()) &&
 		w.c.rangeOf[x] == nil {
 		sig, _ := named.Origin().Underlying().(*types.Signature)
-		w.outside(n, at, w.handing(outsideCall{path: named.Obj().Pkg().Path(), recv: named.Obj().Name(), value: true}, x, sig), "")
+		w.outside(n, at, w.handing(n, outsideCall{path: named.Obj().Pkg().Path(), recv: named.Obj().Name(), value: true}, x, sig), "")
 		return
 	}
 	w.throughCall(n, at, call, arity)
