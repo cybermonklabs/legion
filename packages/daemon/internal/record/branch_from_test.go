@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// A merge snapshot may name its pull request alone: an older issue's merge, whose head and base
-// the evidence did not hold (Merge, PutMergeSnapshot). A next change of such an issue knows
-// neither where its branch starts nor the head that merged, and its branch row keeps both unknown
-// rather than invent them: a start that names nothing (IssueBranch.From), which the executor reads
-// as the recorded default branch with no merged head. That row is taken as it is built, and it
-// reads back as it was written, still told apart from a row of no next change, which carries no
-// start at all.
 func TestABranchRowOfASnapshotThatNamesOnlyItsPullRequestKeepsItsStartUnknown(t *testing.T) {
 	issue := Issue{Key: "ACME-1", Generation: 4, NextChange: 4, Merge: Merge{Number: 17}, NextChangeStart: Merge{Number: 17}}
 	built := IssueBranchOf(issue)

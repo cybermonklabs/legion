@@ -68,15 +68,6 @@ func TestHashGateOpenRule(t *testing.T) {
 	}
 }
 
-// A basis records the version of the root's own document its registration stood at
-// (GateBasis.RootVersion, Departure D2): the latest version the gate holds when the basis is set,
-// open or pending, and, for a pending basis that a person's approval of the ancestor's request
-// opens, the version that pending registration stood at. The two registrations leave a step a
-// person's own approval holds open as it is by Dispatch's verdict on that approval, so a digest
-// owed on the root's own document does not move that approval into KeptPerson. The store's reader
-// closes a basis whose approved version stands below the latest as a release before the basis's
-// move only where no digest is owed: in a fill window the latest version rose under this release,
-// and the basis waits for the digest.
 func TestHashGateBasisTransitionsReadThePersonsOwnApproval(t *testing.T) {
 	registered := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}

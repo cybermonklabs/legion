@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/intermediate_bounds_test.go
-// The bounds a pod holds the pool's answer to, whatever the pool's issuance policy answers: an
-// intermediate of 7 days at most, of path length 0, whose name constraints permit the names of
-// the profiles file's hosts and no other. An answer past any of them is refused like any other
-// refused answer: logged WARN with the reason, not taken, and the pod not ready on it.
 package proxy
 
 import (

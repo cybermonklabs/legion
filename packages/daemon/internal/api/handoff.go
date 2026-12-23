@@ -32,51 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// HandoffCompleteRequest completes a phase, reports a production check's look when
-// CheckOpenedAt names that check, or reports a retro Legion runs as a task of no phase, after an
-// issue's close or beside its merge, when the caller's claim serves that retro (answerCompletion).
-// No state makes a call a check report: only CheckOpenedAt does. A phase with a handoff
-// (planning, implementing, testing, reviewing; phase.Handoff) ends with a handoff record on the
-// Dispatch issue, and its completion by the role that writes it carries that handoff as Report,
-// one JSON object as text of at most dispatch.DispatchHandoffBodyMax bytes: the daemon writes the
-// record itself under the session the claim registered, keyed by the completion, once the workflow
-// core has judged that it takes the completion and before it applies the fact that names the
-// record (writeHandoffRecord), so one call finishes the step. Commit is the commit the
-// completion is of: for the planner, the implementer's implementing round, the tester and the
-// reviewer the head their report names, the commit their work was done against, which the `legion`
-// tool reads out of the report and, for the implementer, holds to be its pushed @- on its task's
-// branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
-// commit the implementer stands on for retro; and the head GitHub merged for a merger's report.
-// The workflow core's entry rule reads the completion's commit against the head the record holds. The
-// implementer's completion of implementing is also held to an open pull request on its branch at
-// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
-// the task's base is a need's branch or its join branch, the open pull request must be against
-// that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
-// was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail.
-// WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
-// for its next look, which no other verdict and no phase completion carries (checkReport). It is a
-// pointer so that a report naming no time is told from one naming a time at all: with the field
-// left out it decodes to nil, and a pending of it is refused (CHECK_WAKE_REQUIRED). A time on the
-// wire is a named time whatever it reads — `"0001-01-01T00:00:00Z"` decodes to a non-nil pointer
-// and passes that refusal — and the workflow moves a time already past out to the wake floor, a
-// minute from now (workflow.CheckWakeFloor), so such a report starts the next look a minute on.
-// PlanRating and PlanReason are the rating of the plan the issue ran, which the agent that does
-// the retro gives: the completion that ends the retro records it, and no completion is refused for
-// lacking one or for carrying one elsewhere, which is taken and dropped
-// (retroRatingOptionalContract). Both are pointers for the reason WakeAt is: a completion naming no
-// rating is told from one naming 0, which is refused as outside 1 to 5, and a completion naming no
-// reason from one naming "", which with a rating is refused as blank, so a completion that names
-// either member with a value is held to the rule of the rating (planRatingOf, PLAN_RATING_INPUT).
-// A member written null reads as left out, since encoding/json decodes null into a pointer as nil;
-// the contract's LegionHandoffCompleteRequest, which the plugins' daemon client
-// (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
-// plugin sends one. ReturnTo is the step of the issue's running task that a failed
-// step names as the one its task returns to, by its place in the task, 1 for its first: only
-// the completion of a tester or of a role of the issue's plan with the
-// verdict fail names one (returnToRefusal), and it is a pointer for
-// the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
-// Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID           string                   `json:"grantId"`
 	Summary           string                   `json:"summary"`
@@ -104,8 +59,6 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
-// HandoffCompleteResponse confirms the completion or the verified merge observation.
-// It carries nothing: the request names the work the daemon records.
 type HandoffCompleteResponse struct{}
 
 func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
@@ -816,8 +769,6 @@ func openedApplyFailure(err error, failed, outcome string) string {
 	return failed + "; " + outcome
 }
 
-// HandoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which
-// the daemon's rate reading and its github_rate messages count its calls on each installation by.
 const HandoffPullRequestCaller = "handoff_pull_request"
 
 func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded *record.Issue, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {

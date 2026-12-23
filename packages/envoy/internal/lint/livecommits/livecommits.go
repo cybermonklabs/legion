@@ -1,41 +1,3 @@
-// Package livecommits holds the rule that every call of internal/dispatch/docs that can commit into
-// a document is accounted for: each such call in a non-test file of the package sits in a function
-// that a row of TestEveryCommitIntoALiveRoomIsClassifiedOnce exercises (the exercises of the rows
-// liveCommitRows returns, internal/dispatch/docs/commit_classification_test.go), in a function that
-// commits into a document that is no room's (NonRoomCommitSites), or is a Server.Apply or a
-// transaction that CommitNothingApplies or CommitNothingTransactions lists and whose callback
-// commits nothing.
-//
-// Every commit into a live room is classified once, by room instance and commit position, and that
-// test holds the class each path into a live room gets against a replay of the room's own commits.
-// A path into a room that no row drives is held by no check, so a new writer into a room takes a
-// row, or says why it needs none.
-//
-// A call that can commit into a document is known by its name: an Apply selected on a field srv
-// (Server.Apply), a call of applyCaptured, applySuppressed, applyRemoteBatch, publishLiveUpdate,
-// rewriteLive or rewriteLiveWith by its bare name or as a method, ygo's ApplyGuardedUpdateV1, a
-// call selected on crdt whose name starts ApplyUpdate, and a ygo transaction (Transact, TransactE,
-// TransactContext, TransactContextE). A call is keyed by its top-level declaration: a function by
-// its name, a method as Recv.Name, a call outside every function as "package scope". A row's
-// exercises are read from a list of string constants, a package-level variable that holds one, an
-// append of such lists and constants, and a row written by position; rows are the literals in the
-// body of liveCommitRows. A listed Server.Apply commits nothing where its callback, its third
-// argument, is a function literal that names its second parameter, the transaction, _ or nothing,
-// and calls no call that can commit and no writer, the last name of a function a row exercises. A
-// listed transaction commits nothing where its callback, its first argument, is an empty function
-// literal whose parameter is _ or unnamed.
-//
-// The rule reads each non-test file of docs whose package clause names docs, those the build leaves
-// out (pass.IgnoredFiles) among them. The rows are a test file's, so the rule is judged in the pass
-// of docs whose files hold its test files; the package's plain pass reports nothing. It reports
-// each call that can commit and that nothing above holds, and each listed call whose callback can
-// commit, at the call; a row whose exercises it cannot read, at them; and a test pass whose files
-// declare no liveCommitRows, a package whose non-test files hold no call that can commit, and a
-// non-test file the build leaves out that it cannot parse, at the package clause of the package's
-// first file.
-//
-// Run bash scripts/code-rules-vet.sh from packages/envoy to include ignored files in the vet
-// cache key; Go's default key does not see edits to them.
 package livecommits
 
 import (
@@ -52,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports each call of a non-test file of package docs that can commit into a document and
-// that no row of the classification test, no document that is no room's and no listed call that
-// commits nothing holds, and each listed call whose callback can commit.
 var Analyzer = &analysis.Analyzer{
 	Name: "livecommits",
 	Doc:  "reports a call of a non-test file of internal/dispatch/docs that can commit into a document and sits in no function a row of TestEveryCommitIntoALiveRoomIsClassifiedOnce exercises, no function of NonRoomCommitSites, and no listed Server.Apply or transaction whose callback commits nothing",
@@ -76,8 +35,6 @@ var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteB
 
 var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", "TransactContextE"}
 
-// NonRoomCommitSites are the functions of package docs whose commit calls commit into a document
-// that is no room's, with the document and where it comes from.
 var NonRoomCommitSites = map[string]string{
 	"Service.writeStoredState":                    "a live write's stored state, rebuilt for a later operation",
 	"applyWriteUpdates":                           "the write's stored state or its shadow's rebuilt state",
@@ -111,16 +68,11 @@ var NonRoomCommitSites = map[string]string{
 	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
 }
 
-// CommitNothingApplies are the functions of package docs whose Server.Apply commits nothing to the
-// room: each callback leaves its transaction parameter unnamed and makes no transaction, no apply
-// and no call of a writer, which the rule reads.
 var CommitNothingApplies = []string{
 	"Service.warmLiveDocument", "settlement.take", "Service.docTree", "Service.VerifyMark",
 	"Service.captureLiveTextAndAuthors", "Service.closeRoomInstance", "Service.retireSettlementRoom",
 }
 
-// CommitNothingTransactions are the functions of package docs whose transaction commits nothing to
-// the room: each callback is an empty function literal leaving its transaction parameter unnamed.
 var CommitNothingTransactions = []string{
 	"roomRendering.dropLogBase",
 }
