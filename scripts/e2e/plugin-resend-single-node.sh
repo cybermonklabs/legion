@@ -589,6 +589,9 @@ plan_of() {
   printf '%s\n' "$text"
 }
 launched() { [ -n "$(claim_of "$1" "$2")" ] && [ -n "$(session_of "$(claim_of "$1" "$2")")" ]; }
+# launched_key ISSUE KEY: ISSUE's agent of KEY has a claim with a session (a keyed claim records its
+# agent, `key:<key>`, and no start plan task).
+launched_key() { [ -n "$(key_claim "$1" "$2")" ] && [ -n "$(session_of "$(key_claim "$1" "$2")")" ]; }
 write_faults() { jq -n "$1" >"$work/faults.json.tmp" && mv "$work/faults.json.tmp" "$work/faults.json"; note "faults: $(jq -c . "$work/faults.json")"; }
 
 verdict() {
@@ -737,8 +740,8 @@ issue_y=$opened_key
 pin_noask="{issue:\"$issue_y\",plan_task:\"n1\",pi_legion:\"noask2\",pi_envoy:\"noask2\",contract:$(contract_of noask2),omp_profile:\"noask2\"}"
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"}],lose_task:[{issue:\"$issue_y\",plan_task:\"d2\"},{issue:\"$issue_y\",plan_task:\"n2\"}],plugin_pins:[$pin_noask]}"
 register_plan_and_gate
-until_true 1200 "w1's claim to have a session" launched "$issue_w" w1
-for task in d1 n1; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
+until_true 1200 "w's claim to have a session" launched_key "$issue_w" w
+for key in d n; do until_true 1200 "$key's claim to have a session" launched_key "$issue_y" "$key"; done
 y_launch_at=$(date -u +%s)
 w_claim=$(key_claim "$issue_w" w) d_claim=$(key_claim "$issue_y" d) n_claim=$(key_claim "$issue_y" n)
 d_session=$(session_of "$d_claim")
