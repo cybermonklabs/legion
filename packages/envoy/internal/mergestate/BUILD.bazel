@@ -81,7 +81,7 @@ go_test(
 # simulation and the exhaustive check of each property, witness and planted fault, within the
 # entry's 5-minute ci limit. Its data are the model's code paths, the manifest and models under
 # tests/models, the models command, and the model tools' install with the helper it sources and
-# the excerpt of the rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows);
+# the excerpt of the rows it reads (//tests/models:model_tools_rows);
 # exclusive-if-local, so it runs alone on a local runner, with a 25-minute deadline.
 # keep
 step_test(
@@ -102,7 +102,7 @@ step_test(
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
+        "//tests/models:model_tools_rows",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",
@@ -122,7 +122,7 @@ step_test(
 # entry's 5-minute ci limit. Its data are mergestate_test, which holds the closure of the package
 # the tests compile, the model's other code paths, the manifest and models under tests/models, the
 # models command, and the model tools' install with the helper it sources and the excerpt of the
-# rows it reads (//packages/envoy/modelreplay/fixturelock:model_tools_rows); exclusive-if-local,
+# rows it reads (//tests/models:model_tools_rows); exclusive-if-local,
 # so it runs alone on a local runner, with a 25-minute deadline.
 # keep
 step_test(
@@ -143,7 +143,7 @@ step_test(
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/modelreplay/fixturelock:model_tools_rows",
+        "//tests/models:model_tools_rows",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",

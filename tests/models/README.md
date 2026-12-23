@@ -108,10 +108,10 @@ go -C tools run ./models/cmd/models validate
 go -C tools run ./models/cmd/models list
 go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models select --depth ci --all
-go -C tools run ./models/cmd/models select --depth deep --model fixture
+go -C tools run ./models/cmd/models select --depth deep --model role-epoch
 go -C tools run ./models/cmd/models tools
-go -C tools run ./models/cmd/models run fixture --depth ci
-go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
+go -C tools run ./models/cmd/models run role-epoch --depth ci
+go -C tools run ./models/cmd/models run role-epoch --depth sim --seed 0x7348 --samples 10000 --steps 30
 go -C tools run ./models/cmd/models run airlock --depth ci
 go -C tools run ./models/cmd/models build-go
 go -C tools run ./models/cmd/models cpus
@@ -415,12 +415,11 @@ A failed transpile gives `NORESULT` for each check of that entry, naming the mod
 Without `MODELS_JAVA=1`, each check that still needs TLC reports `NOTRUN`.
 Use that option only in CI or a build Job, not in a development pod.
 
-The `modelreplay/fixturelock` test needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
-It fails if Quint or its pinned evaluator is missing.
+The role epoch replay needs the pinned Quint on `PATH` and the exported `QUINT_HOME`.
 Run it from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
+go -C packages/envoy test -count=1 -v -run '^TestTheRoleEpochCodeFollowsTheOneHolderModel$' ./modelreplay/roleepoch
 ```
 
 ### Build Jobs
@@ -432,7 +431,7 @@ For other exhaustive runs, `job` prints a Job manifest without contacting Kubern
 Use the digest-pinned Debian image shown by `job --help` or in the `NOTRUN` line:
 
 ```sh
-go -C tools run ./models/cmd/models job fixture --depth deep --stage exhaustive \
+go -C tools run ./models/cmd/models job role-epoch --depth deep --stage exhaustive \
   --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
   | kubectl -n '<the build namespace>' create -f -
 ```
@@ -454,7 +453,7 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 
 ## Add a model
 
-1. Use the [fixture](fixture/) as an example and put the new model in the directory that matches its scope.
+1. Use [role-epoch](role-epoch/) as an example and put the new model in the directory that matches its scope.
 2. Give the new model a README that says what it covers and what it leaves out.
 3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
@@ -470,9 +469,9 @@ With a wide disjunction, Quint can spend most of a five-minute fast check parsin
 For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages/envoy/modelreplay/quint.go) to generate traces with a fixed seed and explicit bounds.
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
-The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
+See the [role epoch replay](../../packages/envoy/modelreplay/roleepoch/role_epoch_replay_test.go) for a Go comparison.
 Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
 The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
 A file of the root package needs neither: the root `BUILD.bazel` exports every file of its own to every package.
-The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.
+The [role epoch test target](../../packages/envoy/modelreplay/roleepoch/BUILD.bazel) names `//tests/models:role-epoch/role_epoch.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/roleepoch`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.
