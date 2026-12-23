@@ -2393,6 +2393,13 @@ async function expectNarrowingsListed(
 ): Promise<void> {
   const trigger = control(bar, CONTROL.panelTrigger);
   if ((await trigger.getAttribute("data-dd-action-name")) === "Inbox filter") {
+    const { line, more } = barChips(bar);
+    await expect(line, `${at}: the compact bar draws no chips`).toHaveCount(0);
+    spot?.ran("the line holds no chip");
+    await expect(more, `${at}: the compact bar draws no +N more`).toHaveCount(0);
+    spot?.ran("the line holds no +N more");
+    await expect(bar.getByRole("button", { name: "Clear filters", exact: true }), at).toHaveCount(0);
+    spot?.ran("the line draws no Clear filters");
     const panel = await openFilterPanel(page, root);
     await expect(panel.getByText(`${count} filters applied`, { exact: true }), at).toBeVisible();
     await expect(
@@ -2817,6 +2824,12 @@ export async function expectBarDesign(
     once?.ran("the line draws no Clear filters");
   } else {
     expectClearBesideTrigger(one, `${where}, one narrowing on`, once);
+  }
+  if (INBOXES.includes(name)) {
+    const panel = await openFilterPanel(page, surface.root);
+    await expect(panel.getByRole("button", { name: "Clear filters", exact: true })).toBeVisible();
+    once?.ran("Clear filters is inside the Filter panel");
+    await closeControlPanel(surface.root);
   }
 
   // The List's flag and column filter: counted as two, each listed at the panel's top with the
