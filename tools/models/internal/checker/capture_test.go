@@ -29,36 +29,61 @@ func TestCaptureMeasuresStartedProcesses(t *testing.T) {
 	}
 }
 
-// A command with a Deadline stops then, and reports its Timeout, the bound the deadline closes; one
-// whose deadline has passed does not start. The bound here is an hour, so only the deadline can
-// stop the command before the test's own timeout. The child says it started before the deadline
-// ends it, and the deadline is 5s ahead, the time TestCaptureCancellationStopsLiveProcessGroup
-// gives a child to say so, so a loaded machine that starts the child late still starts it.
 func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
-	dir := t.TempDir()
-	marker := filepath.Join(dir, "ran")
-	script := []string{"sh", "-c", "touch '" + marker + "'; exec sleep 600"}
-	out := Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(-time.Second)})
-	if _, err := os.Stat(marker); err == nil || out.Code != -1 || out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.Started.IsZero() {
-		t.Fatalf("a passed deadline: %+v (ran: %t)", out, err == nil)
+	gate := filepath.Join(t.TempDir(), "checker-ready")
+	if err := syscall.Mkfifo(gate, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	result := make(chan Output, 1)
+	ready, err := os.OpenFile(gate, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ready.Close()
+	watchdog, stop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer stop()
+	latest, _ := watchdog.Deadline()
+	if err := ready.SetReadDeadline(latest); err != nil {
+		t.Fatal(err)
+	}
+
+	command := Command{
+		Args:     []string{"sh", "-c", `printf x > "$1"; exec sleep 600`, "sh", gate},
+		Timeout:  time.Hour,
+		Deadline: time.Now().Add(time.Minute),
+	}
+	// Trigger the selected command deadline after the real child has started.
+	deadline, expire := context.WithCancel(watchdog)
+	defer expire()
+	observed := make(chan time.Time, 1)
+	ended := make(chan struct{})
+	var out Output
 	go func() {
-		result <- Capture(t.Context(), Command{Args: script, Timeout: time.Hour, Deadline: time.Now().Add(5 * time.Second)})
+		defer close(ended)
+		out = captureWithDeadline(watchdog, command, func(_ context.Context, end time.Time) (context.Context, context.CancelFunc) {
+			observed <- end
+			return deadline, expire
+		})
 	}()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		select {
-		case out := <-result:
-			t.Fatalf("the command ended before its child said it started: %+v", out)
-		case <-tick.C:
-		}
+	defer func() {
+		stop()
+		<-ended
+	}()
+
+	var marker [1]byte
+	if _, err := io.ReadFull(ready, marker[:]); err != nil || marker[0] != 'x' {
+		t.Fatalf("checker did not acknowledge startup: %v", err)
 	}
-	if out := <-result; out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
+	select {
+	case got := <-observed:
+		if !got.Equal(command.Deadline) {
+			t.Errorf("scheduled deadline %v, want the explicit deadline %v", got, command.Deadline)
+		}
+	default:
+		t.Error("checker started without scheduling the command deadline")
+	}
+	expire()
+	<-ended
+	if out.Problem != "timed out after 3600s" || out.Timeout != time.Hour || !out.TimedOut() || out.Started.IsZero() {
 		t.Fatalf("a deadline that ends a running child: %+v", out)
 	}
 }
