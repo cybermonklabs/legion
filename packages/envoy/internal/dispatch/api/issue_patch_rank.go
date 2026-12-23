@@ -13,16 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// rankMoveAttempts is how many times a move plans again because its placement changed under its
-// locks (boardrank.ErrPlanChanged: a new run member, or another issue beside a lone named
-// neighbour) before it answers 409 RANK_CONTENDED. A wait for a held rank key spends none of them.
 const rankMoveAttempts = 3
 
-// writeIssue is the PATCH's write core (writeIssueAttempt), run again where a move must start
-// over: a move between equal neighbours after a rank key it tried was held, once the attempt has
-// rolled back and the key has been waited for alone (boardrank.WaitKey), and any move after its
-// placement changed under its locks. The request's context bounds the attempts; a held key alone
-// never answers an error.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	move := call.fields.Rank
 	if move == nil {
@@ -34,9 +26,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 	}
 	if move.After != nil || move.Before != nil {
-		// The neighbours are held to the request's one read of what the writer sees (viewerAt),
-		// the read the sight gate made of the request's caller, so a move resolves its caller no
-		// second time.
 		viewer, err := s.viewerAt(ctx, call.writer.caller)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -66,12 +55,6 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 }
 
-// probeEqualMove is the rollout refusal (boardrank.ProbeOlderRelease) of a move that closes the
-// issue: a move between equal neighbours while a live process of an earlier release serves
-// answers 409 RANK_CONTENDED. Such an attempt runs it first, on a plan read outside its
-// transaction, before the close's settlement commits anything, so a refused close has written
-// nothing. Every other attempt plans once, in its transaction (planBoardMove). A plan this read
-// cannot make leaves its answer to the attempt's own plan. A write that moves nothing reads nothing.
 func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error {
 	move := call.fields.Rank
 	if move == nil {
@@ -88,10 +71,6 @@ func (s *server) probeEqualMove(ctx context.Context, call issueWriteCall) error 
 	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, pool))
 }
 
-// planBoardMove is the first step of a move in the attempt's transaction, before any lock: where
-// the issue lands (boardrank.PlanMove), with its refusals, and for a move between equal neighbours
-// the rollout refusal, since this plan, not the earlier read of a close (probeEqualMove), picks
-// the equal path. A write that moves nothing plans nothing (the zero Plan).
 func planBoardMove(ctx context.Context, tx pgx.Tx, call issueWriteCall) (boardrank.Plan, error) {
 	move := call.fields.Rank
 	if move == nil {
@@ -104,13 +83,6 @@ func planBoardMove(ctx context.Context, tx pgx.Tx, call issueWriteCall) (boardra
 	return plan, refuseBoardRank(err)
 }
 
-// appendRankRunEvents queues on ledger one issue.updated on each issue whose rank a move between
-// equal neighbours rewrote, after the move's own events, and answers appended with them: its
-// changed is rank, its actor the move's writer and its cause the moved issue
-// (model.IssueEventCause), so it names no other issue of the run and a reader of a project the
-// writer may not see learns no more than the move's key. The writer holds each issue's owner lock
-// (boardrank.Plan.Owners). It reads every payload, ancestors included, in one statement
-// (loadIssueEventPayloads), however many issues the run holds.
 func (s *server) appendRankRunEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, moved string, rewritten []boardrank.Position, appended []*model.Event,
 ) ([]*model.Event, error) {

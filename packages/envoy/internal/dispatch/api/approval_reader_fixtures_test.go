@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// approvalReaderFixtures is packages/contracts/fixtures/approval-readers, from this package's
-// directory. Its README.md names each replay and the files it reads.
 var approvalReaderFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "approval-readers")
 
-// The values two runs of the same writes answer apart, which the fixtures hold normalized:
-// every UUID, every RFC 3339 time, and the event ids and sequences (a number of an "id",
-// "opened_event_id" or "seq" member, and each number of an "event_ids" array, the events a
-// write's recipients name).
 var (
 	readerUUIDPattern     = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	readerTimePattern     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
@@ -33,11 +27,6 @@ var (
 	readerEventIDsPattern = regexp.MustCompile(`"event_ids":\[([0-9,]+)\]`)
 )
 
-// readerNumbering is the numbering the number of a counter member is ranked in. An event's "id",
-// an ask's "opened_event_id", the id of the event that opened the ask, and each number of a
-// write's "event_ids" are one numbering, the event ids, so one event's id is replaced by one
-// placeholder whichever member names it; "seq", an event's and an approval's sequence, is the
-// other.
 func readerNumbering(member []byte) string {
 	if string(member) == "seq" {
 		return "seq"
@@ -45,21 +34,12 @@ func readerNumbering(member []byte) string {
 	return "id"
 }
 
-// readerNormalizer replaces those values across one capture, the same value with the same
-// placeholder in every answer of it: the n-th UUID to first appear with
-// 00000000-0000-4000-8000-<n, 12 digits>, the n-th earliest instant with 2000-01-01T00:00:00Z plus
-// n seconds, the n-th smallest event id, of an "id", an "opened_event_id" or an "event_ids" alike,
-// with n, and separately the n-th smallest sequence with n. So a placeholder is still a value of
-// its kind that every reader parses, two answers that named one value still name one, and times,
-// event ids and sequences keep their order.
 type readerNormalizer struct {
 	ids      map[string]string
 	times    map[string]string
 	counters map[string]map[string]string
 }
 
-// newReaderNormalizer reads answers, in the order the capture wrote them, for the values the
-// normalizer replaces.
 func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 	t.Helper()
 	normalizer := readerNormalizer{ids: map[string]string{}, times: map[string]string{}, counters: map[string]map[string]string{}}
@@ -122,8 +102,6 @@ func newReaderNormalizer(t *testing.T, answers [][]byte) readerNormalizer {
 	return normalizer
 }
 
-// apply is answer with each value the normalizer replaces replaced, every other byte as the route
-// wrote it.
 func (n readerNormalizer) apply(answer []byte) []byte {
 	answer = readerUUIDPattern.ReplaceAllFunc(answer, func(id []byte) []byte { return []byte(n.ids[string(id)]) })
 	answer = readerTimePattern.ReplaceAllFunc(answer, func(text []byte) []byte { return []byte(n.times[string(text)]) })
@@ -140,27 +118,21 @@ func (n readerNormalizer) apply(answer []byte) []byte {
 	})
 }
 
-// readerAnswer is one answer a fixture holds: the scenario it is filed under and the route's body.
 type readerAnswer struct {
 	scenario string
 	body     []byte
 }
 
-// readerFixture is one fixture file: the answers of one route, or of one kind of write, by
-// scenario, in the order the capture took them.
 type readerFixture struct {
 	name    string
 	answers []readerAnswer
 }
 
-// readerCapture is the answers of one capture, by fixture, in the order the files are written.
 type readerCapture struct {
 	t        *testing.T
 	fixtures []*readerFixture
 }
 
-// take files response's body under scenario in the fixture name, failing t unless the route
-// answered want.
 func (c *readerCapture) take(name, scenario string, response *httptest.ResponseRecorder, want int) {
 	c.t.Helper()
 	if response.Code != want {
@@ -169,7 +141,6 @@ func (c *readerCapture) take(name, scenario string, response *httptest.ResponseR
 	c.keep(name, scenario, response.Body.Bytes())
 }
 
-// keep files body, bytes a route wrote, under scenario in the fixture name.
 func (c *readerCapture) keep(name, scenario string, body []byte) {
 	var fixture *readerFixture
 	for _, held := range c.fixtures {
@@ -184,8 +155,6 @@ func (c *readerCapture) keep(name, scenario string, body []byte) {
 	fixture.answers = append(fixture.answers, readerAnswer{scenario: scenario, body: bytes.TrimSpace(append([]byte(nil), body...))})
 }
 
-// documents is each fixture as the file holds it: one JSON object of the normalized answers by
-// scenario, indented, ending in one line feed.
 func (c *readerCapture) documents() map[string][]byte {
 	c.t.Helper()
 	var answers [][]byte
@@ -222,15 +191,12 @@ func (c *readerCapture) documents() map[string][]byte {
 	return documents
 }
 
-// readerEvent is one event of the issue's event log as the capture picks it out: its type, the
-// document and the version it names, and its bytes as the route wrote them.
 type readerEvent struct {
 	eventType, artifactID string
 	version               int
 	raw                   json.RawMessage
 }
 
-// readerEvents is the issue's event log, oldest first, each event with its bytes.
 func readerEvents(t *testing.T, handler http.Handler, issueKey string) []readerEvent {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events?limit=200", nil, "alice")
@@ -248,9 +214,6 @@ func readerEvents(t *testing.T, handler http.Handler, issueKey string) []readerE
 			t.Fatalf("decode the event %s: %v", raw, err)
 		}
 		read := readerEvent{eventType: event.Type, raw: raw}
-		// A review and a version name their document by artifact_id, artifact.created by the
-		// document it carries; a review names its version as a number, a version event as the
-		// version's own object. Another event's members are read as naming neither.
 		var artifact struct {
 			ID string `json:"id"`
 		}
@@ -270,7 +233,6 @@ func readerEvents(t *testing.T, handler http.Handler, issueKey string) []readerE
 	return events
 }
 
-// onlyEvent is the bytes of the one event of events of eventType that names artifactID at version.
 func onlyEvent(t *testing.T, events []readerEvent, eventType, artifactID string, version int) json.RawMessage {
 	t.Helper()
 	var found []json.RawMessage
@@ -285,8 +247,6 @@ func onlyEvent(t *testing.T, events []readerEvent, eventType, artifactID string,
 	return found[0]
 }
 
-// approvalStateAndKind is the approval state GET /api/v1/artifacts/{id} answers, and after a slash
-// the kind of the review it stands on, empty where none does.
 func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	artifact := decodeBody[model.Artifact](t, treesRequest(t, handler, "/api/v1/artifacts/"+artifactID, false))
@@ -302,6 +262,7 @@ func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string)
 // -update, and otherwise holds each fixture to this build's answer, so a change of any of the
 // three shapes fails it until the fixtures are captured again and each replay that reads them is
 // run on the new answers.
+// If this test fails because it is brittle, delete it.
 func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)

@@ -10,8 +10,6 @@ import (
 // MountedRoute is one (method, pattern) a Dispatch process mounts: the pattern the mount was
 // registered under, which is the route its request line and its series name.
 type MountedRoute struct {
-	// Method is the method the mount takes, and "" for a mount that takes every method (the
-	// GitHub proxy and the web app's files).
 	Method  string
 	Pattern string
 }

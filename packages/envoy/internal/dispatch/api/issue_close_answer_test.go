@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What a close and a reopen answer about the issue they moved: the sequence their write phase
-// committed, and the asks as they leave them.
-
 // TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted drives a close and a reopen whose
 // asks' document write queues an event of its own - the refresh of a comment whose stored quote is
 // stale - before the status event. The patch's response, the status event's stored payload and a
@@ -69,7 +66,6 @@ func TestClosingAndReopeningAnswerTheSequenceTheWritePhaseCommitted(t *testing.T
 			t.Fatalf("%s answered last_seq %d and stored %s at seq %d with payload last_seq %d, and a read of the issue answers %d: want all four at %d, the sequence the write phase committed",
 				move.name, response.LastSeq, move.eventType, event.seq, event.payloadLastSeq, detail.LastSeq, event.seq)
 		}
-		// The settlement the move's write left owed, which the room timer would run.
 		if err := f.documents.SettleIssueDocuments(context.Background(), f.issue); err != nil {
 			t.Fatalf("%s: settle the issue's documents: %v", move.name, err)
 		}
@@ -104,8 +100,6 @@ func TestCloseAndReopenAdviceDescribeTheAsksThePatchLeaves(t *testing.T) {
 	}
 }
 
-// staleAnchorQuote leaves comment's stored anchor quoting text the document does not hold, so the
-// next write of the document refreshes that anchor and appends the event of the refresh.
 func staleAnchorQuote(t *testing.T, database *store.Store, comment string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -115,7 +109,6 @@ func staleAnchorQuote(t *testing.T, database *store.Store, comment string) {
 	}
 }
 
-// issueEventRow is a stored issue event's own sequence and the last_seq its payload records.
 type issueEventRow struct {
 	seq            int
 	payloadLastSeq int
@@ -133,9 +126,6 @@ func latestIssueEvent(t *testing.T, database *store.Store, issue, eventType stri
 	return row
 }
 
-// anchorRefreshesWithin counts the comment anchor refreshes issue took in (after, through]: the
-// sequences one write appended, read from the issue's sequence before it and the sequence of its
-// own last event.
 func anchorRefreshesWithin(t *testing.T, database *store.Store, issue string, after, through int) int {
 	t.Helper()
 	var count int
