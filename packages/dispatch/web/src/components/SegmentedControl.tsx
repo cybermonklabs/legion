@@ -47,12 +47,12 @@ export interface SegmentedControlProps {
 /** A part, chosen or not. The chosen part has a filled surface and a heavier label - two
  *  differences, and not a colour alone - and every other part has no fill and no border, as the
  *  control bar's quiet buttons have. */
-const PART = `inline-flex shrink-0 items-center gap-1.5 rounded-lg text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const PART = `inline-flex shrink-0 items-center gap-2 rounded-lg text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 const CHOSEN = `font-semibold shadow-sm ${surfaceBg} ${textPrimaryOnSurface}`;
 const UNCHOSEN = `font-medium ${bgTransparent} ${textSecondaryOnSurfaceMuted} ${textSecondaryHoverToPrimary}`;
 
-/** The number beside a part's label. */
-const COUNT = `rounded-full px-1.5 text-xs font-semibold tabular-nums ${surfaceMutedStrongBg}`;
+/** The number beside a part's label, 4 px inside its pill (a step of the spacing scale). */
+const COUNT = `rounded-full px-1 text-xs font-semibold tabular-nums ${surfaceMutedStrongBg}`;
 
 /**
  * The one switch: two or more parts of one list, one of them chosen, where each part shows a part

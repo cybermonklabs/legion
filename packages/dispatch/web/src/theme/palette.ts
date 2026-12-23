@@ -199,7 +199,10 @@ export const PAGE_WAITING_TEXT = swatch("page-waiting-text", 0.5534, 0.1739, 38.
 export const PAGE_PASSED = swatch("page-passed", 0.5273, 0.1371, 150.069);
 export const PAGE_FAILED = swatch("page-failed", 0.5054, 0.1905, 27.518);
 export const PAGE_NOT_RUN = swatch("page-not-run", 0.551, 0.0234, 264.364);
-export const PAGE_IN_PROGRESS = swatch("page-in-progress", 0.4882, 0.2172, 264.376);
+/** An issue in progress, in review or under test: the page's yellow (Yellow-700, #a16207, 4.92:1
+ *  on the paper), the one colour the design language's rule 7 gives that state. Blue is kept for
+ *  links, focus, the selected item and the unread dot. */
+export const PAGE_IN_PROGRESS = swatch("page-in-progress", 0.5538, 0.1207, 66.4416);
 /** The icon rail the issue page draws in place of the shell's navigation column: the
  *  prototype's `#rail`, a fixed dark surface in both schemes like the shell's own rail. Its
  *  active entry's ground is the prototype's white at 8 % over the rail, composited. */
