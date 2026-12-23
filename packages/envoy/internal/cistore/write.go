@@ -176,6 +176,9 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
+			// A record made now takes the commit's pending job attempts once it exists
+			// (updateWith's takePendingJobs), as a note of its own.
+			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused
 		case errors.Is(err, errKVUnanswered):
@@ -205,12 +208,16 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 }
 
 // sealRecord makes st, a record its write changed, ready to write to key: where an existing
-// record's snapshot moved, it advances the generation if no mutation advanced it (hash and
-// generation are the record's as read); it encodes the record, and answers boundsRefusal's error
-// when the record or its settlement would pass its bound.
+// record's snapshot moved, it clears SettledHash, since the record no longer holds the snapshot
+// that settled, and advances the generation if no mutation advanced it (hash and generation are
+// the record's as read); it encodes the record, and answers boundsRefusal's error when the record
+// or its settlement would pass its bound.
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
-	if existing && st.Hash() != hash && st.Generation == generation {
-		bumpGeneration(st)
+	if existing && st.Hash() != hash {
+		st.SettledHash = ""
+		if st.Generation == generation {
+			bumpGeneration(st)
+		}
 	}
 	buf, err := encodeRecord(st)
 	if err != nil {
@@ -234,9 +241,11 @@ type boundWrite struct {
 	// refused is the write's answer: nil where it fits once commit statuses gave way, and the
 	// bound's refusal where the record is marked Overflowed or already was.
 	refused error
-	// refusedStatuses is the contexts of the batch's commit statuses that gave way, and
-	// refusedFor the refusal of the batch applied whole, which they gave way to.
+	// refusedStatuses is the contexts of the batch's commit statuses that gave way, refusedNotes
+	// the names of its notes that did (pendingMutation.note), and refusedFor the refusal of the
+	// batch applied whole, which they gave way to.
 	refusedStatuses []string
+	refusedNotes    []string
 	refusedFor      error
 	// dropped is how many statuses the record held that it dropped to keep a check within its
 	// bound, zero where it dropped none, and droppedFor the refusal they were dropped for.
@@ -245,10 +254,10 @@ type boundWrite struct {
 }
 
 // warn logs what gave way at the bound, each line naming head: one WARN line for each of the
-// batch's statuses that gave way, and one line for the record's own statuses it dropped, with
-// how many. write calls it once the write lands, or at once when there is nothing to write.
+// batch's statuses and notes that gave way, and one line for the record's own statuses it dropped,
+// with how many. write calls it once the write lands, or at once when there is nothing to write.
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.refusedStatuses) == 0 && w.dropped == 0 {
+	if len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -261,6 +270,10 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 		logger.Warn("ci record refused a commit status past its bound",
 			append(attrs, slog.String("context", name), slog.String("error", w.refusedFor.Error()))...)
 	}
+	for _, name := range w.refusedNotes {
+		logger.Warn("ci record refused a note past its bound",
+			append(attrs, slog.String("note", name), slog.String("error", w.refusedFor.Error()))...)
+	}
 	if w.dropped > 0 {
 		logger.Warn("ci record dropped its commit statuses to keep a check within its bound",
 			append(attrs, slog.Int("statuses", w.dropped), slog.String("error", w.droppedFor.Error()))...)
@@ -268,13 +281,14 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 }
 
 // atBounds is the write of b to key's record when the record it would write, b applied whole,
-// passes a bound (refused, boundsRefusal's error). Commit statuses give way, in this order, so a
-// status never costs the head the settlements of its check runs:
+// passes a bound (refused, boundsRefusal's error). Commit statuses and notes (a job's attempt, a
+// dropped run) give way, in this order, so neither ever costs the head the settlements of its
+// check runs:
 //
-//   - The batch is applied again without the statuses it carries. None of them that changed the
-//     record is recorded: each logs one WARN line naming the head and the context, and counts as
-//     no change (batch.answer). With nothing else changed the record stays as it was, not
-//     Overflowed, and where the rest fits it is written without them.
+//   - The batch is applied again without the statuses and notes it carries. None of them that
+//     changed the record is recorded: each logs one WARN line naming the head and the context or
+//     the note, and counts as no change (batch.answer). With nothing else changed the record
+//     stays as it was, not Overflowed, and where the rest fits it is written without them.
 //   - Where the rest still passes a bound and the record holds statuses, the rest is applied once
 //     more, to the record without its statuses: where that fits it is written so, the record's
 //     statuses dropped, with one WARN line naming the head and how many it dropped.
@@ -287,9 +301,9 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 // latest refusal is the one the record's dropped statuses and the write's answer name; a status
 // of the batch that gave way names the refusal of the batch applied whole.
 func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
-	bounded := boundWrite{refusedStatuses: b.statuses(), refusedFor: refused}
-	// fit applies b, without the statuses it carries, to the record as read, the record's own
-	// statuses dropped first when drop is set. It answers the record to write, nil where b then
+	bounded := boundWrite{refusedStatuses: b.statuses(), refusedNotes: b.notes(), refusedFor: refused}
+	// fit applies b, without the statuses and notes it carries, to the record as read, the record's
+	// own statuses dropped first when drop is set. It answers the record to write, nil where b then
 	// changes nothing, or the bound's refusal (bus.ErrTooLarge) where the result still passes a
 	// bound.
 	fit := func(drop bool) ([]byte, error) {
@@ -306,7 +320,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		return sealRecord(key, &st, existing, hash, generation)
 	}
-	if len(bounded.refusedStatuses) > 0 {
+	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)
 		if err == nil {
 			bounded.buf = buf

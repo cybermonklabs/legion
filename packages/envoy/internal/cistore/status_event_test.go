@@ -129,7 +129,8 @@ func requireStatus(t *testing.T, what string, record cistore.State, want cistore
 // App's webhook through the real webhook handler, wired to a listener's CI store on a NATS server
 // of the test's own, are each answered 200. Before any pull request names the head, the listener
 // keeps nothing of them: a status goes only onto the records the store already holds of its commit
-// (Store.RecordStatusHeld), so the CI bucket holds no key.
+// (Store.RecordStatusHeld), so the CI bucket holds no pull request's record, and no read request,
+// since a status alone asks Dispatch for no read of GitHub.
 //
 // A check run that names pull request 7 then makes that pull request's record, which holds no
 // status of the earlier deliveries. The next status of the App's webhook goes onto that record:
@@ -141,7 +142,7 @@ func TestAStatusEventGoesOnlyOntoARecordThatAlreadyNamesItsHead(t *testing.T) {
 	r.post(t, "status", "d-success", statusApp, statusDelivery(4020, "success", "2026-11-17T05:00:00+00:00", atTheHead))
 	r.post(t, "status", "d-pending", statusApp, statusDelivery(4021, "pending", "2026-11-17T05:05:00+00:00", atTheHead))
 	if keys, err := ciBucket(t, r.client.Conn).Keys(testnats.Context(t)); !errors.Is(err, jetstream.ErrNoKeysFound) {
-		t.Fatalf("the CI bucket holds %v (%v) after status deliveries that name no pull request; want no key", keys, err)
+		t.Fatalf("the CI bucket holds %v (%v) after status deliveries that name no pull request; want neither a pull request's record nor a read request", keys, err)
 	}
 
 	r.openSeven(t)

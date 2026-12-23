@@ -46,7 +46,7 @@ func TestTheRecordKeepsTheCIOKRunFromBeforeTheEndBesideALaterOne(t *testing.T) {
 		t.Parallel()
 		st := &State{}
 		s.applyCheckRun(st, run(2, "completed", "success", after, after))
-		st.SettledEmitted = true
+		st.SettledEmitted, st.SettledHash = true, st.Hash()
 		generation := st.Generation
 		if !s.applyCheckRun(st, run(1, "completed", "success", before, before)) {
 			t.Fatal("the earlier run arriving late changed nothing, want it kept")
@@ -54,8 +54,8 @@ func TestTheRecordKeepsTheCIOKRunFromBeforeTheEndBesideALaterOne(t *testing.T) {
 		if got := kept(st); got != 1 || st.Checks["ci-ok"].CheckRunID != 2 {
 			t.Fatalf("the record holds run %d and keeps run %d, want 2 and 1", st.Checks["ci-ok"].CheckRunID, got)
 		}
-		if st.SettledEmitted || st.Generation != generation+1 {
-			t.Fatalf("the record is settled %t, generation %d, want it re-armed past generation %d", st.SettledEmitted, st.Generation, generation)
+		if st.SettledEmitted || st.SettledHash != "" || st.Generation != generation+1 {
+			t.Fatalf("the record is settled %t at %q, generation %d, want it re-armed past generation %d", st.SettledEmitted, st.SettledHash, st.Generation, generation)
 		}
 	})
 

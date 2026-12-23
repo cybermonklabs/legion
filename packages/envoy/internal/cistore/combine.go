@@ -19,14 +19,23 @@ type keyCombiner struct {
 // pendingMutation is one caller's mutation and the channel that tells it the outcome: the error of
 // the write that carried it, or that it now writes the next batch itself. The channel receives at
 // most one message, so a send never blocks. status is the context of the commit status the
-// mutation records (recordStatus), and empty for a check run's or a check suite's: at the record's
-// bounds a status gives way (write). heldOnly is a held write's (Store.RecordHeld, updateHeld),
-// which a write applies to a record it read and to no new one (batch.apply).
+// mutation records (recordStatus), and empty for a check run's or a check suite's; note names the
+// note the mutation writes, a job's attempt or a dropped run (NoteJobAttempt, NoteDroppedRun), and
+// is empty for any other. At the record's bounds a status and a note give way (givesWay, write).
+// heldOnly is a held write's (Store.RecordHeld, updateHeld), which a write applies to a record it
+// read and to no new one (batch.apply).
 type pendingMutation struct {
 	mutate   func(*State) bool
 	status   string
+	note     string
 	heldOnly bool
 	done     chan combineOutcome
+}
+
+// givesWay reports whether the mutation is one that gives way at the record's bounds rather than
+// mark the record Overflowed: a commit status's or a note's (write).
+func (p *pendingMutation) givesWay() bool {
+	return p.status != "" || p.note != ""
 }
 
 type combineOutcome struct {
@@ -105,7 +114,12 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 		}
 	}
 	// A record this write creates holds every run written to it, so it starts whole (State.RunsWhole).
-	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	// Once it exists, and the writer's role is handed on, it takes the commit's pending job attempts.
+	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
+	if created {
+		s.takePendingJobs(ctx, owner, repo, number, sha)
+	}
+	return changed, err
 }
 
 // leave ends the wait of a queued caller whose ctx ended, returning cause unless the write that
@@ -166,8 +180,9 @@ func (s *Store) queueChanged(key string) {
 // each queued caller the outcome, and hands the writer's role to the first caller that queued
 // since. It reports and hands over even when the write panics, so no queued caller waits forever.
 // ownChanged is own's own answer out of the batch's answers (batch.answer), and nothing when the
-// write failed; each queued caller is told its own in the same way.
-func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged bool, err error) {
+// write failed; each queued caller is told its own in the same way. created says the write made the
+// record.
+func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own *pendingMutation, identity State) (ownChanged, created bool, err error) {
 	s.combineMu.Lock()
 	b := batch{pending: c.queue, changed: make([]bool, len(c.queue))}
 	c.queue = nil
@@ -194,7 +209,8 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 		}
 	}()
 	written = s.write(ctx, identity, &b)
-	return b.answer(slices.Index(b.pending, own), written)
+	ownChanged, err = b.answer(slices.Index(b.pending, own), written)
+	return ownChanged, b.created, err
 }
 
 // batch is the mutations one write carries, in arrival order, and each one's own answer.
@@ -208,20 +224,23 @@ type batch struct {
 	// writing the batch, which is the only one that may read or write them, so a caller that has
 	// left the queue races nobody for its own.
 	changed []bool
+	// created says the write made the record, which then takes the commit's pending job attempts
+	// (takePendingJobs).
+	created bool
 }
 
-// apply applies the batch's mutations to st in arrival order, a commit status's only when
-// statuses is set and a held write's only when stored says the write read a record, and reports
-// whether any of them changed st. Each apply answers for every caller afresh, since a retry
-// applies the batch to a record it has read again, and a write at a bound applies it again
-// without its statuses (write), so what the apply whose record was written left is what each
-// caller is told; a status left out changed nothing, and neither does a held write that found no
-// record, which is the whole of its rule: the record of a commit the bucket no longer holds is
-// never made again (updateHeld).
+// apply applies the batch's mutations to st in arrival order, one that gives way at the bounds
+// (pendingMutation.givesWay) only when statuses is set and a held write's only when stored says the
+// write read a record, and reports whether any of them changed st. Each apply answers for every
+// caller afresh, since a retry applies the batch to a record it has read again, and a write at a
+// bound applies it again without its statuses and notes (write), so what the apply whose record
+// was written left is what each caller is told; a status or note left out changed nothing, and
+// neither does a held write that found no record, which is the whole of its rule: the record of a
+// commit the bucket no longer holds is never made again (updateHeld).
 func (b *batch) apply(st *State, statuses, stored bool) bool {
 	changed := false
 	for i, pending := range b.pending {
-		b.changed[i] = (statuses || pending.status == "") && (stored || !pending.heldOnly) && pending.mutate(st)
+		b.changed[i] = (statuses || !pending.givesWay()) && (stored || !pending.heldOnly) && pending.mutate(st)
 		changed = changed || b.changed[i]
 	}
 	return changed
@@ -232,23 +251,32 @@ func (b *batch) hasHeldOnlyMutation() bool {
 }
 
 // statuses returns the contexts of the commit statuses that changed the record at the batch's
-// last apply, in arrival order.
+// last apply, and notes the names of the notes that did, each in arrival order.
 func (b *batch) statuses() []string {
-	var contexts []string
+	return b.changedNames(func(p *pendingMutation) string { return p.status })
+}
+
+func (b *batch) notes() []string {
+	return b.changedNames(func(p *pendingMutation) string { return p.note })
+}
+
+func (b *batch) changedNames(name func(*pendingMutation) string) []string {
+	var names []string
 	for i, pending := range b.pending {
-		if pending.status != "" && b.changed[i] {
-			contexts = append(contexts, pending.status)
+		if n := name(pending); n != "" && b.changed[i] {
+			names = append(names, n)
 		}
 	}
-	return contexts
+	return names
 }
 
 // answer is caller i's outcome of a write that answered err: whether its own mutation changed the
-// record, which is false whenever err is non-nil, and err. A commit status that rode a write the
-// bounds refused for its checks (bus.ErrTooLarge, the record written marked Overflowed) answers no
-// change and no error instead: at a bound a status is not recorded, which is no failure (write).
+// record, which is false whenever err is non-nil, and err. A commit status or a note that rode a
+// write the bounds refused for its checks (bus.ErrTooLarge, the record written marked Overflowed)
+// answers no change and no error instead: at a bound neither is recorded, which is no failure
+// (write).
 func (b *batch) answer(i int, err error) (bool, error) {
-	if err != nil && b.pending[i].status != "" && errors.Is(err, bus.ErrTooLarge) {
+	if err != nil && b.pending[i].givesWay() && errors.Is(err, bus.ErrTooLarge) {
 		return false, nil
 	}
 	return err == nil && b.changed[i], err

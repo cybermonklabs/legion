@@ -29,7 +29,7 @@ type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 // heldBack reports whether st would be due but for legacyBacklog.
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
+	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0, ""), now, debounce)
 }
 
 // stuck reports whether st is unsettled, not ready and has had no event for heldAfter by now: the
@@ -39,7 +39,7 @@ func stuck(st State, now int64) bool {
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
-	row := cachedOf(st, 0)
+	row := cachedOf(st, 0, "")
 	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
@@ -82,6 +82,12 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 
 	// Reasons are part of the observer contract, not arbitrary labels on a verdict. Pin each
 	// one and its spelling independently so an attempted settlement cannot be reported idle.
+	stopped := ready()
+	stopped.VerifyStopped = stopped.Hash()
+	retrying := stopped
+	retrying.VerifyRetryAt = d + 200
+	verifying := ready(claimed(3, d+10))
+	verifying.Claim.Verify = true
 	for _, tc := range []struct {
 		name    string
 		state   State
@@ -91,15 +97,18 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 		verdict verdict
 	}{
 		{"settled", ready(func(st *State) { st.SettledEmitted = true }), d, reasonIdle, "idle", verdictIdle},
+		{"given up", stopped, d, reasonIdle, "idle", verdictIdle},
+		{"retry", retrying, d, reasonRetry, "retry", verdictWait},
 		{"not ready", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", Status: "in_progress"} }), d, reasonNotReady, "not-ready", verdictWait},
 		{"debounce", ready(), last, reasonDebounce, "debounce", verdictWait},
 		{"held", ready(unstamped), g + 1, reasonHeld, "held", verdictHeld},
 		{"stuck", ready(func(st *State) { st.Checks["build"] = Check{Name: "build", Status: "in_progress"} }), last + heldAfter.Milliseconds(), reasonStuck, "stuck", verdictStuck},
 		{"claim", ready(claimed(3, d+10)), d + 10, reasonClaim, "claim", verdictWait},
+		{"verify", verifying, d + 10, reasonVerify, "verify", verdictWait},
 		{"attempt", ready(), d, reasonAttempt, "attempt", verdictAttempt},
 	} {
 		t.Run("reason/"+tc.name, func(t *testing.T) {
-			reason, _ := schedule(cachedOf(tc.state, 0), tc.now, debounce)
+			reason, _ := schedule(cachedOf(tc.state, 0, ""), tc.now, debounce)
 			if reason != tc.reason || reason.String() != tc.label {
 				t.Fatalf("schedule reason = %d (%q), want %d (%q)", reason, reason.String(), tc.reason, tc.label)
 			}
@@ -140,7 +149,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 			}
 			// far is past every mark: an idle or stuck record must stay so there too.
 			far := last + 10*grace
-			row := cachedOf(tc.st, 0)
+			row := cachedOf(tc.st, 0, "")
 			seen := map[verdict]bool{}
 			for _, mark := range marks {
 				for now := mark - 50; now <= mark+50; now++ {
@@ -814,7 +823,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 	queuedAt := now
 	putHeadGatedRecord(t, store, head{"example-org", "example-repo", "72", "9e0e72000000000000000000000000000000beef"}, queuedAt, stamped)
 
-	held, next, queued := z.pass(pub, logger, now)
+	held, next, queued := z.pass(t.Context(), pub, logger, now)
 	if held != 2 {
 		t.Fatalf("the pass over the old bucket held back %d records, want 2", held)
 	}
@@ -847,7 +856,7 @@ func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
 		t.Fatalf("the cache after the recreate holds %d records, want only the new bucket's %s", len(cached), fresh.key())
 	}
 
-	held, next, queued = z.pass(pub, logger, now)
+	held, next, queued = z.pass(t.Context(), pub, logger, now)
 	if held != 1 {
 		t.Fatalf("the pass over the recreated bucket held back %d records, want 1, the new bucket's", held)
 	}

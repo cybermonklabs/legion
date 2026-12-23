@@ -107,8 +107,7 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	}
 }
 
-// A record this build's listener creates starts whole, as one any other write of this build
-// creates does (recordRuns).
+// A record this build's listener creates starts whole, as one the reconcile's writer creates does.
 func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -121,11 +120,11 @@ func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 	}
 	other := suiteRun("test", 7, contracts.GithubActionsAppID, "100")
 	other.Number = "43"
-	if _, err := s.recordRuns(context.Background(), []contracts.CIObservation{other}); err != nil {
-		t.Fatalf("write the run through recordRuns: %v", err)
+	if _, err := dispatchWriter(t, conn).RecordRuns(context.Background(), []contracts.CIObservation{other}); err != nil {
+		t.Fatalf("write the run through the reconcile's writer: %v", err)
 	}
 	if st := getState(t, s, recordRunsOwner, recordRunsRepo, "43", recordRunsSHA); !st.RunsWhole {
-		t.Fatalf("the record recordRuns created = %+v, want its runs whole", st)
+		t.Fatalf("the record the reconcile's writer created = %+v, want its runs whole", st)
 	}
 }
 
@@ -154,11 +153,13 @@ func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
 
 // Runs that a writer of the build before dropped stay out of the record: that writer drops Runs
 // and writes a newer run of the name into Checks, and this build's next run of the name keeps
-// only the run Checks held, so the record reads as not whole.
+// only the run Checks held, so the record reads as not whole. A whole listing of the head's check
+// runs (Writer.RecordHeadRuns) puts each run back and marks the runs whole.
 func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
 	ctx := context.Background()
 	first := suiteRun("test", 7, contracts.GithubActionsAppID, "100")
 	second := suiteRun("test", 8, contracts.GithubActionsAppID, "200")
@@ -178,5 +179,45 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 	st, _ := recordRunsStored(t, s)
 	if got := runIDs(st.Runs["test"]); st.RunsWhole || !reflect.DeepEqual(got, []uint64{9}) {
 		t.Fatalf("after the earlier writer's write the record holds runs %v, whole %v; want only run 9, not whole", got, st.RunsWhole)
+	}
+	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
+	if changed, err := writer.RecordHeadRuns(ctx, h, []contracts.CIObservation{first, second, third, fourth}); err != nil || !changed {
+		t.Fatalf("RecordHeadRuns = %v, %v; want a change", changed, err)
+	}
+	st, _ = recordRunsStored(t, s)
+	if got := runIDs(st.Runs["test"]); !st.RunsWhole || !reflect.DeepEqual(got, []uint64{7, 8, 9}) || st.Checks["test"].CheckRunID != 10 {
+		t.Fatalf("after the whole listing the record holds runs %v beside %d, whole %v; want 7, 8 and 9 beside 10, whole", got, st.Checks["test"].CheckRunID, st.RunsWhole)
+	}
+	if got := st.Runs["test"][2].SuiteID; got != "300" {
+		t.Fatalf("the listing left run 9 with suite %q, want 300", got)
+	}
+}
+
+// A whole listing of a head's check runs marks a record whose runs are not whole as whole also
+// where it lists no run, and refuses a run of another head before it writes anything.
+func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	writer := dispatchWriter(t, conn)
+	ctx := context.Background()
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	rewriteAsEarlierBuild(t, s, func(*State) {})
+	h := contracts.CIHead{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA}
+	other := suiteRun("test", 8, contracts.GithubActionsAppID, "100")
+	other.SHA = "0123456789abcdef0123456789abcdef01234567"
+	if _, err := writer.RecordHeadRuns(ctx, h, []contracts.CIObservation{other}); err == nil {
+		t.Fatal("RecordHeadRuns took a run of another head")
+	}
+	if st, _ := recordRunsStored(t, s); st.RunsWhole {
+		t.Fatalf("a refused listing wrote %+v", st)
+	}
+	if changed, err := writer.RecordHeadRuns(ctx, h, nil); err != nil || !changed {
+		t.Fatalf("RecordHeadRuns of no run = %v, %v; want the mark written", changed, err)
+	}
+	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
+		t.Fatalf("an empty whole listing left %+v, want its runs whole", st)
 	}
 }
