@@ -35,11 +35,11 @@ private theorem stopFamilyDelivery {w : World} {key : EscalationKey} {root : Iss
   intro i before after old new
   by_cases same : i = key.issue
   · subst i
-    rw [World.stopFamily, put, ite_eq_left (rfl : key.issue = key.issue)] at new
+    simp only [World.stopFamily, put, ite_eq_left (rfl : key.issue = key.issue)] at new
     cases Option.some.inj new
     cases Option.some.inj (rootAt.symm.trans old)
     rfl
-  · rw [World.stopFamily, put, ite_eq_right same] at new
+  · simp only [World.stopFamily, put, ite_eq_right same] at new
     split at new
     · rw [old] at new
       split at new <;> cases Option.some.inj new <;> rfl
@@ -54,18 +54,22 @@ private theorem moveDelivery {s t : World} {p e} (move : Move s p e t)
     DeliveryFrame s.dispatch.issues t.dispatch.issues := by
   cases move <;> try exact deliveryRefl _
   case create i _ _ fresh _ => exact updateDelivery (fun x old => by rw [fresh] at old; cases old)
-  case admit => exact replaceDelivery (by assumption) rfl
-  case resume => exact replaceDelivery (by assumption) rfl
-  case reparent => exact replaceDelivery (by assumption) rfl
+  case admit => expose_names; exact replaceDelivery current rfl
+  case resume => expose_names; exact replaceDelivery found rfl
+  case reparent => expose_names; exact replaceDelivery found rfl
   case recordBasis i x basis known _ =>
     intro j before after old new
     by_cases same : j = i
     · subst j
       exact guard i rfl before after old new
     · exact deliveryRefl _ j before after old (by simpa only [put, ite_eq_right same] using new)
-  case close => exact replaceDelivery (by assumption) rfl
-  case stop => exact stopFamilyDelivery (by assumption)
-  case fenceMode => exact replaceDelivery (by assumption) rfl
+  case close => expose_names; exact replaceDelivery current rfl
+  case stop =>
+    expose_names
+    have issue := congrArg EscalationKey.issue epoch
+    change key.issue = i at issue
+    exact stopFamilyDelivery (by rwa [issue])
+  case fenceMode => expose_names; exact replaceDelivery found rfl
 
 private theorem parentDelivery {s t : V7.State} {p e} (move : V7.Step s p e t)
     (guard : ∀ issue, e = .engine (.basisRecorded issue) →
@@ -83,22 +87,30 @@ private theorem answerDelivery (s : Admission.State) (res : Admission.Reservatio
   · exact deliveryRefl _
   · split <;> try exact deliveryRefl _
     split <;> try exact deliveryRefl _
-    exact replaceDelivery (by assumption) rfl
+    exact replaceDelivery (‹s.world.dispatch.issues res.key.issue = some _›) rfl
 
 private theorem admissionDelivery {s t : Admission.State} {p e} (move : Admission.Step s p e t)
     (ordinary : Fleet.allowAdmission e) : DeliveryFrame s.world.dispatch.issues t.world.dispatch.issues := by
-  cases move <;> first | exact deliveryRefl _ | contradiction | exact answerDelivery _ _
+  cases move <;> try exact deliveryRefl _
+  case answer => exact answerDelivery _ _
+  case stopWaiting => expose_names; exact replaceDelivery found rfl
+  all_goals exact ordinary.elim
 
 private theorem workDelivery {s t : WorkState} {p e} (move : WorkStep s p e t)
     (ordinary : Fleet.allowWork e) : DeliveryFrame s.engine.world.dispatch.issues t.engine.world.dispatch.issues := by
-  cases move <;> try exact deliveryRefl _ <;> try contradiction
-  exact moveDelivery (by assumption) (by intro i bad; cases ‹DispatchDuty› <;> cases bad)
+  cases move <;> try exact deliveryRefl _
+  case execute =>
+    expose_names
+    exact moveDelivery commit (by intro i bad; cases duty <;> cases bad)
+  all_goals exact ordinary.elim
 
 private theorem terminalDelivery {s t : TerminalState} {p e} (move : TerminalStep s p e t)
     (ordinary : Fleet.allowTerminal e) : DeliveryFrame s.engine.world.dispatch.issues t.engine.world.dispatch.issues := by
-  cases move <;> try exact deliveryRefl _ <;> try contradiction
-  exact moveDelivery (TerminalCommit.worldMove (by assumption))
-    (by intro i bad; cases ‹TerminalRequest› <;> cases bad)
+  cases move <;> try exact deliveryRefl _
+  case accept =>
+    expose_names
+    exact moveDelivery commit.worldMove (by intro i bad; cases req <;> cases bad)
+  all_goals exact ordinary.elim
 
 private theorem fleetDelivery {s t : Fleet.State} {p e} (move : Fleet.Step s p e t)
     (guard : ∀ issue, e = .engine (.engine (.basisRecorded issue)) →
@@ -132,7 +144,7 @@ private theorem observedDelivery {s t : TimedFleet.State} {e}
     (move : AdmissionControls.DispatchObservation s e t) :
     DeliveryFrame (NativeDrain.world s).dispatch.issues (NativeDrain.world t).dispatch.issues := by
   cases move
-  · exact replaceDelivery (by assumption) rfl
+  · expose_names; exact replaceDelivery found rfl
   · exact deliveryRefl _
 
 private theorem reflectedDelivery (s : TimedFleet.State) (i : IssueId) (mode : OpaqueModeDrain.State) :
@@ -203,10 +215,10 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     unfold world NativeTiming.acceptReady
     split <;> exact frame
   case drain =>
-    have scoped := ‹NativeDrain.Event.cutoverIssue _ = _›
+    have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
     all_goals first
-      | cases scoped
+      | cases addressed
       | exact unchangedProtected (replaceDelivery (by assumption) rfl)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact unchangedProtected (deliveryRefl _)
@@ -245,9 +257,8 @@ theorem finalizedDelivery (r : Runner Original) (input : InputTrace) (boot : Boo
     | none =>
       have valid := r.valid n
       rw [sender] at valid
-      have original : r.policy n = Original := by simp [Runner.policy]
       have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
-        original ▸ valid.1
+        by simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
       exact nativeCredits actual config
   obtain ⟨key, issue, pull, selected, recorded⟩ := track i pr before after old new uncounted counted
   obtain ⟨m, earlier, durable, k, prior, outcome⟩ :=

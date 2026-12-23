@@ -5,7 +5,7 @@ namespace Engine.V7.Contracts.Ownership
 open Engine.V6 TimedFleet
 
 private def ReleaseEvent : TimedFleet.Event → Prop
-  | .finishRelease _ | .send _ | .start .. | .worker .. => True
+  | .finishRelease _ | .send _ | .start .. | .worker .. | .base (.engine (.enqueue _)) => True
   | _ => False
 
 private theorem releaseRoute {s t : RuleRunner.State} {p event e}
@@ -80,6 +80,23 @@ theorem releaseSafe (r : Runner Original) : ReleaseSafe r := by
   · rintro ⟨key, id, seen | seen⟩
     all_goals exact cannotStartDuringRelease (releaseAt r n _ seen trivial) paused trivial
 
+private theorem enqueueFrame {s t : TimedFleet.State} {p k}
+    (step : TimedFleet.Step s p (.base (.engine (.enqueue k))) t) :
+    k.current s.fleet.engine.world ∧
+      t.fleet.engine.world.daemon.exhausted = s.fleet.engine.world.daemon.exhausted := by
+  cases step
+  cases ‹Fleet.Step _ _ _ _›
+  cases ‹V7.Step _ _ _ _› <;> exact ⟨by assumption, rfl⟩
+
+theorem routeNotice (r : Runner Original) : RouteNotice r := by
+  intro n key owner target notice
+  have ⟨current, stable⟩ := enqueueFrame (releaseAt r n _ notice.1 trivial)
+  rcases notice.2 with ⟨actor, issue, _, _⟩ | ⟨_, _, fabricated⟩
+  · exact ⟨actor, issue, current⟩
+  · have sizes := congrArg List.length (stable.symm.trans fabricated)
+    simp at sizes
+
+#print axioms routeNotice
 #print axioms releaseSafe
 
 end Engine.V7.Contracts.Ownership
