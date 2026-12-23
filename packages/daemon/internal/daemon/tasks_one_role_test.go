@@ -146,7 +146,7 @@ func TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch(t
 	if head == "" || step.dir != r.issueDir() ||
 		!strings.Contains(step.text, "Input revisions: a at `"+head+"`.") ||
 		!strings.Contains(step.text, "Use the issue's working copy for read-only inspection.") ||
-		!strings.Contains(step.text, "Call `handoff_complete` with `report` set to a JSON object whose `head` is the commit you checked.") {
+		!strings.Contains(step.text, "In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked.") {
 		t.Fatalf("b received directory %q and brief %q; want issue copy %q with read-only input %q", step.dir, step.text, r.issueDir(), head)
 	}
 	r.inPod(step.dir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", head)

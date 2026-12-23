@@ -36,13 +36,10 @@ import (
 //
 // Every generation from the issue's newest next change on (issues.newest_next_change, the
 // generation that change opened, which the end of the change and a re-admission keep) also counts
-// each name a generation before that change gave, save the issue's own branch: that generation's
-// work merged, and GitHub keeps each of its branches, the join branches with them, at the head it
-// stood at then. So a task of the next change takes a name GitHub does not have, which the task's
-// branch row makes at the head of its base, and a task of a re-admission after it takes the name it
-// held in the change, as a re-admission gives each task its name again. The issue's own branch is
-// given again to the first task to start, as in every generation, and the next change's
-// issue_branch row moves it to the head of its base.
+// each name a generation before that change gave, save the issue's own branch. A new task
+// gets a name that a previous change did not use. A re-admitted task gets the name it held
+// in the same change. The first task may take the issue's branch again; its implementation
+// step prepares that branch when it starts the next change.
 //
 // The name is written on the task's row and among the names the generation gave, with whether the
 // plan held the task alone. The generation's task rows are locked first, so two transactions that

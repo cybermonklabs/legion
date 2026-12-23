@@ -1,11 +1,9 @@
--- The daemon no longer creates or moves issue branches, closes other tasks' pull requests,
--- or removes individual task copies. It no longer prepares a branch for a task with an
--- implementation step. A task with no such step still needs daemon preparation for the
--- automatic pull request; its queued preparation and join columns stay. A queued ancestry
--- read is not a branch write. Retag it in place, preserving its position and attempt.
+-- Remove the queued writes for issue branches, sibling pull requests and individual task copies.
+-- Retag queued ancestry reads in place, preserving their positions and attempts.
+-- Remove branch preparation for implementation tasks here. The next migration checks that the
+-- other tasks can proceed, then removes every remaining preparation row.
 --
--- Keep 'join' legal in step_wait. The workflow settles carried implementation-task waits
--- without a branch write and starts them when their inputs and child holds permit.
+-- Keep 'join' legal in step_wait so the workflow can settle saved waits without writing a branch.
 --
 -- Run the way back for the release that stops writing git for tasks with every daemon sharing
 -- the database stopped. It recreates branch_refusals and close_comments empty with their tree

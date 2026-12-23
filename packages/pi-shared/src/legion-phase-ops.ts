@@ -186,11 +186,9 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
 const REPORT_REFUSAL =
   'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
 
-/** `handoff_complete`'s `report`: the step's handoff report, which the daemon writes as the
- * phase's handoff record (`LegionHandoffCompleteRequest`'s `report`, which goes on the wire as
- * given). Its two rules are the contract's (`legionHandoffReportRules`), read here so that this
- * tool refuses exactly the reports the daemon refuses, by the field's name and before anything is
- * read or minted. */
+/** `handoff_complete`'s `report`: JSON text for the phase's handoff record, or the checked head
+ * for a read-only plan step. `legionHandoffReportRules` checks its shape and size before any read
+ * or credential request. */
 const handoffReport = legionHandoffReportRules(z.string({ error: REPORT_REFUSAL }), {
   object: REPORT_REFUSAL,
   long: `handoff_complete's report holds at most ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes`,
@@ -631,7 +629,9 @@ export function legionToolDescription(host: {
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. " +
+    "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report. " +
+    "Other plan steps and a retro before the merge omit `report` and send the commit the working copy stands on. A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
@@ -752,9 +752,9 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` sends beside its summary, worked out from the daemon's record of
    * the issue and the report the call gave (`findHandoffReport` with the pane's environment): the
    * report with the head it names as the commit, for the phase the daemon names for the claim's
-   * completion (`completionPhase`), or `@-` and any report given where that phase writes none (a
-   * role of the issue's plan included), and `@-` alone where the claim's run has left it and the
-   * call gave no report. A record that names the plan's tasks hands it the claim's step
+   * completion (`completionPhase`), or the checked head alone for a read-only plan step. Other
+   * phases that write no record send `@-` and any report given. A run that left its phase sends
+   * only `@-` if the call gave no report. A record that names the plan's tasks hands it the claim's step
    * (`claimStep`), whose working copy and branch it reads. Throws naming the remedy when the
    * record names no `completionPhase` (a daemon before that key, a claim other than an architect's
    * that runs no run, or a claim of no task of the plan), when the issue still stands in the

@@ -72,9 +72,9 @@ import { staleGitLockNote } from "./git-lock";
  * completion of that phase already stands, or no role works the issue's phase) and
  * `409 HANDOFF_REPORT_REQUIRED` where it would. So no worker is told here to write a report the
  * daemon would not read, and the daemon never records a sibling's `@-` beside a report.
+ * A read-only plan step can give the checked commit in `report.head`. The pane sends that commit,
+ * not a report body, and does not open the task's working copy even if a pull request arrives.
  *
- * A plan-defined check without a pull request can give the checked commit in `report.head`.
- * The pane sends that commit, not a report body, without opening a task working copy.
  * Other non-file-backed completions send the commit the workspace stands on, `@-`, and any
  * report the agent gave, which the daemon refuses `HANDOFF_REPORT_UNEXPECTED`; the daemon refuses
  * that `@-` `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. A production
@@ -402,12 +402,7 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
-  if (
-    of === "step" &&
-    input.step?.phase === "step" &&
-    input.step.pullRequest === undefined &&
-    report !== undefined
-  ) {
+  if (of === "step" && input.step?.phase === "step" && report !== undefined) {
     const head = reportHead(report, COMMIT_ID_PATTERN);
     if (head === undefined) {
       throw new Error("Set report.head to the commit you checked.");

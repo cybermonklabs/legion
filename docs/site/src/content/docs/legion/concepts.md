@@ -270,8 +270,8 @@ unless the task text names another base.
 The task that merges and any task that joins several inputs need an `implementer`, even when their
 other steps are custom pass/fail checks.
 A task with one input that does not merge the issue can run a custom check without a pull request.
-The check inspects the input in the issue's working copy. In `handoff_complete`, set the
-JSON `report` object's `head` to the commit you checked.
+The check inspects the input in the issue's working copy. In `handoff_complete`, give `report`
+as JSON text with `head` set to the commit you checked. The tool sends only the commit.
 When a task needs its own pull request but makes no repository change of its own, the architect puts
 the built-in `implementer` step (type `implementation`) before the first step that needs that pull request. For example,
 a review-only task uses `steps="implementer reviewer"`. The implementer follows the workflow brief's
@@ -691,9 +691,9 @@ body as the worker sent it; a reader reads the record again with
 `dispatch handoff-read --version <n>`. A handoff is the copy that survives: when a worker
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
 Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
-none, and nor does the architect. A step of a role of the issue's plan writes none either: it
-reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
-later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+none, and nor does the architect. A step of a role of the issue's plan reports `pass` or `fail`
+and the commit it checked, but writes no handoff. The task of each later step of its task names
+`Step <i> (<role>) reported: <verdict>.` with its summary, at that
 step's start and at a resume, and so does the task of the step its fail sends the work back to.
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`

@@ -47,15 +47,6 @@ func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
 }
 
-// migrationsThroughWorkerEventsFence includes the worker-event tables and their fence but
-// excludes the branch-write retirement stamped before that fence.
-func migrationsThroughWorkerEventsFence(t *testing.T) []migrations.Migration {
-	t.Helper()
-	return slices.DeleteFunc(migrationsThrough(t, workerEventsFenceVersion), func(migration migrations.Migration) bool {
-		return migration.Version == daemonTaskWritesRemovedVersion
-	})
-}
-
 // stepRunsKey is the columns of the primary key of step_starts, in order.
 const stepRunsKey = `select string_agg(a.attname, ',' order by k.n) from pg_index i
 	cross join lateral unnest(i.indkey) with ordinality k(attnum, n)
@@ -459,7 +450,7 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	all := migrationsThroughWorkerEventsFence(t)
+	all := migrationsThrough(t, workerEventsFenceVersion)
 	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsVersion })
 	if from < 0 || all[from].Version != stepRunsVersion {
 		t.Fatalf("the embedded migrations hold no %d", stepRunsVersion)

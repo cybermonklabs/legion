@@ -187,7 +187,7 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	all := migrationsThroughWorkerEventsFence(t)
+	all := migrationsThrough(t, workerEventsFenceVersion)
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 	if len(mains) != len(all)-len(notOnMainVersions) {
 		t.Fatalf("the embedded migrations hold not every one of %v", notOnMainVersions)

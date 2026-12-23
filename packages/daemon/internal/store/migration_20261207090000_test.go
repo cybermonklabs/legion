@@ -52,7 +52,7 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	all := migrationsThroughWorkerEventsFence(t)
+	all := migrationsThrough(t, workerEventsFenceVersion)
 	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
 		t.Helper()
 		for _, migration := range all {

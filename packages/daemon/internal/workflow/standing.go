@@ -948,7 +948,7 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		}
 		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer."
 		if workPhase == phase.Step {
-			at.offer += " Call `handoff_complete` with `report` set to a JSON object whose `head` is the commit you checked."
+			at.offer += " In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked."
 		}
 		at.offer += workingCopyEnd
 		return at, nil
