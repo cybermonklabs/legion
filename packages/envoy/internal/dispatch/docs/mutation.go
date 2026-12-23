@@ -148,6 +148,8 @@ type liveOperation struct {
 	// panicked is whether the operation's change panicked (change), which abandon drops the
 	// write's rendering for whatever updates holds.
 	panicked bool
+	// margin says the operation writes the marks map alone (applyMargin), never the fragment.
+	margin bool
 	// capRebuild is the kind of write the operation is where it may store a fresh history of the
 	// document instead of being refused for the live state it leaves past the decode cap
 	// (liveWriteOptions.capRebuild, rebuildUpload): an upload (ReplaceText) or an edit's batch.
@@ -343,6 +345,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// (anchorMarks) - sees the change this operation just made. A failure below fails the
 	// transaction, so nothing of it is stored.
 	op.write.updates = append(op.write.updates, update)
+	op.write.writesFragment = op.write.writesFragment || !op.margin
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -1014,6 +1017,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 		return err
 	}
 	defer op.abandon()
+	op.margin = true
 	// The tree and rendering the record keeps, and the margin weigh, all inside the operation's
 	// one speculation: the marks map it sets is outside the document's fragment, so the document
 	// reads the same on either side of the write, and a tree this build cannot read is refused

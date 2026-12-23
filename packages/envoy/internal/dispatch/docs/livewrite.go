@@ -113,6 +113,10 @@ type liveWrite struct {
 	rebuilt   bool
 	rebuiltAt int
 	updates   [][]byte
+	// writesFragment says an operation recorded in updates wrote the document's fragment
+	// (applyLive), and not the marks map alone (applyMargin). A write that wrote the marks map
+	// alone leaves its room no shadow (newShadow).
+	writesFragment bool
 	// renderings are, one for each of updates and index for index, what the room's commit note
 	// may take in place of rendering the room after that update (publishedRendering): the
 	// operation's own rendering of the fork it left, for an operation whose fork was read warm,
