@@ -56,7 +56,7 @@ func fixture(t *testing.T) (*session, manifest.Model, *bytes.Buffer) {
 		GoTests:    []manifest.GoTest{{Name: "comparison", Module: "mod", Package: "./checks", Run: "TestComp", Tags: []string{"linux_model", "lean"}}},
 		Properties: []manifest.Property{{Name: "agrees", Kind: "hold", GoTest: "comparison"}}, Depths: map[string]manifest.Depth{"ci": {}, "deep": {}},
 	}
-	for _, name := range []string{"model/model.qnt", "model/README.md", "source/logic.go", "fixed/data.json", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", "mod/unrelated/unused.go", manifest.ToolRows} {
+	for _, name := range []string{"model/model.qnt", "model/README.md", "source/logic.go", "fixed/data.json", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", "mod/unrelated/unused.go", ".bazelversion"} {
 		file(t, root, name, "")
 	}
 	file(t, root, "mod/go.mod", "go 1.27.3\n")
@@ -109,7 +109,6 @@ func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 
 func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 	s, m, _ := fixture(t)
-	// No Go stage produced a row for this property.
 	m.GoTests = nil
 	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
 	rows := s.results.Rows
@@ -160,7 +159,7 @@ func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("MODELS_TOOLS_DIR", dir)
-				s.Tools = nil // Use the real permission check.
+				s.Tools = nil
 			} else {
 				s.Root = filepath.Join(s.Root, "missing-checkout")
 			}
@@ -264,7 +263,6 @@ func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s.results.Models = []selection.Model{model}
 	s.model(t.Context(), model, nil)
 	rows := s.results.Rows
-	// The Quint fault's property is checked by no selected stage, so it reports NOTRUN.
 	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
 		rows[1].Verdict.Status != verdict.Fail || rows[2].Fault != "break-mutex" ||
 		rows[2].Verdict.Status != verdict.NotRun || rows[2].Verdict.Detail != "fault requires exhaustive" || s.results.ExitCode() != 1 {

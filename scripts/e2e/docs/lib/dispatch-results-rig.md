@@ -18,7 +18,7 @@ import {
 } from "./lib/dispatch-results-rig";
 ```
 
-Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` answers a call with no arguments with its usage and exit 2 (`lib/verification-results-driver.test.ts`).
+Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` answers a call with no arguments with its usage and exit 2.
 
 - `Json`
 

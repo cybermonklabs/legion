@@ -53,8 +53,6 @@ func run() error {
 	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	// A signal drains the server for up to 10 s: Shutdown makes Serve return at once, and
-	// run returns only once the requests in flight have answered or the drain's time is up.
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)

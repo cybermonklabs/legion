@@ -138,6 +138,7 @@ func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(24680, 0).UTC()
