@@ -48,10 +48,12 @@ private structure FitsSample (n : Nat) (owner : Part) (event : RuleRunner.Event)
 
 private theorem prefixFitsSample (n : Nat) (before : n < 11) :
     FitsSample n (prefixOwner n) (prefixEvent n) (prefixSender n) := by
-  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;> try omega <;>
-    constructor <;> simp [entries, prefixOwner, prefixEvent, prefixSender, growingPrefixOwner, growingPrefixEvent,
-      RuleRunner.grantLaunchOwner, RuleRunner.grantLaunchEvent, nativeInputAt, Input.isNativeIntake,
-      DispatchCommand, timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent]
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  all_goals try omega
+  all_goals constructor <;> simp [entries, prefixOwner, prefixEvent, prefixSender, growingPrefixOwner,
+    growingPrefixEvent, RuleRunner.grantLaunchOwner, RuleRunner.grantLaunchEvent, nativeInputAt,
+    Input.isNativeIntake, DispatchCommand, timedEvent, RuleRunner.Event.capturedFleet,
+    NativeDuties.Event.timedEvent, RuleRunner.EligibilityVerdict.event]
 
 private theorem tailFitsSample (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) (k : Nat) :
     let r := growingLateTail merge sender
@@ -64,7 +66,7 @@ private theorem tailFitsSample (merge : OpaqueMerge.State) (sender : RuleRunner.
     split <;> simp_all
   rcases owner with dispatch | daemon <;> rcases step with ⟨key, subject, value, owed, check⟩ | ⟨duty, accepted, carry⟩ | tick
   all_goals
-    constructor <;> simp [empty, noSender, *, nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet,
+    constructor <;> simp [*, nativeInputAt, timedEvent, RuleRunner.Event.capturedFleet,
       NativeDuties.Event.timedEvent, DispatchCommand]
 
 private theorem causalOfSamples {rules : Rules} (r : Runner rules) (merge : OpaqueMerge.State)
@@ -77,7 +79,7 @@ private theorem causalOfSamples {rules : Rules} (r : Runner rules) (merge : Opaq
   · unfold Boots
     rw [start, startSender]
     exact ⟨⟨_, _, _, rfl⟩, ⟨_, rfl⟩, (by intro c absent; cases absent), (by intro c absent; cases absent), rfl, rfl⟩
-  · refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  · refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
       sampleScriptDelivers (by intros; rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩
     · intro n item eventFound
       rw [entry]
@@ -140,8 +142,9 @@ private theorem fixedTailFitsSample (merge : OpaqueMerge.State) (sender : RuleRu
     have hn : 11 + k ≠ 0 ∧ 11 + k ≠ 1 ∧ 11 + k ≠ 9 := by omega
     unfold entries
     split <;> simp_all
+  have atFirst : entries 11 = none := rfl
   by_cases first : k = 0 <;>
-    constructor <;> simp [fixedLateTail, first, empty, nativeInputAt, timedEvent,
+    constructor <;> simp [fixedLateTail, *, nativeInputAt, timedEvent,
       RuleRunner.Event.capturedFleet, DispatchCommand]
 
 private theorem joinedCausal {rules : Rules} (merge : OpaqueMerge.State) (p : Prefix rules 11) (tail : Runner rules)
@@ -152,15 +155,15 @@ private theorem joinedCausal {rules : Rules} (merge : OpaqueMerge.State) (p : Pr
     (suffix : ∀ k, FitsSample (11 + k) (tail.owner k) (tail.event k) (tail.senderEvent k)) :
     Boots (p.join tail uniform joinState joinSender) ∧ CausalInputs (p.join tail uniform joinState joinSender) frozenLateInputs := by
   let r := p.join tail uniform joinState joinSender
-  have prefix := p.joinBefore tail uniform joinState joinSender
+  have beforeJoin := p.joinBefore tail uniform joinState joinSender
   have receipt : RuleRunner.DurableReply (r.state 9) (.grant 3) ≠ none := by
-    rw [(prefix.1 9 (by decide)).1]
+    rw [(beforeJoin.1 9 (by decide)).1]
     exact durable
-  refine causalOfSamples r merge ((prefix.1 0 (by decide)).1.trans boot)
-    ((prefix.1 0 (by decide)).2.trans bootSender) receipt ?_
+  refine causalOfSamples r merge ((beforeJoin.1 0 (by decide)).1.trans boot)
+    ((beforeJoin.1 0 (by decide)).2.trans bootSender) receipt ?_
   intro n
   by_cases early : n < 11
-  · obtain ⟨who, label, send⟩ := prefix.2 n early
+  · obtain ⟨who, label, send⟩ := beforeJoin.2 n early
     rw [who, label, send, owner, event, sends]
     exact prefixFitsSample n early
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.ge_of_not_lt early)
@@ -306,11 +309,11 @@ theorem originalFrozenTapeRefutesOldR9B (merge : OpaqueMerge.State) :
     fixedLateReceiptPrefix merge
   let tail := fixedLateTail merge sender
   let r := p.join tail rfl joinState.symm joinSender.symm
-  have prefix := p.joinBefore tail rfl joinState.symm joinSender.symm
+  have beforeJoin := p.joinBefore tail rfl joinState.symm joinSender.symm
   have ⟨booted, causal⟩ := joinedCausal merge p tail rfl joinState.symm joinSender.symm boot blank
     owner event sends durable (fixedTailFitsSample merge sender)
   have stateFour : r.state 4 = RuleRunner.grantLaunchState merge 4 :=
-    (prefix.1 4 (by decide)).1.trans (prefixState 4)
+    (beforeJoin.1 4 (by decide)).1.trans (prefixState 4)
   have facts (m : Nat) (later : 4 ≤ m) :
       (∃ x, (world (r.state m)).dispatch.issues 0 = some x ∧ x.key 0 = ⟨0, 0⟩ ∧
         x.closed = none ∧ x.stopped = none) ∧
@@ -318,7 +321,7 @@ theorem originalFrozenTapeRefutesOldR9B (merge : OpaqueMerge.State) :
       (∀ ep, (fleet (r.state m)).release ≠ .active ep) ∧ (r.state m).gap = none ∧
       ((r.state m).native.drain.ledger (r.state m).fleet 0).process ≠ .crashed := by
     by_cases early : m < 11
-    · rw [(prefix.1 m (by omega)).1, prefixState]
+    · rw [(beforeJoin.1 m (by omega)).1, prefixState]
       rcases m with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> try omega
       all_goals exact ⟨⟨_, rfl, rfl, rfl, rfl⟩, (fun _ => rfl), rfl, (fun _ h => by cases h), rfl, (fun h => by cases h)⟩
     · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.ge_of_not_lt early)
@@ -330,7 +333,7 @@ theorem originalFrozenTapeRefutesOldR9B (merge : OpaqueMerge.State) :
     have reached := facts m (by omega)
     exact ⟨m, by omega, runnable, (fun cursor found => by rw [reached.2.2.2.2.1] at found; cases found),
       reached.2.2.2.2.2⟩
-  refine ⟨r, booted, causal, (prefix.2 4 (by decide)).2.1.trans (event 4), ?_, ?_⟩
+  refine ⟨r, booted, causal, (beforeJoin.2 4 (by decide)).2.1.trans (event 4), ?_, ?_⟩
   · exact fixedLateCutoverOwed merge r 11 (p.joinStateAtTail tail rfl joinState.symm joinSender.symm 0)
       (p.joinStateAtTail tail rfl joinState.symm joinSender.symm 1)
       (p.joinOwnerAtTail tail rfl joinState.symm joinSender.symm 0)
