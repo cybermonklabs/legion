@@ -2,7 +2,8 @@ package leakguard
 
 import (
 	"fmt"
-	"slices"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -150,33 +151,38 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	}
 }
 
-// The reread of a source is made under the push's own locale, as git's push resolves the source:
-// git matches a `^{/regex}` by LC_CTYPE. Under C.UTF-8 the "." of HEAD^{/^a.b} matches é, one
-// character, so once the check moves HEAD from the commit "axb" to its child "aéb", the source
-// names "aéb" and the push is refused as moved. Under the C locale "." matches one byte of é's two,
-// and the source would still name "axb", the commit checked, while git sends "aéb".
+// The reread of a source runs each of its gits under the push's own locale, as git's push resolves
+// the source: git matches a `^{/regex}` by LC_CTYPE, so a reread under another locale can name
+// another commit than the one git sends. The test reads the locale each git is handed, from a git
+// first on the guard's PATH that records its LC_ALL (which, set, decides every locale category)
+// and then runs the real git, rather than a regex's answer, which depends on how a git and its
+// libc were built. The source names no ref, so the reread also reads it as an object name, the
+// read that matches the regex.
 func TestPushRereadsASourceUnderThePushsOwnLocale(t *testing.T) {
 	t.Parallel()
-	const source = "HEAD^{/^a.b}"
+	const (
+		source = "HEAD^{/^checked}"
+		locale = "C.UTF-8"
+	)
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
 	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
-	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "axb")
+	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "checked")
 	checked := git.Run(repo, "git", "rev-parse", "HEAD")
-	git.Run(repo, "git", "commit", "--allow-empty", "-qm", "aéb")
-	later := git.Run(repo, "git", "rev-parse", "HEAD")
-	for locale, want := range map[string]string{"C.UTF-8": later, "C": checked} {
-		if got := git.With("LC_ALL="+locale).Run(repo, "git", "rev-parse", source); got != want {
-			t.Fatalf("under LC_ALL=%s git reads %s as %s, want %s, so the case no longer tells the two locales apart", locale, source, got, want)
-		}
+	bin, runs := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	writeProgram(t, bin, "git", `printf '%s\t%s\n' "${LC_ALL-unset}" "$*" >> `+shQuote(runs)+"\nexec "+shQuote(realGit(t))+` "$@"`+"\n")
+	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "LC_ALL="+locale)})
+	if err := guard.RecheckPushRefs(bound(t), PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: source, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}}); err != nil {
+		t.Fatalf("the reread refused the unmoved source %s: %v", source, err)
 	}
-	git.Run(repo, "git", "update-ref", "refs/heads/main", checked)
-	check := leakguardtest.Write(t, t.TempDir(), fmt.Sprintf("cat >/dev/null\ngit update-ref refs/heads/main %s\n", later))
-	guard := New(Options{Check: check, Env: append(fixtureenv.Isolated(t.TempDir()), "LC_ALL=C.UTF-8")})
-	err := checkedPush(t, guard, PushRequest{Dir: repo, Remote: "origin", URL: "https://example.invalid/repo", Updates: []Update{{LocalRef: source, LocalSHA: checked, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}}})
-	want := []string{shownText(source) + " was " + checked + " and now names " + later + "; nothing was sent; push again"}
-	if refused := refusal(t, err); refused.By != byMovedRef || !slices.Equal(refused.Lines, want) {
-		t.Errorf("the push was refused by %v with %q, want it refused as moved with %q", refused.By, refused.Lines, want)
+	recorded, err := os.ReadFile(runs)
+	if err != nil {
+		t.Fatalf("the reread ran no git: %v", err)
+	}
+	for run := range strings.Lines(string(recorded)) {
+		if got, args, _ := strings.Cut(strings.TrimSuffix(run, "\n"), "\t"); got != locale {
+			t.Errorf("the reread ran git %s under LC_ALL=%s, want the push's own LC_ALL=%s", args, got, locale)
+		}
 	}
 }
 
