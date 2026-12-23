@@ -96,14 +96,24 @@ end`
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 const AskedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
 
-// AskOwnerProject is the project of the ask's joined issue i or its artifact ar.
-const AskOwnerProject = "coalesce(i.project_key, ar.project_key)"
-
 // OwnerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both AskedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
 const OwnerProjectJoin = `
-	left join projects p on p.key = ` + AskOwnerProject
+	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+
+// AskOwnerProject is the project of the ask's joined issue i or its artifact ar: OwnerProjectJoin's
+// key, cut from the join rather than spelled again, so the join keeps its one spelling.
+var AskOwnerProject = ownerProjectKey()
+
+func ownerProjectKey() string {
+	const joined = "left join projects p on p.key = "
+	projectKey, found := strings.CutPrefix(strings.TrimSpace(OwnerProjectJoin), joined)
+	if !found {
+		panic(fmt.Sprintf("inboxsql: OwnerProjectJoin %q no longer starts %q", OwnerProjectJoin, joined))
+	}
+	return projectKey
+}
 
 // AskedOfPersonJoins keeps the aliases required by AskedOfPersonExpression in one SQL fragment.
 //
@@ -127,12 +137,7 @@ const AskedOfPersonJoins = `
 var AskedOfPersonLookup = askedOfPersonLookup()
 
 func askedOfPersonLookup() string {
-	const joined = "left join projects p on p.key = "
-	projectKey, found := strings.CutPrefix(strings.TrimSpace(OwnerProjectJoin), joined)
-	if !found {
-		panic(fmt.Sprintf("inboxsql: OwnerProjectJoin %q no longer starts %q", OwnerProjectJoin, joined))
-	}
-	projectKey = replacedOnce(projectKey, "ar.project_key", "(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
+	projectKey := replacedOnce(AskOwnerProject, "ar.project_key", "(select ar.project_key from artifacts ar where ar.id = a.artifact_id)")
 	return replacedOnce(AskedOfPersonExpression, "p.default_assignee",
 		"(select p.default_assignee from projects p where p.key = "+projectKey+")")
 }

@@ -2177,7 +2177,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	// the project is in force.
 	if s.decidingWhilePaused(clock.deciding) {
 		s.log.Info("supervise: a claim of this issue was in a decision of its machine while the project is paused, which can be the pause's stop with the pod's hold not written yet, now the sweep has reached this update round's replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "deciding", []string{string(clock.deciding.role)})
+			"issue", issue, "round", round, "pod", pod, "deciding", []string{roundClaimName(clock.deciding.role, clock.deciding.token)})
 		return
 	}
 	// The decision (readReplacement, replacementDue) reads the claims masked (live), because what
