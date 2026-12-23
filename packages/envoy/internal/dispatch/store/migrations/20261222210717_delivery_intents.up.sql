@@ -44,8 +44,10 @@
 -- The two alters take ACCESS EXCLUSIVE on comment_mentions and then on comment_deliveries in one
 -- transaction, so the second waits while the first is held, and every read of comment_mentions
 -- waits behind it. Half a second, shorter than deadlock_timeout, makes this migration give up
--- first, as 0066 does: it fails the boot with 55P03, applying nothing, the writes it waited behind
--- finish, and the next boot applies it.
+-- first, as 0066 does: the attempt gives up with 55P03, applying nothing, and the writes it waited
+-- behind finish. The runner's next attempt (pgmigrate.RetryLockTimeouts) applies it; once the
+-- run's retry budget is spent, the run fails, and the next boot with DISPATCH_MIGRATE_STEP off or
+-- the next `envoy-dispatch migrate` with it on applies it.
 -- replaces: 20261222210717_delivery_intents.up.sql sha256:37602bacb29394ea76d96e9220f9d3fcc0a71125ce0c564fddf9a96f10b1d039
 set local lock_timeout = '500ms';
 

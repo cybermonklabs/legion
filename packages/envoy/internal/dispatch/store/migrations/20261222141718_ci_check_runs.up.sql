@@ -1,12 +1,14 @@
 -- 20261222141718_ci_check_runs.up.sql
 --
--- Dispatch's CI record of check runs, and the CI-lane intake's own state. Only the CI-lane intake
--- writes these tables
--- (internal/dispatch/cievents, internal/dispatch/delivery's CI-lane intake), from the GitHub
--- deliveries the listener publishes on the CI lane and the repair and backfill answers Dispatch
--- publishes there. Every stream sequence is kept beside its stream epoch, the stream's created time
--- in microseconds since the Unix epoch (bus.StreamEpoch), and pairs compare epoch first, so a stream
--- created again never reads as one whose sequences went back.
+-- Dispatch's CI record of check runs, and the CI-lane intake's own state. The CI-lane intake
+-- (internal/dispatch/cievents, internal/dispatch/delivery's CI-lane intake) writes these tables,
+-- from the GitHub deliveries the listener publishes on the CI lane and the repair and backfill
+-- answers Dispatch publishes there. The operator's purge command, `envoy-dispatch ci-purge`
+-- (cmd/dispatch/ci_purge.go), also writes a ci_event_gaps row for the pending CI messages it
+-- finds, before it purges the stream. internal/lint/cirecordwriters reports a write of these
+-- tables from any other non-test Go file. Every stream sequence is kept beside its stream epoch,
+-- the stream's created time in microseconds since the Unix epoch (bus.StreamEpoch), and pairs
+-- compare epoch first, so a stream created again never reads as one whose sequences went back.
 --
 -- ci_check_runs: one row per check run, keyed by GitHub's check-run id.
 --   check_run_id         GitHub's id of the run.
@@ -45,7 +47,7 @@
 --                        the stream position at which the run's state was last observed: the
 --                        position of the newest delivery that gave or confirmed it (a replay keeps
 --                        the parked message's own), or the boundary of the read answer it was taken
---                        from; a marker's position while the run is body_omitted.
+--                        from; while the run is body_omitted, never before the marker's position.
 --   delivery             the claim of the message that set that position: a delivery's
 --                        X-GitHub-Delivery, a repair answer's message id.
 --
